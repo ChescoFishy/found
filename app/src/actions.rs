@@ -3,10 +3,15 @@
 use super::*;
 use found_core::ops::{Action, Conflict};
 use jobs::Then;
-use locale::count;
+use locale::{count, trf};
 use operations::Work;
 use platform::tags;
 
+/// Let a frame and the keyboard go first.
+async fn pause(cx: &mut AsyncApp) {
+    let moment = std::time::Duration::from_millis(1);
+    cx.background_executor().timer(moment).await
+}
 impl Browser {
     /// The clipboard may have changed in another app.
     pub fn check_clip(&mut self, cx: &mut Cx) {
@@ -18,21 +23,102 @@ impl Browser {
         cx.notify();
     }
     pub fn copy_text(&mut self, text: String, cx: &mut Cx) {
+        platform::claim();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.check_clip(cx);
         self.announce(tr("Path copied"), "link", cx)
     }
+    fn copy_files(&mut self, files: Vec<(PathBuf, bool)>, cut: bool, cx: &mut Cx) {
+        let n = count(files.len());
+        // Only for those that take long enough to read it.
+        let wait = (files.len() > 2000).then(|| trf("Preparing %@…", &[&n]));
+        self.cut = if cut {
+            files.iter().map(|(p, _)| p.clone()).collect()
+        } else {
+            HashSet::new()
+        };
+        let done = move |app: &mut Self, cx: &mut Cx| {
+            app.check_clip(cx);
+            let (words, icon) = if cut {
+                ("%@ ready to move", "scissors")
+            } else {
+                ("Copied %@", "doc.on.doc")
+            };
+            app.announce(trf(words, &[&n]), icon, cx)
+        };
+        let mut writing = platform::Writing::new(files, cut);
+        self.clip = writing.clip;
+        if let Some(all) = writing.step() {
+            drop(writing);
+            return if all {
+                done(self, cx)
+            } else {
+                self.check_clip(cx)
+            };
+        }
+        if let Some(wait) = wait {
+            self.announce(wait, "doc.on.doc", cx)
+        }
+        cx.spawn(async move |this, cx| {
+            let all = loop {
+                pause(cx).await;
+                if let Some(all) = writing.step() {
+                    break all;
+                }
+            };
+            drop(writing);
+            if all {
+                this.update(cx, done).ok();
+            }
+        })
+        .detach();
+        cx.notify()
+    }
     pub fn paste_into(&mut self, dir: PathBuf, moving: bool, cx: &mut Cx) {
-        let paths = platform::pasted();
-        if paths.is_empty() {
+        self.paste(dir, None, moving, cx)
+    }
+    /// `beside` is where it goes if `dir` itself is what was copied.
+    fn paste(&mut self, dir: PathBuf, beside: Option<PathBuf>, moving: bool, cx: &mut Cx) {
+        self.check_clip(cx);
+        let clip = self.clip;
+        if clip.files == 0 {
             return;
         }
-        self.check_clip(cx);
-        let then = Then {
-            cut: self.clip.cut.then_some(self.clip.stamp),
-            ..Default::default()
+        let take = move |app: &mut Self, paths: Vec<PathBuf>, cx: &mut Cx| {
+            app.check_clip(cx);
+            if paths.is_empty() || app.clip.stamp != clip.stamp {
+                return;
+            }
+            let dir = beside.filter(|_| paths.contains(&dir)).unwrap_or(dir);
+            let then = Then {
+                cut: clip.cut.then_some(clip.stamp),
+                ..Default::default()
+            };
+            app.transfer(paths, dir, moving || clip.cut, then, cx)
         };
-        self.transfer(paths, dir, moving || self.clip.cut, then, cx)
+        let coming = platform::coming();
+        let mut reading = None;
+        if coming.is_none() {
+            reading = platform::Reading::new();
+            if let Some(paths) = reading.as_mut().and_then(|r| r.step()) {
+                return take(self, paths, cx);
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            if let Some(coming) = coming {
+                let _ = coming.recv().await;
+                reading = platform::Reading::new()
+            }
+            let Some(mut reading) = reading else { return };
+            let paths = loop {
+                if let Some(paths) = reading.step() {
+                    break paths;
+                }
+                pause(cx).await
+            };
+            this.update(cx, |app, cx| take(app, paths, cx)).ok();
+        })
+        .detach()
     }
     /// Open what is chosen. The first folder opens here, or in a tab; others
     /// get tabs behind it. An alias opens what it stands for.
@@ -149,30 +235,19 @@ impl Browser {
                 return self.copy_text(lines.join("\n"), cx);
             }
             "Copy" | "Cut" if some => {
-                let chosen = (*p.selected).clone();
-                let n = count(chosen.len());
-                let cut = cmd == "Cut";
-                platform::put_files(files(), cut);
-                self.check_clip(cx);
-                let (words, icon) = if cut {
-                    self.cut = chosen;
-                    ("%@ ready to move", "scissors")
-                } else {
-                    ("Copied %@", "doc.on.doc")
-                };
-                return self.announce(locale::trf(words, &[&n]), icon, cx);
+                let files = files();
+                return self.copy_files(files, cmd == "Cut", cx);
             }
             "Paste" | "Move Item Here" | "Paste Into" => {
                 let pasted = self.target(self.active);
                 let one = p.rows.iter().find(|e| p.selected.contains(&e.path));
-                let into = match one {
-                    Some(e) if cmd == "Paste Into" && e.is_folder() => e.path.clone(),
+                let (into, beside) = match one {
+                    Some(e) if cmd == "Paste Into" && e.is_folder() => (e.path.clone(), None),
                     // The folder that was just copied is not where it goes.
-                    _ if platform::pasted().contains(&pasted) => folder,
-                    _ if p.query.is_empty() => pasted,
-                    _ => folder,
+                    _ if p.query.is_empty() => (pasted, Some(folder)),
+                    _ => (folder, None),
                 };
-                return self.paste_into(into, cmd == "Move Item Here", cx);
+                return self.paste(into, beside, cmd == "Move Item Here", cx);
             }
             "Quick Look" if some => return self.preview(),
             "Move to Trash" if some => Work::Trash(operations::outermost(p.paths())),

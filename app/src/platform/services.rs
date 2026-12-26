@@ -1,8 +1,12 @@
 use super::*;
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
-use objc2_app_kit::{NSPasteboard, NSPasteboardWriting};
+use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSFileManager, NSURL};
-use std::process::Command;
+use std::{
+    cell::RefCell,
+    process::Command,
+    time::{Duration, Instant},
+};
 pub fn file_url(path: &Path, dir: bool) -> Option<Retained<NSURL>> {
     Some(NSURL::fileURLWithPath_isDirectory(
         &NSString::from_str(path.to_str()?),
@@ -33,29 +37,93 @@ pub fn error(code: i32) -> String {
 /// The one everybody shares, except in a test: that must not take away what
 /// someone copied.
 fn pasteboard() -> Retained<NSPasteboard> {
-    if std::env::var_os("FOUND_GPUI_DATA").is_some() {
+    if cfg!(test) || std::env::var_os("FOUND_GPUI_DATA").is_some() {
         NSPasteboard::pasteboardWithName(&NSString::from_str("app.found.Found.gpui.test"))
     } else {
         NSPasteboard::generalPasteboard()
     }
 }
-pub fn put_files(files: Vec<(PathBuf, bool)>, cut: bool) -> isize {
-    let pb = pasteboard();
-    let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = files
-        .iter()
-        .filter_map(|(p, d)| file_url(p, *d).map(ProtocolObject::from_retained))
-        .collect();
-    if items.is_empty() {
-        return -1;
+/// Take the clipboard over from whoever had it. Files still on their way there
+/// stay out. Goes before everything that is copied in here.
+pub fn claim() -> isize {
+    pasteboard().clearContents()
+}
+// macOS takes 0.1 ms to put a file on the clipboard, a second for ten thousand,
+// and a fifth of that to read one. The clipboard is not made for two threads,
+// so both go in steps that leave room for a frame.
+const STEP: Duration = Duration::from_millis(4);
+thread_local! {
+    /// What will be on the clipboard, and a channel that closes when it is.
+    static COMING: RefCell<Option<(Clipboard, async_channel::Receiver<()>)>> =
+        const { RefCell::new(None) };
+}
+/// Waits for files that are still on their way to the clipboard.
+pub fn coming() -> Option<async_channel::Receiver<()>> {
+    COMING.with_borrow(|c| c.as_ref().map(|(_, wait)| wait.clone()))
+}
+/// Files on their way to the clipboard.
+pub struct Writing {
+    pub clip: Clipboard,
+    files: Vec<(PathBuf, bool)>,
+    next: usize,
+    /// Dropped with this, which lets those go on who wait.
+    _done: async_channel::Sender<()>,
+}
+impl Writing {
+    pub fn new(files: Vec<(PathBuf, bool)>, cut: bool) -> Self {
+        let clip = Clipboard {
+            stamp: claim(),
+            cut,
+            files: files.len(),
+            text: false,
+        };
+        let (_done, wait) = async_channel::bounded(1);
+        COMING.set(Some((clip, wait)));
+        Self {
+            clip,
+            files,
+            next: 0,
+            _done,
+        }
     }
-    pb.clearContents();
-    if pb.writeObjects(&NSArray::from_retained_slice(&items)) && cut {
-        pb.setString_forType(
-            &NSString::from_str("1"),
-            &NSString::from_str("app.found.cut"),
-        );
+    /// Go on for a moment. Says at the end whether all of them are there:
+    /// something newer may have been copied, here or in another app.
+    pub fn step(&mut self) -> Option<bool> {
+        let (pb, begun) = (pasteboard(), Instant::now());
+        while pb.changeCount() == self.clip.stamp {
+            let part = &self.files[self.next..];
+            let part = &part[..part.len().min(10)];
+            if part.is_empty() {
+                if self.clip.cut {
+                    pb.setString_forType(
+                        &NSString::from_str("1"),
+                        &NSString::from_str("app.found.cut"),
+                    );
+                }
+                return Some(true);
+            }
+            let written = autoreleasepool(|_| {
+                let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = part
+                    .iter()
+                    .filter_map(|(p, d)| file_url(p, *d).map(ProtocolObject::from_retained))
+                    .collect();
+                pb.writeObjects(&NSArray::from_retained_slice(&items))
+            });
+            if !written {
+                break;
+            }
+            self.next += part.len();
+            if begun.elapsed() > STEP {
+                return None;
+            }
+        }
+        Some(false)
     }
-    pb.changeCount()
+}
+impl Drop for Writing {
+    fn drop(&mut self) {
+        COMING.with_borrow_mut(|c| drop(c.take_if(|(clip, _)| clip.stamp == self.clip.stamp)))
+    }
 }
 #[derive(Default, Clone, Copy)]
 pub struct Clipboard {
@@ -68,6 +136,11 @@ pub struct Clipboard {
 }
 pub fn clipboard() -> Clipboard {
     let pb = pasteboard();
+    let stamp = pb.changeCount();
+    let coming = COMING.with_borrow(|c| c.as_ref().map(|(clip, _)| *clip));
+    if let Some(clip) = coming.filter(|c| c.stamp == stamp) {
+        return clip;
+    }
     let types = pb.types();
     let has = |s: &str| {
         types
@@ -91,20 +164,46 @@ pub fn finish_cut(stamp: isize) {
         pb.clearContents();
     }
 }
-pub fn pasted() -> Vec<PathBuf> {
-    let pb = pasteboard();
-    let Some(items) = pb.pasteboardItems() else {
-        return vec![];
-    };
-    items
-        .iter()
-        .filter_map(|x| {
-            let text = x.stringForType(&NSString::from_str("public.file-url"))?;
-            // Some apps name a file by its number instead of its path.
-            let url = NSURL::URLWithString(&text)?.filePathURL()?;
-            Some(PathBuf::from(url.path()?.to_string()))
+/// Reads the files on the clipboard.
+pub struct Reading {
+    stamp: isize,
+    items: Retained<NSArray<NSPasteboardItem>>,
+    next: usize,
+    files: Vec<PathBuf>,
+}
+impl Reading {
+    pub fn new() -> Option<Self> {
+        let pb = pasteboard();
+        Some(Self {
+            stamp: pb.changeCount(),
+            items: pb.pasteboardItems()?,
+            next: 0,
+            files: vec![],
         })
-        .collect()
+    }
+    /// Go on for a moment, and hand them over at the end. None of them if
+    /// something else was copied meanwhile.
+    pub fn step(&mut self) -> Option<Vec<PathBuf>> {
+        let (pb, begun) = (pasteboard(), Instant::now());
+        if pb.changeCount() != self.stamp {
+            return Some(vec![]);
+        }
+        while self.next < self.items.count() {
+            let item = self.items.objectAtIndex(self.next);
+            self.next += 1;
+            let file = autoreleasepool(|_| {
+                let text = item.stringForType(&NSString::from_str("public.file-url"))?;
+                // Some apps name a file by its number instead of its path.
+                let url = NSURL::URLWithString(&text)?.filePathURL()?;
+                Some(PathBuf::from(url.path()?.to_string()))
+            });
+            self.files.extend(file);
+            if begun.elapsed() > STEP {
+                return None;
+            }
+        }
+        Some(std::mem::take(&mut self.files))
+    }
 }
 /// Hand over to `open`, which starts apps and says so itself if it can't.
 fn launch(args: Vec<std::ffi::OsString>) {
@@ -356,4 +455,38 @@ pub fn free_space(path: &Path) -> Option<u64> {
                 .or_else(|| read(NSURLVolumeAvailableCapacityKey))
         }
     })
+}
+
+#[::core::prelude::v1::test]
+fn files_reach_the_clipboard_unless_something_newer_does() {
+    let files = |n: usize| -> Vec<_> {
+        (0..n)
+            .map(|i| (PathBuf::from(format!("/tmp/found {i}.txt")), false))
+            .collect()
+    };
+    let paths = |n| files(n).into_iter().map(|f| f.0).collect::<Vec<_>>();
+    let read = || {
+        let mut reading = Reading::new().unwrap();
+        std::iter::from_fn(|| Some(reading.step())).flatten().next()
+    };
+    let finish = |mut w: Writing| std::iter::from_fn(|| Some(w.step())).flatten().next();
+    // It is known at once what will be there, and that it is still coming.
+    let writing = Writing::new(files(300), true);
+    assert_eq!((clipboard().files, clipboard().cut), (300, true));
+    let wait = coming().unwrap();
+    assert!(!wait.is_closed());
+    assert_eq!(finish(writing), Some(true));
+    assert!(wait.is_closed() && coming().is_none());
+    assert_eq!(read(), Some(paths(300)));
+    assert_eq!((clipboard().files, clipboard().cut), (300, true));
+    // The older of two copies stays out, even if it has more to do.
+    let mut old = Writing::new(files(300), true);
+    old.step();
+    let new = Writing::new(files(2), false);
+    assert_eq!(old.step(), Some(false));
+    drop(old);
+    assert!(coming().is_some());
+    assert_eq!(finish(new), Some(true));
+    assert_eq!(read(), Some(paths(2)));
+    assert_eq!((clipboard().files, clipboard().cut), (2, false));
 }
