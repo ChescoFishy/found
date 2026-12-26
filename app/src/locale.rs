@@ -96,4 +96,41 @@ mod tests {
             assert_eq!(parse(text).count(), lines);
         }
     }
+    /// What is written in the code, against what is translated.
+    #[::core::prelude::v1::test]
+    fn everything_said_can_be_said_in_spanish() {
+        let table: HashMap<_, _> = parse(include_str!(
+            "../../macos/Resources/es.lproj/Localizable.strings"
+        ))
+        .chain(parse(include_str!("es.strings")))
+        .collect();
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut missing = vec![];
+        while let Some(folder) = folders.pop() {
+            for path in std::fs::read_dir(folder)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+            {
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let code = std::fs::read_to_string(&path).unwrap();
+                let calls = ["tr", "trf"].map(|name| format!("{name}("));
+                for (at, call) in calls.iter().flat_map(|c| code.match_indices(c.as_str())) {
+                    // The end of a longer name, like from_str, is another thing.
+                    if code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let said = code[at + call.len()..].trim_start().strip_prefix('"');
+                    if let Some((key, _)) = said.and_then(|s| s.split_once('"'))
+                        && !table.contains_key(key)
+                    {
+                        missing.push(key.to_owned())
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
 }

@@ -2,7 +2,6 @@
 //! nothing, and what was asked about an earlier selection is thrown away.
 use super::*;
 use found_core::job::Job;
-use locale::trf;
 use platform::Picture;
 use theme::look;
 use view::*;
@@ -271,7 +270,7 @@ impl Browser {
             col()
                 .id(*label)
                 .role(Role::Group)
-                .aria_label(trf("%@: %@", &[&tr(label), value]))
+                .aria_label(format!("{}: {value}", tr(label)))
                 .gap(px(1.))
                 .child(div().text_size(px(11.)).text_color(t.soft).child(tr(label)))
                 .child(div().text_size(px(12.)).child(value.clone()))
