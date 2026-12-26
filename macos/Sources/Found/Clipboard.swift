@@ -26,6 +26,20 @@ enum Clipboard {
     static var isMove: Bool { NSPasteboard.general.types?.contains(cutMarker) == true }
     static var paths: [String] { FileViewController.paths(on: .general) }
 
+    /// Whether there is something to paste. The toolbar asks after every event,
+    /// so the kinds of data are looked at once per copy, and never the data.
+    static var hasFiles: Bool {
+        let pasteboard = NSPasteboard.general
+        let now = ProcessInfo.processInfo.systemUptime
+        if seen.count != pasteboard.changeCount { seen = (pasteboard.changeCount, now, nil) }
+        if let hasFiles = seen.hasFiles { return hasFiles }
+        let hasFiles = pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        // Another app may still be busy copying: a no counts once that is over.
+        if hasFiles || now - seen.since > 1 { seen.hasFiles = hasFiles }
+        return hasFiles
+    }
+    private static var seen: (count: Int, since: TimeInterval, hasFiles: Bool?) = (-1, 0, nil)
+
     /// What was cut has gone from there, so it cannot be pasted again.
     static func finishMove() {
         NSPasteboard.general.clearContents()

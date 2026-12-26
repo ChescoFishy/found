@@ -278,6 +278,29 @@
 "You can also right-click anything in the sidebar, or drag it to another place." = "También puedes hacer clic derecho en cualquier cosa de la barra lateral o arrastrarla a otro lugar.";
 "Use Original" = "Usar original";
 "SF Symbol name" = "Nombre de símbolo SF";
+/* Toolbar */
+"Hide Toolbar" = "Ocultar barra de herramientas";
+"Customize Toolbar…" = "Personalizar barra de herramientas…";
+"Reset Toolbar" = "Restablecer barra de herramientas";
+"Commands" = "Comandos";
+"Command Palette" = "Paleta de comandos";
+"Hidden Files" = "Archivos ocultos";
+"Folder Sizes" = "Tamaño de carpetas";
+"Terminal" = "Terminal";
+"Shelf" = "Estante";
+"Other Pane" = "Otro panel";
+"Share" = "Compartir";
+"Search" = "Buscar";
+"Folder Shortcut" = "Acceso a carpeta";
+"Choose Folder" = "Elegir carpeta";
+"Choose Folder…" = "Elegir carpeta…";
+"Choose a folder for this button" = "Elige una carpeta para este botón";
+"Use Current Folder" = "Usar la carpeta actual";
+"Forget Folder" = "Olvidar carpeta";
+"View Options" = "Opciones de visualización";
+"Toolbar:" = "Barra de herramientas:";
+"Buttons, order and labels" = "Botones, orden y etiquetas";
+"Customize…" = "Personalizar…";
 
 /* Settings and view options */
 "Settings…" = "Ajustes…";

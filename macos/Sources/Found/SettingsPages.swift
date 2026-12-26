@@ -43,6 +43,7 @@ struct SettingsPage {
         form.checkbox(
             L("Animate changes"), label: L("Motion:"),
             get: { Preferences.animates }, set: { Preferences.animates = $0 })
+        form.status(L("Toolbar:"), { L("Buttons, order and labels") }, button: L("Customize…"), action: ToolbarController.customize)
     }
 
     private static func views(_ form: SettingsForm) {
