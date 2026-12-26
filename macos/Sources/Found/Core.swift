@@ -71,6 +71,7 @@ enum Core {
             case FD_ERROR_INTO_ITSELF: L("A folder can’t be placed inside itself.")
             case FD_ERROR_REPLACES_SOURCE: L("This would replace the folder that contains the item.")
             case FD_ERROR_UNSUPPORTED_FILE: L("This kind of file can’t be copied.")
+            case FD_ERROR_CHANGED: L("Something else is there now, so it was left alone.")
             case let code where code > 0: String(cString: strerror(code))
             default: L("Something unexpected went wrong.")
             }

@@ -17,6 +17,7 @@
 #define FD_ERROR_INTO_ITSELF (-2)
 #define FD_ERROR_REPLACES_SOURCE (-3)
 #define FD_ERROR_UNSUPPORTED_FILE (-4)
+#define FD_ERROR_CHANGED (-5)
 
 typedef struct FdListing FdListing;
 typedef struct FdSearch FdSearch;
