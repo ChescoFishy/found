@@ -196,6 +196,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
         activePane.showNewWidth()
         assignRoles()
+        toolbar?.refresh()
         Session.changed()
     }
 

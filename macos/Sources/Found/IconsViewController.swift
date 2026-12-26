@@ -253,7 +253,8 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
             for idx in diff.updates where items.indices.contains(idx) {
                 let ip = IndexPath(item: idx, section: 0)
                 if let cell = collection.item(at: ip) as? IconItem {
-                    cell.show(items[idx], side: pane.options.iconSize) { [weak pane] in pane?.openSelection(nil) }
+                    let item = items[idx]
+                    cell.show(item, side: pane.options.iconSize) { [weak pane] in pane?.open(item) }
                 }
             }
         }
