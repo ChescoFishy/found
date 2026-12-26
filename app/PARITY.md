@@ -1,8 +1,8 @@
 # FoundGpui compared with Found
 
-Found is the Swift app in `macos/`, FoundGpui the one in `app/`. State of
-26 December 2026. Three groups: what was tried in the running app, what only
-tests or the code speak for, and what is missing or different.
+Found is the Swift app on the `swift` branch, FoundGpui the one here in
+`app/`. State of 26 December 2026. Three groups: what was tried in the running
+app, what only tests or the code speak for, and what is missing or different.
 
 ## Tried in the running app (30)
 
@@ -48,7 +48,7 @@ with what the window said, always on throwaway copies.
 ## Only covered by tests or the code (11)
 
 1. Spanish for every text: a test looks for texts without a translation.
-2. Contrast of the main text in every theme, light and dark: a test.
+2. Contrast of text and marks in every theme, light and dark: a test.
 3. Reduce Motion, and animations turned off in Settings.
 4. Increase Contrast.
 5. Dragging files to and from other apps.

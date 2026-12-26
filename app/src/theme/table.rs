@@ -1,5 +1,4 @@
-//! The themes, trait by trait, as the Swift app has them in its `Themes`
-//! folder. Colors end in their opacity: 0xRRGGBB_AA.
+//! The themes, trait by trait. Colors end in their opacity: 0xRRGGBB_AA.
 use super::*;
 
 pub(super) static THEMES: [Theme; 10] = [

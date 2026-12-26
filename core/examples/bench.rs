@@ -1,16 +1,14 @@
-//! Repeatable engine benchmark for listing, FFI marshaling, searching and sizing.
+//! Repeatable engine benchmark for listing, searching and sizing.
 //!
 //! Run with:
 //!   cargo run --release --example bench
 //! Or pass a directory to keep/reuse the generated fixture:
 //!   cargo run --release --example bench -- /tmp/found-bench-fixture
 
-use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use found_core::ffi::{fd_list, fd_listing_entries, fd_listing_free, FdOrder};
 use found_core::job::State;
 use found_core::listing::{list, Order, SortBy};
 use found_core::search::Search;
@@ -32,7 +30,6 @@ fn main() {
     prepare_fixture(&flat, &tree);
 
     let order = Order { by: SortBy::Name, ascending: true, folders_first: true };
-    let fd_order = FdOrder::default_name();
 
     // Warm up page/dentry cache and CPU frequency.
     let warm_count = list(&flat, false, order).expect("list flat").len();
@@ -43,26 +40,7 @@ fn main() {
         let entries = list(&flat, false, order).unwrap();
         assert_eq!(entries.len(), warm_count);
     });
-    report("list 10k (Rust)", &list_times);
-
-    let c_flat = CString::new(flat.to_str().unwrap()).unwrap();
-    let ffi_times = measure_runs(7, || unsafe {
-        let mut err = 0;
-        let listing = fd_list(c_flat.as_ptr(), false, fd_order, &mut err);
-        assert!(!listing.is_null(), "fd_list failed: {err}");
-        let mut count = 0;
-        let ptr = fd_listing_entries(listing, &mut count);
-        let slice = std::slice::from_raw_parts(ptr, count);
-        // Simulate Swift reading entry names (parent dir is shared).
-        let mut total_bytes = 0usize;
-        for e in slice {
-            let n = std::slice::from_raw_parts(e.name as *const u8, e.name_len as usize);
-            total_bytes += n.len();
-        }
-        assert!(total_bytes > 0);
-        fd_listing_free(listing);
-    });
-    report("fd_list + name read 10k", &ffi_times);
+    report("list 10k", &list_times);
 
     let search_miss = measure_runs(5, || {
         let s = Search::start(&tree, "zzqx_never_matches", false);

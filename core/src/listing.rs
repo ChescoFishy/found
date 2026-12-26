@@ -174,20 +174,20 @@ pub fn list(dir: &Path, show_hidden: bool, order: Order) -> io::Result<Vec<Entry
     Ok(entries)
 }
 
-/// Arena-backed raw record for zero-intermediate-allocation FFI listings.
+/// A file while its folder is being read and sorted.
 /// Only entry names live in the arena; all entries share the listed directory.
-pub struct ArenaEntry {
-    pub name_off: usize,
-    pub name_len: u32,
+struct ArenaEntry {
+    name_off: usize,
+    name_len: u32,
     ext_off: u32,
-    pub size: i64,
-    pub modified: i64,
-    pub created: i64,
-    pub changed: i64,
-    pub is_dir: bool,
-    pub is_symlink: bool,
-    pub is_hidden: bool,
-    pub is_package: bool,
+    size: i64,
+    modified: i64,
+    created: i64,
+    changed: i64,
+    is_dir: bool,
+    is_symlink: bool,
+    is_hidden: bool,
+    is_package: bool,
     key: SortKey,
 }
 
@@ -222,10 +222,9 @@ fn ext_offset(bytes: &[u8]) -> u32 {
     bytes.len() as u32
 }
 
-/// Fast path for `fd_list`: stores only entry names in a single contiguous
-/// NUL-terminated arena (avoiding N copies of the parent directory path and
-/// 2*N heap allocations) and sorts lightweight records directly.
-pub fn list_arena(
+/// Reads the names into one block of memory and sorts light records, so that
+/// paths are only built once, in their final order.
+fn list_arena(
     dir: &Path,
     show_hidden: bool,
     order: Order,
@@ -246,7 +245,6 @@ pub fn list_arena(
         let name_off = arena.len();
         arena.extend_from_slice(item.name);
         let name_len = item.name.len() as u32;
-        arena.push(0);
 
         let is_symlink = item.is_symlink;
         let is_dir = if is_symlink {

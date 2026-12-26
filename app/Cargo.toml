@@ -5,7 +5,7 @@ edition = "2024"
 [dependencies]
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
-found-core = { path = "../core", default-features = false }
+found-core = { path = "../core" }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "block2", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDate", "NSDateFormatter", "NSByteCountFormatter", "NSFormatter", "NSDictionary",

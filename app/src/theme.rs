@@ -584,6 +584,25 @@ mod tests {
                     let ratio = contrast(over(ink, on), on);
                     assert!(ratio >= 4.5, "{} {ink:?} on {on:?}: {ratio}", theme.name);
                 }
+                // Found's own look takes these from the system's colors.
+                if id == 0 {
+                    continue;
+                }
+                for (ink, on, needed) in [
+                    (t.soft, list, 4.5),
+                    (t.soft, over(t.idle, list), 4.5),
+                    (t.soft, over(t.hover, list), 4.5),
+                    (t.soft, bar, 4.5),
+                    (t.soft, t.stripe.unwrap_or(list), 4.5),
+                    (t.soft, t.card.unwrap_or(list), 4.5),
+                    (t.chosen_soft, over(t.selection, list), 4.5),
+                    (t.side_soft, side, 4.5),
+                    (t.accent, list, 3.),
+                    (t.side_icon, side, 3.),
+                ] {
+                    let ratio = contrast(over(ink, on), on);
+                    assert!(ratio >= needed, "{} {ink:?} on {on:?}: {ratio}", theme.name);
+                }
             }
         }
     }

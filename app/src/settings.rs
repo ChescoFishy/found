@@ -1,5 +1,5 @@
 //! What is remembered: how folders are shown, all of them or one, and how
-//! Found itself behaves. Kept apart from the Swift app's settings.
+//! Found itself behaves.
 use super::*;
 use serde::{Deserialize, Serialize};
 

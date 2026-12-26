@@ -1,6 +1,5 @@
 //! With FOUND_TIMING set to a number of milliseconds, every turn of the main
-//! thread that takes longer is printed, in the same words as the Swift app
-//! uses, so the same scripts can read both. Otherwise nothing is installed.
+//! thread that takes longer is printed. Otherwise nothing is installed.
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;

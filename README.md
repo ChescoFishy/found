@@ -6,20 +6,24 @@ A native file manager for macOS, modeled on Finder and built to go further. Wind
 
 ## How it is built
 
-| Part | Language | What it does |
-| --- | --- | --- |
-| `core/` | Rust | The engine: listing, sorting, searching, folder sizes, copying, moving, deleting. No dependencies, no UI. |
-| `macos/` | Swift, AppKit | The Mac app. Talks to the engine through `core/include/found_core.h`. |
+| Part | What it does |
+| --- | --- |
+| `core/` | The engine: listing, sorting, searching, folder sizes, copying, moving, deleting. No dependencies, no UI. |
+| `app/` | The app, drawn with [gpui](https://www.gpui.rs). What it needs from macOS itself is in `app/src/platform/`. |
 
-A Windows app will be a second native interface over the same engine. The engine's system calls live in `core/src/sys/`; Windows needs its own module there, and `core/src/ffi.rs` needs a Windows way to turn C strings into paths.
+Both are Rust. For Windows, the engine's system calls in `core/src/sys/` and the app's `platform` module each need a Windows counterpart.
+
+An earlier version of the app, written in Swift and AppKit over the same engine, is on the `swift` branch. [The parity checklist](app/PARITY.md) says how the two differ.
 
 ## Build and run
 
-Needs Xcode and Rust 1.80 or later.
+Needs Xcode and Rust 1.100.0, installed through rustup.
 
 ```sh
-scripts/build-macos.sh --run   # builds build/Found.app and opens it
-cargo test                     # tests the engine
+scripts/build-gpui.sh --run          # builds build/FoundGpui.app and opens it
+scripts/build-gpui.sh --debug --run  # the same, faster to build and slower to run
+cargo test                           # tests the engine
+cd app && cargo test && cargo clippy --all-targets   # tests the app
 ```
 
 The app is signed ad hoc, so macOS may ask for folder permissions again after a rebuild. Set `FOUND_SIGN_IDENTITY` to a signing certificate to avoid that. Opening the Trash needs Full Disk Access.
@@ -43,25 +47,14 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 
 ## Settings
 
-`ViewSettings.swift` holds how folders are shown: the global settings, and by path only what single folders do differently, in the app's own preferences and never in your folders. Panes ask it and follow its changes. Everything else is in `Preferences.swift`. The Settings window is built from the list in `SettingsPages.swift`: one entry per page, one line per option.
+`app/src/settings.rs` holds how folders are shown: the global settings, and by path only what single folders do differently. They are saved in `~/Library/Application Support/app.found.Found.gpui`, never in your folders. The first launch takes over the theme and the general settings of the Swift app, but not its sidebar, toolbar or single folders. The pages of the Settings window are in `app/src/settings/pages.rs`.
 
 ## Tabs
 
-Tabs are the ones macOS gives every window; `BrowserWindow.swift` and `TabDrop.swift` add what those lack. `Session.swift` saves the open folders and their history in the app's preferences and keeps closed tabs until you quit. A tab in the background reads nothing until it is first shown.
-
-The clipboard is only looked at when a window comes to the front, when a menu opens or after copying in Found, never on a timer. If macOS would ask first, Found reads only what kind of content there is.
+The app draws its own tabs. `app/src/session.rs` saves the open windows and tabs, which come back at the next launch. Closed tabs can be reopened as long as their window is open.
 
 ## Look and motion
 
-Files are the only color in the window; everything around them stays quiet. Shared colors, sizes and animations live in `macos/Sources/Found/Style.swift`. Views change to their final state at once, and only layers animate toward it, so nothing waits for an animation. With Reduce Motion on, movement becomes a short fade.
+Files are the only color in the window; everything around them stays quiet. Shared colors and sizes live in `app/src/theme.rs`, animations in `app/src/theme/motion.rs`. With Reduce Motion on, movement becomes a short fade.
 
-View > Theme, or Settings > Themes with a preview of each, changes the whole look, not just the colors: surfaces, type, density, how a chosen row is marked, folders, where the path sits and how things move. A theme is one file in `macos/Sources/Found/Themes` plus a line in `Theme.all`; every trait it leaves out stays as in Found's own look, which uses the system's colors. The row height in Settings makes a theme's own rows a little lower or higher. `Look` works a theme out once, and views read it through `Style.look`. A view that caches something painted compares `Look.version` to know when it is out of date. `scripts/check-themes.sh` checks that the text of every theme has enough contrast.
-
-## Rust interface on macOS
-
-Run `scripts/build-gpui.sh --run` with Rust 1.100.0 installed through rustup.
-The independent `app/` workspace pins that toolchain, links the engine directly
-and uses gpui's runtime Metal shaders. The bundle is `build/FoundGpui.app`
-(app.found.Found.gpui). Use `--debug` before `--run` for faster development
-builds. Run `cd app && cargo test && cargo clippy --all-targets` for this interface.
-See [the parity checklist](app/PARITY.md) for differences from the Swift app.
+View > Theme, or Settings > Themes with a preview of each, changes the whole look, not just the colors: surfaces, type, density, how a chosen row is marked, folders, where the path sits and how things move. A theme is one entry in `app/src/theme/table.rs`; Found's own look uses the system's colors. The row height in Settings makes a theme's own rows a little lower or higher. A test checks that the text of every theme has enough contrast.

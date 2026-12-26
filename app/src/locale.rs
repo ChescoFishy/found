@@ -1,24 +1,19 @@
-//! The Swift app's Spanish table is the only copy of those translations.
-//! Text that exists only here has its own small table beside this file.
+//! English is the key; the Spanish table is beside this file.
 use super::*;
 use std::sync::OnceLock;
 
 static SPANISH: OnceLock<Option<HashMap<String, String>>> = OnceLock::new();
 
-/// Parse both tables away from the main thread, before the first window.
+/// Parse the table away from the main thread, before the first window.
 pub fn init() {
     table();
 }
 fn table() -> Option<&'static HashMap<String, String>> {
     SPANISH
         .get_or_init(|| {
-            platform::language().starts_with("es").then(|| {
-                parse(include_str!(
-                    "../../macos/Resources/es.lproj/Localizable.strings"
-                ))
-                .chain(parse(include_str!("es.strings")))
-                .collect()
-            })
+            platform::language()
+                .starts_with("es")
+                .then(|| parse(include_str!("es.strings")).collect())
         })
         .as_ref()
 }
@@ -87,23 +82,15 @@ mod tests {
         assert_eq!(fill("100% sure %@", &[&"a%d"]), "100% sure a%d");
     }
     #[::core::prelude::v1::test]
-    fn both_tables_parse_completely() {
-        for text in [
-            include_str!("../../macos/Resources/es.lproj/Localizable.strings"),
-            include_str!("es.strings"),
-        ] {
-            let lines = text.lines().filter(|l| l.starts_with('"')).count();
-            assert_eq!(parse(text).count(), lines);
-        }
+    fn the_table_parses_completely() {
+        let text = include_str!("es.strings");
+        let lines = text.lines().filter(|l| l.starts_with('"')).count();
+        assert_eq!(parse(text).count(), lines);
     }
     /// What is written in the code, against what is translated.
     #[::core::prelude::v1::test]
     fn everything_said_can_be_said_in_spanish() {
-        let table: HashMap<_, _> = parse(include_str!(
-            "../../macos/Resources/es.lproj/Localizable.strings"
-        ))
-        .chain(parse(include_str!("es.strings")))
-        .collect();
+        let table: HashMap<_, _> = parse(include_str!("es.strings")).collect();
         let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         let mut missing = vec![];
         while let Some(folder) = folders.pop() {

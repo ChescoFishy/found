@@ -20,8 +20,8 @@ pub const ERROR_UNSUPPORTED_FILE: i32 = -4;
 /// Something else is there now than when it was asked for.
 pub const ERROR_CHANGED: i32 = -5;
 
-/// Push callback into the host app, with an explicit release hook so lifetime
-/// across FFI threads is reference-counted and leak-free.
+/// Push callback into the host app, with an explicit release hook so what it
+/// holds lives exactly as long as the job needs it.
 pub struct Notifier {
     notify: extern "C" fn(*mut c_void),
     release: extern "C" fn(*mut c_void),
