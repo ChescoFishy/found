@@ -1,0 +1,229 @@
+/* Menus and commands */
+"About Found" = "Acerca de Found";
+"Services" = "Servicios";
+"Hide Found" = "Ocultar Found";
+"Hide Others" = "Ocultar otros";
+"Show All" = "Mostrar todo";
+"Quit Found" = "Salir de Found";
+"File" = "Archivo";
+"Edit" = "Edición";
+"View" = "Visualización";
+"Go" = "Ir";
+"Window" = "Ventana";
+"New Window" = "Nueva ventana";
+"New Tab" = "Nueva pestaña";
+"New Folder" = "Nueva carpeta";
+"New File" = "Nuevo archivo";
+"Open" = "Abrir";
+"Open With" = "Abrir con";
+"%@ (default)" = "%@ (por omisión)";
+"Open in New Tab" = "Abrir en una pestaña nueva";
+"Open in Terminal" = "Abrir en Terminal";
+"Open Selection" = "Abrir selección";
+"Show in Its Folder" = "Mostrar en su carpeta";
+"Close" = "Cerrar";
+"Get Info" = "Obtener información";
+"Info" = "Información";
+"Rename" = "Renombrar";
+"Duplicate" = "Duplicar";
+"Compress" = "Comprimir";
+"Quick Look" = "Vista rápida";
+"Copy to Other Pane" = "Copiar al otro panel";
+"Move to Other Pane" = "Mover al otro panel";
+"Add to Sidebar" = "Agregar a la barra lateral";
+"Remove from Sidebar" = "Eliminar de la barra lateral";
+"Move to Trash" = "Mover a la papelera";
+"Delete Immediately…" = "Eliminar inmediatamente…";
+"Empty Trash…" = "Vaciar papelera…";
+"Find" = "Buscar";
+"Undo" = "Deshacer";
+"Redo" = "Rehacer";
+"Cut" = "Cortar";
+"Copy" = "Copiar";
+"Paste" = "Pegar";
+"Move" = "Mover";
+"Move Item Here" = "Mover ítem aquí";
+"Copy Path" = "Copiar ruta";
+"Select All" = "Seleccionar todo";
+"as Icons" = "Como íconos";
+"as List" = "Como lista";
+"as Columns" = "Como columnas";
+"Larger Icons" = "Íconos más grandes";
+"Smaller Icons" = "Íconos más pequeños";
+"Sort By" = "Ordenar por";
+"Two Panes" = "Dos paneles";
+"Toggle Sidebar" = "Mostrar u ocultar barra lateral";
+"Show Hidden Files" = "Mostrar archivos ocultos";
+"Show Folder Sizes" = "Mostrar tamaño de las carpetas";
+"Back" = "Atrás";
+"Forward" = "Adelante";
+"Back/Forward" = "Atrás/Adelante";
+"Enclosing Folder" = "Carpeta contenedora";
+"Go to Folder" = "Ir a la carpeta";
+"Go to Folder…" = "Ir a la carpeta…";
+"Press Tab to complete the path." = "Presiona Tab para completar la ruta.";
+"Minimize" = "Minimizar";
+"Zoom" = "Zoom";
+"Eject" = "Expulsar";
+
+/* Columns, sidebar and information */
+"Name" = "Nombre";
+"Date Modified" = "Fecha de modificación";
+"Date Created" = "Fecha de creación";
+"Size" = "Tamaño";
+"Kind" = "Clase";
+"Location" = "Ubicación";
+"Created" = "Creado";
+"Modified" = "Modificado";
+"Original" = "Original";
+"Permissions" = "Permisos";
+"Favorites" = "Favoritos";
+"Locations" = "Ubicaciones";
+"Trash" = "Papelera";
+"Home" = "Inicio";
+"Desktop" = "Escritorio";
+"Documents" = "Documentos";
+"Downloads" = "Descargas";
+"Applications" = "Aplicaciones";
+"Pictures" = "Imágenes";
+"Movies" = "Películas";
+"Music" = "Música";
+"Alias" = "Alias";
+"Folder" = "Carpeta";
+"Document" = "Documento";
+"%@ file" = "Archivo %@";
+"Icon size" = "Tamaño de los íconos";
+"Calculating…" = "Calculando…";
+"Nothing selected" = "Nada seleccionado";
+
+/* Status and messages */
+"1 item" = "1 ítem";
+"%d items" = "%d ítems";
+"%1$d of %2$d selected" = "%1$d de %2$d seleccionados";
+"%@ available" = "%@ disponibles";
+"%1$@ of %2$@" = "%1$@ de %2$@";
+"This folder is empty" = "Esta carpeta está vacía";
+"Search this folder" = "Buscar en esta carpeta";
+"Searching…" = "Buscando…";
+"Searching… %@" = "Buscando… %@";
+"No results for “%@”" = "Sin resultados para “%@”";
+"Open Privacy Settings…" = "Abrir ajustes de privacidad…";
+
+"Path" = "Ruta";
+"Show the folders in between" = "Mostrar las carpetas intermedias";
+"Found can’t open this folder yet" = "Found aún no puede abrir esta carpeta";
+"Give Found Full Disk Access in Privacy & Security, then try again." = "Dale a Found acceso total al disco en Privacidad y seguridad e inténtalo de nuevo.";
+"You don’t have permission to open this folder" = "No tienes permiso para abrir esta carpeta";
+"Its owner can change that with Get Info in Finder." = "Su propietario puede cambiarlo con Obtener información en el Finder.";
+"Looked in “%@” and everything inside it." = "Se buscó en “%@” y en todo lo que contiene.";
+
+/* What just happened, said in the path bar. %@ is a number of items */
+"Copied %@" = "Copiado: %@";
+"%@ ready to move" = "%@ para mover";
+"Moved %@ here" = "Movido aquí: %@";
+"Copied %@ here" = "Copiado aquí: %@";
+"Duplicated %@" = "Duplicado: %@";
+"Moved %@ to the Trash" = "A la papelera: %@";
+"Compressed" = "Comprimido";
+"Path copied" = "Ruta copiada";
+"Undone: %@" = "Deshecho: %@";
+"Redone: %@" = "Rehecho: %@";
+
+/* File operations */
+"%@ left" = "Quedan %@";
+"Done" = "Listo";
+"Already here" = "Ya está aquí";
+"Arriving" = "El que llega";
+"copy" = "copia";
+"untitled folder" = "carpeta sin título";
+"untitled.txt" = "sin título.txt";
+"Archive" = "Archivo comprimido";
+"Transfers" = "Transferencias";
+"Moving %@" = "Moviendo %@";
+"Copying %@" = "Copiando %@";
+"Deleting %@" = "Eliminando %@";
+"Emptying the Trash" = "Vaciando la papelera";
+"“%@” already exists here." = "“%@” ya existe aquí.";
+"%d items already exist here." = "%d ítems ya existen aquí.";
+"Replacing deletes the existing item and can’t be undone." = "Al reemplazar se elimina el ítem existente y no se puede deshacer.";
+"Keep Both" = "Conservar ambos";
+"Replace" = "Reemplazar";
+"Skip" = "Omitir";
+"Cancel" = "Cancelar";
+"Delete" = "Eliminar";
+"Delete %@ permanently?" = "¿Eliminar %@ de forma permanente?";
+"Empty the Trash?" = "¿Vaciar la papelera?";
+"Empty Trash" = "Vaciar papelera";
+"You can’t undo this action." = "Esta acción no se puede deshacer.";
+"“%@” couldn’t be processed." = "No se pudo procesar “%@”.";
+"%d items couldn’t be processed." = "No se pudieron procesar %d ítems.";
+"A folder can’t be placed inside itself." = "Una carpeta no se puede poner dentro de sí misma.";
+"This would replace the folder that contains the item." = "Esto reemplazaría la carpeta que contiene el ítem.";
+"This kind of file can’t be copied." = "Este tipo de archivo no se puede copiar.";
+"Something unexpected went wrong." = "Ocurrió un error inesperado.";
+
+/* Command palette */
+"Command Palette…" = "Paleta de comandos…";
+"Jump to folder, item, or command…" = "Ir a una carpeta, ítem o comando…";
+"Return to open · ⌘Return for new tab · Esc to close" = "Intro para abrir · ⌘Intro en pestaña nueva · Esc para cerrar";
+"In this folder" = "En esta carpeta";
+
+/* Batch rename */
+"Rename %d Items" = "Renombrar %d ítems";
+"Replace Text" = "Reemplazar texto";
+"Add Text" = "Agregar texto";
+"Format" = "Numerar";
+"Find:" = "Buscar:";
+"Replace with" = "Reemplazar con";
+"Replace with:" = "Reemplazar con:";
+"Match case" = "Distinguir mayúsculas";
+"Text:" = "Texto:";
+"Text to add" = "Texto para agregar";
+"Position:" = "Posición:";
+"After Name" = "Después del nombre";
+"Before Name" = "Antes del nombre";
+"Base Name:" = "Nombre base:";
+"Custom Name" = "Nombre personalizado";
+"Start numbers at:" = "Empezar en:";
+"Digits:" = "Dígitos:";
+"Current Name" = "Nombre actual";
+"New Name" = "Nombre nuevo";
+"Invalid name" = "Nombre no válido";
+"Duplicate name" = "Nombre duplicado";
+"Already exists" = "Ya existe";
+"1 name conflict must be resolved before renaming." = "Hay que resolver 1 conflicto de nombre antes de renombrar.";
+"%d name conflicts must be resolved before renaming." = "Hay que resolver %d conflictos de nombre antes de renombrar.";
+"No items will change." = "Ningún ítem cambiará.";
+"1 item will be renamed." = "Se renombrará 1 ítem.";
+"%d items will be renamed." = "Se renombrarán %d ítems.";
+
+/* Finder tags */
+"Tags" = "Etiquetas";
+"Remove All Tags" = "Quitar todas las etiquetas";
+"Red" = "Rojo";
+"Orange" = "Naranja";
+"Yellow" = "Amarillo";
+"Green" = "Verde";
+"Blue" = "Azul";
+"Purple" = "Morado";
+"Gray" = "Gris";
+
+/* Folder merge */
+"Merge" = "Combinar";
+"Replacing deletes the existing item and can’t be undone. Merging combines folders and keeps both when files inside clash." = "Al reemplazar se elimina el ítem existente y no se puede deshacer. Al combinar se juntan las carpetas y se conservan ambos archivos si hay nombres repetidos.";
+
+/* Search filters */
+"Filter with kind:image, ext:pdf, size:>10mb, date:week" = "Filtra con tipo:imagen, ext:pdf, tamaño:>10mb, fecha:semana";
+
+/* Shelf */
+"Drop files here to add them." = "Suelta archivos aquí para agregarlos.";
+"Shelf (%d)" = "Estante (%d)";
+"Add to Shelf" = "Agregar al estante";
+"Copy Shelf Here" = "Copiar estante aquí";
+"Move Shelf Here" = "Mover estante aquí";
+"Clear Shelf" = "Vaciar estante";
+"Copy Here" = "Copiar aquí";
+"Move Here" = "Mover aquí";
+"Clear" = "Vaciar";
+"Remove" = "Quitar";
+"Remove from Shelf" = "Quitar del estante";

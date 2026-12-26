@@ -1,0 +1,10 @@
+[package]
+name = "found-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Platform-neutral file engine shared by every Found app"
+
+[lib]
+name = "found_core"
+crate-type = ["staticlib", "rlib"]

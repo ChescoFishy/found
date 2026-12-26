@@ -1,0 +1,567 @@
+//! Finding files below a folder with word search and structured filters
+//! (`kind:`, `ext:`, `size:`, `date:`, plus Spanish equivalents), using bulk
+//! directory reads and parallel workers.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::job::Notifier;
+use crate::listing::{dir_prefix, join_bytes, Entry};
+use crate::{name, sys};
+
+/// Nobody reads past this many; it bounds memory for one-letter searches.
+const MAX_RESULTS: usize = 10_000;
+const NOTIFY_INTERVAL: Duration = Duration::from_millis(80);
+const DAY_MS: i64 = 86_400_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileKind {
+    Image,
+    Video,
+    Audio,
+    Document,
+    Folder,
+    Archive,
+    Code,
+}
+
+impl FileKind {
+    fn parse(folded: &str) -> Option<FileKind> {
+        match folded {
+            "image" | "images" | "img" | "imagen" | "imagenes" | "foto" | "fotos" => {
+                Some(FileKind::Image)
+            }
+            "video" | "videos" => Some(FileKind::Video),
+            "audio" | "musica" | "sonido" => Some(FileKind::Audio),
+            "document" | "documents" | "doc" | "documento" | "documentos" => {
+                Some(FileKind::Document)
+            }
+            "folder" | "folders" | "dir" | "carpeta" | "carpetas" | "directorio"
+            | "directorios" => Some(FileKind::Folder),
+            "archive" | "archives" | "archivo" | "archivos" | "comprimido" | "comprimidos" => {
+                Some(FileKind::Archive)
+            }
+            "code" | "codigo" => Some(FileKind::Code),
+            _ => None,
+        }
+    }
+
+    fn matches(self, is_dir: bool, name_str: &str, ext_lower: &str) -> bool {
+        if self == FileKind::Folder {
+            return is_dir && !name::is_package_name(name_str);
+        }
+        if is_dir && !name::is_package_name(name_str) {
+            return false;
+        }
+        const IMAGE: &[&str] = &[
+            "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "svg",
+            "ico", "psd", "raw", "cr2", "nef", "arw", "dng", "avif", "jxl",
+        ];
+        const VIDEO: &[&str] = &[
+            "mp4", "mov", "m4v", "mkv", "avi", "webm", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts",
+            "3gp",
+        ];
+        const AUDIO: &[&str] = &[
+            "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aiff", "aif", "wma", "alac",
+            "mid", "midi",
+        ];
+        const DOCUMENT: &[&str] = &[
+            "pdf", "doc", "docx", "rtf", "rtfd", "txt", "md", "markdown", "pages", "numbers",
+            "key", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "csv", "epub", "tex",
+        ];
+        const ARCHIVE: &[&str] = &[
+            "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "iso", "pkg", "zst",
+            "lz4",
+        ];
+        const CODE: &[&str] = &[
+            "rs", "swift", "c", "h", "cpp", "cc", "cxx", "hpp", "m", "mm", "py", "js", "jsx",
+            "ts", "tsx", "go", "java", "kt", "rb", "php", "sh", "zsh", "bash", "fish", "html",
+            "htm", "css", "scss", "sass", "json", "yaml", "yml", "toml", "xml", "sql", "lua",
+            "zig", "ex", "exs", "hs", "ml", "r", "scala", "cs", "dart", "vue", "svelte",
+        ];
+        let table = match self {
+            FileKind::Image => IMAGE,
+            FileKind::Video => VIDEO,
+            FileKind::Audio => AUDIO,
+            FileKind::Document => DOCUMENT,
+            FileKind::Archive => ARCHIVE,
+            FileKind::Code => CODE,
+            FileKind::Folder => return false,
+        };
+        table.contains(&ext_lower)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SizeOp {
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Eq,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SizeFilter {
+    pub op: SizeOp,
+    pub bytes: u64,
+}
+
+impl SizeFilter {
+    fn parse(raw: &str) -> Option<SizeFilter> {
+        let s = raw.trim();
+        if s.is_empty() {
+            return None;
+        }
+        let (op, rest) = if let Some(r) = s.strip_prefix(">=") {
+            (SizeOp::Ge, r)
+        } else if let Some(r) = s.strip_prefix("<=") {
+            (SizeOp::Le, r)
+        } else if let Some(r) = s.strip_prefix('>') {
+            (SizeOp::Gt, r)
+        } else if let Some(r) = s.strip_prefix('<') {
+            (SizeOp::Lt, r)
+        } else if let Some(r) = s.strip_prefix('=') {
+            (SizeOp::Eq, r)
+        } else {
+            (SizeOp::Ge, s)
+        };
+        let rest = rest.trim();
+        let unit_start = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
+            .unwrap_or(rest.len());
+        let num_part = rest[..unit_start].replace(',', ".");
+        if num_part.is_empty() {
+            return None;
+        }
+        let value: f64 = num_part.parse().ok()?;
+        if !value.is_finite() || value < 0.0 {
+            return None;
+        }
+        let unit = rest[unit_start..].trim().to_ascii_lowercase();
+        let mult: f64 = match unit.as_str() {
+            "" | "b" | "bytes" => 1.0,
+            "k" | "kb" => 1_000.0,
+            "kib" => 1_024.0,
+            "m" | "mb" => 1_000_000.0,
+            "mib" => 1_048_576.0,
+            "g" | "gb" => 1_000_000_000.0,
+            "gib" => 1_073_741_824.0,
+            "t" | "tb" => 1_000_000_000_000.0,
+            "tib" => 1_099_511_627_776.0,
+            _ => return None,
+        };
+        Some(SizeFilter { op, bytes: (value * mult).round() as u64 })
+    }
+
+    fn matches(self, bytes: u64) -> bool {
+        match self.op {
+            SizeOp::Gt => bytes > self.bytes,
+            SizeOp::Ge => bytes >= self.bytes,
+            SizeOp::Lt => bytes < self.bytes,
+            SizeOp::Le => bytes <= self.bytes,
+            SizeOp::Eq => bytes == self.bytes,
+        }
+    }
+}
+
+/// Parsed search query combining plain words with optional filters.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Query {
+    pub words: Vec<String>,
+    pub kinds: Vec<FileKind>,
+    pub exts: Vec<String>,
+    pub sizes: Vec<SizeFilter>,
+    pub min_modified_ms: Option<i64>,
+}
+
+impl Query {
+    pub fn parse(raw: &str, now_ms: i64) -> Query {
+        let mut q = Query::default();
+        for token in raw.split_whitespace() {
+            if let Some((raw_key, raw_val)) = token.split_once(':') {
+                let key = name::fold(raw_key);
+                let val = raw_val.trim();
+                if !val.is_empty() && q.try_add_filter(&key, val, now_ms) {
+                    continue;
+                }
+            }
+            let word = name::fold(token);
+            if !word.is_empty() {
+                q.words.push(word);
+            }
+        }
+        q
+    }
+
+    fn try_add_filter(&mut self, key: &str, val: &str, now_ms: i64) -> bool {
+        match key {
+            "kind" | "tipo" | "clase" => {
+                let mut parsed = Vec::new();
+                for part in val.split(',') {
+                    let f = name::fold(part.trim());
+                    match FileKind::parse(&f) {
+                        Some(k) => parsed.push(k),
+                        None => return false,
+                    }
+                }
+                if parsed.is_empty() {
+                    return false;
+                }
+                self.kinds.extend(parsed);
+                true
+            }
+            "ext" | "extension" => {
+                let mut parsed = Vec::new();
+                for part in val.split(',') {
+                    let ext = part.trim().trim_start_matches('.').to_ascii_lowercase();
+                    if ext.is_empty() {
+                        return false;
+                    }
+                    parsed.push(ext);
+                }
+                if parsed.is_empty() {
+                    return false;
+                }
+                self.exts.extend(parsed);
+                true
+            }
+            "size" | "tamano" => match SizeFilter::parse(val) {
+                Some(filter) => {
+                    self.sizes.push(filter);
+                    true
+                }
+                None => false,
+            },
+            "date" | "fecha" => {
+                let folded = name::fold(val);
+                let span = match folded.as_str() {
+                    "today" | "hoy" => DAY_MS,
+                    "week" | "semana" => 7 * DAY_MS,
+                    "month" | "mes" => 30 * DAY_MS,
+                    "year" | "ano" => 365 * DAY_MS,
+                    _ => return false,
+                };
+                let cutoff = now_ms.saturating_sub(span);
+                self.min_modified_ms = Some(self.min_modified_ms.map_or(cutoff, |prev| prev.max(cutoff)));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+            && self.kinds.is_empty()
+            && self.exts.is_empty()
+            && self.sizes.is_empty()
+            && self.min_modified_ms.is_none()
+    }
+
+    fn matches_item(&self, item: &sys::BulkItem<'_>, name_str: &str, folded_name: &str) -> bool {
+        if !self.words.is_empty() && !self.words.iter().all(|w| folded_name.contains(w.as_str())) {
+            return false;
+        }
+        if let Some(min_mod) = self.min_modified_ms {
+            if item.modified < min_mod {
+                return false;
+            }
+        }
+        if !self.sizes.is_empty() {
+            // Folders do not carry a file byte length during search.
+            if item.is_dir {
+                return false;
+            }
+            if !self.sizes.iter().all(|f| f.matches(item.size)) {
+                return false;
+            }
+        }
+        if !self.exts.is_empty() || !self.kinds.is_empty() {
+            let ext_lower = match name_str.rfind('.') {
+                Some(dot) if dot > 0 => name_str[dot + 1..].to_ascii_lowercase(),
+                _ => String::new(),
+            };
+            if !self.exts.is_empty() && (item.is_dir && !name::is_package_name(name_str) || !self.exts.iter().any(|e| e == &ext_lower)) {
+                return false;
+            }
+            if !self.kinds.is_empty() && !self.kinds.iter().any(|k| k.matches(item.is_dir, name_str, &ext_lower)) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+struct Shared {
+    query: Query,
+    show_hidden: bool,
+    stop: AtomicBool,
+    finished: AtomicBool,
+    results: Mutex<Vec<Entry>>,
+    queue: Mutex<Queue>,
+    changed: Condvar,
+    notifier: Mutex<(Option<Notifier>, Option<Instant>)>,
+}
+
+/// Folders still to visit, nearest first, and how many are being visited now.
+struct Queue {
+    folders: VecDeque<PathBuf>,
+    busy: usize,
+}
+
+/// A running search. Results can be read while it is still going.
+pub struct Search(Arc<Shared>);
+
+impl Search {
+    /// Start searching under `root` for `query` (words plus optional `kind:`,
+    /// `ext:`, `size:`, `date:` filters in English or Spanish).
+    pub fn start(root: &Path, query: &str, show_hidden: bool) -> Search {
+        let parsed = Query::parse(query, now_millis());
+        let mut folders = VecDeque::new();
+        if !parsed.is_empty() {
+            folders.push_back(root.to_owned());
+        }
+        let shared = Arc::new(Shared {
+            query: parsed,
+            show_hidden,
+            stop: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            results: Mutex::default(),
+            queue: Mutex::new(Queue { folders, busy: 0 }),
+            changed: Condvar::new(),
+            notifier: Mutex::new((None, None)),
+        });
+        // 4 workers hit the sweet spot for APFS directory traversal without lock contention.
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(4);
+        for _ in 0..threads {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.work());
+        }
+        Search(shared)
+    }
+
+    pub fn set_notifier(&self, notifier: Notifier) {
+        let mut guard = self.0.notifier.lock().unwrap();
+        if self.is_finished() || self.count() > 0 {
+            notifier.fire();
+        }
+        guard.0 = Some(notifier);
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.0.finished.load(Relaxed)
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.results.lock().unwrap().len()
+    }
+
+    pub fn results(&self) -> Vec<Entry> {
+        self.0.results.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.0.stop.store(true, Relaxed);
+        self.0.changed.notify_all();
+    }
+}
+
+impl Shared {
+    fn notify(&self, immediate: bool) {
+        let mut guard = self.notifier.lock().unwrap();
+        let (ref notifier, ref mut last_sent) = *guard;
+        let now = Instant::now();
+        if !immediate {
+            if let Some(last) = *last_sent {
+                if now.duration_since(last) < NOTIFY_INTERVAL {
+                    return;
+                }
+            }
+        }
+        if let Some(notifier) = notifier {
+            *last_sent = Some(now);
+            notifier.fire();
+        }
+    }
+
+    fn work(&self) {
+        let mut folded = String::with_capacity(128);
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            if self.stop.load(Relaxed) || (queue.folders.is_empty() && queue.busy == 0) {
+                let was_finished = self.finished.swap(true, Relaxed);
+                self.changed.notify_all();
+                drop(queue);
+                if !was_finished {
+                    self.notify(true);
+                }
+                return;
+            }
+            let Some(folder) = queue.folders.pop_front() else {
+                queue = self.changed.wait(queue).unwrap();
+                continue;
+            };
+            queue.busy += 1;
+            drop(queue);
+            let inside = self.visit(&folder, &mut folded);
+            queue = self.queue.lock().unwrap();
+            queue.folders.extend(inside);
+            queue.busy -= 1;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Record the matches in one folder and return the folders inside it.
+    fn visit(&self, folder: &Path, folded: &mut String) -> Vec<PathBuf> {
+        let mut inside = Vec::new();
+        let mut found = Vec::new();
+        let prefix = dir_prefix(folder);
+        let need_fold = !self.query.words.is_empty();
+
+        let _ = sys::read_dir_bulk(folder, sys::ScanMode::Search, |item| {
+            if self.stop.load(Relaxed) {
+                return false;
+            }
+            if !self.show_hidden && item.is_hidden {
+                return true;
+            }
+            let owned_name;
+            let name_str: &str = match std::str::from_utf8(item.name) {
+                Ok(s) => s,
+                Err(_) => {
+                    owned_name = String::from_utf8_lossy(item.name).into_owned();
+                    &owned_name
+                }
+            };
+
+            if need_fold {
+                name::fold_into(name_str, folded);
+            }
+            if self.query.matches_item(item, name_str, folded) {
+                let path = join_bytes(&prefix, item.name);
+                found.push(Entry::from_bulk(path, item));
+            }
+            if item.is_dir && !name::is_package_name(name_str) {
+                let path = join_bytes(&prefix, item.name);
+                if !sys::is_duplicate_mount(&path) {
+                    inside.push(path);
+                }
+            }
+            true
+        });
+
+        if !found.is_empty() {
+            let mut results = self.results.lock().unwrap();
+            results.extend(found);
+            let hit_limit = results.len() >= MAX_RESULTS;
+            if hit_limit {
+                results.truncate(MAX_RESULTS);
+                self.stop.store(true, Relaxed);
+            }
+            drop(results);
+            self.notify(hit_limit);
+        }
+        inside
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn find(root: &Path, query: &str, hidden: bool) -> Vec<String> {
+        let search = Search::start(root, query, hidden);
+        while !search.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut names: Vec<_> = search.results().into_iter().map(|e| e.name).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn finds_by_words_without_accents() {
+        let dir = sys::test_dir("search");
+        fs::create_dir_all(dir.join("x/y/z")).unwrap();
+        fs::create_dir_all(dir.join("Tool.app/Contents")).unwrap();
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join("x/y/z/Informe Año 2026.pdf"), "").unwrap();
+        fs::write(dir.join("informe viejo.pdf"), "").unwrap();
+        fs::write(dir.join(".git/informe"), "").unwrap();
+        fs::write(dir.join("Tool.app/Contents/informe"), "").unwrap();
+        assert_eq!(find(&dir, "informe", false), ["Informe Año 2026.pdf", "informe viejo.pdf"]);
+        assert_eq!(find(&dir, "ano inform", false), ["Informe Año 2026.pdf"]);
+        assert_eq!(find(&dir, "informe", true).len(), 3);
+        assert!(find(&dir, "   ", false).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parses_english_and_spanish_filters() {
+        let now = 1_800_000_000_000i64;
+        let q = Query::parse("kind:image ext:png size:>10mb date:week vacaciones", now);
+        assert_eq!(q.words, ["vacaciones"]);
+        assert_eq!(q.kinds, [FileKind::Image]);
+        assert_eq!(q.exts, ["png"]);
+        assert_eq!(q.sizes, [SizeFilter { op: SizeOp::Gt, bytes: 10_000_000 }]);
+        assert_eq!(q.min_modified_ms, Some(now - 7 * DAY_MS));
+
+        let es = Query::parse("tipo:imagen tamaño:>1.5mb fecha:año ext:.PDF informe", now);
+        assert_eq!(es.words, ["informe"]);
+        assert_eq!(es.kinds, [FileKind::Image]);
+        assert_eq!(es.exts, ["pdf"]);
+        assert_eq!(es.sizes, [SizeFilter { op: SizeOp::Gt, bytes: 1_500_000 }]);
+        assert_eq!(es.min_modified_ms, Some(now - 365 * DAY_MS));
+
+        let es2 = Query::parse("clase:carpeta fecha:hoy tipo:código tipo:música tipo:comprimido", now);
+        assert_eq!(es2.kinds, [FileKind::Folder, FileKind::Code, FileKind::Audio, FileKind::Archive]);
+        assert_eq!(es2.min_modified_ms, Some(now - DAY_MS));
+
+        // Unknown filter key stays a normal word.
+        let fallback = Query::parse("foo:bar size:nope", now);
+        assert_eq!(fallback.words, ["foo:bar", "size:nope"]);
+    }
+
+    #[test]
+    fn searches_with_kind_ext_size_and_date_filters() {
+        let dir = sys::test_dir("search-filters");
+        fs::create_dir(dir.join("Fotos")).unwrap();
+        fs::write(dir.join("Fotos/playa.png"), vec![0u8; 2_500]).unwrap();
+        fs::write(dir.join("clip.mp4"), vec![0u8; 5_000]).unwrap();
+        fs::write(dir.join("song.mp3"), vec![0u8; 100]).unwrap();
+        fs::write(dir.join("notes.pdf"), vec![0u8; 300]).unwrap();
+        fs::write(dir.join("backup.zip"), vec![0u8; 400]).unwrap();
+        fs::write(dir.join("main.rs"), vec![0u8; 50]).unwrap();
+
+        // Make notes.pdf old (2 years ago)
+        let two_years_ago = SystemTime::now() - Duration::from_secs(730 * 86_400);
+        fs::File::open(dir.join("notes.pdf")).unwrap().set_modified(two_years_ago).unwrap();
+
+        assert_eq!(find(&dir, "kind:image", false), ["playa.png"]);
+        assert_eq!(find(&dir, "tipo:video", false), ["clip.mp4"]);
+        assert_eq!(find(&dir, "tipo:música", false), ["song.mp3"]);
+        assert_eq!(find(&dir, "kind:document", false), ["notes.pdf"]);
+        assert_eq!(find(&dir, "tipo:carpeta", false), ["Fotos"]);
+        assert_eq!(find(&dir, "tipo:comprimido", false), ["backup.zip"]);
+        assert_eq!(find(&dir, "tipo:código", false), ["main.rs"]);
+        assert_eq!(find(&dir, "ext:pdf", false), ["notes.pdf"]);
+        assert_eq!(find(&dir, "size:>2kb", false), ["clip.mp4", "playa.png"]);
+        assert_eq!(find(&dir, "tamaño:>2kb kind:image", false), ["playa.png"]);
+        assert_eq!(find(&dir, "date:today ext:pdf", false), Vec::<String>::new());
+        assert_eq!(find(&dir, "fecha:hoy kind:code", false), ["main.rs"]);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

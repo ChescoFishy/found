@@ -1,0 +1,441 @@
+//! Reading a directory into sorted entries.
+
+use std::cmp::Ordering;
+use std::ffi::OsString;
+use std::fs::Metadata;
+use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+use crate::name::SortKey;
+use crate::{name, size, sys};
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub name: String,
+    /// True for directories and for links that lead to one.
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub is_hidden: bool,
+    /// True for bundle/package directories (e.g. `.app`), cached once so sorts
+    /// and the UI do not check per comparison or on the main thread.
+    pub is_package: bool,
+    /// Unknown for a directory whose contents have not been added up yet.
+    pub size: Option<u64>,
+    /// Milliseconds since 1970.
+    pub modified: i64,
+    pub created: i64,
+    key: SortKey,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SortBy {
+    Name,
+    Modified,
+    Created,
+    Size,
+    Kind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Order {
+    pub by: SortBy,
+    pub ascending: bool,
+    pub folders_first: bool,
+}
+
+impl Entry {
+    /// `None` when the file disappeared while we were looking at it.
+    pub fn read(path: PathBuf) -> Option<Entry> {
+        let meta = path.symlink_metadata().ok()?;
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        Some(Entry::new(path, name, &meta))
+    }
+
+    pub(crate) fn from_bulk(path: PathBuf, item: &sys::BulkItem<'_>) -> Entry {
+        let name = match std::str::from_utf8(item.name) {
+            Ok(s) => s.to_owned(),
+            Err(_) => String::from_utf8_lossy(item.name).into_owned(),
+        };
+        let is_symlink = item.is_symlink;
+        let is_dir = if is_symlink { path.is_dir() } else { item.is_dir };
+        let is_package = is_dir && name::is_package_name(&name);
+        let size = if is_dir {
+            size::cached(&path)
+        } else {
+            Some(item.size)
+        };
+        let key = name::sort_key(&name);
+        Entry {
+            path,
+            name,
+            is_dir,
+            is_symlink,
+            is_hidden: item.is_hidden,
+            is_package,
+            size,
+            modified: item.modified,
+            created: item.created,
+            key,
+        }
+    }
+
+    fn new(path: PathBuf, name: String, meta: &Metadata) -> Entry {
+        let is_symlink = meta.is_symlink();
+        let is_dir = if is_symlink { path.is_dir() } else { meta.is_dir() };
+        let is_package = is_dir && name::is_package_name(&name);
+        Entry {
+            size: if is_dir { size::cached(&path) } else { Some(meta.len()) },
+            is_hidden: sys::is_hidden(&name, meta),
+            modified: sys::system_time_to_millis(meta.modified()),
+            created: sys::system_time_to_millis(meta.created()),
+            key: name::sort_key(&name),
+            is_dir,
+            is_symlink,
+            is_package,
+            path,
+            name,
+        }
+    }
+
+    pub(crate) fn extension(&self) -> &str {
+        match self.name.rfind('.') {
+            Some(dot) if dot > 0 => &self.name[dot + 1..],
+            _ => "",
+        }
+    }
+
+    #[inline]
+    pub fn is_folder(&self) -> bool {
+        self.is_dir && !self.is_package
+    }
+}
+
+/// Build `dir/name` with a single allocation (zero-copy into `PathBuf`).
+#[inline]
+pub(crate) fn join_bytes(dir_prefix: &[u8], name: &[u8]) -> PathBuf {
+    let mut full = Vec::with_capacity(dir_prefix.len() + name.len());
+    full.extend_from_slice(dir_prefix);
+    full.extend_from_slice(name);
+    PathBuf::from(OsString::from_vec(full))
+}
+
+pub(crate) fn dir_prefix(dir: &Path) -> Vec<u8> {
+    let bytes = dir.as_os_str().as_bytes();
+    let mut prefix = Vec::with_capacity(bytes.len() + 1);
+    prefix.extend_from_slice(bytes);
+    if !prefix.ends_with(b"/") {
+        prefix.push(b'/');
+    }
+    prefix
+}
+
+pub fn list(dir: &Path, show_hidden: bool, order: Order) -> io::Result<Vec<Entry>> {
+    let prefix = dir_prefix(dir);
+    let (arena, records) = list_arena(dir, show_hidden, order)?;
+    let mut entries = Vec::with_capacity(records.len());
+    for r in records {
+        let name_bytes = &arena[r.name_off..r.name_off + r.name_len as usize];
+        let path = join_bytes(&prefix, name_bytes);
+        let name = match std::str::from_utf8(name_bytes) {
+            Ok(s) => s.to_owned(),
+            Err(_) => String::from_utf8_lossy(name_bytes).into_owned(),
+        };
+        entries.push(Entry {
+            path,
+            name,
+            is_dir: r.is_dir,
+            is_symlink: r.is_symlink,
+            is_hidden: r.is_hidden,
+            is_package: r.is_package,
+            size: if r.size < 0 { None } else { Some(r.size as u64) },
+            modified: r.modified,
+            created: r.created,
+            key: r.key,
+        });
+    }
+    Ok(entries)
+}
+
+/// Arena-backed raw record for zero-intermediate-allocation FFI listings.
+/// Only entry names live in the arena; all entries share the listed directory.
+pub struct ArenaEntry {
+    pub name_off: usize,
+    pub name_len: u32,
+    pub size: i64,
+    pub modified: i64,
+    pub created: i64,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub is_hidden: bool,
+    pub is_package: bool,
+    key: SortKey,
+}
+
+impl ArenaEntry {
+    #[inline]
+    fn is_folder(&self) -> bool {
+        self.is_dir && !self.is_package
+    }
+
+    #[inline]
+    fn name_bytes<'a>(&self, arena: &'a [u8]) -> &'a [u8] {
+        &arena[self.name_off..self.name_off + self.name_len as usize]
+    }
+
+    fn extension<'a>(&self, arena: &'a [u8]) -> &'a str {
+        let name = std::str::from_utf8(self.name_bytes(arena)).unwrap_or("");
+        match name.rfind('.') {
+            Some(dot) if dot > 0 => &name[dot + 1..],
+            _ => "",
+        }
+    }
+}
+
+/// Fast path for `fd_list`: stores only entry names in a single contiguous
+/// NUL-terminated arena (avoiding N copies of the parent directory path and
+/// 2*N heap allocations) and sorts lightweight records directly.
+pub fn list_arena(
+    dir: &Path,
+    show_hidden: bool,
+    order: Order,
+) -> io::Result<(Box<[u8]>, Vec<ArenaEntry>)> {
+    let prefix = dir_prefix(dir);
+    let mut arena = Vec::<u8>::new();
+    let mut records = Vec::<ArenaEntry>::new();
+    let mut temp_path = Vec::<u8>::new();
+
+    sys::read_dir_bulk_batched(dir, sys::ScanMode::Listing, |item, batch| {
+        if batch > 0 {
+            arena.reserve(batch * 28);
+            records.reserve(batch);
+        }
+        if !show_hidden && item.is_hidden {
+            return true;
+        }
+        let name_off = arena.len();
+        arena.extend_from_slice(item.name);
+        let name_len = item.name.len() as u32;
+        arena.push(0);
+
+        let is_symlink = item.is_symlink;
+        let is_dir = if is_symlink {
+            temp_path.clear();
+            temp_path.extend_from_slice(&prefix);
+            temp_path.extend_from_slice(item.name);
+            Path::new(std::ffi::OsStr::from_bytes(&temp_path)).is_dir()
+        } else {
+            item.is_dir
+        };
+
+        let owned_lossy;
+        let name_str: &str = match std::str::from_utf8(item.name) {
+            Ok(s) => s,
+            Err(_) => {
+                owned_lossy = String::from_utf8_lossy(item.name).into_owned();
+                &owned_lossy
+            }
+        };
+        let is_package = is_dir && name::is_package_name(name_str);
+        let size = if is_dir {
+            if size::has_cached() {
+                temp_path.clear();
+                temp_path.extend_from_slice(&prefix);
+                temp_path.extend_from_slice(item.name);
+                let p = Path::new(std::ffi::OsStr::from_bytes(&temp_path));
+                size::cached(p).map_or(-1, |sz| sz as i64)
+            } else {
+                -1
+            }
+        } else {
+            item.size as i64
+        };
+        let key = name::sort_key(name_str);
+
+        records.push(ArenaEntry {
+            name_off,
+            name_len,
+            size,
+            modified: item.modified,
+            created: item.created,
+            is_dir,
+            is_symlink,
+            is_hidden: item.is_hidden,
+            is_package,
+            key,
+        });
+        true
+    })?;
+
+    let arena = arena.into_boxed_slice();
+    records.sort_unstable_by(|a, b| {
+        if order.folders_first && a.is_folder() != b.is_folder() {
+            return b.is_folder().cmp(&a.is_folder());
+        }
+        let by_name = || {
+            a.key
+                .cmp(&b.key)
+                .then_with(|| a.name_bytes(&arena).cmp(b.name_bytes(&arena)))
+        };
+        let main = match order.by {
+            SortBy::Name => by_name(),
+            SortBy::Modified => a.modified.cmp(&b.modified),
+            SortBy::Created => a.created.cmp(&b.created),
+            SortBy::Size => a.size.cmp(&b.size),
+            SortBy::Kind => (!a.is_folder())
+                .cmp(&(!b.is_folder()))
+                .then_with(|| cmp_ext_ignore_ascii_case(a.extension(&arena), b.extension(&arena))),
+        };
+        let main = if order.ascending { main } else { main.reverse() };
+        if main == Ordering::Equal { by_name() } else { main }
+    });
+    Ok((arena, records))
+}
+
+#[inline]
+fn cmp_ext_ignore_ascii_case(a: &str, b: &str) -> Ordering {
+    a.bytes()
+        .map(|x| x.to_ascii_lowercase())
+        .cmp(b.bytes().map(|x| x.to_ascii_lowercase()))
+}
+
+pub fn sort(entries: &mut [Entry], order: Order) {
+    entries.sort_unstable_by(|a, b| {
+        if order.folders_first && a.is_folder() != b.is_folder() {
+            return b.is_folder().cmp(&a.is_folder());
+        }
+        let by_name = || a.key.cmp(&b.key).then_with(|| a.path.cmp(&b.path));
+        let main = match order.by {
+            SortBy::Name => by_name(),
+            SortBy::Modified => a.modified.cmp(&b.modified),
+            SortBy::Created => a.created.cmp(&b.created),
+            SortBy::Size => a.size.cmp(&b.size),
+            SortBy::Kind => (!a.is_folder())
+                .cmp(&(!b.is_folder()))
+                .then_with(|| cmp_ext_ignore_ascii_case(a.extension(), b.extension())),
+        };
+        let main = if order.ascending { main } else { main.reverse() };
+        if main == Ordering::Equal { by_name() } else { main }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    const BY_NAME: Order = Order { by: SortBy::Name, ascending: true, folders_first: true };
+
+    fn names(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn lists_sorts_and_hides() {
+        let dir = sys::test_dir("list");
+        fs::write(dir.join("b10.txt"), "12345").unwrap();
+        fs::write(dir.join("b2.txt"), "1").unwrap();
+        fs::write(dir.join(".secret"), "").unwrap();
+        fs::create_dir(dir.join("zoo")).unwrap();
+        symlink(dir.join("zoo"), dir.join("alias")).unwrap();
+        symlink("nowhere", dir.join("broken")).unwrap();
+
+        let entries = list(&dir, false, BY_NAME).unwrap();
+        assert_eq!(names(&entries), ["alias", "zoo", "b2.txt", "b10.txt", "broken"]);
+        assert!(entries[0].is_symlink && entries[0].is_dir);
+        assert_eq!(entries[1].size, None);
+        assert_eq!(entries[3].size, Some(5));
+        assert_eq!(list(&dir, true, BY_NAME).unwrap().len(), 6);
+
+        // Folders stay on top when the order is reversed.
+        let order = Order { by: SortBy::Size, ascending: false, folders_first: true };
+        let entries = list(&dir, false, order).unwrap();
+        assert_eq!(names(&entries)[..2], ["alias", "zoo"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_folder_is_an_error() {
+        assert!(list(Path::new("/no/such/folder"), false, BY_NAME).is_err());
+    }
+
+    #[test]
+    fn bulk_listing_matches_fallback_identically() {
+        let dir = sys::test_dir("bulk-parity");
+        fs::write(dir.join("plain.txt"), "hello world").unwrap();
+        fs::write(dir.join("Árbol Ñandú.pdf"), "123456789").unwrap();
+        fs::write(dir.join("A\u{301}rbol-nfd.txt"), "nfd").unwrap();
+        fs::write(dir.join(".dotfile"), "secret").unwrap();
+        fs::write(dir.join("flag_hidden.txt"), "chflags").unwrap();
+        // Set UF_HIDDEN on flag_hidden.txt via macOS chflags.
+        let status = std::process::Command::new("/usr/bin/chflags")
+            .arg("hidden")
+            .arg(dir.join("flag_hidden.txt"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        fs::create_dir(dir.join("SubFolder")).unwrap();
+        fs::create_dir(dir.join("Demo.app")).unwrap();
+        symlink(dir.join("SubFolder"), dir.join("link_to_dir")).unwrap();
+        symlink(dir.join("plain.txt"), dir.join("link_to_file")).unwrap();
+        symlink("nowhere_at_all", dir.join("broken_link")).unwrap();
+
+        // Set a specific past modification time on one file.
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        fs::File::open(dir.join("plain.txt")).unwrap().set_modified(old).unwrap();
+
+        for show_hidden in [false, true] {
+            let bulk = list(&dir, show_hidden, BY_NAME).unwrap();
+
+            let prefix = dir_prefix(&dir);
+            let mut fallback = Vec::new();
+            sys::read_dir_fallback(&dir, |item| {
+                if !show_hidden && item.is_hidden {
+                    return true;
+                }
+                fallback.push(Entry::from_bulk(join_bytes(&prefix, item.name), item));
+                true
+            })
+            .unwrap();
+            sort(&mut fallback, BY_NAME);
+
+            assert_eq!(bulk.len(), fallback.len(), "show_hidden={show_hidden}");
+            for (a, b) in bulk.iter().zip(fallback.iter()) {
+                assert_eq!(a.path, b.path);
+                assert_eq!(a.name, b.name);
+                assert_eq!(a.is_dir, b.is_dir, "is_dir mismatch for {}", a.name);
+                assert_eq!(a.is_symlink, b.is_symlink, "is_symlink mismatch for {}", a.name);
+                assert_eq!(a.is_hidden, b.is_hidden, "is_hidden mismatch for {}", a.name);
+                assert_eq!(a.is_package, b.is_package, "is_package mismatch for {}", a.name);
+                assert_eq!(a.size, b.size, "size mismatch for {}", a.name);
+                assert_eq!(a.modified, b.modified, "modified mismatch for {}", a.name);
+                assert_eq!(a.created, b.created, "created mismatch for {}", a.name);
+            }
+
+            // Also check list_arena matches list across every sort mode.
+            for by in [SortBy::Name, SortBy::Modified, SortBy::Created, SortBy::Size, SortBy::Kind] {
+                for ascending in [true, false] {
+                    let ord = Order { by, ascending, folders_first: true };
+                    let expected = list(&dir, show_hidden, ord).unwrap();
+                    let (arena, records) = list_arena(&dir, show_hidden, ord).unwrap();
+                    assert_eq!(records.len(), expected.len());
+                    for (e, r) in expected.iter().zip(records.iter()) {
+                        let r_name = &arena[r.name_off..r.name_off + r.name_len as usize];
+                        assert_eq!(r_name, e.name.as_bytes());
+                        assert_eq!(r.size, e.size.map_or(-1, |s| s as i64));
+                        assert_eq!(r.modified, e.modified);
+                        assert_eq!(r.created, e.created);
+                        assert_eq!(r.is_dir, e.is_dir);
+                        assert_eq!(r.is_symlink, e.is_symlink);
+                        assert_eq!(r.is_hidden, e.is_hidden);
+                        assert_eq!(r.is_package, e.is_package);
+                    }
+                }
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -1,0 +1,5 @@
+module CFound {
+    header "../../core/include/found_core.h"
+    link "found_core"
+    export *
+}

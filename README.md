@@ -1,5 +1,41 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# found
+# Found
 
-Created in [T3 Code](https://t3.codes).
+A native file manager for macOS, modeled on Finder and built to go further. Windows comes next.
+
+## How it is built
+
+| Part | Language | What it does |
+| --- | --- | --- |
+| `core/` | Rust | The engine: listing, sorting, searching, folder sizes, copying, moving, deleting. No dependencies, no UI. |
+| `macos/` | Swift, AppKit | The Mac app. Talks to the engine through `core/include/found_core.h`. |
+
+A Windows app will be a second native interface over the same engine. The engine's system calls live in `core/src/sys/`; Windows needs its own module there, and `core/src/ffi.rs` needs a Windows way to turn C strings into paths.
+
+## Build and run
+
+Needs Xcode and Rust 1.80 or later.
+
+```sh
+scripts/build-macos.sh --run   # builds build/Found.app and opens it
+cargo test                     # tests the engine
+```
+
+The app is signed ad hoc, so macOS may ask for folder permissions again after a rebuild. Set `FOUND_SIGN_IDENTITY` to a signing certificate to avoid that. Opening the Trash needs Full Disk Access.
+
+## Beyond Finder
+
+- Two panes side by side (⇧⌘2), with F5 to copy and F6 to move across
+- Cut and paste files with ⌘X and ⌘V
+- Search as you type that ignores accents and word order
+- Folder sizes in the list (View menu)
+- New file (⌥⌘N), copy path (⌥⌘C), open in Terminal (⌥⌘T)
+- Go to Folder (⇧⌘G) with Tab completion
+- Undo for moves, copies, renames and trash
+- Icons that resize with a pinch, ⌘+ and ⌘−, or the slider
+- A command palette (⌘K) for folders, files and every menu command
+
+## Look and motion
+
+Files are the only color in the window; everything around them stays quiet. Shared colors, sizes and animations live in `macos/Sources/Found/Style.swift`. Views change to their final state at once, and only layers animate toward it, so nothing waits for an animation. With Reduce Motion on, movement becomes a short fade.

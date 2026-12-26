@@ -1,0 +1,695 @@
+//! Copying, moving, renaming, creating and deleting.
+//!
+//! The rule everywhere: never lose data. Nothing is overwritten unless the
+//! caller chose [`Conflict::Replace`], a replaced item is only removed once its
+//! replacement is complete, and a moved item is only removed from its old place
+//! once every part of it has been copied.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+use crate::job::{
+    Done, Job, State, ERROR_INTO_ITSELF, ERROR_REPLACES_SOURCE, ERROR_UNSUPPORTED_FILE,
+};
+use crate::name::{fold, unique_path};
+use crate::sys;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Copy,
+    Move,
+}
+
+/// What to do when the destination name is taken.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Conflict {
+    KeepBoth,
+    Replace,
+    Skip,
+    /// Combine folder contents recursively, keeping both for any clashing files inside.
+    Merge,
+}
+
+/// Copy or move each source to its exact destination path. Copying an item onto
+/// itself duplicates it, naming the duplicate with `copy_suffix`.
+pub fn transfer(
+    action: Action,
+    items: Vec<(PathBuf, PathBuf)>,
+    conflict: Conflict,
+    copy_suffix: String,
+) -> Job {
+    Job::start(move |job| {
+        job.items_total.store(items.len() as u64, Relaxed);
+        if action == Action::Copy {
+            for (from, _) in &items {
+                add_to_total(from, job);
+            }
+        }
+        for (from, to) in &items {
+            if job.is_cancelled() {
+                break;
+            }
+            *job.current.lock().unwrap() = from.clone();
+            transfer_one(action, from, to, conflict, &copy_suffix, job);
+            job.items_done.fetch_add(1, Relaxed);
+            job.notify_throttled(std::time::Duration::from_millis(50));
+        }
+    })
+}
+
+/// Delete for good, bypassing the trash.
+pub fn delete(paths: Vec<PathBuf>) -> Job {
+    Job::start(move |job| {
+        job.items_total.store(paths.len() as u64, Relaxed);
+        for path in &paths {
+            if job.is_cancelled() {
+                break;
+            }
+            *job.current.lock().unwrap() = path.clone();
+            if let Err(error) = remove(path) {
+                job.fail(path, &error);
+            }
+            job.items_done.fetch_add(1, Relaxed);
+            job.notify_throttled(std::time::Duration::from_millis(50));
+        }
+    })
+}
+
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    // Changing only the case ("a" → "A") names the same file on most Macs, which
+    // an exclusive rename reports as "already exists".
+    let same_name = |p: &Path| p.file_name().map(|n| fold(&n.to_string_lossy()));
+    if from != to && same_name(from) == same_name(to) && from.parent() == to.parent() {
+        if let (Ok(a), Ok(b)) = (from.symlink_metadata(), to.symlink_metadata()) {
+            if sys::file_id(&a) == sys::file_id(&b) {
+                return fs::rename(from, to);
+            }
+        }
+    }
+    sys::rename_exclusive(from, to)
+}
+
+/// Create an empty folder or file at `wanted`, or at the next free name.
+pub fn create(wanted: &Path, folder: bool) -> io::Result<PathBuf> {
+    let mut path = wanted.to_owned();
+    loop {
+        let made = if folder {
+            fs::create_dir(&path)
+        } else {
+            fs::File::create_new(&path).map(drop)
+        };
+        match made {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                path = unique_path(wanted, folder, None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn transfer_one(
+    action: Action,
+    from: &Path,
+    to: &Path,
+    conflict: Conflict,
+    copy_suffix: &str,
+    job: &State,
+) {
+    let meta = match from.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) => return job.fail(from, &error),
+    };
+    let is_dir = meta.is_dir();
+    if is_dir && to.parent().is_some_and(|parent| is_inside(parent, sys::file_id(&meta))) {
+        return job.fail_with(from, ERROR_INTO_ITSELF);
+    }
+
+    let existing = to.symlink_metadata().ok();
+    let same_item = existing.as_ref().is_some_and(|e| {
+        sys::file_id(e) == sys::file_id(&meta) && same_folder(from, to)
+    });
+
+    let mut to = to.to_owned();
+    let mut replacing = false;
+    if same_item {
+        if action == Action::Move {
+            return;
+        }
+        to = unique_path(from, is_dir, Some(copy_suffix));
+    } else if let Some(existing) = existing {
+        match conflict {
+            Conflict::Skip => return,
+            Conflict::KeepBoth => to = unique_path(&to, is_dir, None),
+            Conflict::Replace => {
+                if from.parent().is_some_and(|p| is_inside(p, sys::file_id(&existing))) {
+                    return job.fail_with(from, ERROR_REPLACES_SOURCE);
+                }
+                replacing = true;
+            }
+            Conflict::Merge => {
+                if is_dir && existing.is_dir() {
+                    if from.parent().is_some_and(|p| is_inside(p, sys::file_id(&existing))) {
+                        return job.fail_with(from, ERROR_REPLACES_SOURCE);
+                    }
+                    let complete = merge_dir(action, from, &to, job);
+                    if action == Action::Move && complete && !job.is_cancelled() {
+                        // remove_dir (not remove_dir_all) only succeeds when empty, so nothing can be lost.
+                        if let Err(error) = fs::remove_dir(from) {
+                            job.fail(from, &error);
+                        }
+                    }
+                    return;
+                }
+                // For non-folder clashes inside a Merge batch, never lose data: keep both.
+                to = unique_path(&to, is_dir, None);
+            }
+        }
+    }
+
+    // A replacement is built next to the original and swapped in when complete.
+    let target = if replacing { scratch_path(&to) } else { to.clone() };
+    let moved = action == Action::Move
+        && match sys::rename_exclusive(from, &target) {
+            Ok(()) => true,
+            Err(error) if sys::is_cross_device(&error) => false,
+            Err(error) => return job.fail(from, &error),
+        };
+    if !moved {
+        if action == Action::Move {
+            add_to_total(from, job);
+        }
+        if !copy_tree(from, &target, job) {
+            // Half a replacement is no use, nor is what a cancelled copy left.
+            if replacing || job.is_cancelled() {
+                let _ = remove(&target);
+            }
+            return;
+        }
+    }
+
+    if replacing {
+        if let Err(error) = swap_in(&target, &to) {
+            if moved {
+                let _ = sys::rename_exclusive(&target, from);
+            } else {
+                let _ = remove(&target);
+            }
+            return job.fail(&to, &error);
+        }
+    }
+    if action == Action::Move && !moved {
+        if let Err(error) = remove(from) {
+            job.fail(from, &error);
+        }
+    }
+    job.results.lock().unwrap().push(Done { from: from.to_owned(), to, replaced: replacing });
+}
+
+/// Recursively merge `src` into existing directory `dst` under the "never lose
+/// data" rule: nested folders merge recursively, while clashing files keep both.
+/// Returns `true` only if every child succeeded (so a Move may remove empty `src`).
+fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
+    let entries = match fs::read_dir(src) {
+        Ok(items) => {
+            let mut list = Vec::new();
+            for item in items {
+                match item {
+                    Ok(entry) => list.push((entry.path(), entry.file_name())),
+                    Err(error) => {
+                        job.fail(src, &error);
+                        return false;
+                    }
+                }
+            }
+            list
+        }
+        Err(error) => {
+            job.fail(src, &error);
+            return false;
+        }
+    };
+
+    let mut complete = true;
+    for (child_src, child_name) in entries {
+        if job.is_cancelled() {
+            return false;
+        }
+        *job.current.lock().unwrap() = child_src.clone();
+        let src_meta = match child_src.symlink_metadata() {
+            Ok(m) => m,
+            Err(error) => {
+                job.fail(&child_src, &error);
+                complete = false;
+                continue;
+            }
+        };
+        let src_is_dir = src_meta.is_dir();
+        let mut child_dst = dst.join(&child_name);
+
+        if let Ok(dst_meta) = child_dst.symlink_metadata() {
+            if src_is_dir && dst_meta.is_dir() {
+                let sub_ok = merge_dir(action, &child_src, &child_dst, job);
+                if action == Action::Move && sub_ok && !job.is_cancelled() {
+                    if let Err(error) = fs::remove_dir(&child_src) {
+                        job.fail(&child_src, &error);
+                        complete = false;
+                    }
+                } else {
+                    complete &= sub_ok;
+                }
+                continue;
+            }
+            // Only how Finder lays out its window: a second one would be litter,
+            // and leaving it behind would keep the moved folder alive.
+            if child_name == ".DS_Store" {
+                if action == Action::Move {
+                    let _ = fs::remove_file(&child_src);
+                }
+                continue;
+            }
+            // Clash inside a merge: keep both, never overwrite!
+            child_dst = unique_path(&child_dst, src_is_dir, None);
+        }
+
+        let moved = action == Action::Move
+            && match sys::rename_exclusive(&child_src, &child_dst) {
+                Ok(()) => true,
+                Err(error) if sys::is_cross_device(&error) => false,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    // Destination raced into existence; fall back to a fresh unique name.
+                    child_dst = unique_path(&child_dst, src_is_dir, None);
+                    match sys::rename_exclusive(&child_src, &child_dst) {
+                        Ok(()) => true,
+                        Err(e) if sys::is_cross_device(&e) => false,
+                        Err(e) => {
+                            job.fail(&child_src, &e);
+                            complete = false;
+                            continue;
+                        }
+                    }
+                }
+                Err(error) => {
+                    job.fail(&child_src, &error);
+                    complete = false;
+                    continue;
+                }
+            };
+
+        if !moved {
+            if action == Action::Move {
+                add_to_total(&child_src, job);
+            }
+            if !copy_tree(&child_src, &child_dst, job) {
+                if job.is_cancelled() {
+                    let _ = remove(&child_dst);
+                }
+                complete = false;
+                continue;
+            }
+            if action == Action::Move {
+                if let Err(error) = remove(&child_src) {
+                    job.fail(&child_src, &error);
+                    complete = false;
+                    continue;
+                }
+            }
+        }
+        job.results
+            .lock()
+            .unwrap()
+            .push(Done { from: child_src, to: child_dst, replaced: false });
+        job.notify_throttled(std::time::Duration::from_millis(50));
+    }
+    complete
+}
+
+/// Put `new` where `old` is, then delete `old`.
+fn swap_in(new: &Path, old: &Path) -> io::Result<()> {
+    let aside = scratch_path(old);
+    sys::rename_exclusive(old, &aside)?;
+    if let Err(error) = sys::rename_exclusive(new, old) {
+        let _ = sys::rename_exclusive(&aside, old);
+        return Err(error);
+    }
+    remove(&aside)
+}
+
+/// Returns true if every part was copied. Failures are recorded and the rest of
+/// the tree is still attempted.
+fn copy_tree(from: &Path, to: &Path, job: &State) -> bool {
+    if job.is_cancelled() {
+        return false;
+    }
+    let meta = match from.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) => {
+            job.fail(from, &error);
+            return false;
+        }
+    };
+    let kind = meta.file_type();
+
+    if kind.is_dir() {
+        let items = match fs::create_dir(to).and_then(|()| fs::read_dir(from)) {
+            Ok(items) => items,
+            Err(error) => {
+                job.fail(from, &error);
+                return false;
+            }
+        };
+        let mut complete = true;
+        for item in items {
+            complete &= match item {
+                Ok(item) => copy_tree(&item.path(), &to.join(item.file_name()), job),
+                Err(error) => {
+                    job.fail(from, &error);
+                    false
+                }
+            };
+        }
+        // Last, because adding files changes the date and a read-only folder
+        // could not be filled.
+        if let Err(error) = sys::copy_metadata(from, to) {
+            job.fail(from, &error);
+            complete = false;
+        }
+        return complete;
+    }
+
+    if !kind.is_file() && !kind.is_symlink() {
+        job.fail_with(from, ERROR_UNSUPPORTED_FILE);
+        return false;
+    }
+    *job.current.lock().unwrap() = from.to_owned();
+    let mut reported = 0;
+    let copied = sys::copy_file(from, to, &mut |bytes| {
+        reported += bytes;
+        job.bytes_done.fetch_add(bytes, Relaxed);
+        job.notify_throttled(std::time::Duration::from_millis(50));
+        !job.is_cancelled()
+    });
+    match copied {
+        Ok(()) => {
+            // A clone reports nothing on the way.
+            job.bytes_done.fetch_add(meta.len().saturating_sub(reported), Relaxed);
+            true
+        }
+        Err(error) => {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                let _ = fs::remove_file(to);
+            }
+            if !job.is_cancelled() {
+                job.fail(from, &error);
+            }
+            false
+        }
+    }
+}
+
+fn add_to_total(path: &Path, job: &State) {
+    let Ok(meta) = path.symlink_metadata() else { return };
+    if !meta.is_dir() {
+        job.bytes_total.fetch_add(meta.len(), Relaxed);
+        return;
+    }
+    let Ok(items) = fs::read_dir(path) else { return };
+    for item in items.flatten() {
+        if job.is_cancelled() {
+            return;
+        }
+        add_to_total(&item.path(), job);
+    }
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    if path.symlink_metadata()?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Is `folder` the item identified by `id`, or somewhere below it? Compares
+/// identity rather than text, so links and letter case cannot fool it.
+fn is_inside(folder: &Path, id: (u64, u64)) -> bool {
+    let Ok(real) = folder.canonicalize() else { return false };
+    real.ancestors().any(|a| a.symlink_metadata().is_ok_and(|m| sys::file_id(&m) == id))
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| p.parent()?.metadata().ok().map(|m| sys::file_id(&m));
+    id(a).is_some() && id(a) == id(b)
+}
+
+fn scratch_path(near: &Path) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Relaxed);
+    near.with_file_name(format!(".found-{}-{n}", std::process::id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::test_dir;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn run(action: Action, from: &Path, to: &Path, conflict: Conflict) -> Job {
+        let job = transfer(action, vec![(from.into(), to.into())], conflict, "copy".into());
+        job.wait();
+        job
+    }
+
+    fn codes(job: &Job) -> Vec<i32> {
+        job.0.failures.lock().unwrap().iter().map(|f| f.code).collect()
+    }
+
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    fn leftovers(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".found-"))
+            .count()
+    }
+
+    #[test]
+    fn copies_a_tree_with_links_dates_and_permissions() {
+        let dir = test_dir("copy");
+        let src = dir.join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("sub/f"), "hello").unwrap();
+        symlink("sub/f", src.join("link")).unwrap();
+        fs::set_permissions(src.join("sub"), fs::Permissions::from_mode(0o555)).unwrap();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::open(&src).unwrap().set_modified(old).unwrap();
+
+        let job = run(Action::Copy, &src, &dir.join("dst"), Conflict::KeepBoth);
+        assert_eq!(codes(&job), []);
+        assert_eq!(read(&dir.join("dst/sub/f")), "hello");
+        assert_eq!(fs::read_link(dir.join("dst/link")).unwrap(), Path::new("sub/f"));
+        let mode = dir.join("dst/sub").metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o555);
+        assert_eq!(dir.join("dst").metadata().unwrap().modified().unwrap(), old);
+        assert_eq!(job.0.bytes_done.load(Relaxed), job.0.bytes_total.load(Relaxed));
+
+        for d in ["src/sub", "dst/sub"] {
+            fs::set_permissions(dir.join(d), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn each_conflict_choice() {
+        let dir = test_dir("conflict");
+        fs::create_dir(dir.join("in")).unwrap();
+        fs::write(dir.join("f.txt"), "new").unwrap();
+        fs::write(dir.join("in/f.txt"), "old").unwrap();
+
+        run(Action::Copy, &dir.join("f.txt"), &dir.join("in/f.txt"), Conflict::Skip);
+        assert_eq!(read(&dir.join("in/f.txt")), "old");
+        run(Action::Copy, &dir.join("f.txt"), &dir.join("in/f.txt"), Conflict::KeepBoth);
+        assert_eq!(read(&dir.join("in/f.txt")), "old");
+        assert_eq!(read(&dir.join("in/f 2.txt")), "new");
+        let job = run(Action::Move, &dir.join("f.txt"), &dir.join("in/f.txt"), Conflict::Replace);
+        assert_eq!(read(&dir.join("in/f.txt")), "new");
+        assert!(!dir.join("f.txt").exists());
+        assert!(job.0.results.lock().unwrap()[0].replaced);
+        assert_eq!(leftovers(&dir.join("in")), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn onto_itself_duplicates_or_does_nothing() {
+        let dir = test_dir("self");
+        fs::write(dir.join("a.txt"), "x").unwrap();
+        run(Action::Copy, &dir.join("a.txt"), &dir.join("a.txt"), Conflict::Replace);
+        assert_eq!(read(&dir.join("a copy.txt")), "x");
+        run(Action::Move, &dir.join("a.txt"), &dir.join("a.txt"), Conflict::Replace);
+        assert_eq!(read(&dir.join("a.txt")), "x");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_destroy_the_source() {
+        let dir = test_dir("nested");
+        fs::create_dir_all(dir.join("a/a")).unwrap();
+        fs::write(dir.join("a/a/keep"), "x").unwrap();
+        symlink(dir.join("a"), dir.join("shortcut")).unwrap();
+
+        let job = run(Action::Move, &dir.join("a"), &dir.join("a/a/a"), Conflict::KeepBoth);
+        assert_eq!(codes(&job), [ERROR_INTO_ITSELF]);
+        let job = run(Action::Copy, &dir.join("a"), &dir.join("shortcut/b"), Conflict::KeepBoth);
+        assert_eq!(codes(&job), [ERROR_INTO_ITSELF]);
+        let job = run(Action::Move, &dir.join("a/a"), &dir.join("a"), Conflict::Replace);
+        assert_eq!(codes(&job), [ERROR_REPLACES_SOURCE]);
+        assert_eq!(read(&dir.join("a/a/keep")), "x");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_replacement_leaves_the_original() {
+        let dir = test_dir("failed");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("dst")).unwrap();
+        fs::write(dir.join("src/secret"), "x").unwrap();
+        fs::set_permissions(dir.join("src/secret"), fs::Permissions::from_mode(0o0)).unwrap();
+        fs::write(dir.join("dst/original"), "x").unwrap();
+        let job = run(Action::Copy, &dir.join("src"), &dir.join("dst"), Conflict::Replace);
+        // Cloning needs read access, so this must have failed.
+        assert_eq!(codes(&job).len(), 1);
+        assert!(dir.join("dst/original").exists());
+        assert_eq!(leftovers(&dir), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rename_never_overwrites_but_can_change_case() {
+        let dir = test_dir("rename");
+        fs::write(dir.join("a"), "a").unwrap();
+        fs::write(dir.join("b"), "b").unwrap();
+        assert!(rename(&dir.join("a"), &dir.join("b")).is_err());
+        assert_eq!(read(&dir.join("b")), "b");
+        rename(&dir.join("a"), &dir.join("A")).unwrap();
+        let names: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(names.contains(&"A".into()), "{names:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn merges_folders_on_copy_and_move_keeping_clashes() {
+        let dir = test_dir("merge");
+
+        // Build src and dst with overlapping subfolders, unique files, and clashing files.
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::create_dir_all(src.join("only_in_src")).unwrap();
+        fs::create_dir_all(dst.join("nested")).unwrap();
+        fs::write(src.join("shared.txt"), "from src").unwrap();
+        fs::write(src.join(".DS_Store"), "src").unwrap();
+        fs::write(dst.join(".DS_Store"), "dst").unwrap();
+        fs::write(src.join("new.txt"), "added").unwrap();
+        fs::write(src.join("nested/clash.txt"), "nested src").unwrap();
+        fs::write(src.join("nested/extra.txt"), "extra src").unwrap();
+        fs::write(src.join("only_in_src/a.txt"), "a").unwrap();
+
+        fs::write(dst.join("shared.txt"), "from dst").unwrap();
+        fs::write(dst.join("keep.txt"), "dst original").unwrap();
+        fs::write(dst.join("nested/clash.txt"), "nested dst").unwrap();
+
+        // 1. Merge Copy: source untouched, dst keeps originals + gains unique & kept-both copies.
+        let job = run(Action::Copy, &src, &dst, Conflict::Merge);
+        assert_eq!(codes(&job), []);
+        assert!(src.join("shared.txt").exists());
+        assert_eq!(read(&dst.join("shared.txt")), "from dst");
+        assert_eq!(read(&dst.join(".DS_Store")), "dst");
+        assert!(!dst.join(".DS_Store 2").exists());
+        assert_eq!(read(&dst.join("shared 2.txt")), "from src");
+        assert_eq!(read(&dst.join("new.txt")), "added");
+        assert_eq!(read(&dst.join("keep.txt")), "dst original");
+        assert_eq!(read(&dst.join("nested/clash.txt")), "nested dst");
+        assert_eq!(read(&dst.join("nested/clash 2.txt")), "nested src");
+        assert_eq!(read(&dst.join("nested/extra.txt")), "extra src");
+        assert_eq!(read(&dst.join("only_in_src/a.txt")), "a");
+        assert!(!job.0.results.lock().unwrap().is_empty());
+
+        // 2. Merge Move: moves everything in, keeps clashes as both, removes emptied src.
+        let dst2 = dir.join("dst2");
+        fs::create_dir_all(dst2.join("nested")).unwrap();
+        fs::write(dst2.join("shared.txt"), "existing").unwrap();
+        fs::write(dst2.join(".DS_Store"), "dst2").unwrap();
+        fs::write(dst2.join("nested/clash.txt"), "existing nested").unwrap();
+
+        let job = run(Action::Move, &src, &dst2, Conflict::Merge);
+        assert_eq!(codes(&job), []);
+        assert!(!src.exists(), "emptied source folder should be removed after merge move");
+        assert_eq!(read(&dst2.join("shared.txt")), "existing");
+        assert_eq!(read(&dst2.join("shared 2.txt")), "from src");
+        assert_eq!(read(&dst2.join("new.txt")), "added");
+        assert_eq!(read(&dst2.join("nested/clash.txt")), "existing nested");
+        assert_eq!(read(&dst2.join("nested/clash 2.txt")), "nested src");
+        assert_eq!(read(&dst2.join("nested/extra.txt")), "extra src");
+        assert_eq!(read(&dst2.join("only_in_src/a.txt")), "a");
+
+        // 3. Merge Move refuses to merge a subfolder into its own ancestor.
+        fs::create_dir_all(dir.join("anc/anc")).unwrap();
+        fs::write(dir.join("anc/anc/safe.txt"), "safe").unwrap();
+        let job = run(Action::Move, &dir.join("anc/anc"), &dir.join("anc"), Conflict::Merge);
+        assert_eq!(codes(&job), [ERROR_REPLACES_SOURCE]);
+        assert_eq!(read(&dir.join("anc/anc/safe.txt")), "safe");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn creates_with_free_names_and_deletes_links_not_targets() {
+        let dir = test_dir("create");
+        assert_eq!(create(&dir.join("New"), true).unwrap(), dir.join("New"));
+        assert_eq!(create(&dir.join("New"), true).unwrap(), dir.join("New 2"));
+        fs::write(dir.join("New/f"), "x").unwrap();
+        symlink(dir.join("New"), dir.join("link")).unwrap();
+        delete(vec![dir.join("link"), dir.join("New 2")]).wait();
+        assert!(dir.join("New/f").exists());
+        assert!(!dir.join("New 2").exists());
+        assert!(dir.join("link").symlink_metadata().is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Needs a second volume: FOUND_TEST_VOLUME=/Volumes/X cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn moves_between_volumes() {
+        let volume = PathBuf::from(std::env::var("FOUND_TEST_VOLUME").unwrap());
+        let dir = test_dir("volumes");
+        fs::create_dir_all(dir.join("src/sub")).unwrap();
+        fs::write(dir.join("src/sub/big"), vec![7; 20_000_000]).unwrap();
+        symlink("sub/big", dir.join("src/link")).unwrap();
+
+        let job = run(Action::Move, &dir.join("src"), &volume.join("src"), Conflict::KeepBoth);
+        assert_eq!(codes(&job), []);
+        assert!(!dir.join("src").exists());
+        assert_eq!(volume.join("src/sub/big").metadata().unwrap().len(), 20_000_000);
+        assert_eq!(fs::read_link(volume.join("src/link")).unwrap(), Path::new("sub/big"));
+        assert_eq!(job.0.bytes_done.load(Relaxed), job.0.bytes_total.load(Relaxed));
+
+        // Cancelling part-way keeps the source and leaves nothing behind.
+        let job = transfer(
+            Action::Move,
+            vec![(volume.join("src"), dir.join("back"))],
+            Conflict::KeepBoth,
+            "copy".into(),
+        );
+        job.0.cancelled.store(true, Relaxed);
+        job.wait();
+        assert!(volume.join("src/sub/big").exists());
+        assert!(!dir.join("back").exists());
+        fs::remove_dir_all(volume.join("src")).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

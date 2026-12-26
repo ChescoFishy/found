@@ -1,0 +1,4 @@
+/target
+/build
+/macos/.build
+.DS_Store
