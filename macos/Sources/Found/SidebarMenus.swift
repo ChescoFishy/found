@@ -188,7 +188,7 @@ extension SidebarController: NSMenuDelegate {
         }
     }
 
-    private static func eject(_ path: String) {
+    static func eject(_ path: String) {
         FileManager.default.unmountVolume(at: path.fileURL, options: [.allPartitionsAndEjectDisk]) { error in
             guard let error else { return }
             DispatchQueue.main.async { NSAlert(error: error).runModal() }

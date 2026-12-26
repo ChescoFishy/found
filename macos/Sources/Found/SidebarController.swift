@@ -177,6 +177,8 @@ final class SidebarController: NSViewController, NSOutlineViewDelegate {
     private func fill(_ cell: SidebarCell, _ item: Any) {
         if let node = item as? SidebarPlaceNode {
             cell.show(node.place, size: size)
+            let path = node.place.path
+            cell.onEject = { SidebarController.eject(path) }
         } else if let node = item as? SidebarSectionNode {
             cell.label.stringValue = node.section.title
         }

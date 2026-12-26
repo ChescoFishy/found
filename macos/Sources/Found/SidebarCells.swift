@@ -92,6 +92,10 @@ final class SidebarCell: NSTableCellView, InkFollower {
     /// Told by the row of a theme; the system's rows use `backgroundStyle`.
     var isChosen = false { didSet { if isChosen != oldValue { tint() } } }
     private let isTitle: Bool
+    private var trailing: NSLayoutConstraint!
+    /// Only disks that can be taken out have one.
+    private var ejectButton: NSButton?
+    var onEject: (() -> Void)?
 
     init(_ identifier: NSUserInterfaceItemIdentifier, withSymbol: Bool) {
         isTitle = !withSymbol
@@ -117,9 +121,10 @@ final class SidebarCell: NSTableCellView, InkFollower {
             ])
             leading = icon.trailingAnchor
         }
+        trailing = label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leading, constant: withSymbol ? 6 : 2),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            trailing,
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         tint()
@@ -139,9 +144,33 @@ final class SidebarCell: NSTableCellView, InkFollower {
             label.font = look.sidebarFont(size)
             imageView?.image = look.placeImage(place.symbol, size, place.color?.color)
         }
+        showEject(place.isEjectable)
         color = place.color?.color
         toolTip = place.path
     }
+
+    private func showEject(_ isEjectable: Bool) {
+        ejectButton?.isHidden = !isEjectable
+        trailing.constant = isEjectable ? -24 : -2
+        guard isEjectable, ejectButton == nil else { return }
+        let image = NSImage(systemSymbolName: "eject.fill", accessibilityDescription: L("Eject"))?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+        let button = NSButton(image: image ?? NSImage(), target: self, action: #selector(eject))
+        button.isBordered = false
+        button.refusesFirstResponder = true
+        button.toolTip = L("Eject")
+        button.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(button)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: trailingAnchor),
+            button.centerYAnchor.constraint(equalTo: centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 22),
+            button.heightAnchor.constraint(equalTo: heightAnchor),
+        ])
+        ejectButton = button
+    }
+
+    @objc private func eject() { onEject?() }
 
     /// On the strong selection color a symbol is white like the text beside it.
     /// In a theme, a color someone picked wins over the theme's, a little nearer
@@ -150,10 +179,12 @@ final class SidebarCell: NSTableCellView, InkFollower {
         let look = Style.look
         guard !look.isSystem else {
             imageView?.contentTintColor = backgroundStyle == .emphasized ? nil : color
+            ejectButton?.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor
             return
         }
         let ink = isChosen ? look.sidebarSelectionInk : isTitle ? look.sidebarInkSoft : look.sidebarInk
         label.textColor = ink
+        ejectButton?.contentTintColor = isChosen ? ink : look.sidebarInkSoft
         let surface = isChosen ? look.sidebarSelection : look.sidebar ?? look.window
         imageView?.contentTintColor = color.map { look.legible($0, on: surface, toward: ink, ratio: 2.5) }
             ?? (isChosen ? ink : look.sidebarIcon)
