@@ -214,10 +214,7 @@ impl Browser {
             }
             // Looks what is in there and comes back with a question.
             "Empty Trash" => Work::Empty,
-            "Delete Immediately" if some => {
-                let question = operations::delete_question(p.paths());
-                return self.ask(question, Then::default(), cx);
-            }
+            "Delete Immediately" if some => Work::ConfirmDelete(p.paths()),
             "Undo" | "Redo" => return self.undo(cmd == "Redo", cx),
             "Open in Terminal" => {
                 let one = p

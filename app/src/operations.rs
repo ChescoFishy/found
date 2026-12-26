@@ -12,12 +12,19 @@ use locale::{count, trf};
 use platform::tags;
 
 pub type Pairs = Vec<(PathBuf, PathBuf)>;
+type FileId = (u64, u64);
+fn identity(path: &Path) -> Option<FileId> {
+    path.symlink_metadata()
+        .ok()
+        .map(|m| found_core::sys::file_id(&m))
+}
 type TagList = Vec<(PathBuf, Vec<String>)>;
 #[derive(Clone)]
 pub enum Work {
     Transfer(Action, Pairs, Option<Conflict>),
     Trash(Vec<PathBuf>),
-    Delete(Vec<PathBuf>),
+    ConfirmDelete(Vec<PathBuf>),
+    Delete(Vec<PathBuf>, HashMap<PathBuf, FileId>),
     Empty,
     Rename(Pairs),
     Create(PathBuf, bool),
@@ -34,7 +41,7 @@ impl Work {
         match self {
             Self::Transfer(Action::Move, items, _) => trf("Moving %@", &[&count(items.len())]),
             Self::Transfer(_, items, _) => trf("Copying %@", &[&count(items.len())]),
-            Self::Delete(paths) => trf("Deleting %@", &[&count(paths.len())]),
+            Self::Delete(paths, _) => trf("Deleting %@", &[&count(paths.len())]),
             Self::Compress(_) => tr("Compress"),
             Self::Trash(_) => tr("Move to Trash"),
             _ => String::new(),
@@ -46,7 +53,7 @@ impl Work {
             Self::Transfer(Action::Move, ..) => "Move",
             Self::Transfer(..) => "Copy",
             Self::Trash(_) => "Move to Trash",
-            Self::Delete(_) | Self::Empty => "Delete",
+            Self::ConfirmDelete(_) | Self::Delete(..) | Self::Empty => "Delete",
             Self::Rename(_) => "Rename",
             Self::Create(_, true) => "New Folder",
             Self::Create(..) => "New File",
@@ -214,7 +221,14 @@ fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
     }))
 }
 /// Nothing is deleted for good without this question.
-pub fn delete_question(paths: Vec<PathBuf>) -> Box<Question> {
+fn deletion(paths: Vec<PathBuf>) -> Work {
+    let ids = paths
+        .iter()
+        .filter_map(|p| Some((p.clone(), identity(p)?)))
+        .collect();
+    Work::Delete(paths, ids)
+}
+fn delete_question(paths: Vec<PathBuf>) -> Box<Question> {
     let paths = outermost(paths);
     let what = match &paths[..] {
         [one] => format!("“{}”", name(one)),
@@ -223,7 +237,7 @@ pub fn delete_question(paths: Vec<PathBuf>) -> Box<Question> {
     sure(
         trf("Delete %@ permanently?", &[&what]),
         "Delete",
-        Work::Delete(paths),
+        deletion(paths),
     )
 }
 fn sure(title: String, yes: &'static str, work: Work) -> Box<Question> {
@@ -324,17 +338,21 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
                         .map(|e| e.path)
                         .collect();
                     if !files.is_empty() {
-                        out.ask = Some(sure(
-                            tr("Empty the Trash?"),
-                            "Empty Trash",
-                            Work::Delete(files),
-                        ))
+                        out.ask = Some(sure(tr("Empty the Trash?"), "Empty Trash", deletion(files)))
                     }
                 }
             }
         }
-        Work::Delete(paths) => {
-            out.follow(ops::delete(paths), tx);
+        Work::ConfirmDelete(paths) => out.ask = Some(delete_question(paths)),
+        Work::Delete(paths, ids) => {
+            let job = ops::delete_if(paths, move |path| {
+                if identity(path).is_some_and(|id| ids.get(path) == Some(&id)) {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from_raw_os_error(libc::ESTALE))
+                }
+            });
+            out.follow(job, tx);
             out.moved.clear()
         }
         Work::Rename(items) => {
@@ -443,6 +461,17 @@ mod tests {
         let paths = ["/a/b/c", "/a/b", "/a/bc", "/a/b", "/d"].map(PathBuf::from);
         let left = outermost(paths.to_vec());
         assert_eq!(left, ["/a/b", "/a/bc", "/d"].map(PathBuf::from));
+    }
+    #[::core::prelude::v1::test]
+    fn permanent_delete_requires_the_item_in_the_question() {
+        let f = Folder::new("stale-delete");
+        let file = f.file("target", "old");
+        let question = delete_question(vec![file.clone()]);
+        std::fs::rename(&file, f.0.join("elsewhere")).unwrap();
+        f.file("target", "unrelated");
+        let out = run(question.work, false);
+        assert_eq!(f.read("target"), "unrelated");
+        assert_eq!(out.errors.len(), 1);
     }
     #[::core::prelude::v1::test]
     fn replacing_never_destroys_what_just_arrived() {

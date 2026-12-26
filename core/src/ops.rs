@@ -63,6 +63,14 @@ pub fn transfer(
 
 /// Delete for good, bypassing the trash.
 pub fn delete(paths: Vec<PathBuf>) -> Job {
+    delete_if(paths, |_| Ok(()))
+}
+
+/// Recheck each item just before deletion, even after a long wait on earlier items.
+pub fn delete_if(
+    paths: Vec<PathBuf>,
+    check: impl Fn(&Path) -> io::Result<()> + Send + 'static,
+) -> Job {
     Job::start(move |job| {
         job.items_total.store(paths.len() as u64, Relaxed);
         for path in &paths {
@@ -70,7 +78,7 @@ pub fn delete(paths: Vec<PathBuf>) -> Job {
                 break;
             }
             *job.current.lock().unwrap() = path.clone();
-            if let Err(error) = remove(path) {
+            if let Err(error) = check(path).and_then(|()| remove(path)) {
                 job.fail(path, &error);
             }
             job.items_done.fetch_add(1, Relaxed);

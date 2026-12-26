@@ -388,7 +388,7 @@ impl Browser {
             "Confirm"
         };
         let work = match (question.work, cmd) {
-            (work @ Work::Delete(_), "Delete Permanently") => work,
+            (work @ Work::Delete(..), "Delete Permanently") => work,
             (Work::Transfer(action, items, _), cmd) => {
                 let policy = match cmd {
                     "Keep Both" => Conflict::KeepBoth,

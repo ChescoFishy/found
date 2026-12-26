@@ -366,7 +366,7 @@ impl Browser {
     }
     fn asks_to_delete(&self) -> bool {
         let first = self.questions.front();
-        first.is_some_and(|(q, _)| matches!(q.work, Work::Delete(_)))
+        first.is_some_and(|(q, _)| matches!(q.work, Work::Delete(..)))
     }
     pub fn dialog(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         if customize::is_panel(self.panel) || self.panel == "Sidebar Name" {
