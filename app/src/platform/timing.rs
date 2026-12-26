@@ -10,6 +10,7 @@ use objc2_core_foundation::{
 use std::{
     cell::Cell,
     rc::Rc,
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -29,6 +30,17 @@ fn say(what: std::fmt::Arguments) {
     let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
     eprintln!("[timing] @{:.4} {what}", now.as_secs_f64())
 }
+static ON: AtomicBool = AtomicBool::new(false);
+/// Run `work` and, while timing, say how long this part of a turn took.
+pub fn part<T>(name: &str, work: impl FnOnce() -> T) -> T {
+    if !ON.load(Relaxed) {
+        return work();
+    }
+    let since = Instant::now();
+    let done = work();
+    say(format_args!("{name}: {:.2} ms", ms(since.elapsed())));
+    done
+}
 pub fn start() {
     let Some(least) = std::env::var("FOUND_TIMING")
         .ok()
@@ -36,6 +48,7 @@ pub fn start() {
     else {
         return;
     };
+    ON.store(true, Relaxed);
     let began = Instant::now();
     let turn = Rc::new(Cell::new(Some((began, cpu()))));
     let wake = {

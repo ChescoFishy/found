@@ -42,6 +42,7 @@ pub fn import_settings() -> Settings {
 }
 pub mod identity;
 mod kinds;
+pub mod menubar;
 mod pictures;
 mod popup;
 mod preview;

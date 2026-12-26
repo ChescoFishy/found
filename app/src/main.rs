@@ -76,6 +76,8 @@ struct Browser {
     glass: bool,
     /// How high the window's buttons were last told to stand.
     lights: f32,
+    /// The folder the window was last named after.
+    titled: PathBuf,
     /// Writes down where the window is once it stays there.
     placing: Option<Task<()>>,
     /// The window has the keyboard.
@@ -163,6 +165,7 @@ impl Browser {
             grab: None,
             glass: false,
             lights: 0.,
+            titled: PathBuf::new(),
             placing: None,
             front: true,
             typing: (Instant::now(), String::new()),

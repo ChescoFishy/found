@@ -7,11 +7,6 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = found, no_json, no_register)]
 pub struct Run(pub &'static str);
-/// macOS asks which items to dim by action type alone. This one has no
-/// handler, so an item that carries it is dimmed but still shows its key.
-#[derive(Clone, Debug, PartialEq, Action)]
-#[action(namespace = found, no_json, no_register)]
-struct Unavailable(&'static str);
 
 enum Line {
     Item(&'static str, &'static str),
@@ -265,6 +260,7 @@ fn table() -> &'static [Entry] {
 pub fn entries() -> impl Iterator<Item = &'static Entry> {
     table().iter()
 }
+#[cfg(test)]
 pub fn commands() -> impl Iterator<Item = &'static str> {
     entries().map(|e| e.cmd)
 }
@@ -300,37 +296,27 @@ fn glyphs(key: &str) -> String {
     out
 }
 
-/// What the menus show about the window in front. They are built again only
-/// when this changes, so moving through a folder normally builds nothing.
-#[derive(Clone, Default, PartialEq)]
-pub struct Shown {
-    off: Vec<&'static str>,
-    on: Vec<&'static str>,
+/// What a menu item shows about the window in front.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    enabled: bool,
+    on: bool,
+}
+/// As the menus are now, in the order of the table.
+struct Bar {
+    items: Vec<Shown>,
     toolbar_hidden: bool,
 }
-impl Global for Shown {}
+impl Global for Bar {}
 
-fn build(lines: &'static [Line], state: &Shown) -> Vec<MenuItem> {
-    let action = |cmd: &'static str| {
-        let title = tr(match cmd {
-            "Hide Toolbar" if state.toolbar_hidden => "Show Toolbar",
-            cmd => cmd,
-        });
-        let item = if state.off.contains(&cmd) {
-            MenuItem::action(title, Unavailable(cmd))
-        } else {
-            MenuItem::action(title, Run(cmd))
-        };
-        item.checked(state.on.contains(&cmd))
-    };
+fn build(lines: &'static [Line]) -> Vec<MenuItem> {
+    let action = |cmd: &'static str| MenuItem::action(tr(cmd), Run(cmd));
     let mut items = vec![];
     for line in lines {
         match line {
             Item(cmd, _) => items.push(action(cmd)),
             Sub(name, lines) => {
-                items.push(MenuItem::submenu(
-                    Menu::new(tr(name)).items(build(lines, state)),
-                ));
+                items.push(MenuItem::submenu(Menu::new(tr(name)).items(build(lines))))
             }
             Themes => items.extend(theme::all().map(|t| action(t.name))),
             Services => items.push(MenuItem::os_submenu(
@@ -342,18 +328,11 @@ fn build(lines: &'static [Line], state: &Shown) -> Vec<MenuItem> {
     }
     items
 }
-fn show(state: &Shown, cx: &mut App) {
-    cx.set_menus(
-        BAR.iter()
-            .map(|(name, lines)| Menu::new(tr(name)).items(build(lines, state))),
-    );
-}
 pub fn install(cx: &mut App) {
     let shortcuts = || entries().filter(|e| !e.key.is_empty());
     cx.bind_keys(
         shortcuts()
             .map(|e| KeyBinding::new(e.key, Run(e.cmd), None))
-            .chain(shortcuts().map(|e| KeyBinding::new(e.key, Unavailable(e.cmd), Some("Menu"))))
             .chain(
                 ALSO.iter()
                     .map(|(key, cmd)| KeyBinding::new(key, Run(cmd), None)),
@@ -372,9 +351,18 @@ pub fn install(cx: &mut App) {
         "Show All" => cx.unhide_other_apps(),
         _ => {}
     });
-    let state = Shown::default();
-    show(&state, cx);
-    cx.set_global(state);
+    let bar = BAR.iter();
+    cx.set_menus(bar.map(|(name, lines)| Menu::new(tr(name)).items(build(lines))));
+    let made = platform::menubar::adopt();
+    debug_assert_eq!(made, table().len(), "each item belongs to one command");
+    let new = Shown {
+        enabled: true,
+        on: false,
+    };
+    cx.set_global(Bar {
+        items: vec![new; table().len()],
+        toolbar_hidden: false,
+    });
 }
 pub fn quit(cx: &mut App) {
     cx.global_mut::<session::Windows>().quitting = true;
@@ -393,11 +381,6 @@ impl Browser {
         let n = p.selected.len();
         let searching = !p.query.is_empty();
         let icons = p.opts.mode == 0 && !searching;
-        let folder = || {
-            p.rows
-                .iter()
-                .any(|e| e.is_folder() && p.selected.contains(&e.path))
-        };
         match cmd {
             "Back" => p.history.can(false),
             "Forward" => p.history.can(true),
@@ -418,7 +401,7 @@ impl Browser {
             "Copy Shelf Here" | "Move Shelf Here" => !searching && self.shelf > 0,
             "Clear Shelf" => self.shelf > 0,
             "Duplicate" => n > 0 && !searching,
-            "Open in New Tab" | "Add to Sidebar" => n > 0 && folder(),
+            "Open in New Tab" | "Add to Sidebar" => n > 0 && p.has_folder(),
             "Copy to Other Pane" | "Move to Other Pane" | "Send to Other Pane" => {
                 n > 0 && self.panes.len() == 2
             }
@@ -480,18 +463,33 @@ impl Browser {
             })
     }
     /// Called while drawing. `w` must be the window in front.
-    pub fn sync_menus(&mut self, w: &Window, cx: &mut Cx) {
+    pub fn sync_menus(&self, w: &Window, cx: &mut Cx) {
         if !w.is_window_active() {
             return;
         }
-        let state = Shown {
-            off: commands().filter(|c| !self.allows(c, w, cx)).collect(),
-            on: commands().filter(|c| self.is_on(c)).collect(),
-            toolbar_hidden: self.settings.layout.toolbar_hidden(),
-        };
-        if *cx.global::<Shown>() != state {
-            show(&state, cx);
-            *cx.global_mut::<Shown>() = state;
+        let hidden = self.settings.layout.toolbar_hidden();
+        for (i, Entry { cmd, .. }) in entries().enumerate() {
+            let now = Shown {
+                enabled: self.allows(cmd, w, cx),
+                on: self.is_on(cmd),
+            };
+            let bar = cx.global::<Bar>();
+            let old = bar.items[i];
+            if *cmd == "Hide Toolbar" && bar.toolbar_hidden != hidden {
+                let title = if hidden { "Show Toolbar" } else { cmd };
+                platform::menubar::rename(i, &tr(title));
+                cx.global_mut::<Bar>().toolbar_hidden = hidden
+            }
+            if now == old {
+                continue;
+            }
+            if now.enabled != old.enabled {
+                platform::menubar::enable(i, now.enabled)
+            }
+            if now.on != old.on {
+                platform::menubar::check(i, now.on)
+            }
+            cx.global_mut::<Bar>().items[i] = now
         }
     }
     pub fn dispatch(&mut self, run: &Run, w: &mut Window, cx: &mut Cx) {

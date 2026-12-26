@@ -228,7 +228,9 @@ impl Render for Browser {
             .text_size(px(13.))
             .font_family(t.theme.details)
             .on_action(cx.listener(Self::dispatch))
-            .on_key_down(cx.listener(Self::key))
+            .on_key_down(
+                cx.listener(|app, e, w, cx| platform::timing::part("Key", || app.key(e, w, cx))),
+            )
             .on_mouse_move(cx.listener(Self::dragged))
             .on_mouse_up(
                 MouseButton::Left,
@@ -241,7 +243,10 @@ impl Render for Browser {
         if self.panel.is_empty() && !self.focus.is_focused(w) {
             w.focus(&self.focus, cx)
         }
-        self.sync_menus(w, cx);
+        for p in &mut self.panes {
+            p.pick()
+        }
+        platform::timing::part("Menus", || self.sync_menus(w, cx));
         if let Some(page) = self.page {
             return base
                 .child(self.settings_window(page, cx))
@@ -251,14 +256,16 @@ impl Render for Browser {
         self.rename_made(w, cx);
         let widths = self.pane_widths(w);
         for (p, width) in self.panes.iter_mut().zip(widths) {
-            p.pick();
             p.fit(width)
         }
         if self.inspects(w) {
             self.inspect(cx)
         }
-        w.set_window_title(&name(self.pane().base()));
-        w.set_document_path(Some(self.pane().base()));
+        if self.titled != *self.pane().base() {
+            self.titled = self.pane().base().to_owned();
+            w.set_window_title(&name(&self.titled));
+            w.set_document_path(Some(&self.titled))
+        }
         self.sync_preview();
         let side = self.side_width();
         let split = side + widths[0];

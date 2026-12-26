@@ -58,7 +58,45 @@ fn line_of(size: f32) -> f32 {
 }
 /// The name if two lines are enough for it, and otherwise its start and its
 /// end: that is where dates, numbers and extensions are. Also how wide it is.
-fn two_lines(text: String, width: f32, size: f32, weight: FontWeight, w: &Window) -> (String, f32) {
+fn two_lines(
+    text: String,
+    width: f32,
+    size: f32,
+    weight: FontWeight,
+    w: &Window,
+) -> (SharedString, f32) {
+    use std::{
+        cell::RefCell,
+        hash::{DefaultHasher, Hash, Hasher},
+    };
+    // The same names are on screen for many frames, and measuring sets them.
+    thread_local! {
+        static FITTED: RefCell<HashMap<u64, (SharedString, f32)>> = RefCell::default();
+    }
+    let mut key = DefaultHasher::new();
+    let numbers = [width, size, weight.0].map(f32::to_bits);
+    (&text, numbers, look().theme.family).hash(&mut key);
+    let key = key.finish();
+    if let Some(known) = FITTED.with_borrow(|all| all.get(&key).cloned()) {
+        return known;
+    }
+    let (text, wide) = fit_two_lines(text, width, size, weight, w);
+    let fitted = (SharedString::from(text), wide);
+    FITTED.with_borrow_mut(|all| {
+        if all.len() > 4096 {
+            all.clear()
+        }
+        all.insert(key, fitted.clone())
+    });
+    fitted
+}
+fn fit_two_lines(
+    text: String,
+    width: f32,
+    size: f32,
+    weight: FontWeight,
+    w: &Window,
+) -> (String, f32) {
     let measure = |text: &str| {
         let run = TextRun {
             len: text.len(),

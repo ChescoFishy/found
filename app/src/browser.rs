@@ -162,9 +162,20 @@ impl Pane {
         self.scroll
             .scroll_to_item(i / self.columns, ScrollStrategy::Nearest);
     }
+    fn stamp(&self) -> (u64, u64) {
+        (self.selected.revision, self.revision)
+    }
+    /// Whether a folder is selected. Every menu and button asks in every frame.
+    pub fn has_folder(&self) -> bool {
+        if self.picked.stamp == self.stamp() {
+            return self.picked.folders > 0;
+        }
+        let mut rows = self.rows.iter();
+        rows.any(|e| e.is_folder() && self.selected.contains(&e.path))
+    }
     /// Called before drawing. A walk through the rows, but only after a change.
     pub fn pick(&mut self) {
-        let stamp = (self.selected.revision, self.revision);
+        let stamp = self.stamp();
         if self.picked.stamp == stamp {
             return;
         }

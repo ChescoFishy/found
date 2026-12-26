@@ -88,7 +88,7 @@ impl Browser {
     }
     /// The name as shown. Extensions carry less weight, or none at all.
     fn title(&self, e: &Entry, shade: Shade) -> StyledText {
-        self.styled(self.shown_name(e), e, shade)
+        self.styled(self.shown_name(e).into(), e, shade)
     }
     fn shown_name(&self, e: &Entry) -> String {
         let mut full = name(&e.path);
@@ -101,7 +101,7 @@ impl Browser {
         full
     }
     /// `text` is the name, or as much of it as fits.
-    fn styled(&self, text: String, e: &Entry, shade: Shade) -> StyledText {
+    fn styled(&self, text: SharedString, e: &Entry, shade: Shade) -> StyledText {
         let t = look();
         let ext = platform::extension(&text).len();
         let harmless =

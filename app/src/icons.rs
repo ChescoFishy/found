@@ -4,6 +4,19 @@
 use super::*;
 use platform::{Folder, Picture};
 
+/// Stands for what a picture shows and at which size. A number, because every
+/// icon on screen is looked up in every frame and long paths take time to write.
+type Key = u64;
+fn key(of: impl std::hash::Hash, size: f32) -> Key {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (of, size.to_bits()).hash(&mut h);
+    h.finish()
+}
+/// Paths compare piece by piece; as plain bytes they are read in one go.
+fn whole(path: &Path) -> &[u8] {
+    path.as_os_str().as_encoded_bytes()
+}
 struct Known {
     /// Nothing while it is being read, or if there is nothing to show.
     picture: Option<Picture>,
@@ -13,7 +26,7 @@ struct Known {
 }
 #[derive(Default)]
 pub struct Icons {
-    known: HashMap<String, Known>,
+    known: HashMap<Key, Known>,
     clock: u64,
 }
 /// Small icons are light; this many previews are about 40 MB.
@@ -34,23 +47,23 @@ fn is_own(e: &Entry) -> bool {
     e.is_dir || e.is_symlink || platform::extension(&e.name).is_empty()
 }
 impl Browser {
-    fn known(&mut self, key: &str) -> Option<&Known> {
+    fn known(&mut self, key: Key) -> Option<&Known> {
         self.icons.clock += 1;
         let clock = self.icons.clock;
-        let known = self.icons.known.get_mut(key)?;
+        let known = self.icons.known.get_mut(&key)?;
         known.used = clock;
         Some(known)
     }
     fn read_icon(
         &mut self,
-        key: String,
+        key: Key,
         read: impl FnOnce() -> Option<(Picture, Folder)> + Send + 'static,
         preview: bool,
         cx: &mut Cx,
     ) {
         let used = self.icons.clock;
         self.icons.known.insert(
-            key.clone(),
+            key,
             Known {
                 picture: None,
                 folder: Folder::Own,
@@ -98,14 +111,14 @@ impl Browser {
             platform::extension(&e.name).to_lowercase()
         };
         // An application's extension says nothing about its icon.
-        let shared = format!("{kind}|{size}");
-        let own = format!("{}|{}|{size}", e.path.display(), e.changed);
+        let shared = key(("type", &kind), size);
+        let own = |what: &str| key((what, whole(&e.path), e.changed), size);
         let mut shown = None;
         let mut folder = Folder::Plain;
         let mut previewed = false;
         if side > 32. && !e.is_dir {
-            let key = format!("{own}|");
-            match self.known(&key) {
+            let key = own("preview");
+            match self.known(key) {
                 Some(k) => {
                     shown = k.picture.clone();
                     previewed = shown.is_some() && k.preview
@@ -118,7 +131,8 @@ impl Browser {
             }
         }
         if shown.is_none() && is_own(e) {
-            match self.known(&own) {
+            let own = own("icon");
+            match self.known(own) {
                 Some(k) => {
                     shown = k.picture.clone();
                     if shown.is_some() {
@@ -145,7 +159,7 @@ impl Browser {
                 .when(folder == Folder::Locked, |d| d.child(lock(side)));
         }
         if shown.is_none() {
-            match self.known(&shared) {
+            match self.known(shared) {
                 Some(k) => shown = k.picture.clone(),
                 None => {
                     let sample = e.is_folder();
@@ -166,8 +180,8 @@ impl Browser {
     /// The same for a file of which only the path is known.
     pub fn picture_at(&mut self, path: &Path, side: f32, cx: &mut Cx) -> Div {
         let size = drawn(side);
-        let key = format!("{}|{size}", path.display());
-        let (shown, folder) = match self.known(&key) {
+        let key = key(("path", whole(path)), size);
+        let (shown, folder) = match self.known(key) {
             Some(k) => (k.picture.clone(), k.folder),
             None => {
                 let path = path.to_owned();
