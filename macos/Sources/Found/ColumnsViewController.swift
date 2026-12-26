@@ -225,7 +225,7 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
 
         if !diff.removals.isEmpty || !diff.tableMoves.isEmpty || !diff.insertions.isEmpty {
             isRestoring = true
-            let animated = diff.isSmall
+            let animated = diff.isSmall && pane.movesRows
             Motion.changeRows(animated: animated) {
                 column.table.beginUpdates()
                 if !diff.removals.isEmpty {

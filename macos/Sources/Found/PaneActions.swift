@@ -63,7 +63,7 @@ extension PaneController: NSMenuItemValidation {
     private func create(isFolder: Bool) {
         let place = target
         guard let path = FileOperations.shared.create(in: place, isFolder: isFolder) else { return }
-        load(place) { [weak self] in
+        load(place, movingRows: false) { [weak self] in
             guard let self, let item = self.store.items(in: place)?.first(where: { $0.path == path }) else { return }
             self.select([path])
             self.beginRenaming(item)
