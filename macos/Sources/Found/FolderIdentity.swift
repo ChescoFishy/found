@@ -57,7 +57,8 @@ struct KnownFolders {
         for path in paths {
             if path.itemExists {
                 news.seen[path] = FolderIdentity(of: path)
-            } else if let identity = identities[path], let place = identity.place(after: path) {
+            } else if let identity = identities[path], let place = identity.place(after: path),
+                      place != path, place.itemExists {
                 news.moved[path] = place
                 news.seen[place] = identity
             } else {

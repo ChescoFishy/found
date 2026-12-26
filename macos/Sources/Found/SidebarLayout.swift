@@ -110,7 +110,9 @@ struct SidebarLayout: Codable, Equatable {
     /// A folder was renamed or moved. It keeps its place and its looks.
     mutating func follow(_ old: String, to new: String) {
         removedFromMostUsed = removedFromMostUsed.map { $0 == old ? new : $0 }
-        guard position(of: new) == nil else { return }
+        // A folder is in the sidebar once. Left where it was, the old entry
+        // would be found to have moved again, every time anyone looked.
+        guard position(of: new) == nil else { return remove(old) }
         change(old) { $0.path = new }
     }
 
