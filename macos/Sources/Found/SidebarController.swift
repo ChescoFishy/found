@@ -34,7 +34,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     private var rebuildGeneration = 0
     /// The row size the system picked for this list, which follows its settings.
     private var ownRowSize = NSTableView.RowSizeStyle.default
-    private lazy var ownRowHeight = outline.rowHeight
+    private var ownRowHeight: CGFloat = 0
     private static let sidebarQueue = DispatchQueue(label: "found.sidebar", qos: .userInitiated)
     private static var cachedVolumes: [(path: String, name: String, symbol: String, isEjectable: Bool)] = []
 
@@ -66,7 +66,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         scroll.frame = view.bounds
         scroll.autoresizingMask = [.width, .height]
         view.addSubview(scroll)
-        ownRowSize = outline.rowSizeStyle
+        (ownRowSize, ownRowHeight) = (outline.rowSizeStyle, outline.rowHeight)
         dress()
         NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
 
@@ -83,9 +83,8 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         let look = Style.look
         let height = look.theme.sidebar.rowHeight
         if look.isSystem || height == 0 {
-            // A height once set outlives the change of style.
-            if outline.rowSizeStyle != ownRowSize { outline.rowHeight = ownRowHeight }
             outline.rowSizeStyle = ownRowSize
+            outline.rowHeight = ownRowHeight
         } else {
             outline.rowSizeStyle = .custom
             outline.rowHeight = height

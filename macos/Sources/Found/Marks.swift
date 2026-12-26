@@ -79,6 +79,7 @@ class MarkedRowView: NSTableRowView {
             // light. On a selection it takes the one that can be seen.
             view.appearance = isInked
                 ? NSAppearance(named: Style.look.isSelectionInkBright(in: self) ? .darkAqua : .aqua) : nil
+            (view as? NSButton)?.cell?.backgroundStyle = interiorBackgroundStyle
         }
     }
 
