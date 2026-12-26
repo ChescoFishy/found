@@ -602,7 +602,8 @@ pub(super) static THEMES: [Theme; 10] = [
                 list: 0xFBFDFF_FF,
                 bar: 0xEFF7FF_FF,
                 stripe: 0,
-                card: 0x00000000,
+                // Only the frame is seen, but without a card there is none.
+                card: 0xFBFDFF_01,
                 ink: 0x082E61_FF,
                 ink_soft: 0x3D5D83_FF,
                 ink_faint: 0x648BB8_FF,
@@ -628,7 +629,7 @@ pub(super) static THEMES: [Theme; 10] = [
                 list: 0x0A305D_FF,
                 bar: 0x102F53_FF,
                 stripe: 0,
-                card: 0x00000000,
+                card: 0x0A305D_01,
                 ink: 0xF1FAFF_FF,
                 ink_soft: 0xB3D9FA_FF,
                 ink_faint: 0x79ACDD_FF,

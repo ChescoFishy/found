@@ -75,8 +75,17 @@ fn two_lines(text: String, width: f32, size: f32, weight: FontWeight, w: &Window
         let system = w.text_system();
         let lines = system.shape_text(text, px(size), &[run], Some(px(width)), None);
         let line = lines.ok()?.into_iter().next()?;
-        (line.wrap_boundaries().len() < 2)
-            .then(|| f32::from(line.size(px(size)).width).ceil().min(width))
+        let whole = f32::from(line.unwrapped_layout.width);
+        let wide = match line.wrap_boundaries() {
+            [] => whole,
+            [at] => {
+                let glyph = &line.unwrapped_layout.runs[at.run_ix].glyphs[at.glyph_ix];
+                let first = f32::from(glyph.position.x);
+                first.max(whole - first)
+            }
+            _ => return None,
+        };
+        Some(wide.ceil().min(width))
     };
     if let Some(wide) = measure(&text) {
         return (text, wide);
