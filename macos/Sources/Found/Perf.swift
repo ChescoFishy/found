@@ -117,13 +117,20 @@ final class MetadataCache {
     private let iconQueue = DispatchQueue(label: "found.icons", qos: .userInitiated, attributes: .concurrent)
     private let nameQueue = DispatchQueue(label: "found.names", qos: .utility, attributes: .concurrent)
     private let fileIcons = NSCache<NSString, NSImage>()
+    private let smallFileIcons = NSCache<NSString, CGImage>()
+    private let smallWrappedIcons = NSCache<NSString, NSImage>()
     private var typeIcons: [String: NSImage] = [:]
+    private var smallTypeIcons: [String: CGImage] = [:]
+    private var smallTypeWrapped: [String: NSImage] = [:]
     private lazy var folderIcon: NSImage = NSWorkspace.shared.icon(for: .folder)
     private lazy var genericFileIcon: NSImage = NSWorkspace.shared.icon(for: .data)
 
     private init() {
         fileIcons.countLimit = 1000
         fileIcons.totalCostLimit = 32 * 1024 * 1024
+        smallFileIcons.countLimit = 1000
+        smallFileIcons.totalCostLimit = 8 * 1024 * 1024
+        smallWrappedIcons.countLimit = 1000
     }
 
     /// Instant, zero-I/O placeholder icon suitable for synchronous cell setup.
@@ -142,6 +149,56 @@ final class MetadataCache {
         }
         typeIcons[ext] = icon
         return icon
+    }
+
+    /// Pre-rasterized BGRA8 placeholder CGImage for list/column cells.
+    /// Avoids IconServices/NSImageView main-thread placeholder lookups on every cell.
+    func smallPlaceholderCGImage(for entry: Core.Entry, scale: CGFloat, isDark: Bool) -> CGImage? {
+        let scaleKey = max(1, Int(scale.rounded()))
+        let typeKey = (entry.isDirectory && !entry.isPackage) ? "\0dir" : entry.name.fileExtension.lowercased()
+        let cacheKey = "\(smallKind(scaleKey, isDark: isDark))|\(typeKey)"
+        if let cached = smallTypeIcons[cacheKey] { return cached }
+        guard let cg = MetadataCache.rasterize(
+            placeholderIcon(for: entry).settled(isDark: isDark), side: smallSide, scale: CGFloat(scaleKey)) else {
+            return nil
+        }
+        smallTypeIcons[cacheKey] = cg
+        return cg
+    }
+
+    /// Cached real 20pt CGImage if already rasterized, else nil.
+    func cachedSmallCGImage(for item: FileItem, scale: CGFloat, isDark: Bool) -> CGImage? {
+        let scaleKey = max(1, Int(scale.rounded()))
+        let key = smallIconKey(for: item, scaleKey: scaleKey, isDark: isDark)
+        if let cg = smallFileIcons.object(forKey: key) { return cg }
+        if let icon = cachedIcon(for: item),
+           let cg = MetadataCache.rasterize(icon.settled(isDark: isDark), side: smallSide, scale: CGFloat(scaleKey)) {
+            smallFileIcons.setObject(cg, forKey: key, cost: smallCost(scaleKey))
+            return cg
+        }
+        return nil
+    }
+
+    /// Cached CGImage-backed 20pt NSImage (never ISConcreteIcon) for Motion.fly and dragging.
+    func smallNSImage(for item: FileItem, scale: CGFloat, isDark: Bool) -> NSImage {
+        let scaleKey = max(1, Int(scale.rounded()))
+        let key = smallIconKey(for: item, scaleKey: scaleKey, isDark: isDark)
+        if let wrapped = smallWrappedIcons.object(forKey: key) { return wrapped }
+        if let cg = cachedSmallCGImage(for: item, scale: CGFloat(scaleKey), isDark: isDark) {
+            let img = NSImage(cgImage: cg, size: NSSize(width: smallSide, height: smallSide))
+            smallWrappedIcons.setObject(img, forKey: key)
+            return img
+        }
+        let typeKey = (item.entry.isDirectory && !item.entry.isPackage)
+            ? "\0dir" : item.entry.name.fileExtension.lowercased()
+        let cacheKey = "\(smallKind(scaleKey, isDark: isDark))|\(typeKey)"
+        if let wrapped = smallTypeWrapped[cacheKey] { return wrapped }
+        if let cg = smallPlaceholderCGImage(for: item.entry, scale: CGFloat(scaleKey), isDark: isDark) {
+            let img = NSImage(cgImage: cg, size: NSSize(width: smallSide, height: smallSide))
+            smallTypeWrapped[cacheKey] = img
+            return img
+        }
+        return item.icon
     }
 
     /// Cached real file icon if already loaded, else nil (caller shows placeholder).
@@ -177,6 +234,61 @@ final class MetadataCache {
         }
     }
 
+    /// Load and pre-rasterize the real 20pt CGImage off the main thread for list/column cells.
+    func loadSmallIcon(for item: FileItem, scale: CGFloat, isDark: Bool, completion: @escaping (CGImage) -> Void) {
+        let scaleKey = max(1, Int(scale.rounded()))
+        if let ready = cachedSmallCGImage(for: item, scale: CGFloat(scaleKey), isDark: isDark) {
+            completion(ready)
+            return
+        }
+        let path = item.path
+        let fullKey = iconKey(for: item)
+        let smallKey = smallIconKey(for: item, scaleKey: scaleKey, isDark: isDark)
+        let (side, cost) = (smallSide, smallCost(scaleKey))
+        let look = Style.look
+        let isThemed = look.folder != nil && item.isFolder
+        iconQueue.async { [weak self, weak item] in
+            var image = NSWorkspace.shared.icon(forFile: path)
+            if isThemed { image = FolderArt.picture(of: path, system: image, in: look) }
+            guard let cg = MetadataCache.rasterize(image.settled(isDark: isDark), side: side, scale: CGFloat(scaleKey)) else { return }
+            DispatchQueue.main.async {
+                guard look === Style.look else { return }
+                self?.fileIcons.setObject(image, forKey: fullKey, cost: 32 * 1024)
+                self?.smallFileIcons.setObject(cg, forKey: smallKey, cost: cost)
+                item?.cachedIcon = image
+                completion(cg)
+            }
+        }
+    }
+
+    /// Rasterize an NSImage into a premultiplied BGRA8 CGImage at exact point size and scale
+    /// so Core Animation uploads it directly without main-thread IconServices work.
+    static func rasterize(_ image: NSImage, side: CGFloat, scale: CGFloat) -> CGImage? {
+        let px = Int((side * scale).rounded())
+        guard px > 0, let ctx = CGContext(
+            data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.scaleBy(x: scale, y: scale)
+        let src = image.size
+        let drawRect: NSRect
+        if src.width > 0 && src.height > 0 && src.width != src.height {
+            let ratio = min(side / src.width, side / src.height)
+            let w = src.width * ratio
+            let h = src.height * ratio
+            drawRect = NSRect(x: (side - w) / 2, y: (side - h) / 2, width: w, height: h)
+        } else {
+            drawRect = NSRect(x: 0, y: 0, width: side, height: side)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(in: drawRect, from: .zero, operation: .copy, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
+    }
+
     /// Resolve localized folder/app display name off the main thread (for visible
     /// items only — never called across all 10k rows or at launch).
     func loadDisplayName(for item: FileItem, completion: @escaping (String) -> Void) {
@@ -204,4 +316,18 @@ final class MetadataCache {
     private func iconKey(for item: FileItem) -> NSString {
         "\(item.path)|\(item.entry.modified.timeIntervalSince1970)|\(Style.look.version)" as NSString
     }
+
+    private func smallIconKey(for item: FileItem, scaleKey: Int, isDark: Bool) -> NSString {
+        "\(item.path)|\(item.entry.modified.timeIntervalSince1970)|\(smallKind(scaleKey, isDark: isDark))" as NSString
+    }
+
+    /// Everything about a small icon that is not the file. Only a theme's
+    /// folders are different at night.
+    private func smallKind(_ scaleKey: Int, isDark: Bool) -> String {
+        "\(scaleKey)|\(Style.look.version)|\(isDark && Style.look.folder != nil)"
+    }
+
+    /// How large icons are in lists and columns.
+    private var smallSide: CGFloat { Style.look.theme.list.iconSize }
+    private func smallCost(_ scaleKey: Int) -> Int { Int(smallSide * smallSide) * scaleKey * scaleKey * 4 }
 }

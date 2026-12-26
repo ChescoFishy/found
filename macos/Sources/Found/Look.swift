@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// A theme worked out into the colors, fonts and pictures that views use, once,
 /// so that a row being drawn only has to read them.
@@ -134,9 +133,22 @@ final class Look {
         }
     }
 
-    private static let appearances: [NSAppearance.Name] = [
+    fileprivate static let appearances: [NSAppearance.Name] = [
         .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
     ]
+
+    /// A color of its own for hidden and cut files, right in light and in dark.
+    fileprivate static func faded(_ color: NSColor, isSystem: Bool) -> NSColor {
+        if isSystem { return color.withAlphaComponent(Style.faded) }
+        return NSColor(name: nil) { appearance in
+            var faded = color
+            appearance.performAsCurrentDrawingAppearance {
+                let now = color.usingColorSpace(.sRGB) ?? color
+                faded = now.withAlphaComponent(now.alphaComponent * Style.faded)
+            }
+            return faded
+        }
+    }
 
     static func isDark(_ appearance: NSAppearance) -> Bool { appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
 
@@ -207,9 +219,18 @@ final class Look {
 
     // MARK: Type
 
-    func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        Look.font(theme.type.family, size + theme.type.adjust, weight, digits: false)
+    /// Any other size, for panels.
+    func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, digits: Bool = false) -> NSFont {
+        let key = "\(size) \(weight.rawValue) \(digits)"
+        if let ready = fonts[key] { return ready }
+        let font = Look.font(
+            digits ? theme.type.details ?? theme.type.family : theme.type.family,
+            size + theme.type.adjust, weight, digits: digits)
+        fonts[key] = font
+        return font
     }
+    private var fonts: [String: NSFont] = [:]
+    private(set) lazy var rowType = RowType(self)
 
     private static func font(
         _ family: Theme.Typeface.Family, _ size: CGFloat, _ weight: NSFont.Weight, digits: Bool
@@ -232,11 +253,95 @@ final class Look {
             return font
         }
     }
+}
 
-    // MARK: SwiftUI
+/// What a drawn row needs to write with, worked out once per theme.
+final class RowType {
+    typealias Attributes = [NSAttributedString.Key: Any]
 
-    var softStyle: AnyShapeStyle { isSystem ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color(nsColor: inkSoft)) }
-    var inkStyle: AnyShapeStyle { isSystem ? AnyShapeStyle(.primary) : AnyShapeStyle(Color(nsColor: ink)) }
+    let nameHeight: CGFloat
+    let detailHeight: CGFloat
+    /// Of the field that takes the place of the name while it is edited.
+    let fieldHeight: CGFloat
+    private var names: [(Attributes, NSColor)] = []
+    private var details: [Attributes] = []
+
+    init(_ look: Look) {
+        func height(_ font: NSFont) -> CGFloat { ceil(font.ascender - font.descender + font.leading) }
+        nameHeight = max(height(look.nameFont), height(look.folderFont))
+        detailHeight = height(look.detailFont)
+        let sample = NSTextField(labelWithString: "Ag")
+        sample.font = look.nameFont
+        fieldHeight = ceil(sample.intrinsicContentSize.height)
+
+        func paragraph(_ alignment: NSTextAlignment, _ mode: NSLineBreakMode) -> NSParagraphStyle {
+            let style = NSMutableParagraphStyle()
+            style.alignment = alignment
+            style.lineBreakMode = mode
+            return style
+        }
+        let left = paragraph(.left, .byTruncatingMiddle)
+        let onSelection = look.isSystem ? look.selectionInk.withAlphaComponent(0.75) : look.selectionInkSoft
+        for index in 0..<8 {
+            let (isFolder, isChosen, isFaded) = (index & 1 != 0, index & 2 != 0, index & 4 != 0)
+            let (ink, soft) = isChosen ? (look.selectionInk, onSelection) : (look.ink, look.inkSoft)
+            // The system's colors can be faded as they are.
+            let fadedSoft = look.isSystem && isChosen
+                ? look.selectionInk.withAlphaComponent(0.75 * Style.faded) : Look.faded(soft, isSystem: look.isSystem)
+            names.append(([
+                .font: isFolder ? look.folderFont : look.nameFont, .paragraphStyle: left,
+                .foregroundColor: isFaded ? Look.faded(ink, isSystem: look.isSystem) : ink,
+            ], isFaded ? fadedSoft : soft))
+        }
+        for index in 0..<4 {
+            details.append([
+                .font: look.detailFont, .paragraphStyle: paragraph(index & 1 != 0 ? .right : .left, .byTruncatingTail),
+                .foregroundColor: index & 2 != 0 ? look.selectionInkSoft : look.inkSoft,
+            ])
+        }
+        chevronInks = (look.inkFaint, onSelection)
+    }
+
+    /// The name, and the color its extension steps back to.
+    func name(isFolder: Bool, isChosen: Bool, isFaded: Bool) -> (Attributes, NSColor) {
+        names[(isFolder ? 1 : 0) + (isChosen ? 2 : 0) + (isFaded ? 4 : 0)]
+    }
+
+    func detail(isRight: Bool, isChosen: Bool) -> Attributes { details[(isRight ? 1 : 0) + (isChosen ? 2 : 0)] }
+
+    // MARK: The mark that a folder opens into the next column
+
+    static let chevronSize = chevronImage?.size ?? NSSize(width: 6, height: 11)
+    private static let chevronImage = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+    private let chevronInks: (plain: NSColor, chosen: NSColor)
+    private var chevrons: [String: CGImage] = [:]
+
+    func chevron(isChosen: Bool, in view: NSView) -> CGImage? {
+        let scale = max(1, (view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2).rounded())
+        let appearance = view.effectiveAppearance
+        let key = "\(appearance.bestMatch(from: Look.appearances)?.rawValue ?? "") \(isChosen) \(scale)"
+        if let ready = chevrons[key] { return ready }
+        let (width, height) = (ceil(RowType.chevronSize.width), ceil(RowType.chevronSize.height))
+        guard let base = RowType.chevronImage, let context = CGContext(
+            data: nil, width: Int(width * scale), height: Int(height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        appearance.performAsCurrentDrawingAppearance {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            let rect = NSRect(x: 0, y: 0, width: width, height: height)
+            base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+            (isChosen ? chevronInks.chosen : chevronInks.plain).setFill()
+            rect.fill(using: .sourceIn)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        guard let image = context.makeImage() else { return nil }
+        chevrons[key] = image
+        return image
+    }
 }
 
 extension Theme {

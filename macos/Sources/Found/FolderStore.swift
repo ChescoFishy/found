@@ -10,6 +10,21 @@ final class FolderStore {
         let oldCount: Int
     }
 
+    private struct Request {
+        let postpone: () -> Bool
+        let done: (Result<LoadResult, Error>) -> Void
+    }
+
+    private struct Prepared {
+        let newEntries: [Core.Entry]
+        /// Non-nil whenever items changed structurally (or on first load); matches `newEntries` 1:1.
+        let builtItems: [FileItem]?
+        /// Surviving items whose metadata changed, applied on main before delivery.
+        let updates: [(Int, Core.Entry)]
+        let diff: ListDiff
+        let newIndex: [String: Int]?
+    }
+
     var order = Preferences.order
     private var folders: [String: [FileItem]] = [:]
     private var entriesByFolder: [String: [Core.Entry]] = [:]
@@ -19,7 +34,17 @@ final class FolderStore {
     /// a diff is only valid against the contents it was computed from.
     private var landedLoad: [String: Int] = [:]
     private var lastLoad = 0
+    /// At most one listing runs per folder at a time; bursts coalesce into one
+    /// follow-up load so concurrent scans never race or force full reloads.
+    private var inFlight: Set<String> = []
+    private var pending: [String: [Request]] = [:]
     private static let queue = DispatchQueue(label: "found.listing", qos: .userInitiated, attributes: .concurrent)
+    /// Releases large evicted arrays/dictionaries off the main thread.
+    private static let disposalQueue = DispatchQueue(label: "found.dispose", qos: .utility)
+
+    private static func dispose(_ value: Any) {
+        disposalQueue.async { _ = value }
+    }
 
     func items(in folder: String) -> [FileItem]? { folders[folder] }
 
@@ -35,10 +60,17 @@ final class FolderStore {
     var loadedFolders: [String] { Array(folders.keys) }
 
     func forget(outside root: String) {
-        folders = folders.filter { $0.key.isInside(root) }
-        entriesByFolder = entriesByFolder.filter { $0.key.isInside(root) }
-        indexByFolder = indexByFolder.filter { $0.key.isInside(root) }
-        landedLoad = landedLoad.filter { $0.key.isInside(root) }
+        let evicted = folders.keys.filter { !$0.isInside(root) }
+        guard !evicted.isEmpty else { return }
+        var trash: [Any] = []
+        trash.reserveCapacity(evicted.count * 3)
+        for key in evicted {
+            if let v = folders.removeValue(forKey: key) { trash.append(v) }
+            if let v = entriesByFolder.removeValue(forKey: key) { trash.append(v) }
+            if let v = indexByFolder.removeValue(forKey: key) { trash.append(v) }
+            landedLoad.removeValue(forKey: key)
+        }
+        FolderStore.dispose(trash)
     }
 
     /// `postpone` is asked just before the new contents replace the old; if it
@@ -47,94 +79,227 @@ final class FolderStore {
         _ folder: String, postpone: @escaping () -> Bool = { false },
         then done: @escaping (Result<LoadResult, Error>) -> Void
     ) {
+        let request = Request(postpone: postpone, done: done)
+        if inFlight.contains(folder) {
+            pending[folder, default: []].append(request)
+            return
+        }
+        startLoad(folder, requests: [request])
+    }
+
+    private func startLoad(_ folder: String, requests: [Request]) {
+        inFlight.insert(folder)
         lastLoad += 1
         let thisLoad = lastLoad
         let basedOn = landedLoad[folder]
         let order = order
         let showHidden = Preferences.showHidden
         let oldEntries = entriesByFolder[folder]
+        let oldItems = folders[folder]
+        let oldIndex = indexByFolder[folder]
         let signpostID = Perf.signposter.makeSignpostID()
         let state = Perf.signposter.beginInterval("CoreList", id: signpostID)
 
-        FolderStore.queue.async {
+        FolderStore.queue.async { [weak self] in
             do {
                 let newEntries = try Core.list(folder, showHidden: showHidden, order: order)
-
-                if let oldEntries {
-                    // Refresh: compute minimal diff and build only inserted FileItems off-main.
-                    let diff = ListDiff.compute(
-                        old: oldEntries, new: newEntries,
-                        id: \.path, changed: { $0.differs(from: $1) })
-                    let inserted: [Int: FileItem]
-                    let newIndex: [String: Int]?
-                    if diff.shouldReloadAll {
-                        inserted = [:]
-                        newIndex = FolderStore.makeIndex(newEntries)
-                    } else {
-                        var map: [Int: FileItem] = Dictionary(minimumCapacity: diff.insertions.count)
-                        for idx in diff.insertions {
-                            map[idx] = FileItem(newEntries[idx])
-                        }
-                        inserted = map
-                        // Only rebuild the full index map when indices actually shifted.
-                        let indicesShifted = !diff.removals.isEmpty || !diff.insertions.isEmpty || !diff.tableMoves.isEmpty
-                        newIndex = indicesShifted ? FolderStore.makeIndex(newEntries) : nil
+                let prepared = FolderStore.prepare(
+                    newEntries: newEntries,
+                    oldEntries: oldEntries,
+                    oldItems: oldItems,
+                    oldIndex: oldIndex)
+                Perf.signposter.endInterval("CoreList", state)
+                DispatchQueue.main.async {
+                    guard let self else {
+                        FolderStore.dispose(prepared)
+                        return
                     }
-                    Perf.signposter.endInterval("CoreList", state)
-                    DispatchQueue.main.async {
-                        if postpone() { return }
-                        if let unchanged = self.keepIfNewer(than: thisLoad, in: folder) {
-                            return done(.success(unchanged))
-                        }
-                        // Another load landed meanwhile: compare with what it left.
-                        let isStale = self.landedLoad[folder] != basedOn
-                        let current = isStale ? self.entriesByFolder[folder] ?? [] : oldEntries
-                        let applied = self.applyRefresh(
-                            folder: folder, newEntries: newEntries,
-                            newIndex: isStale ? FolderStore.makeIndex(newEntries) : newIndex,
-                            expectedOldCount: current.count,
-                            precomputedDiff: isStale
-                                ? ListDiff.compute(
-                                    old: current, new: newEntries,
-                                    id: \.path, changed: { $0.differs(from: $1) })
-                                : diff,
-                            prebuiltInserts: isStale ? [:] : inserted)
-                        self.landedLoad[folder] = thisLoad
-                        done(.success(applied))
-                    }
-                } else {
-                    // Initial open: build all FileItems + index map completely off the main thread!
-                    let built = newEntries.map(FileItem.init)
-                    let newIndex = FolderStore.makeIndex(newEntries)
-                    Perf.signposter.endInterval("CoreList", state)
-                    DispatchQueue.main.async {
-                        if postpone() { return }
-                        if let unchanged = self.keepIfNewer(than: thisLoad, in: folder) {
-                            return done(.success(unchanged))
-                        }
-                        self.landedLoad[folder] = thisLoad
-                        let oldCount = self.folders[folder]?.count ?? 0
-                        if self.folders[folder] != nil {
-                            // Another load landed first; reuse existing instances cleanly.
-                            let applied = self.applyRefresh(
-                                folder: folder, newEntries: newEntries, newIndex: newIndex,
-                                expectedOldCount: -1, precomputedDiff: .reloadAll,
-                                prebuiltInserts: [:])
-                            done(.success(applied))
-                        } else {
-                            self.folders[folder] = built
-                            self.entriesByFolder[folder] = newEntries
-                            self.indexByFolder[folder] = newIndex
-                            done(.success(LoadResult(items: built, diff: .reloadAll, oldCount: oldCount)))
-                        }
-                    }
+                    self.finishLoad(
+                        folder: folder, thisLoad: thisLoad, basedOn: basedOn,
+                        order: order, showHidden: showHidden,
+                        prepared: prepared, requests: requests)
                 }
             } catch {
                 Perf.signposter.endInterval("CoreList", state)
                 DispatchQueue.main.async {
-                    done(.failure(error))
+                    guard let self else { return }
+                    for req in requests { req.done(.failure(error)) }
+                    self.drainPending(folder)
                 }
             }
+        }
+    }
+
+    /// Computes the diff, rebuilds the new item array while preserving `FileItem`
+    /// identities, and builds the path index — all off the main thread without
+    /// mutating any existing `FileItem`.
+    private static func prepare(
+        newEntries: [Core.Entry],
+        oldEntries: [Core.Entry]?,
+        oldItems: [FileItem]?,
+        oldIndex: [String: Int]?
+    ) -> Prepared {
+        guard let oldEntries, let oldItems, let oldIndex, oldEntries.count == oldItems.count else {
+            return Prepared(
+                newEntries: newEntries,
+                builtItems: newEntries.map(FileItem.init),
+                updates: [],
+                diff: .reloadAll,
+                newIndex: makeIndex(newEntries))
+        }
+
+        var diff = ListDiff.compute(
+            old: oldEntries, new: newEntries,
+            id: \.path, changed: { $0.differs(from: $1) })
+
+        if diff.isEmpty {
+            return Prepared(newEntries: newEntries, builtItems: nil, updates: [], diff: .unchanged, newIndex: nil)
+        }
+
+        let hasStructure = diff.shouldReloadAll
+            || !diff.removals.isEmpty || !diff.insertions.isEmpty || !diff.tableMoves.isEmpty
+        if !hasStructure {
+            var updates: [(Int, Core.Entry)] = []
+            updates.reserveCapacity(diff.updates.count)
+            var typeFlipped = false
+            for idx in diff.updates {
+                if oldEntries[idx].isDirectory != newEntries[idx].isDirectory {
+                    typeFlipped = true
+                    break
+                }
+                updates.append((idx, newEntries[idx]))
+            }
+            if !typeFlipped {
+                return Prepared(newEntries: newEntries, builtItems: nil, updates: updates, diff: diff, newIndex: nil)
+            }
+            diff = .reloadAll
+        }
+
+        var rebuilt: [FileItem] = []
+        rebuilt.reserveCapacity(newEntries.count)
+        var updates: [(Int, Core.Entry)] = []
+        var typeFlipped = false
+        for (idx, entry) in newEntries.enumerated() {
+            if let oi = oldIndex[entry.path] {
+                if oldEntries[oi].isDirectory == entry.isDirectory {
+                    rebuilt.append(oldItems[oi])
+                    if oldEntries[oi].differs(from: entry) {
+                        updates.append((idx, entry))
+                    }
+                } else {
+                    typeFlipped = true
+                    rebuilt.append(FileItem(entry))
+                }
+            } else {
+                rebuilt.append(FileItem(entry))
+            }
+        }
+        if typeFlipped { diff = .reloadAll }
+        return Prepared(
+            newEntries: newEntries,
+            builtItems: rebuilt,
+            updates: updates,
+            diff: diff,
+            newIndex: makeIndex(newEntries))
+    }
+
+    private func finishLoad(
+        folder: String,
+        thisLoad: Int,
+        basedOn: Int?,
+        order: Core.Order,
+        showHidden: Bool,
+        prepared: Prepared,
+        requests: [Request]
+    ) {
+        // Re-scan if sort order or hidden filter changed while this listing ran.
+        if self.order != order || Preferences.showHidden != showHidden {
+            restart(folder, merging: requests, disposing: prepared)
+            return
+        }
+
+        // Only requests that did not postpone proceed; if all postponed, drop without mutating.
+        let active = requests.filter { !$0.postpone() }
+        guard !active.isEmpty else {
+            FolderStore.dispose(prepared)
+            drainPending(folder)
+            return
+        }
+
+        if let unchanged = keepIfNewer(than: thisLoad, in: folder) {
+            FolderStore.dispose(prepared)
+            deliver(unchanged, to: active)
+            drainPending(folder)
+            return
+        }
+
+        // If `forget(outside:)` evicted this folder while loading, re-scan cleanly
+        // against the current state so diff and stored rows always agree.
+        guard landedLoad[folder] == basedOn else {
+            restart(folder, merging: active, disposing: prepared)
+            return
+        }
+
+        let result: LoadResult
+        if prepared.diff.isEmpty, let existing = folders[folder] {
+            landedLoad[folder] = thisLoad
+            result = LoadResult(items: existing, diff: .unchanged, oldCount: existing.count)
+            FolderStore.dispose(prepared)
+        } else if let built = prepared.builtItems {
+            for (idx, entry) in prepared.updates { built[idx].update(entry) }
+            let oldItems = folders[folder]
+            let oldEntries = entriesByFolder[folder]
+            let oldIndex = indexByFolder[folder]
+            let oldCount = oldItems?.count ?? 0
+            folders[folder] = built
+            entriesByFolder[folder] = prepared.newEntries
+            if let newIndex = prepared.newIndex { indexByFolder[folder] = newIndex }
+            landedLoad[folder] = thisLoad
+            result = LoadResult(items: built, diff: prepared.diff, oldCount: oldCount)
+            FolderStore.dispose((oldItems, oldEntries, oldIndex))
+        } else if let existing = folders[folder] {
+            for (idx, entry) in prepared.updates { existing[idx].update(entry) }
+            let oldEntries = entriesByFolder[folder]
+            entriesByFolder[folder] = prepared.newEntries
+            landedLoad[folder] = thisLoad
+            result = LoadResult(items: existing, diff: prepared.diff, oldCount: existing.count)
+            if let oldEntries { FolderStore.dispose(oldEntries) }
+        } else {
+            restart(folder, merging: active, disposing: prepared)
+            return
+        }
+
+        deliver(result, to: active)
+        drainPending(folder)
+    }
+
+    private func restart(_ folder: String, merging requests: [Request], disposing value: Any) {
+        var merged = requests
+        if let queued = pending.removeValue(forKey: folder) {
+            merged.append(contentsOf: queued)
+        }
+        FolderStore.dispose(value)
+        inFlight.remove(folder)
+        startLoad(folder, requests: merged)
+    }
+
+    private func deliver(_ result: LoadResult, to requests: [Request]) {
+        guard let first = requests.first else { return }
+        first.done(.success(result))
+        if requests.count > 1 {
+            // The view already applied `result.diff` in the first callback; any
+            // coalesced waiters only need the settled state (e.g. to select files).
+            let settled = LoadResult(items: result.items, diff: .unchanged, oldCount: result.items.count)
+            for req in requests.dropFirst() {
+                req.done(.success(settled))
+            }
+        }
+    }
+
+    private func drainPending(_ folder: String) {
+        inFlight.remove(folder)
+        if let next = pending.removeValue(forKey: folder) {
+            startLoad(folder, requests: next)
         }
     }
 
@@ -150,69 +315,5 @@ final class FolderStore {
             map[e.path] = i
         }
         return map
-    }
-
-    private func applyRefresh(
-        folder: String,
-        newEntries: [Core.Entry],
-        newIndex: [String: Int]?,
-        expectedOldCount: Int,
-        precomputedDiff: ListDiff,
-        prebuiltInserts: [Int: FileItem]
-    ) -> LoadResult {
-        let oldItems = folders[folder] ?? []
-        let oldCount = oldItems.count
-
-        // Fast incremental path: reuse existing FileItems in place with O(diff) work on main thread.
-        if !precomputedDiff.shouldReloadAll, oldCount == expectedOldCount {
-            var current = oldItems
-            // 1. Remove in descending order
-            for idx in precomputedDiff.removals.reversed() {
-                current.remove(at: idx)
-            }
-            // 2. Apply sequential moves
-            for move in precomputedDiff.tableMoves {
-                let item = current.remove(at: move.from)
-                current.insert(item, at: move.to)
-            }
-            // 3. Insert new items at their final indices
-            for idx in precomputedDiff.insertions {
-                let item = prebuiltInserts[idx] ?? FileItem(newEntries[idx])
-                current.insert(item, at: idx)
-            }
-            // 4. Update metadata on surviving changed items only.
-            // If any path flipped between file and directory, fall back so NSOutlineView refreshes expandability.
-            var typeFlipped = false
-            for idx in precomputedDiff.updates {
-                if current[idx].entry.isDirectory != newEntries[idx].isDirectory {
-                    typeFlipped = true
-                    break
-                }
-            }
-            if !typeFlipped {
-                for idx in precomputedDiff.updates {
-                    current[idx].update(newEntries[idx])
-                }
-                folders[folder] = current
-                entriesByFolder[folder] = newEntries
-                if let newIndex { indexByFolder[folder] = newIndex }
-                return LoadResult(items: current, diff: precomputedDiff, oldCount: oldCount)
-            }
-        }
-
-        // Full reload path: still preserve FileItem identities for matching paths/types.
-        var known: [String: FileItem] = Dictionary(minimumCapacity: oldItems.count)
-        for item in oldItems { known[item.path] = item }
-        let items = newEntries.map { entry -> FileItem in
-            if let existing = known[entry.path], existing.entry.isDirectory == entry.isDirectory {
-                existing.update(entry)
-                return existing
-            }
-            return FileItem(entry)
-        }
-        folders[folder] = items
-        entriesByFolder[folder] = newEntries
-        indexByFolder[folder] = newIndex ?? FolderStore.makeIndex(newEntries)
-        return LoadResult(items: items, diff: .reloadAll, oldCount: oldCount)
     }
 }

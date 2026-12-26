@@ -68,13 +68,28 @@ class MarkedRowView: NSTableRowView {
     override var isEmphasized: Bool { didSet { tellCells() } }
 
     private func tellCells() {
-        guard !Style.look.isSystem else { return }
-        for view in subviews { (view as? InkFollower)?.isChosen = isInked }
+        if !Style.look.isSystem { subviews.forEach(tell) }
+    }
+
+    private func tell(_ view: NSView) {
+        if let cell = view as? InkFollower {
+            cell.isChosen = isInked
+        } else if view is NSButton {
+            // The triangle of a folder is the system's: white in dark, black in
+            // light. On a selection it takes the one that can be seen.
+            view.appearance = isInked
+                ? NSAppearance(named: Style.look.isSelectionInkBright(in: self) ? .darkAqua : .aqua) : nil
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        tellCells()
     }
 
     override func didAddSubview(_ view: NSView) {
         super.didAddSubview(view)
-        if !Style.look.isSystem { (view as? InkFollower)?.isChosen = isInked }
+        if !Style.look.isSystem { tell(view) }
     }
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle {
@@ -115,24 +130,6 @@ final class SidebarRowView: MarkedRowView {
         Theme.RowMark.outline(inset: inset, corner: corner, width: 2)
             .draw(in: bounds, gap: 0, fill: .clear, mark: look.selectionMark)
     }
-}
-
-/// One line of text in a column of details.
-final class DetailCell: NSTableCellView, InkFollower {
-    private var styled = 0
-    var isChosen = false { didSet { if isChosen != oldValue { ink() } } }
-
-    func show(_ text: String) {
-        if styled != Style.look.version {
-            styled = Style.look.version
-            textField?.font = Style.look.detailFont
-            isChosen = false
-            ink()
-        }
-        textField?.stringValue = text
-    }
-
-    private func ink() { textField?.textColor = isChosen ? Style.look.selectionInkSoft : Style.look.inkSoft }
 }
 
 extension NSBox {

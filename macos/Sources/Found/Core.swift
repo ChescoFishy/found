@@ -6,37 +6,42 @@ enum Core {
     struct Entry {
         let path: String
         let name: String
-        /// Nil for a folder that has not been measured.
-        let size: Int64?
+        /// Negative when unmeasured (avoids 16-byte Optional<Int64> padding).
+        private let rawSize: Int64
+        var size: Int64? { rawSize < 0 ? nil : rawSize }
         let modified: Date
         let created: Date
+        /// Inode status change time (ctime, ns) so xattr/tag edits are detected.
+        let changed: Int64
         let isDirectory: Bool
         let isSymlink: Bool
         let isHidden: Bool
         let isPackage: Bool
 
-        fileprivate init(_ raw: FdEntry, parentPrefix: String?) {
+        fileprivate init(_ raw: FdEntry, parentPrefixBytes: [UInt8]?) {
             let decodedName = Core.decodeUTF8(raw.name, count: Int(raw.name_len))
             name = decodedName
-            if let parentPrefix {
-                path = parentPrefix + decodedName
+            if let parentPrefixBytes {
+                path = Core.joinUTF8(prefix: parentPrefixBytes, name: decodedName)
             } else if let rawPath = raw.path {
                 path = Core.decodeUTF8(rawPath, count: Int(raw.path_len))
             } else {
                 path = decodedName
             }
-            size = raw.size < 0 ? nil : raw.size
+            rawSize = raw.size
             modified = Date(timeIntervalSince1970: Double(raw.modified) / 1000)
             created = Date(timeIntervalSince1970: Double(raw.created) / 1000)
+            changed = raw.changed
             isDirectory = raw.is_dir
             isSymlink = raw.is_symlink
             isHidden = raw.is_hidden
             isPackage = raw.is_package
         }
 
-        /// True if any displayed field changed between two snapshots of the same path.
+        /// True if any displayed field or inode metadata changed between snapshots.
         func differs(from other: Entry) -> Bool {
-            size != other.size || modified != other.modified || created != other.created
+            rawSize != other.rawSize || modified != other.modified || created != other.created
+                || changed != other.changed
                 || isDirectory != other.isDirectory || isSymlink != other.isSymlink
                 || isHidden != other.isHidden || isPackage != other.isPackage
                 || name != other.name
@@ -395,15 +400,47 @@ enum Core {
         }
     }
 
+    /// Build `prefix + name` with exact UTF-8 capacity so Swift's String
+    /// concatenation does not over-allocate into the next power-of-two bucket.
+    private static func joinUTF8(prefix: [UInt8], name: String) -> String {
+        let nameLen = name.utf8.count
+        let total = prefix.count + nameLen
+        return String(unsafeUninitializedCapacity: total) { dst in
+            guard let base = dst.baseAddress else { return 0 }
+            if !prefix.isEmpty {
+                prefix.withUnsafeBytes { src in
+                    if let srcBase = src.baseAddress { memcpy(base, srcBase, prefix.count) }
+                }
+            }
+            if nameLen > 0 {
+                let copied = name.utf8.withContiguousStorageIfAvailable { src -> Bool in
+                    if let srcBase = src.baseAddress {
+                        memcpy(base.advanced(by: prefix.count), srcBase, nameLen)
+                    }
+                    return true
+                } ?? false
+                if !copied {
+                    var offset = prefix.count
+                    for byte in name.utf8 {
+                        base[offset] = byte
+                        offset += 1
+                    }
+                }
+            }
+            return total
+        }
+    }
+
     private static func take(_ listing: OpaquePointer, parentPrefix: String?) -> [Entry] {
         defer { fd_listing_free(listing) }
         var count = 0
         let entries = fd_listing_entries(listing, &count)
         guard count > 0, let entries else { return [] }
+        let prefixBytes = parentPrefix.map { Array($0.utf8) }
         var out: [Entry] = []
         out.reserveCapacity(count)
         for i in 0..<count {
-            out.append(Entry(entries[i], parentPrefix: parentPrefix))
+            out.append(Entry(entries[i], parentPrefixBytes: prefixBytes))
         }
         return out
     }
@@ -416,12 +453,28 @@ enum Core {
     private static func withCStrings<T>(
         _ strings: [String], _ body: (UnsafePointer<UnsafePointer<CChar>?>) throws -> T
     ) rethrows -> T {
-        let copies = strings.map { strdup($0) }
-        defer { copies.forEach { free($0) } }
-        return try copies.map { UnsafePointer($0) }.withUnsafeBufferPointer { buffer in
+        guard !strings.isEmpty else {
             // An empty array has no address, and the engine reads nothing then.
             var none: UnsafePointer<CChar>?
-            return try buffer.baseAddress.map(body) ?? body(&none)
+            return try body(&none)
+        }
+        var totalBytes = strings.count
+        for s in strings { totalBytes += s.utf8.count }
+        var arena: [UInt8] = []
+        arena.reserveCapacity(totalBytes)
+        var offsets: [Int] = []
+        offsets.reserveCapacity(strings.count)
+        for s in strings {
+            offsets.append(arena.count)
+            arena.append(contentsOf: s.utf8)
+            arena.append(0)
+        }
+        return try arena.withUnsafeBytes { raw in
+            let base = raw.bindMemory(to: CChar.self).baseAddress!
+            var ptrs: [UnsafePointer<CChar>?] = []
+            ptrs.reserveCapacity(offsets.count)
+            for off in offsets { ptrs.append(base.advanced(by: off)) }
+            return try ptrs.withUnsafeBufferPointer { try body($0.baseAddress!) }
         }
     }
 }

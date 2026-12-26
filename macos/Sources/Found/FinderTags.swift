@@ -61,8 +61,17 @@ enum FinderTagColor: Int, CaseIterable {
 
     var defaultTag: FinderTag { FinderTag(name: title, colorIndex: rawValue) }
 
+    private static let cachedDefaultDots: [FinderTagColor: NSImage] = Dictionary(
+        uniqueKeysWithValues: FinderTagColor.allCases.map { ($0, $0.makeDotImage(diameter: 10)) }
+    )
+
     /// Small colored dot image suitable for menu items.
     func dotImage(diameter: CGFloat = 10) -> NSImage {
+        if diameter == 10, let cached = FinderTagColor.cachedDefaultDots[self] { return cached }
+        return makeDotImage(diameter: diameter)
+    }
+
+    private func makeDotImage(diameter: CGFloat) -> NSImage {
         let size = NSSize(width: diameter + 2, height: diameter + 2)
         return NSImage(size: size, flipped: false) { _ in
             let rect = NSRect(x: 1, y: 1, width: diameter, height: diameter)
@@ -108,7 +117,13 @@ final class FinderTags {
 
     private final class TagBox {
         let tags: [FinderTag]
-        init(_ tags: [FinderTag]) { self.tags = tags }
+        let modified: Date
+        let changed: Int64
+        init(_ tags: [FinderTag], modified: Date, changed: Int64) {
+            self.tags = tags
+            self.modified = modified
+            self.changed = changed
+        }
     }
 
     private init() {
@@ -117,7 +132,8 @@ final class FinderTags {
 
     func cached(for item: FileItem) -> [FinderTag]? {
         if let loaded = item.loadedTags { return loaded }
-        if let box = cache.object(forKey: cacheKey(for: item)) {
+        if let box = cache.object(forKey: item.path as NSString),
+           box.changed == item.entry.changed, box.modified == item.entry.modified {
             item.loadedTags = box.tags
             return box.tags
         }
@@ -131,13 +147,23 @@ final class FinderTags {
             return
         }
         let path = item.path
-        let key = cacheKey(for: item)
+        let modified = item.entry.modified
+        let changed = item.entry.changed
+        let key = path as NSString
         queue.async { [weak self, weak item] in
+            guard item != nil else { return }
             let tags = FinderTags.readSync(at: path)
             DispatchQueue.main.async {
-                self?.cache.setObject(TagBox(tags), forKey: key)
+                let previous = self?.cache.object(forKey: key)
+                self?.cache.setObject(TagBox(tags, modified: modified, changed: changed), forKey: key)
                 item?.loadedTags = tags
                 completion(tags)
+                // If Finder changed a file's tags externally, notify listeners (e.g. Inspector).
+                if let previous, previous.tags != tags {
+                    NotificationCenter.default.post(
+                        name: FinderTags.didChange, object: nil,
+                        userInfo: [FinderTags.pathsUserInfoKey: Set([path]), "tags": [path: tags]])
+                }
             }
         }
     }
@@ -179,15 +205,38 @@ final class FinderTags {
         }
     }
 
-    func invalidate(paths: [String], newTags: [String: [FinderTag]]? = nil) {
-        cache.removeAllObjects()
+    static func fileStamp(at path: String) -> (modified: Date, changed: Int64)? {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return nil }
+        let sec = Int64(st.st_mtimespec.tv_sec)
+        let nsec = Int64(st.st_mtimespec.tv_nsec)
+        let modMs: Int64 = if sec >= 0 {
+            sec &* 1000 &+ nsec / 1_000_000
+        } else if nsec == 0 {
+            sec &* 1000
+        } else {
+            (sec &+ 1) &* 1000 &- (1_000_000_000 - nsec) / 1_000_000
+        }
+        let chgNs = Int64(st.st_ctimespec.tv_sec) &* 1_000_000_000 &+ Int64(st.st_ctimespec.tv_nsec)
+        return (Date(timeIntervalSince1970: Double(modMs) / 1000), chgNs)
+    }
+
+    func invalidate(
+        paths: [String],
+        newTags: [String: [FinderTag]]? = nil,
+        stamps: [String: (modified: Date, changed: Int64)]? = nil
+    ) {
+        for path in paths {
+            let key = path as NSString
+            if let tags = newTags?[path], let stamp = stamps?[path] {
+                cache.setObject(TagBox(tags, modified: stamp.modified, changed: stamp.changed), forKey: key)
+            } else {
+                cache.removeObject(forKey: key)
+            }
+        }
         NotificationCenter.default.post(
             name: FinderTags.didChange, object: nil,
             userInfo: [FinderTags.pathsUserInfoKey: Set(paths), "tags": newTags ?? [:]])
-    }
-
-    private func cacheKey(for item: FileItem) -> NSString {
-        "\(item.path)|\(item.entry.modified.timeIntervalSince1970)" as NSString
     }
 }
 

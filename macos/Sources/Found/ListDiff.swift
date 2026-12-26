@@ -80,10 +80,10 @@ struct ListDiff {
                 tableMoves: [], collectionMoves: [],
                 updates: updates, shouldReloadAll: false)
         }
-        // Pure contiguous insertion (e.g. 1 file created).
+        // Pure contiguous insertion (e.g. 1 file or a burst of files created).
         if prefix == oldEnd {
             let inserted = IndexSet(integersIn: prefix..<newEnd)
-            if shouldFallBack(changes: inserted.count, maxCount: max(oldCount, newCount)) {
+            if shouldFallBack(changes: inserted.count, maxCount: max(oldCount, newCount), hasMoves: false) {
                 return .reloadAll
             }
             return ListDiff(
@@ -91,10 +91,10 @@ struct ListDiff {
                 tableMoves: [], collectionMoves: [],
                 updates: updates, shouldReloadAll: false)
         }
-        // Pure contiguous removal (e.g. 1 file deleted).
+        // Pure contiguous removal (e.g. 1 file or a burst of files deleted).
         if prefix == newEnd {
             let removed = IndexSet(integersIn: prefix..<oldEnd)
-            if shouldFallBack(changes: removed.count, maxCount: max(oldCount, newCount)) {
+            if shouldFallBack(changes: removed.count, maxCount: max(oldCount, newCount), hasMoves: false) {
                 return .reloadAll
             }
             return ListDiff(
@@ -139,7 +139,7 @@ struct ListDiff {
 
         let maxCount = max(oldCount, newCount)
         let structuralBase = removals.count + insertions.count
-        if shouldFallBack(changes: structuralBase, maxCount: maxCount) {
+        if shouldFallBack(changes: structuralBase, maxCount: maxCount, hasMoves: false) {
             return .reloadAll
         }
 
@@ -164,7 +164,7 @@ struct ListDiff {
         // minimum number of out-of-order items are moved.
         let lisMask = longestIncreasingSubsequenceMask(survivingOld.map(\.newIdx))
         let moveCount = survivingOld.count - lisMask.reduce(0) { $0 + ($1 ? 1 : 0) }
-        if shouldFallBack(changes: structuralBase + moveCount, maxCount: maxCount) {
+        if shouldFallBack(changes: structuralBase + moveCount, maxCount: maxCount, hasMoves: true) {
             return .reloadAll
         }
 
@@ -211,8 +211,10 @@ struct ListDiff {
             updates: updates, shouldReloadAll: false)
     }
 
-    private static func shouldFallBack(changes: Int, maxCount: Int) -> Bool {
-        if changes > 200 { return true }
+    /// Unanimated batch inserts/removals without moves stay far faster than a
+    /// full `reloadData()` on 10k-row tables, which tears down every visible row.
+    private static func shouldFallBack(changes: Int, maxCount: Int, hasMoves: Bool) -> Bool {
+        if changes > (hasMoves ? 200 : 2000) { return true }
         if maxCount > 20 && changes * 2 > maxCount { return true }
         return false
     }

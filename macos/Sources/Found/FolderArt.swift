@@ -1,5 +1,20 @@
 import AppKit
 
+/// A folder that looks different in light and in dark. Views that draw it need
+/// not know; bitmaps made from it are for one of the two.
+private final class FolderPicture: NSImage {
+    /// Set once, before anyone else has seen the picture.
+    nonisolated(unsafe) var pair: (day: NSImage, night: NSImage)?
+}
+
+extension NSImage {
+    /// The picture as it is in one appearance.
+    func settled(isDark: Bool) -> NSImage {
+        guard let pair = (self as? FolderPicture)?.pair else { return self }
+        return isDark ? pair.night : pair.day
+    }
+}
+
 /// Folders in a theme's own colors, painted once and then only copied.
 enum FolderArt {
     /// One picture for light and dark, sharp at every size the app uses.
@@ -37,10 +52,12 @@ enum FolderArt {
             day.addRepresentation(paint(light, pixels))
             night.addRepresentation(paint(dark, pixels))
         }
-        return NSImage(size: size, flipped: false) { square in
+        let both = FolderPicture(size: size, flipped: false) { square in
             (Look.isDark(.currentDrawing()) ? night : day).draw(in: square)
             return true
         }
+        both.pair = (day, night)
+        return both
     }
 
     /// The same as the system's own icons.

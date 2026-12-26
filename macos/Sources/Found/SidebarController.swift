@@ -34,6 +34,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     private var rebuildGeneration = 0
     /// The row size the system picked for this list, which follows its settings.
     private var ownRowSize = NSTableView.RowSizeStyle.default
+    private lazy var ownRowHeight = outline.rowHeight
     private static let sidebarQueue = DispatchQueue(label: "found.sidebar", qos: .userInitiated)
     private static var cachedVolumes: [(path: String, name: String, symbol: String, isEjectable: Bool)] = []
 
@@ -81,8 +82,14 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     private func dress() {
         let look = Style.look
         let height = look.theme.sidebar.rowHeight
-        outline.rowSizeStyle = look.isSystem || height == 0 ? ownRowSize : .custom
-        if !look.isSystem, height > 0 { outline.rowHeight = height }
+        if look.isSystem || height == 0 {
+            // A height once set outlives the change of style.
+            if outline.rowSizeStyle != ownRowSize { outline.rowHeight = ownRowHeight }
+            outline.rowSizeStyle = ownRowSize
+        } else {
+            outline.rowSizeStyle = .custom
+            outline.rowHeight = height
+        }
         (view as? Surface)?.fill = look.sidebar
     }
 

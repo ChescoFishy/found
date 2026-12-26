@@ -80,22 +80,44 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
     private func rearrange(glides: Bool, _ change: () -> Void) {
         guard let clip = (view as? NSScrollView)?.contentView else { return }
         let columns = layout.columns
+        let oldItemHeight = layout.itemSize.height
         let visible = collection.visibleItems().compactMap { item in
             collection.indexPath(for: item).map { (item.view, $0.item, layout.frame(at: $0.item)) }
         }
         let top = clip.bounds.minY
-        // At the top there is nothing above to lose: stay there.
-        let isAtTop = pinchPoint == nil && top <= -clip.contentInsets.top
+        let minTop = -clip.contentInsets.top
+        // At the top (nothing above row 0 scrolled off) there is nothing to lose: stay there.
+        let isAtTop = pinchPoint == nil && top <= minTop + layout.inset
+        let wasNearTop = top - minTop < layout.inset + oldItemHeight
         let anchor = isAtTop ? nil : anchorIndex(in: clip.documentVisibleRect)
         let height = anchor.map { layout.frame(at: $0).midY - top }
 
         change()
         collection.layoutSubtreeIfNeeded()
-        if let anchor, let height {
+        if isAtTop {
+            // Snap cleanly to the top margin so row 0 is never left partly hidden.
+            let topOrigin = NSPoint(x: clip.bounds.origin.x, y: minTop)
+            if topOrigin != clip.bounds.origin {
+                clip.scroll(to: topOrigin)
+                (view as? NSScrollView)?.reflectScrolledClipView(clip)
+            }
+        } else if let anchor, let height {
             var bounds = clip.bounds
-            bounds.origin.y = layout.frame(at: anchor).midY - height
-            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
-            (view as? NSScrollView)?.reflectScrolledClipView(clip)
+            let target = layout.frame(at: anchor)
+            bounds.origin.y = target.midY - height
+            var origin = clip.constrainBoundsRect(bounds).origin
+            let visibleHeight = clip.bounds.height - clip.contentInsets.top - clip.contentInsets.bottom
+            // Don't leave the top row partly hidden when starting near the top
+            // if scrolling cleanly to the top still keeps the anchor in view.
+            if origin.y > minTop,
+               target.maxY <= visibleHeight,
+               wasNearTop || origin.y - minTop < layout.inset + layout.itemSize.height {
+                origin.y = minTop
+            }
+            if origin != clip.bounds.origin {
+                clip.scroll(to: origin)
+                (view as? NSScrollView)?.reflectScrolledClipView(clip)
+            }
         }
 
         guard layout.columns != columns || glides else { return }
@@ -148,6 +170,7 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
 
     override func reload(_ folder: String) {
         guard folder == pane.folder else { return }
+        let switchingFolder = !shownFolder.isEmpty && shownFolder != folder
         let selected: Set<String>
         if shownFolder == folder, !collection.selectionIndexPaths.isEmpty {
             let items = pane.items
@@ -160,7 +183,15 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
         shownFolder = folder
         displayedCount = pane.items.count
         collection.reloadData()
-        select(selected, reveal: false)
+        if switchingFolder {
+            // `PaneController.arrive` immediately calls `select(_:reveal:)` next;
+            // skip the redundant empty `selectionChanged()` / `PathTrail.rebuild()`.
+            if !collection.selectionIndexPaths.isEmpty {
+                collection.selectionIndexPaths = []
+            }
+        } else {
+            select(selected, reveal: false)
+        }
     }
 
     override func apply(diff: ListDiff, in folder: String, oldCount: Int) {
@@ -235,8 +266,14 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
         }
         collection.selectionIndexPaths = indexes
         if reveal, let first = indexes.min() {
-            collection.layoutSubtreeIfNeeded()
-            collection.scrollToItems(at: [first], scrollPosition: .nearestHorizontalEdge)
+            let clip = (view as? NSScrollView)?.contentView
+            let alreadyVisible = clip.map {
+                layout.fitsWidth && $0.documentVisibleRect.contains(layout.frame(at: first.item))
+            } ?? false
+            if !alreadyVisible {
+                collection.layoutSubtreeIfNeeded()
+                collection.scrollToItems(at: [first], scrollPosition: .nearestHorizontalEdge)
+            }
         }
         pane.selectionChanged()
     }
@@ -318,6 +355,10 @@ final class FileCollectionView: NSCollectionView {
     private var lastTyped = Date.distantPast
     private weak var lit: IconItem?
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func magnify(with event: NSEvent) { onMagnify?(event) }
 
     // MARK: Pointer
@@ -335,6 +376,11 @@ final class FileCollectionView: NSCollectionView {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(focusChanged), name: change, object: window)
         }
+        if let clip = enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(clearHover), name: NSView.boundsDidChangeNotification, object: clip)
+        }
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -348,11 +394,16 @@ final class FileCollectionView: NSCollectionView {
         light(nil)
     }
 
+    @objc private func clearHover() {
+        if lit != nil { light(nil) }
+    }
+
     private func light(_ item: IconItem?) {
         guard item !== lit else { return }
         lit?.face.isHovered = false
         item?.face.isHovered = true
         lit = item
+        toolTip = item?.currentToolTip()
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {

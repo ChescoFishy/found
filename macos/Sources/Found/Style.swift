@@ -277,6 +277,7 @@ enum Motion {
 
     /// The representation of an icon that is sharp at this size.
     static func picture(_ image: NSImage, side: CGFloat, scale: CGFloat) -> Any? {
+        let image = image.settled(isDark: Look.isDark(NSApp.effectiveAppearance))
         let largest = max(image.size.width, image.size.height, 1)
         return image.layerContents(forContentsScale: max(scale * side / largest, scale))
     }

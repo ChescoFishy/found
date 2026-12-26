@@ -4,8 +4,8 @@ import UniformTypeIdentifiers
 /// One file or folder as the views show it. The same instance is kept for a
 /// path across refreshes, so views can hold on to it.
 final class FileItem: NSObject {
-    let path: String
     private(set) var entry: Core.Entry
+    var path: String { entry.path }
 
     /// Populated asynchronously off the main thread for visible items only.
     var cachedIcon: NSImage? {
@@ -20,7 +20,6 @@ final class FileItem: NSObject {
     var loadedTags: [FinderTag]?
 
     init(_ entry: Core.Entry) {
-        path = entry.path
         self.entry = entry
     }
 
@@ -29,6 +28,8 @@ final class FileItem: NSObject {
         let changed = self.entry.differs(from: entry)
         if entry.modified != self.entry.modified {
             cachedIcon = nil
+            loadedTags = nil
+        } else if entry.changed != self.entry.changed {
             loadedTags = nil
         }
         self.entry = entry

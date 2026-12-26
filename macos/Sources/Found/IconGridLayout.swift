@@ -53,7 +53,14 @@ final class IconGridLayout: NSCollectionViewLayout {
         let first = max(0, Int((rect.minY - inset) / height)) * columns
         let end = min(count, (max(0, Int((rect.maxY - inset) / height)) + 1) * columns)
         guard first < end else { return [] }
-        return (first..<end).compactMap { layoutAttributesForItem(at: IndexPath(item: $0, section: 0)) }
+        var out: [NSCollectionViewLayoutAttributes] = []
+        out.reserveCapacity(end - first)
+        for index in first..<end {
+            let attributes = NSCollectionViewLayoutAttributes(forItemWith: IndexPath(item: index, section: 0))
+            attributes.frame = frame(at: index)
+            out.append(attributes)
+        }
+        return out
     }
 
     override func layoutAttributesForItem(at indexPath: IndexPath) -> NSCollectionViewLayoutAttributes? {
