@@ -1,0 +1,91 @@
+mod browser;
+mod platform;
+mod view;
+use browser::Pane;
+use found_core::listing::{self, Entry, Order, SortBy};
+use gpui::{prelude::*, *};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
+
+type Cx<'a> = Context<'a, Browser>;
+struct Browser {
+    focus: FocusHandle,
+    panes: Vec<Pane>,
+    active: usize,
+    serial: u64,
+    icons: HashMap<String, Option<Arc<Image>>>,
+    sidebar: bool,
+    typing: (Instant, String),
+    message: String,
+}
+impl Browser {
+    fn new(path: PathBuf, w: &mut Window, cx: &mut Cx) -> Self {
+        let focus = cx.focus_handle();
+        w.focus(&focus, cx);
+        let mut app = Self {
+            focus,
+            panes: vec![Pane::new(path)],
+            active: 0,
+            serial: 0,
+            icons: HashMap::new(),
+            sidebar: true,
+            typing: (Instant::now(), String::new()),
+            message: String::new(),
+        };
+        app.load(0, cx);
+        app
+    }
+    fn pane(&self) -> &Pane {
+        &self.panes[self.active]
+    }
+    fn current(&mut self) -> &mut Pane {
+        &mut self.panes[self.active]
+    }
+}
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/".into())
+}
+fn name(p: &Path) -> String {
+    p.file_name()
+        .map(|s| s.to_string_lossy().replace(':', "/"))
+        .unwrap_or_else(|| "Macintosh HD".into())
+}
+fn launch(path: PathBuf, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1080.), px(660.)), cx);
+    cx.open_window(
+        WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("FoundGpui".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(18.), px(19.))),
+            }),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(640.), px(380.))),
+            ..Default::default()
+        },
+        move |w, cx| cx.new(|cx| Browser::new(path, w, cx)),
+    )
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}
+fn main() {
+    let path = std::env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(home);
+    gpui_platform::application().run(move |cx| {
+        cx.on_window_closed(|cx,_| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        launch(path, cx);
+    });
+}

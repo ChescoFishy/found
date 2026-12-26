@@ -56,3 +56,12 @@ The clipboard is only looked at when a window comes to the front, when a menu op
 Files are the only color in the window; everything around them stays quiet. Shared colors, sizes and animations live in `macos/Sources/Found/Style.swift`. Views change to their final state at once, and only layers animate toward it, so nothing waits for an animation. With Reduce Motion on, movement becomes a short fade.
 
 View > Theme, or Settings > Themes with a preview of each, changes the whole look, not just the colors: surfaces, type, density, how a chosen row is marked, folders, where the path sits and how things move. A theme is one file in `macos/Sources/Found/Themes` plus a line in `Theme.all`; every trait it leaves out stays as in Found's own look, which uses the system's colors. The row height in Settings makes a theme's own rows a little lower or higher. `Look` works a theme out once, and views read it through `Style.look`. A view that caches something painted compares `Look.version` to know when it is out of date. `scripts/check-themes.sh` checks that the text of every theme has enough contrast.
+
+## Rust interface on macOS
+
+Run `scripts/build-gpui.sh --run` with Rust 1.100.0 installed through rustup.
+The independent `app/` workspace pins that toolchain, links the engine directly
+and uses gpui's runtime Metal shaders. The bundle is `build/FoundGpui.app`
+(app.found.Found.gpui). Use `--debug` before `--run` for faster development
+builds. Run `cd app && cargo test && cargo clippy --all-targets` for this interface.
+See [the parity checklist](app/PARITY.md) for differences from the Swift app.

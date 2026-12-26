@@ -4,6 +4,7 @@
 //! `include/found_core.h`.
 
 pub mod batch_rename;
+#[cfg(feature = "ffi")]
 pub mod ffi;
 pub mod fuzzy;
 pub mod job;
