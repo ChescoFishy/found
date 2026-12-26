@@ -204,6 +204,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         palette = target
         target.show()
     }
+    @objc func editSidebar(_ sender: Any?) { sidebar.edit(sender) }
     @objc func goToFavorite(_ sender: NSMenuItem) {
         if let path = sender.representedObject as? String { activePane.go(to: path) }
     }

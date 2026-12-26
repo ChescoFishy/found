@@ -148,6 +148,7 @@ enum MainMenu {
             .separator(),
             item(L("Two Panes"), #selector(BrowserWindowController.toggleSecondPane), "2", [.command, .shift]),
             item(L("Toggle Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
+            item(L("Edit Sidebar…"), #selector(BrowserWindowController.editSidebar(_:))),
             .separator(),
             item(L("Show Hidden Files"), #selector(AppDelegate.toggleHidden), ".", [.command, .shift]),
             item(L("Show Folder Sizes"), #selector(AppDelegate.toggleFolderSizes)),

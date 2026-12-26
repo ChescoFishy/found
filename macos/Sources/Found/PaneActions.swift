@@ -166,8 +166,7 @@ extension PaneController: NSMenuItemValidation {
     }
 
     @objc func addToFavorites(_ sender: Any?) {
-        let folders = selection.filter(\.isFolder).map(\.path)
-        Preferences.favorites += folders.filter { !Preferences.favorites.contains($0) }
+        SidebarStore.shared.pin(selection.filter(\.isFolder).map(\.path), action: L("Add to Sidebar"))
     }
 
     // MARK: Finder tags

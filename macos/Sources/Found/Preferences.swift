@@ -56,15 +56,8 @@ enum Preferences {
         set { set(newValue, "showFolderSizes") }
     }
 
-    static var favorites: [String] {
-        get {
-            store.stringArray(forKey: "favorites")
-                ?? ["/Applications"] + ["", "Desktop", "Documents", "Downloads", "Pictures"].map {
-                    NSHomeDirectory().appending(name: $0)
-                }
-        }
-        set { set(newValue, "favorites") }
-    }
+    /// The folders kept in the sidebar. `SidebarStore` changes them.
+    static var favorites: [String] { SidebarStore.shared.favorites }
 
     private static func set(_ value: Any, _ key: String) {
         store.set(value, forKey: key)

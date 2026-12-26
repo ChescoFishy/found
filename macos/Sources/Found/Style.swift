@@ -10,6 +10,20 @@ enum Style {
     /// Hidden files, and files that were cut and are about to leave.
     static let faded: CGFloat = 0.45
 
+    /// How large the sidebar's rows are.
+    enum SidebarSize: String, Codable, CaseIterable {
+        case small, medium, large
+
+        var rowHeight: CGFloat { switch self { case .small: 20; case .medium: 24; case .large: 32 } }
+        var font: NSFont {
+            switch self { case .small: .systemFont(ofSize: 11); case .medium: .systemFont(ofSize: 13); case .large: .systemFont(ofSize: 15) }
+        }
+        private var symbolSize: CGFloat { switch self { case .small: 11; case .medium: 13; case .large: 18 } }
+        var symbol: NSImage.SymbolConfiguration { .init(pointSize: symbolSize, weight: .regular) }
+        /// Symbols of different widths share one column, so the names line up.
+        var symbolWidth: CGFloat { switch self { case .small: 17; case .medium: 20; case .large: 26 } }
+    }
+
     /// The surface of things that float over a window: glass where macOS has it.
     static func floating(_ content: NSView, corner: CGFloat = 22) -> NSView {
         if #available(macOS 26, *) {
