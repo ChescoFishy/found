@@ -154,6 +154,53 @@ impl Browser {
                 .truncate()
                 .child(text),
         );
+        let stamp = e.changed;
+        if self
+            .tags
+            .get(&e.path)
+            .is_none_or(|(time, _)| *time != stamp)
+        {
+            let key = e.path.clone();
+            if self.tags.len() > 8192 {
+                self.tags.clear()
+            }
+            self.tags.insert(key.clone(), (stamp, vec![]));
+            let task = cx.background_executor().spawn(async move {
+                let colors = platform::tags::read(&key)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|s| platform::tags::index(s))
+                    .filter(|i| *i > 0)
+                    .take(3)
+                    .collect::<Vec<_>>();
+                (key, colors)
+            });
+            cx.spawn(async move |this, cx| {
+                let (key, colors) = task.await;
+                if !colors.is_empty() {
+                    this.update(cx, |app, cx| {
+                        if let Some((time, v)) = app.tags.get_mut(&key)
+                            && *time == stamp
+                        {
+                            *v = colors;
+                            cx.notify()
+                        }
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
+        if let Some((_, colors)) = self.tags.get(&e.path)
+            && !colors.is_empty()
+        {
+            cell = cell.child(row().children(colors.iter().map(|&i| {
+                div()
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(rgb(platform::tags::COLORS[i]))
+            })))
+        }
         let p = &self.panes[i];
         if opts.mode == 1 {
             cell = cell.children(fields(p, width).map(|(n, w)| {
@@ -188,7 +235,32 @@ impl Browser {
         }
         let path = e.path.clone();
         let folder = e.is_folder();
-        cell.id(("item", j))
+        let drag = if selected && p.selected.len() > 1 {
+            p.drag.clone()
+        } else {
+            None
+        }
+        .unwrap_or_else(|| drag::Drag(Arc::new(vec![(path.clone(), e.is_dir)])));
+        let cell = drag::source(cell.id(("item", j)), drag);
+        let cell = if folder {
+            drag::target(cell, path.clone(), cx)
+        } else {
+            cell
+        };
+        cell.when(self.cut.contains(&path), |d| d.opacity(0.45))
+            .when(!child, |s| {
+                s.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |app, _, w, cx| {
+                        app.active = i;
+                        if !selected {
+                            app.current().select(j, Modifiers::default())
+                        }
+                        app.check_clip(cx);
+                        app.run("Actions", w, cx)
+                    }),
+                )
+            })
             .role(Role::ListItem)
             .aria_label(e.name.clone())
             .rounded_md()
@@ -210,7 +282,12 @@ impl Browser {
                             platform::open(path.clone())
                         }
                     } else {
-                        app.current().select(j, event.modifiers);
+                        if !selected
+                            || event.modifiers.modified()
+                            || app.current().selected.len() == 1
+                        {
+                            app.current().select(j, event.modifiers);
+                        }
                         app.follow(cx);
                         if event.click_count == 2 {
                             app.run("Open", w, cx)
@@ -280,7 +357,7 @@ impl Browser {
         .track_scroll(&p.scroll)
         .h_full()
         .flex_1();
-        let content = row()
+        let content = drag::target(row().id(("content", i)), p.path().to_owned(), cx)
             .flex_1()
             .min_h_0()
             .mt_1()
@@ -331,19 +408,37 @@ impl Browser {
                     .border_t_1()
                     .border_color(rgb(EDGE))
                     .child(
-                        div().flex_1().truncate().child(
-                            p.path()
-                                .components()
-                                .rev()
-                                .take(4)
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                                .rev()
-                                .map(|c| c.as_os_str().to_string_lossy())
-                                .collect::<Vec<_>>()
-                                .join("  ›  "),
-                        ),
+                        div()
+                            .id(("path", i))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                app.active = i;
+                                app.run("Go to Folder", w, cx)
+                            }))
+                            .flex_1()
+                            .truncate()
+                            .child(
+                                p.path()
+                                    .components()
+                                    .rev()
+                                    .take(4)
+                                    .collect::<Vec<_>>()
+                                    .into_iter()
+                                    .rev()
+                                    .map(|c| c.as_os_str().to_string_lossy())
+                                    .collect::<Vec<_>>()
+                                    .join("  ›  "),
+                            ),
                     )
+                    .when(self.clip.files, |s| {
+                        s.child(
+                            button(
+                                if self.clip.cut { "Move Here" } else { "Paste" },
+                                "Paste",
+                                cx,
+                            )
+                            .h(px(23.)),
+                        )
+                    })
                     .child(div().max_w(relative(0.5)).truncate().child(status))
                     .child(button("☷", "View Options", cx).h(px(22.))),
             )

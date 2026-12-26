@@ -1,5 +1,10 @@
+mod dialog;
+mod drag;
 mod files;
+mod input;
 mod load;
+mod operations;
+mod paths;
 mod settings;
 use settings::Settings;
 mod browser;
@@ -17,6 +22,13 @@ use std::{
 
 type Cx<'a> = Context<'a, Browser>;
 struct Browser {
+    ops: operations::Ops,
+    input: Entity<input::TextInput>,
+    edit: dialog::Edit,
+    clip: platform::Clipboard,
+    cut: HashSet<PathBuf>,
+    rename_after: Option<PathBuf>,
+    tags: HashMap<PathBuf, (i64, Vec<usize>)>,
     settings: Settings,
     panel: &'static str,
     focus: FocusHandle,
@@ -34,7 +46,22 @@ impl Browser {
         w.focus(&focus, cx);
         cx.observe_global::<Settings>(|app, cx| app.sync(cx))
             .detach();
+        let input = cx.new(input::TextInput::new);
+        cx.observe(&input, |app, _, cx| app.changed(cx)).detach();
+        cx.observe_window_activation(w, |app, w, cx| {
+            if w.is_window_active() {
+                app.check_clip(cx)
+            }
+        })
+        .detach();
         let mut app = Self {
+            ops: Default::default(),
+            input,
+            edit: Default::default(),
+            clip: platform::clipboard(),
+            cut: Default::default(),
+            rename_after: None,
+            tags: Default::default(),
             settings: cx.global::<Settings>().clone(),
             panel: "",
             focus,
@@ -90,6 +117,7 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(home);
     gpui_platform::application().run(move |cx| {
+        input::bind(cx);
         let data = cx.background_executor().spawn(async { Settings::read() });
         cx.spawn(async move |cx| {
             let settings = data.await;

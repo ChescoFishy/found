@@ -161,7 +161,8 @@ impl Browser {
                             .when(i == self.pane().opts.mode, |s| s.bg(rgb(0x626262)))
                     }),
             )
-            .child(button("↻", "Reload", cx))
+            .child(button("＋", "New Folder", cx))
+            .child(button("⋯", "Actions", cx))
     }
     pub fn icon(&mut self, e: &Entry, size: f32, cx: &mut Cx) -> Div {
         let thumb = size > 32.
@@ -222,9 +223,26 @@ impl Browser {
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if let Some(path) = self.rename_after.take()
+            && path.parent() == Some(self.pane().path())
+            && self.panel.is_empty()
+        {
+            self.rename(vec![(path, false)], w, cx)
+        }
         let width = (f32::from(w.viewport_size().width) - if self.sidebar { 210. } else { 0. })
             / self.panes.len() as f32;
         for p in &mut self.panes {
+            p.drag = if p.selected.len() > 1 {
+                Some(drag::Drag(Arc::new(
+                    p.rows
+                        .iter()
+                        .filter(|e| p.selected.contains(&e.path))
+                        .map(|e| (e.path.clone(), e.is_dir))
+                        .collect(),
+                )))
+            } else {
+                None
+            };
             p.columns = if p.opts.mode == 0 {
                 grid(width, p.opts.size)
             } else {
@@ -253,6 +271,7 @@ impl Render for Browser {
                     .min_w_0()
                     .h_full()
                     .child(self.toolbar(cx))
+                    .when(self.ops.busy, |d| d.child(self.progress_bar(cx)))
                     .child(
                         row()
                             .flex_1()
@@ -268,7 +287,7 @@ impl Render for Browser {
                         .justify_center()
                         .bg(rgba(0x00000052))
                         .occlude()
-                        .child(self.settings_panel(cx)),
+                        .child(self.dialog(cx)),
                 )
             })
     }

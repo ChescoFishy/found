@@ -28,6 +28,7 @@ impl History {
 pub struct Pane {
     pub history: History,
     pub rows: Arc<Vec<Entry>>,
+    pub drag: Option<drag::Drag>,
     pub selected: HashSet<PathBuf>,
     pub cursor: Option<usize>,
     pub anchor: Option<usize>,
@@ -131,6 +132,23 @@ impl Browser {
         }
     }
     pub fn run(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
+        if matches!(self.panel, "Actions" | "Tags") {
+            self.panel = ""
+        }
+        if self.panel == "Confirm"
+            && !matches!(
+                cmd,
+                "Keep Both"
+                    | "Merge"
+                    | "Replace"
+                    | "Skip"
+                    | "Delete Permanently"
+                    | "Cancel"
+                    | "Dismiss"
+            )
+        {
+            return;
+        }
         let p = self.pane();
         match cmd {
             "Back" => self.step(false, cx),
@@ -151,8 +169,8 @@ impl Browser {
             "Quit Found" => cx.quit(),
             "Settings" => self.panel = "General",
             "View Options" | "General" | "Views" | "Files" => self.panel = cmd,
-            "Dismiss" => self.panel = "",
-            _ => self.option(cmd, if cmd == "Smaller Icons" { -12. } else { 12. }, cx),
+            "Dismiss" => self.dismiss(w, cx),
+            _ => self.file_action(cmd, w, cx),
         }
         cx.notify();
     }
@@ -160,13 +178,42 @@ impl Browser {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
-        if !self.panel.is_empty() && key == "escape" {
-            self.panel = "";
-            cx.notify();
+        if !self.panel.is_empty() {
+            self.panel_key(k, w, cx);
+            return;
+        }
+        if !m.platform
+            && (key == "enter" || key == "space" && self.typing.0.elapsed().as_secs() > 0)
+        {
+            self.run(
+                if key == "enter" {
+                    "Rename"
+                } else {
+                    "Quick Look"
+                },
+                w,
+                cx,
+            );
             return;
         }
         if m.platform {
             let cmd = match key {
+                "n" if m.shift => "New Folder",
+                "n" if m.alt => "New File",
+                "t" if m.alt => "Open in Terminal",
+                "x" => "Cut",
+                "c" if m.alt => "Copy Path",
+                "c" => "Copy",
+                "v" if m.alt => "Move Item Here",
+                "v" => "Paste",
+                "backspace" if m.shift => "Empty Trash",
+                "backspace" if m.alt => "Delete Immediately",
+                "backspace" => "Move to Trash",
+                "z" if m.shift => "Redo",
+                "z" => "Undo",
+                "d" => "Duplicate",
+                "y" => "Quick Look",
+                "g" if m.shift => "Go to Folder",
                 "1" => "as Icons",
                 "2" => "as List",
                 "3" => "as Columns",

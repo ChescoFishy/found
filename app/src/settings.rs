@@ -167,6 +167,15 @@ impl Browser {
     }
     pub fn option(&mut self, cmd: &str, delta: f32, cx: &mut Cx) {
         let path = self.pane().path().to_owned();
+        if matches!(
+            cmd,
+            "Forget All" | "Forget Exceptions" | "Use as Default" | "Use Global" | "Inherit"
+        ) {
+            self.remember(
+                operations::Work::Preferences(Box::new(self.settings.clone())),
+                0,
+            )
+        }
         let s = &mut self.settings;
         let global = self.panel == "Views"
             || (self.panel != "View Options"
@@ -396,5 +405,21 @@ mod tests {
         assert_eq!(s.get(child).mode, 1);
         assert_eq!(s.get(child).size, 100.);
         assert_eq!(s.get(Path::new("/ab")).size, 72.);
+    }
+}
+impl Settings {
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        let keys = self
+            .folders
+            .keys()
+            .filter(|p| p.starts_with(from))
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in keys {
+            let new = to.join(key.strip_prefix(from).unwrap());
+            if let Some(p) = self.folders.remove(&key) {
+                self.folders.entry(new).or_insert(p);
+            }
+        }
     }
 }
