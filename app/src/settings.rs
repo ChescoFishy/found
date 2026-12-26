@@ -59,6 +59,10 @@ impl Options {
             }
         }
     }
+    /// What decides the order of the rows.
+    pub fn by(self) -> ((usize, bool), bool) {
+        (self.sort, self.first)
+    }
     pub fn order(self) -> Order {
         Order {
             by: [
@@ -321,22 +325,24 @@ impl Browser {
             if !p.query.is_empty() {
                 next.mode = 1
             }
-            if before.mode != next.mode {
+            let turned = before.mode != next.mode;
+            let reordered = before.by() != next.by();
+            let other = before.hidden != next.hidden || p.sizes != self.settings.sizes;
+            let whole = p.is_whole();
+            if turned {
                 p.fold();
                 p.scroll = Default::default();
                 p.expanded.clear();
                 p.reveal = true;
             }
-            let by = |o: Options| (o.sort, o.first);
-            let reordered = by(before) != by(next);
             if reordered && !p.query.is_empty() && before.hidden == next.hidden {
                 self.resort(i, next, cx)
-            } else if reordered
-                || before.mode != next.mode
-                || before.hidden != next.hidden
-                || p.sizes != self.settings.sizes
-            {
-                self.load(i, cx)
+            } else if reordered || turned || other {
+                if whole && !other {
+                    self.rearrange(i, next, cx)
+                } else {
+                    self.load(i, cx)
+                }
             }
             // What needs no reading shows at once.
             let p = &mut self.panes[i];

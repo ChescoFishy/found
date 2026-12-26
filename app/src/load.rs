@@ -61,6 +61,18 @@ impl Pane {
                 .scroll_to_item(i / self.columns.max(1), ScrollStrategy::Nearest)
         }
     }
+    /// A reading of this folder alone, finished and kept up to date: another
+    /// view or order can use its rows. With folder sizes it is read again, as
+    /// they come in later and in the order asked for at first.
+    pub fn is_whole(&self) -> bool {
+        !self.loading
+            && !self.sizes
+            && self.error.is_none()
+            && self.watch.is_some()
+            && self.query.is_empty()
+            && self.before.is_empty()
+            && self.expanded.is_empty()
+    }
     /// Stop following the folder and measuring what is in it.
     pub fn stop(&mut self) {
         self.watch = None;

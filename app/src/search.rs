@@ -141,13 +141,31 @@ impl Browser {
         }));
         cx.notify();
     }
-    /// Another order needs no other search.
+    /// Another view or order of a folder whose rows are all here.
+    pub fn rearrange(&mut self, i: usize, options: settings::Options, cx: &mut Cx) {
+        let p = &mut self.panes[i];
+        let reordered = p.opts.by() != options.by();
+        let was = std::mem::replace(&mut p.opts, options).mode;
+        if was != options.mode {
+            p.after_watch = None;
+            p.reveal = reordered;
+            if let Some(j) = p.cursor {
+                p.scroll.scroll_to_item(j, ScrollStrategy::Nearest)
+            }
+        }
+        if reordered {
+            self.resort(i, options, cx)
+        }
+        self.follow_in(i, cx)
+    }
+    /// Another order needs no other search, nor another reading of the folder.
     pub fn resort(&mut self, i: usize, options: settings::Options, cx: &mut Cx) {
         let p = &self.panes[i];
         if p.loading {
             return self.refresh_search(i, cx);
         }
-        let (rows, ticket) = (p.rows.clone(), p.ticket);
+        let (from, ticket) = (p.rows.clone(), p.ticket);
+        let rows = from.clone();
         let task = cx.background_executor().spawn(async move {
             let mut rows = (*rows).clone();
             listing::sort(&mut rows, options.order());
@@ -157,10 +175,20 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let (rows, index) = task.await;
             this.update(cx, |app, cx| {
-                if let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) {
-                    p.show(rows, &index, cx);
-                    cx.notify()
+                let Some(i) = app.panes.iter().position(|p| p.ticket == ticket) else {
+                    return;
+                };
+                let p = &mut app.panes[i];
+                if p.opts.by() != options.by() {
+                    // Yet another order was asked for meanwhile.
+                    return;
                 }
+                if !Arc::ptr_eq(&p.rows, &from) {
+                    // Files came or went while these were put in order.
+                    return app.resort(i, options, cx);
+                }
+                p.show(rows, &index, cx);
+                cx.notify()
             })
             .ok();
         })
