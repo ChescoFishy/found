@@ -291,6 +291,7 @@ async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
                 .into();
             p.before.clear();
             p.history.path = place;
+            app.persist(cx);
         }
         app.load(i, cx)
     })

@@ -302,6 +302,7 @@ async fn attend(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
             let p = &mut app.panes[i];
             if let Some(path) = moved {
                 p.history.path = path;
+                app.persist(cx);
                 app.refresh_search(i, cx);
                 return None;
             }
