@@ -33,8 +33,14 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 - New file (⌥⌘N), copy path (⌥⌘C), open in Terminal (⌥⌘T)
 - Go to Folder (⇧⌘G) with Tab completion
 - Undo for moves, copies, renames and trash
+- View, order, icon size and list columns for all folders in Settings (⌘,) or for one folder and those inside it (⌘J)
+- A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
 - Icons that resize with a pinch, ⌘+ and ⌘−, or the slider
 - A command palette (⌘K) for folders, files and every menu command
+
+## Settings
+
+`ViewSettings.swift` holds how folders are shown: the global settings, and by path only what single folders do differently, in the app's own preferences and never in your folders. Panes ask it and follow its changes. Everything else is in `Preferences.swift`. The Settings window is built from the list in `SettingsPages.swift`: one entry per page, one line per option.
 
 ## Look and motion
 

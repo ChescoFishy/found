@@ -30,7 +30,7 @@ final class ToolbarController: NSObject {
         toolbar.autosavesConfiguration = true
         host.window?.toolbarStyle = .unified
         host.window?.toolbar = toolbar
-        for change in [Preferences.changed, ShelfStore.changed] {
+        for change in [Preferences.changed, ViewSettings.changed, ShelfStore.changed] {
             NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: change, object: nil)
         }
         NotificationCenter.default.addObserver(
@@ -108,7 +108,11 @@ final class ToolbarController: NSObject {
     /// Commands and their menus leave typed text alone; from the toolbar they
     /// are meant for the files.
     private func leaveTextField() {
-        if host?.window?.firstResponder is NSText { host?.activePane.focus() }
+        guard host?.window?.firstResponder is NSText else { return }
+        // Left to itself the search field would close later, and take the focus
+        // away from a name that the command lets you type.
+        searchInToolbar?.endSearchInteraction()
+        host?.activePane.focus()
     }
 
     @objc private func navigate(_ sender: NSToolbarItemGroup) {
@@ -121,6 +125,14 @@ final class ToolbarController: NSObject {
     }
 
     // MARK: Arranging
+
+    /// Show the customization sheet, over a window that has the toolbar.
+    static func customize() {
+        let window = NSApp.orderedWindows.first { $0.windowController is BrowserWindowController }
+            ?? BrowserWindowController.show(AppDelegate.startFolder).window
+        window?.makeKeyAndOrderFront(nil)
+        window?.runToolbarCustomizationPalette(nil)
+    }
 
     /// Put back the items and look that Found comes with. ⌘Z brings back yours.
     static func reset() { arrange(defaultItems, .iconOnly) }
@@ -372,9 +384,11 @@ extension ToolbarController: NSSearchFieldDelegate {
     }
 
     /// Return and the down arrow move from the search box into the results.
+    /// Escape ends the search and gives the keyboard back to the files.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard let pane = host?.activePane else { return false }
-        if selector == #selector(NSResponder.cancelOperation(_:)), control === strip.field {
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            (control as? NSSearchField)?.stringValue = ""
             pane.setSearch("")
             closeStrip()
             pane.focus()

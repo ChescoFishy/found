@@ -6,6 +6,7 @@ final class PaneBar: NSView {
     enum Role { case only, active, waiting }
 
     let trail = PathTrail()
+    let viewOptions = ViewOptionsButton()
     private let label = NSTextField(labelWithString: "")
     private let stack: NSStackView
     /// Built lazily when icons view is shown so list/columns panes pay zero slider cost.
@@ -17,7 +18,7 @@ final class PaneBar: NSView {
     private var endOfAnnouncement: DispatchWorkItem?
 
     init() {
-        stack = NSStackView(views: [trail, label])
+        stack = NSStackView(views: [trail, label, viewOptions])
         super.init(frame: .zero)
         registerForDraggedTypes([.fileURL])
         label.font = PaneBar.font
@@ -26,9 +27,6 @@ final class PaneBar: NSView {
         label.wantsLayer = true
         // The path gives way first: it can fold, the count cannot.
         label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(iconSizeChanged), name: Preferences.iconSizeChanged, object: nil)
-
         line.boxType = .separator
         activeLine.boxType = .custom
         activeLine.borderWidth = 0
@@ -65,13 +63,19 @@ final class PaneBar: NSView {
             trail.isQuiet = role == .waiting
         }
     }
+    var onIconSize: ((CGFloat) -> Void)?
+    var iconSize: CGFloat = 0 {
+        didSet {
+            if let slider, slider.doubleValue.rounded() != iconSize { slider.doubleValue = iconSize }
+        }
+    }
     var showsSlider = false {
         didSet {
             if showsSlider {
                 if slider == nil {
                     let s = NSSlider(
-                        value: Preferences.iconSize, minValue: Preferences.iconSizes.lowerBound,
-                        maxValue: Preferences.iconSizes.upperBound, target: self, action: #selector(resized))
+                        value: iconSize, minValue: ViewOptions.iconSizes.lowerBound,
+                        maxValue: ViewOptions.iconSizes.upperBound, target: self, action: #selector(resized))
                     s.controlSize = .small
                     s.toolTip = L("Icon size")
                     s.setAccessibilityLabel(L("Icon size"))
@@ -79,7 +83,7 @@ final class PaneBar: NSView {
                     stack.addArrangedSubview(s)
                     slider = s
                 }
-                slider?.doubleValue = Preferences.iconSize
+                slider?.doubleValue = iconSize
                 slider?.isHidden = false
             } else {
                 slider?.isHidden = true
@@ -147,12 +151,7 @@ final class PaneBar: NSView {
     }
 
     @objc private func resized() {
-        if let slider { Preferences.iconSize = slider.doubleValue.rounded() }
-    }
-
-    @objc private func iconSizeChanged() {
-        guard let slider else { return }
-        if slider.doubleValue.rounded() != Preferences.iconSize { slider.doubleValue = Preferences.iconSize }
+        if let slider { onIconSize?(slider.doubleValue.rounded()) }
     }
 
     /// Dropping files onto the bottom bar adds them to the shelf (revealing it if hidden).

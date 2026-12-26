@@ -25,7 +25,21 @@ final class FolderStore {
         let newIndex: [String: Int]?
     }
 
-    var order = Preferences.order
+    /// What is listed of the folder on show and those below it, and in which order.
+    var listing: ViewOptions.Listing
+    /// The folder about to be shown may be listed another way. Until it is
+    /// there, the one still on show must not change.
+    var expected: (folder: String, listing: ViewOptions.Listing)?
+
+    init(listing: ViewOptions.Listing) { self.listing = listing }
+
+    private func listing(for folder: String) -> ViewOptions.Listing {
+        if let expected, expected.folder == folder { return expected.listing }
+        return listing
+    }
+
+    var order: Core.Order { listing.order }
+
     private var folders: [String: [FileItem]] = [:]
     private var entriesByFolder: [String: [Core.Entry]] = [:]
     private var indexByFolder: [String: [String: Int]] = [:]
@@ -92,8 +106,7 @@ final class FolderStore {
         lastLoad += 1
         let thisLoad = lastLoad
         let basedOn = landedLoad[folder]
-        let order = order
-        let showHidden = Preferences.showHidden
+        let listing = listing(for: folder)
         let oldEntries = entriesByFolder[folder]
         let oldItems = folders[folder]
         let oldIndex = indexByFolder[folder]
@@ -102,7 +115,7 @@ final class FolderStore {
 
         FolderStore.queue.async { [weak self] in
             do {
-                let newEntries = try Core.list(folder, showHidden: showHidden, order: order)
+                let newEntries = try Core.list(folder, showHidden: listing.showsHidden, order: listing.order)
                 let prepared = FolderStore.prepare(
                     newEntries: newEntries,
                     oldEntries: oldEntries,
@@ -116,7 +129,7 @@ final class FolderStore {
                     }
                     self.finishLoad(
                         folder: folder, thisLoad: thisLoad, basedOn: basedOn,
-                        order: order, showHidden: showHidden,
+                        listing: listing,
                         prepared: prepared, requests: requests)
                 }
             } catch {
@@ -207,13 +220,12 @@ final class FolderStore {
         folder: String,
         thisLoad: Int,
         basedOn: Int?,
-        order: Core.Order,
-        showHidden: Bool,
+        listing: ViewOptions.Listing,
         prepared: Prepared,
         requests: [Request]
     ) {
         // Re-scan if sort order or hidden filter changed while this listing ran.
-        if self.order != order || Preferences.showHidden != showHidden {
+        if self.listing(for: folder) != listing {
             restart(folder, merging: requests, disposing: prepared)
             return
         }

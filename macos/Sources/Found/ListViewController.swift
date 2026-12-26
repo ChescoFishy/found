@@ -2,44 +2,9 @@ import AppKit
 
 /// Rows with details. Folders open in place with their triangle.
 final class ListViewController: FileViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
-    fileprivate enum Column: String, CaseIterable {
-        case name, modified, size, kind, location
-
-        var title: String {
-            switch self {
-            case .name: L("Name")
-            case .modified: L("Date Modified")
-            case .size: L("Size")
-            case .kind: L("Kind")
-            case .location: L("Location")
-            }
-        }
-
-        var width: CGFloat {
-            switch self {
-            case .name: 320
-            case .modified: 160
-            case .size: 80
-            case .kind: 140
-            case .location: 260
-            }
-        }
-
-        var sortKey: Core.Order.Key? {
-            switch self {
-            case .name: .name
-            case .modified: .modified
-            case .size: .size
-            case .kind: .kind
-            case .location: nil
-            }
-        }
-    }
-
     private let outline = FileOutlineView()
     /// Narrow panes show when in as few letters as possible, to leave room for names.
     private var isCompact = false
-    private var fullDateWidth = Column.modified.width
     /// Tracks how many children the outline currently believes exist for each parent path
     /// (empty string for root), so incremental diffs never mismatch AppKit's state.
     private var displayedCounts: [String: Int] = [:]
@@ -47,16 +12,20 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
     private var rootItems: [FileItem] = []
     private var shownFolder = ""
     private var wasSearching = false
+    /// The columns as they are now, apart from what doesn't fit.
+    private var shownColumns = ListColumn.standard
+    /// Set while we change columns ourselves, to tell it from the user's doing.
+    private var isFitting = false
 
     override func loadView() {
-        for column in Column.allCases {
+        for column in ListColumn.allCases {
             let tableColumn = NSTableColumn(identifier: .init(column.rawValue))
             tableColumn.title = column.title
             tableColumn.width = column.width
-            tableColumn.minWidth = column == .name ? 140 : column == .modified ? 130 : 60
+            tableColumn.minWidth = column.minWidth
             if let key = column.sortKey {
-                let ascending = key == .name || key == .kind
-                tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: "\(key.rawValue)", ascending: ascending)
+                tableColumn.sortDescriptorPrototype = NSSortDescriptor(
+                    key: "\(key.rawValue)", ascending: column.isAscendingAtFirst)
             }
             if column == .size { tableColumn.headerCell.alignment = .right }
             outline.addTableColumn(tableColumn)
@@ -64,11 +33,9 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         outline.outlineTableColumn = outline.tableColumns[0]
         outline.pane = pane
         outline.style = .inset
-        outline.rowHeight = Style.rowHeight
+        outline.rowHeight = Preferences.rowHeight
         outline.allowsMultipleSelection = true
         outline.columnAutoresizingStyle = .noColumnAutoresizing
-        outline.autosaveName = "FoundList"
-        outline.autosaveTableColumns = true
         outline.dataSource = self
         outline.delegate = self
         outline.target = self
@@ -83,7 +50,11 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         view = scroll
+        let columnsMenu = NSMenu()
+        columnsMenu.delegate = self
+        outline.headerView?.menu = columnsMenu
         showOrder()
+        showOptions()
     }
 
     override var focusTarget: NSView { outline }
@@ -240,13 +211,32 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         }
     }
 
-    fileprivate func detailText(for kind: Column, item: FileItem) -> String {
+    fileprivate func detailText(for kind: ListColumn, item: FileItem) -> String {
         switch kind {
         case .modified: isCompact ? Format.shortDate(item.entry.modified) : Format.date(item.entry.modified)
-        case .size: Format.size(item.entry.size)
+        case .created: Format.date(item.entry.created)
+        case .size: Format.size(item.entry.isDirectory && !Preferences.showFolderSizes ? nil : item.entry.size)
         case .kind: item.kind
         default: location(of: item.path.parentFolder)
         }
+    }
+
+    /// Write the details of every row that exists again, also of those just
+    /// outside the visible part.
+    private func refreshDetails() {
+        outline.enumerateAvailableRowViews { rowView, row in
+            guard let item = outline.item(atRow: row) as? FileItem else { return }
+            (rowView as? ListRowView)?.showDetails(for: item, owner: self)
+        }
+    }
+
+    override func showLook() {
+        if outline.rowHeight != Preferences.rowHeight { outline.rowHeight = Preferences.rowHeight }
+        outline.enumerateAvailableRowViews { _, row in
+            guard let item = outline.item(atRow: row) as? FileItem else { return }
+            (outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileCell)?.show(item)
+        }
+        refreshDetails()
     }
 
     private func markVisibleDetailsNeedDisplay() {
@@ -266,38 +256,88 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         return ([FileItem.shown(pane.folder.fileName)] + below).joined(separator: " › ")
     }
 
-    /// Show the columns that apply and fit, and give the name what they leave.
-    private func fitColumns() {
+    // MARK: Columns
+
+    private func tableColumn(_ column: ListColumn) -> NSTableColumn {
+        outline.tableColumns.first { $0.identifier.rawValue == column.rawValue }!
+    }
+
+    func isShown(_ column: ListColumn) -> Bool { !tableColumn(column).isHidden }
+
+    override func showOptions() {
+        let columns = pane.options.columns
+        guard columns != shownColumns else { return }
+        shownColumns = columns
+        isFitting = true
+        for (index, setup) in columns.enumerated() {
+            let column = tableColumn(setup.column)
+            // The name keeps its place at the front.
+            if let current = outline.tableColumns.firstIndex(of: column), current != index + 1 {
+                outline.moveColumn(current, toColumn: index + 1)
+            }
+            if !(isCompact && setup.column == .modified), column.width != setup.width { column.width = setup.width }
+        }
+        isFitting = false
+        fitColumns()
+    }
+
+    /// The user dragged a column's edge or its title.
+    private func keepColumns() {
+        guard !isFitting else { return }
+        var columns: [ListColumn.Setup] = outline.tableColumns.compactMap { tableColumn in
+            guard var setup = shownColumns.first(where: { $0.column.rawValue == tableColumn.identifier.rawValue })
+            else { return nil }
+            if !(isCompact && setup.column == .modified), !tableColumn.isHidden { setup.width = tableColumn.width.rounded() }
+            return setup
+        }
+        columns = ListColumn.complete(columns)
+        guard columns != shownColumns else { return }
+        shownColumns = columns
+        pane.changeOptions { $0.columns = columns }
+    }
+
+    /// Show the columns that are on and fit, and give the name what they leave.
+    func fitColumns() {
         let width = view.bounds.width
         guard width > 0 else { return }
+        isFitting = true
+        defer { isFitting = false }
         setCompact(width < 600)
-        for column in outline.tableColumns {
-            let isHidden = switch Column(rawValue: column.identifier.rawValue) {
-            case .location: !pane.isSearching
-            case .kind: width < 600
-            case .modified: width < 340
-            case .size: width < 300
-            default: false
-            }
-            if column.isHidden != isHidden { column.isHidden = isHidden }
+        var hasNewColumns = false
+        for column in ListColumn.allCases where column != .name {
+            // While searching, where a result is says more than its kind.
+            let needed = column.neededWidth + (pane.isSearching && column.neededWidth >= 600 ? 160 : 0)
+            let isHidden = column == .location ? !pane.isSearching : width < needed || !shownColumns.isOn(column)
+            let tableColumn = tableColumn(column)
+            guard tableColumn.isHidden != isHidden else { continue }
+            tableColumn.isHidden = isHidden
+            hasNewColumns = hasNewColumns || !isHidden
         }
-        let others = outline.tableColumns.dropFirst().filter { !$0.isHidden }
-            .map { $0.width + outline.intercellSpacing.width }.reduce(0, +)
+        if hasNewColumns { refreshDetails() }
+        let gap = outline.intercellSpacing.width
+        let shown = outline.tableColumns.dropFirst().filter { !$0.isHidden }
         // The inset style keeps a margin on both sides.
-        outline.tableColumns[0].width = max(140, width - others - 60)
+        var room = width - 60
+        let location = tableColumn(.location)
+        room -= shown.filter { $0 !== location }.map { $0.width + gap }.reduce(0, +)
+        if pane.isSearching {
+            // The name comes first; the location gives way until neither fits.
+            location.width = min(ListColumn.location.width, max(location.minWidth, room - gap - 180))
+            room -= location.width + gap
+        }
+        outline.tableColumns[0].width = max(140, room)
         markVisibleDetailsNeedDisplay()
     }
 
     private func setCompact(_ compact: Bool) {
         guard compact != isCompact, let index = outline.tableColumns.firstIndex(where: {
-            $0.identifier.rawValue == Column.modified.rawValue
+            $0.identifier.rawValue == ListColumn.modified.rawValue
         }) else { return }
         isCompact = compact
         let column = outline.tableColumns[index]
-        column.title = compact ? L("Modified") : Column.modified.title
-        if compact { fullDateWidth = column.width }
-        column.minWidth = compact ? 70 : 130
-        column.width = compact ? 70 : fullDateWidth
+        column.title = compact ? L("Modified") : ListColumn.modified.title
+        column.minWidth = compact ? 70 : ListColumn.modified.minWidth
+        column.width = compact ? 70 : shownColumns.first { $0.column == .modified }?.width ?? ListColumn.modified.width
         let visible = outline.rows(in: outline.visibleRect)
         if visible.length > 0 {
             for row in visible.location..<(visible.location + visible.length) {
@@ -433,7 +473,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor column: NSTableColumn?, item: Any) -> NSView? {
-        guard let column, Column(rawValue: column.identifier.rawValue) == .name else { return nil }
+        guard let column, ListColumn(rawValue: column.identifier.rawValue) == .name else { return nil }
         let item = item as! FileItem
         let cell = outlineView.makeView(withIdentifier: FileCell.identifier, owner: nil) as? FileCell
             ?? FileCell(showsChevron: false)
@@ -443,14 +483,20 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
 
     func outlineViewColumnDidResize(_ notification: Notification) {
         markVisibleDetailsNeedDisplay()
+        keepColumns()
     }
 
     func outlineViewColumnDidMove(_ notification: Notification) {
         markVisibleDetailsNeedDisplay()
+        keepColumns()
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, shouldReorderColumn index: Int, toColumn newIndex: Int) -> Bool {
+        index != 0 && newIndex != 0
     }
 
     func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor column: NSTableColumn?, item: Any) -> String? {
-        column?.identifier.rawValue == Column.name.rawValue ? (item as? FileItem)?.displayName : nil
+        column?.identifier.rawValue == ListColumn.name.rawValue ? (item as? FileItem)?.displayName : nil
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
@@ -460,7 +506,10 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
     func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
         guard !isRestoring, let descriptor = outlineView.sortDescriptors.first,
               let key = descriptor.key.flatMap(UInt32.init).flatMap(Core.Order.Key.init) else { return }
-        pane.setOrder(.init(key: key, ascending: descriptor.ascending))
+        pane.changeOptions {
+            $0.order.key = key
+            $0.order.ascending = descriptor.ascending
+        }
     }
 
     // MARK: Dragging
@@ -485,6 +534,28 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         _ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int
     ) -> Bool {
         acceptDrop(info, onto: (item as? FileItem)?.path ?? pane.folder)
+    }
+}
+
+/// Right-click on the titles to choose columns, as in every other list on the Mac.
+extension ListViewController: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for column in ListColumn.optional {
+            let item = menu.addItem(withTitle: column.title, action: #selector(toggleColumn), keyEquivalent: "")
+            item.target = self
+            item.representedObject = column.rawValue
+            item.state = pane.options.columns.isOn(column) ? .on : .off
+        }
+        menu.addItem(.separator())
+        menu.addItem(
+            withTitle: L("View Options for This Folder…"), action: #selector(PaneController.showViewOptions),
+            keyEquivalent: "").target = pane
+    }
+
+    @objc private func toggleColumn(_ sender: NSMenuItem) {
+        guard let column = (sender.representedObject as? String).flatMap(ListColumn.init) else { return }
+        pane.changeOptions { $0.columns.toggle(column) }
     }
 }
 
@@ -537,6 +608,7 @@ private final class ListRowView: FileRowView {
         detailOverlay.rowView = self
         detailOverlay.set(
             modified: owner.detailText(for: .modified, item: item),
+            created: owner.isShown(.created) ? owner.detailText(for: .created, item: item) : "",
             size: owner.detailText(for: .size, item: item),
             kind: owner.detailText(for: .kind, item: item),
             location: owner.pane.isSearching ? owner.detailText(for: .location, item: item) : "")
@@ -574,6 +646,7 @@ private final class DetailOverlayView: NSView {
     weak var outline: NSOutlineView?
     weak var rowView: ListRowView?
     private var modified = ""
+    private var created = ""
     private var size = ""
     private var kind = ""
     private var location = ""
@@ -587,16 +660,19 @@ private final class DetailOverlayView: NSView {
 
     func clear() {
         modified = ""
+        created = ""
         size = ""
         kind = ""
         location = ""
     }
 
-    func set(modified: String, size: String, kind: String, location: String) {
-        if self.modified == modified && self.size == size && self.kind == kind && self.location == location {
+    func set(modified: String, created: String, size: String, kind: String, location: String) {
+        if self.modified == modified && self.created == created && self.size == size
+            && self.kind == kind && self.location == location {
             return
         }
         self.modified = modified
+        self.created = created
         self.size = size
         self.kind = kind
         self.location = location
@@ -612,10 +688,11 @@ private final class DetailOverlayView: NSView {
         let rowOriginX = rowView.frame.origin.x
 
         for (colIdx, col) in outline.tableColumns.enumerated() where !col.isHidden {
-            guard let kindCol = ListViewController.Column(rawValue: col.identifier.rawValue),
+            guard let kindCol = ListColumn(rawValue: col.identifier.rawValue),
                   kindCol != .name else { continue }
             let text: String = switch kindCol {
             case .modified: modified
+            case .created: created
             case .size: size
             case .kind: kind
             case .location: location

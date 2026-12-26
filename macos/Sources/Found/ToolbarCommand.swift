@@ -38,9 +38,11 @@ struct ToolbarCommand {
               #selector(BrowserWindowController.toggleSecondPane)),
         .init("inspector", L("Info"), "sidebar.trailing", #selector(BrowserWindowController.getInfo)),
         .init("hiddenFiles", L("Hidden Files"), "square.dashed", on: "square.dashed.inset.filled",
-              fullName: L("Show Hidden Files"), #selector(AppDelegate.toggleHidden)),
+              fullName: L("Show Hidden Files"), #selector(PaneController.toggleHidden)),
         .init("folderSizes", L("Folder Sizes"), "chart.pie", on: "chart.pie.fill",
               fullName: L("Show Folder Sizes"), #selector(AppDelegate.toggleFolderSizes)),
+        .init("foldersFirst", L("Folders First"), "folder", on: "folder.fill", #selector(PaneController.toggleFoldersFirst)),
+        .init("viewOptions", L("View Options"), "slider.horizontal.3", #selector(PaneController.showViewOptions)),
         .init("smallerIcons", L("Smaller Icons"), "minus.magnifyingglass", #selector(PaneController.makeIconsSmaller)),
         .init("largerIcons", L("Larger Icons"), "plus.magnifyingglass", #selector(PaneController.makeIconsLarger)),
         // Making files

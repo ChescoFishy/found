@@ -402,7 +402,9 @@ private final class InspectorContentView: NSView {
         let clipWidth = (superview as? NSClipView)?.bounds.width ?? bounds.width
         guard clipWidth > 0 else { return }
         let height = layoutAtWidth(clipWidth)
-        let targetH = max(height, (superview as? NSClipView)?.bounds.height ?? 0)
+        // What lies under the toolbar is not room: counting it would always leave something to scroll.
+        let room = (superview as? NSClipView).map { $0.bounds.height - $0.contentInsets.top - $0.contentInsets.bottom }
+        let targetH = max(height, room ?? 0)
         if abs(frame.width - clipWidth) > 0.5 || abs(frame.height - targetH) > 0.5 {
             frame = NSRect(x: 0, y: 0, width: clipWidth, height: targetH)
         }
@@ -643,7 +645,9 @@ private final class InspectorFactRow: NSView {
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         valueLabel.textColor = .labelColor
         valueLabel.maximumNumberOfLines = 4
-        valueLabel.lineBreakMode = .byTruncatingTail
+        // Paths have no spaces to break at.
+        valueLabel.lineBreakMode = .byCharWrapping
+        valueLabel.cell?.truncatesLastVisibleLine = true
         valueLabel.isSelectable = true
         addSubview(nameLabel)
         addSubview(valueLabel)
