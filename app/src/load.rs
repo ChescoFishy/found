@@ -252,6 +252,7 @@ async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
     cx.background_executor()
         .timer(Duration::from_millis(70))
         .await;
+    let renamed = moved.is_some();
     let Ok(Some(path)) = this.update(cx, |app, _| {
         let p = app.panes.iter().find(|p| p.ticket == ticket)?;
         Some(moved.unwrap_or_else(|| p.path().to_owned()))
@@ -259,9 +260,13 @@ async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
         return;
     };
     // Its disk may be gone, or the folder deleted.
-    let place = cx
+    let (place, followed) = cx
         .background_executor()
-        .spawn(async move { nearest(&path) })
+        .spawn(async move {
+            let place = nearest(&path);
+            let followed = renamed && place == path;
+            (place, followed)
+        })
         .await;
     this.update(cx, |app, cx| {
         let Some(i) = app.panes.iter().position(|p| p.ticket == ticket) else {
@@ -270,7 +275,13 @@ async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
         let p = &mut app.panes[i];
         let old = p.path().to_owned();
         if place != old {
-            let there = |path: &Path| path.strip_prefix(&old).ok().map(|rest| place.join(rest));
+            // A surviving parent can contain unrelated items of the same name.
+            let there = |path: &Path| {
+                path.strip_prefix(&old)
+                    .ok()
+                    .filter(|_| followed)
+                    .map(|rest| place.join(rest))
+            };
             p.expanded = p.expanded.iter().filter_map(|p| there(p)).collect();
             p.selected = p
                 .selected
