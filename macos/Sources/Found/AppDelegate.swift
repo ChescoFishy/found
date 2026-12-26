@@ -40,14 +40,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     @objc func newWindow(_ sender: Any?) {
-        let last = Preferences.lastFolder
-        BrowserWindowController.show(last.isFolder ? last : NSHomeDirectory())
+        BrowserWindowController.show(AppDelegate.startFolder)
+    }
+
+    /// Where new windows start, and new tabs if they are to start the same way.
+    static var startFolder: String {
+        let folder = Preferences.newWindowFolder ?? Preferences.lastFolder
+        return folder.isFolder ? folder : NSHomeDirectory()
     }
 
     /// Only reached when no window is open; otherwise the window takes it.
     @objc func newWindowForTab(_ sender: Any?) { newWindow(sender) }
 
-    @objc func toggleHidden(_ sender: Any?) { Preferences.showHidden.toggle() }
+    @objc func showSettings(_ sender: Any?) { SettingsWindowController.shared.show() }
+    /// Only reached when no window is open, like `newWindowForTab`.
+    @objc func toggleHidden(_ sender: Any?) { ViewSettings.shared.setDefaults { $0.showsHidden.toggle() } }
     @objc func toggleFolderSizes(_ sender: Any?) { Preferences.showFolderSizes.toggle() }
     /// The menu item's tag is the theme's place in the list.
     @objc func changeTheme(_ sender: NSMenuItem) { Style.use(Theme.all[sender.tag]) }
@@ -55,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(toggleHidden): item.state = Preferences.showHidden ? .on : .off
+        case #selector(toggleHidden): item.state = ViewSettings.shared.defaults.showsHidden ? .on : .off
         case #selector(toggleFolderSizes): item.state = Preferences.showFolderSizes ? .on : .off
         case #selector(changeTheme): item.state = Theme.all[item.tag].id == Style.look.theme.id ? .on : .off
         default: break

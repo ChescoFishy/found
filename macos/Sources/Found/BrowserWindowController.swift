@@ -11,21 +11,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private var panes: [PaneController] = []
     private(set) var activePane: PaneController
     private var palette: CommandPaletteController?
+    private var toolbar: ToolbarController?
     private var focusObservation: NSKeyValueObservation?
     private var inspectorObservation: NSKeyValueObservation?
-
-    private let navigation = NSToolbarItemGroup(
-        itemIdentifier: .init("navigation"), images: [
-            NSImage(systemSymbolName: "chevron.left", accessibilityDescription: L("Back"))!,
-            NSImage(systemSymbolName: "chevron.right", accessibilityDescription: L("Forward"))!,
-        ], selectionMode: .momentary, labels: [L("Back"), L("Forward")], target: nil, action: nil)
-    private let viewModes = NSToolbarItemGroup(
-        itemIdentifier: .init("viewModes"), images: [
-            NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: L("as Icons"))!,
-            NSImage(systemSymbolName: "list.bullet", accessibilityDescription: L("as List"))!,
-            NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: L("as Columns"))!,
-        ], selectionMode: .selectOne, labels: [L("as Icons"), L("as List"), L("as Columns")], target: nil, action: nil)
-    private let searchItem = NSSearchToolbarItem(itemIdentifier: .init("search"))
 
     /// Open a window on `folder`, as a tab of `sibling` if given.
     @discardableResult
@@ -70,7 +58,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("Browser")
-        setUpToolbar(window)
+        toolbar = ToolbarController(host: self)
         dress()
         NotificationCenter.default.addObserver(self, selector: #selector(dress), name: Style.changed, object: nil)
         split.splitView.layoutSubtreeIfNeeded()
@@ -106,7 +94,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         palette = nil
         BrowserWindowController.open.remove(self)
     }
-    func windowDidBecomeKey(_ notification: Notification) { Clipboard.check() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        Clipboard.check()
+        toolbar?.refresh()
+    }
     func windowDidResignKey(_ notification: Notification) { palette?.close() }
 
     @objc private func willUndo(_ notification: Notification) {
@@ -120,7 +111,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { FileOperations.shared.undoManager }
 
-    override func newWindowForTab(_ sender: Any?) { openTab(activePane.folder) }
+    override func newWindowForTab(_ sender: Any?) {
+        openTab(Preferences.newTabsStartOver ? AppDelegate.startFolder : activePane.folder)
+    }
     func openTab(_ folder: String) { BrowserWindowController.show(folder, asTabOf: window) }
 
     // MARK: Panes
@@ -184,21 +177,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         sidebar.highlight(path)
-        navigation.subitems[0].isEnabled = pane.canGoBack
-        navigation.subitems[1].isEnabled = pane.canGoForward
-        viewModes.selectedIndex = pane.viewMode.rawValue
-        if searchItem.searchField.stringValue.trimmingCharacters(in: .whitespaces) != pane.searchText {
-            searchItem.searchField.stringValue = pane.searchText
-        }
+        toolbar?.paneChanged()
     }
 
     func selectionChanged(in pane: PaneController, selection: [FileItem]) {
-        if pane === activePane { inspector.show(selection) }
+        guard pane === activePane else { return }
+        inspector.show(selection)
+        toolbar?.refresh()
     }
 
     // MARK: Window commands
 
-    @objc func find(_ sender: Any?) { searchItem.beginSearchInteraction() }
+    @objc func find(_ sender: Any?) { toolbar?.beginSearch() }
+    @objc func resetToolbar(_ sender: Any?) { ToolbarController.reset() }
     @objc func getInfo(_ sender: Any?) {
         // Letting the split view animate would lay out every file again for
         // every frame; this does it once.
@@ -212,7 +203,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             palette.close()
             return
         }
-        if !activePane.isSearching { searchItem.endSearchInteraction() }
+        toolbar?.endSearch()
         let target = palette ?? CommandPaletteController(host: self)
         palette = target
         target.show()
@@ -243,99 +234,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 NSSound.beep()
             }
         }
-    }
-}
-
-// MARK: - Toolbar
-
-extension BrowserWindowController: NSToolbarDelegate, NSSearchFieldDelegate {
-    private func setUpToolbar(_ window: NSWindow) {
-        navigation.isNavigational = true
-        navigation.autovalidates = false
-        navigation.subitems.forEach { $0.autovalidates = false }
-        navigation.target = self
-        navigation.action = #selector(navigate)
-        navigation.label = L("Back/Forward")
-        viewModes.target = self
-        viewModes.action = #selector(pickViewMode)
-        viewModes.label = L("View")
-        searchItem.searchField.delegate = self
-        searchItem.preferredWidthForSearchField = 200
-        for (item, name) in zip(navigation.subitems + viewModes.subitems, navigation.subitems.map(\.label) + viewModes.subitems.map(\.label)) {
-            item.toolTip = name
-        }
-        searchItem.searchField.placeholderString = L("Search this folder")
-        searchItem.searchField.toolTip = L("Filter with kind:image, ext:pdf, size:>10mb, date:week")
-
-        let toolbar = NSToolbar(identifier: "browser")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        window.toolbar = toolbar
-    }
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, navigation.itemIdentifier, .flexibleSpace,
-         viewModes.itemIdentifier, .init("secondPane"), .init("newFolder"), searchItem.itemIdentifier,
-         .inspectorTrackingSeparator, .flexibleSpace, .init("inspector")]
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
-    }
-
-    func toolbar(
-        _ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool
-    ) -> NSToolbarItem? {
-        switch identifier.rawValue {
-        case "navigation": navigation
-        case "viewModes": viewModes
-        case "search": searchItem
-        case "secondPane": button(identifier, "rectangle.split.2x1", L("Two Panes"), #selector(toggleSecondPane))
-        case "newFolder": button(identifier, "folder.badge.plus", L("New Folder"), #selector(newFolderInPane))
-        case "inspector": button(identifier, "sidebar.trailing", L("Info"), #selector(getInfo))
-        default: nil
-        }
-    }
-
-    private func button(_ id: NSToolbarItem.Identifier, _ symbol: String, _ label: String, _ action: Selector) -> NSToolbarItem {
-        let item = NSToolbarItem(itemIdentifier: id)
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-        item.label = label
-        item.toolTip = label
-        item.isBordered = true
-        item.target = self
-        item.action = action
-        return item
-    }
-
-    @objc private func newFolderInPane() { if !activePane.isSearching { activePane.newFolder(nil) } }
-
-    @objc private func navigate(_ sender: NSToolbarItemGroup) {
-        sender.selectedIndex == 0 ? activePane.goBack() : activePane.goForward()
-    }
-
-    @objc private func pickViewMode(_ sender: NSToolbarItemGroup) {
-        ViewMode(rawValue: sender.selectedIndex).map(activePane.setViewMode)
-    }
-
-    func controlTextDidChange(_ notification: Notification) {
-        activePane.setSearch(searchItem.searchField.stringValue)
-    }
-
-    /// Return and the down arrow move from the search box into the results.
-    /// Escape ends the search and gives the keyboard back to the files.
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        if selector == #selector(cancelOperation(_:)) {
-            searchItem.searchField.stringValue = ""
-            activePane.setSearch("")
-            activePane.focus()
-            return true
-        }
-        guard selector == #selector(insertNewline(_:)) || selector == #selector(moveDown(_:)),
-              let first = activePane.items.first else { return false }
-        activePane.focus()
-        activePane.select([first.path])
-        return true
     }
 }
 

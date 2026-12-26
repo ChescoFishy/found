@@ -9,7 +9,7 @@ extension Theme.RowMark {
         }
     }
 
-    fileprivate var corner: CGFloat {
+    var corner: CGFloat {
         switch self {
         case .fill(_, let corner), .outline(_, let corner, _): corner
         case .edge, .underline: 0

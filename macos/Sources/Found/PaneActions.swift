@@ -63,7 +63,7 @@ extension PaneController: NSMenuItemValidation {
     private func create(isFolder: Bool) {
         let place = target
         guard let path = FileOperations.shared.create(in: place, isFolder: isFolder) else { return }
-        load(place) { [weak self] in
+        load(place, movingRows: false) { [weak self] in
             guard let self, let item = self.store.items(in: place)?.first(where: { $0.path == path }) else { return }
             self.select([path])
             self.beginRenaming(item)
@@ -220,46 +220,63 @@ extension PaneController: NSMenuItemValidation {
     private static let iconSteps: [CGFloat] = [40, 56, 72, 96, 128, 160, 200]
 
     @objc func makeIconsLarger(_ sender: Any?) {
-        if let next = PaneController.iconSteps.first(where: { $0 > Preferences.iconSize }) { Preferences.iconSize = next }
+        if let next = PaneController.iconSteps.first(where: { $0 > options.iconSize }) { changeOptions { $0.iconSize = next } }
     }
 
     @objc func makeIconsSmaller(_ sender: Any?) {
-        if let next = PaneController.iconSteps.last(where: { $0 < Preferences.iconSize }) { Preferences.iconSize = next }
+        if let next = PaneController.iconSteps.last(where: { $0 < options.iconSize }) { changeOptions { $0.iconSize = next } }
     }
 
     @objc func changeOrder(_ sender: NSMenuItem) {
         guard let key = Core.Order.Key(rawValue: UInt32(sender.tag)) else { return }
-        let ascending = key == store.order.key ? !store.order.ascending : key == .name || key == .kind
-        setOrder(.init(key: key, ascending: ascending))
+        var order = options.order
+        order.ascending = key == order.key ? !order.ascending : key == .name || key == .kind
+        order.key = key
+        setOrder(order)
     }
+
+    @objc func toggleFoldersFirst(_ sender: Any?) { changeOptions { $0.order.foldersFirst.toggle() } }
+    @objc func toggleHidden(_ sender: Any?) { ViewSettings.shared.toggleHidden(in: folder) }
+    @objc func showViewOptions(_ sender: Any?) { bar.viewOptions.showOptions(of: folder) }
 
     // MARK: Menus
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        validate(item, whileTyping: view.window?.firstResponder is NSText)
+    }
+
+    /// Whether a command can be used now. The toolbar asks this too.
+    func validate(_ item: NSMenuItem, whileTyping isTyping: Bool) -> Bool {
         switch item.action {
         case #selector(changeViewMode):
             item.state = item.tag == viewMode.rawValue ? .on : .off
             return true
         case #selector(changeOrder):
-            item.state = item.tag == Int(store.order.key.rawValue) ? .on : .off
+            item.state = item.tag == Int(options.order.key.rawValue) ? .on : .off
             return true
+        case #selector(toggleFoldersFirst):
+            item.state = options.order.foldersFirst ? .on : .off
+            return true
+        case #selector(toggleHidden):
+            item.state = options.showsHidden ? .on : .off
+            return true
+        case #selector(showViewOptions): return true
         case #selector(goBack(_:)): return canGoBack
         case #selector(goForward(_:)): return canGoForward
         case #selector(makeIconsLarger):
-            return viewMode == .icons && !isSearching && Preferences.iconSize < Preferences.iconSizes.upperBound
+            return viewMode == .icons && !isSearching && options.iconSize < ViewOptions.iconSizes.upperBound
         case #selector(makeIconsSmaller):
-            return viewMode == .icons && !isSearching && Preferences.iconSize > Preferences.iconSizes.lowerBound
+            return viewMode == .icons && !isSearching && options.iconSize > ViewOptions.iconSizes.lowerBound
         default: break
         }
         // While a name is being typed, ⌘⌫ and friends belong to the text.
-        if view.window?.firstResponder is NSText { return false }
+        if isTyping { return false }
         let count = selectionCount
         switch item.action {
         case #selector(goUp): return folder != "/"
         case #selector(newFolder), #selector(newFile): return !isSearching
         case #selector(paste(_:)), #selector(pasteMoving):
-            return !isSearching && NSPasteboard.general.canReadObject(
-                forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            return !isSearching && Clipboard.hasFiles
         case #selector(copyPath), #selector(openInTerminal): return true
         case #selector(renameSelection): return count >= 1
         case #selector(toggleTag(_:)):
@@ -309,6 +326,7 @@ extension PaneController: NSMenuItemValidation {
             add(L("Open in Terminal"), #selector(openInTerminal))
             menu.addItem(.separator())
             menu.addItem(MainMenu.sortItem())
+            add(L("View Options for This Folder…"), #selector(showViewOptions))
             return menu
         }
 

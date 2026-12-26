@@ -214,6 +214,16 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
         }
     }
 
+    override func showLook() {
+        for column in columns + [spareColumn].compactMap({ $0 }) {
+            if column.table.rowHeight != Preferences.rowHeight { column.table.rowHeight = Preferences.rowHeight }
+            column.table.enumerateAvailableRowViews { _, row in
+                guard column.items.indices.contains(row) else { return }
+                (column.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileCell)?.show(column.items[row])
+            }
+        }
+    }
+
     override func apply(diff: ListDiff, in folder: String, oldCount: Int) {
         if columns.first?.folder != pane.folder {
             reload(folder)
@@ -234,7 +244,7 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
 
         if !diff.removals.isEmpty || !diff.tableMoves.isEmpty || !diff.insertions.isEmpty {
             isRestoring = true
-            let animated = diff.isSmall
+            let animated = diff.isSmall && pane.movesRows
             Motion.changeRows(animated: animated) {
                 column.table.beginUpdates()
                 if !diff.removals.isEmpty {

@@ -6,6 +6,7 @@ final class PaneBar: NSView {
     enum Role { case only, active, waiting }
 
     let trail = PathTrail()
+    let viewOptions = ViewOptionsButton()
     private let label = NSTextField(labelWithString: "")
     private let stack: NSStackView
     /// Built lazily when icons view is shown so list/columns panes pay zero slider cost.
@@ -21,7 +22,7 @@ final class PaneBar: NSView {
     private var endOfAnnouncement: DispatchWorkItem?
 
     init() {
-        stack = NSStackView(views: [trail, label])
+        stack = NSStackView(views: [trail, label, viewOptions])
         super.init(frame: .zero)
         registerForDraggedTypes([.fileURL])
         label.lineBreakMode = .byTruncatingTail
@@ -33,8 +34,6 @@ final class PaneBar: NSView {
         let name = trail.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
         name.priority = .dragThatCannotResizeWindow - 1
         name.isActive = true
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(iconSizeChanged), name: Preferences.iconSizeChanged, object: nil)
 
         activeLine.boxType = .custom
         activeLine.borderWidth = 0
@@ -85,6 +84,7 @@ final class PaneBar: NSView {
         NSLayoutConstraint.activate(strip.edge == .top ? lineBelow : lineAbove)
         showRole()
         trail.restyle()
+        viewOptions.dress()
     }
 
     /// A line along the bar of the active pane, or around it if it has round ends.
@@ -103,6 +103,12 @@ final class PaneBar: NSView {
             trail.isQuiet = role == .waiting
         }
     }
+    var onIconSize: ((CGFloat) -> Void)?
+    var iconSize: CGFloat = 0 {
+        didSet {
+            if let slider, slider.doubleValue.rounded() != iconSize { slider.doubleValue = iconSize }
+        }
+    }
     var showsSlider = false { didSet { placeSlider() } }
     /// In a narrow pane the path needs the slider's place; pinching still works.
     private var hasRoomForSlider = true { didSet { if hasRoomForSlider != oldValue { placeSlider() } } }
@@ -111,8 +117,8 @@ final class PaneBar: NSView {
         if showsSlider, hasRoomForSlider {
             if slider == nil {
                 let s = NSSlider(
-                    value: Preferences.iconSize, minValue: Preferences.iconSizes.lowerBound,
-                    maxValue: Preferences.iconSizes.upperBound, target: self, action: #selector(resized))
+                    value: iconSize, minValue: ViewOptions.iconSizes.lowerBound,
+                    maxValue: ViewOptions.iconSizes.upperBound, target: self, action: #selector(resized))
                 s.controlSize = .small
                 s.toolTip = L("Icon size")
                 s.setAccessibilityLabel(L("Icon size"))
@@ -121,7 +127,7 @@ final class PaneBar: NSView {
                 s.trackFillColor = Style.look.isSystem ? nil : Style.look.accent
                 slider = s
             }
-            slider?.doubleValue = Preferences.iconSize
+            slider?.doubleValue = iconSize
             slider?.isHidden = false
         } else {
             slider?.isHidden = true
@@ -178,7 +184,7 @@ final class PaneBar: NSView {
 
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
-        if size.width > 0 { hasRoomForSlider = size.width >= 320 }
+        if size.width > 0 { hasRoomForSlider = size.width >= 345 }
         showLabel()
     }
 
@@ -189,12 +195,7 @@ final class PaneBar: NSView {
     }
 
     @objc private func resized() {
-        if let slider { Preferences.iconSize = slider.doubleValue.rounded() }
-    }
-
-    @objc private func iconSizeChanged() {
-        guard let slider else { return }
-        if slider.doubleValue.rounded() != Preferences.iconSize { slider.doubleValue = Preferences.iconSize }
+        if let slider { onIconSize?(slider.doubleValue.rounded()) }
     }
 
     /// Dropping files onto the bottom bar adds them to the shelf (revealing it if hidden).

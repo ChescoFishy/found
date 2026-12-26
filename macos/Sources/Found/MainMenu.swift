@@ -36,6 +36,8 @@ enum MainMenu {
         return menu("Found", [
             item(L("About Found"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
+            item(L("Settings…"), #selector(AppDelegate.showSettings), ","),
+            .separator(),
             item(L("Empty Trash…"), #selector(AppDelegate.emptyTrash), "\u{8}", [.command, .shift]),
             .separator(),
             services,
@@ -103,6 +105,8 @@ enum MainMenu {
         for color in FinderTagColor.allCases {
             let entry = item(color.title, #selector(PaneController.toggleTag(_:)), tag: color.rawValue)
             entry.image = color.dotImage()
+            // macOS 27 hides pictures in menus, but here the color is the point.
+            if #available(macOS 27, *) { entry.preferredImageVisibility = .visible }
             entry.target = target
             if let selection, !selection.isEmpty {
                 let known = selection.compactMap { FinderTags.shared.cached(for: $0) }
@@ -130,7 +134,7 @@ enum MainMenu {
         let sort = NSMenuItem(title: L("Sort By"), action: nil, keyEquivalent: "")
         sort.submenu = menu(L("Sort By"), names.map { key, name in
             item(name, #selector(PaneController.changeOrder), tag: Int(key.rawValue))
-        })
+        } + [.separator(), item(L("Folders First"), #selector(PaneController.toggleFoldersFirst))])
         return sort
     }
 
@@ -162,8 +166,13 @@ enum MainMenu {
             item(L("Two Panes"), #selector(BrowserWindowController.toggleSecondPane), "2", [.command, .shift]),
             item(L("Toggle Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             .separator(),
-            item(L("Show Hidden Files"), #selector(AppDelegate.toggleHidden), ".", [.command, .shift]),
+            item(L("Show Hidden Files"), #selector(PaneController.toggleHidden), ".", [.command, .shift]),
             item(L("Show Folder Sizes"), #selector(AppDelegate.toggleFolderSizes)),
+            item(L("View Options for This Folder…"), #selector(PaneController.showViewOptions), "j"),
+            .separator(),
+            item(L("Hide Toolbar"), #selector(NSWindow.toggleToolbarShown(_:))),
+            item(L("Customize Toolbar…"), #selector(NSWindow.runToolbarCustomizationPalette(_:))),
+            item(L("Reset Toolbar"), #selector(BrowserWindowController.resetToolbar)),
         ])
     }
 

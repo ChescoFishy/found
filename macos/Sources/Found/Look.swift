@@ -31,7 +31,8 @@ final class Look {
 
     private static var versions = 0
 
-    init(_ theme: Theme) {
+    /// Folders take a moment to paint, so whoever has no use for them can say so.
+    init(_ theme: Theme, paintsFolders: Bool = true) {
         self.theme = theme
         Look.versions += 1
         version = Look.versions
@@ -114,8 +115,8 @@ final class Look {
         sidebarIcon = optional(\.sidebarIcon, or: \.accent)
         sidebarSelection = optional(\.sidebarSelection, or: \.selection)
         sidebarSelectionInk = optional(\.sidebarSelectionInk, or: \.selectionInk)
-        folder = FolderArt.image(for: theme, light, dark, isLocked: false)
-        lockedFolder = FolderArt.image(for: theme, light, dark, isLocked: true)
+        folder = paintsFolders ? FolderArt.image(for: theme, light, dark, isLocked: false) : nil
+        lockedFolder = paintsFolders ? FolderArt.image(for: theme, light, dark, isLocked: true) : nil
     }
 
     // MARK: Colors
@@ -232,6 +233,10 @@ final class Look {
     }
     private var fonts: [String: NSFont] = [:]
     private(set) lazy var rowType = RowType(self)
+
+    /// Any less, and icons or letters of two rows would touch.
+    private(set) lazy var lowestRow = ceil(max(
+        theme.list.iconSize, nameFont.ascender - nameFont.descender, folderFont.ascender - folderFont.descender)) + 2
 
     private static func font(
         _ family: Theme.Typeface.Family, _ size: CGFloat, _ weight: NSFont.Weight, digits: Bool

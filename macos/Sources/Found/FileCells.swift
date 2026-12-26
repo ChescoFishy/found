@@ -19,7 +19,13 @@ final class NameField: NSTextField, NSTextFieldDelegate {
 
     var isCurrentlyEditing: Bool { finish != nil }
 
-    /// Show a name, laid out by the cell, which may have shortened it.
+    /// Show a name that is not being edited right now.
+    func show(_ name: String, of item: FileItem) {
+        guard !isCurrentlyEditing else { return }
+        show(name, as: Style.fileName(name, font: font!, alignment: .left, dimsExtension: item.showsExtension))
+    }
+
+    /// The same, for a cell that lays the name out itself and may shorten it.
     func show(_ name: String, as text: NSAttributedString) {
         fullName = name
         attributedStringValue = text
@@ -247,7 +253,7 @@ final class FileCell: NSTableCellView, FileFace, InkFollower {
         }
         let path = item.path
         let nextName = item.displayName
-        let nextDims = !item.entry.isDirectory
+        let nextDims = item.showsExtension
         let nextFolder = item.isFolder
         let nextFaded = item.isFaded
         let textChanged = nextName != displayName || nextDims != dimsExtension
