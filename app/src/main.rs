@@ -219,6 +219,7 @@ fn launch(tabs: Tabs, cx: &mut App) {
     cx.activate(true);
 }
 fn main() {
+    platform::timing::start();
     let explicit = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)

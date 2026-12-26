@@ -16,7 +16,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSharingService",
     "NSView", "NSWindow", "NSWorkspace",
 ] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "CFCGTypes", "CFRunLoop"] }
 objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = [
     "std", "bitflags", "block2", "objc2-app-kit", "objc2-core-foundation", "QLThumbnailGenerator", "QLThumbnailGenerationRequest", "QLThumbnailRepresentation",
 ] }

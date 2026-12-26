@@ -46,6 +46,7 @@ mod popup;
 mod preview;
 mod services;
 pub mod tags;
+pub mod timing;
 pub mod watch;
 mod words;
 pub use kinds::*;

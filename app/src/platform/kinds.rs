@@ -94,11 +94,18 @@ fn is_unseen(c: char) -> bool {
         | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
         | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
 }
-/// Letters of a few scripts that are drawn as a dot.
-const DOT_LETTERS: [char; 9] = [
-    '\u{1427}', '\u{318D}', '\u{A4F8}', '\u{A4F9}', '\u{A4FA}', '\u{A4FB}', '\u{A4FC}', '\u{A4FD}',
-    '\u{A78F}',
-];
+/// Letters none of which is drawn like a dot. Unicode has thousands of others,
+/// and new ones every year, so this says which are fine and not which aren't.
+fn is_clear_letter(c: char) -> bool {
+    // Latin, Greek, Cyrillic, kana, Han and Hangul.
+    matches!(c, 'a'..='z' | 'A'..='Z' | '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}'
+        | '\u{388}'..='\u{3FF}' | '\u{400}'..='\u{52F}'
+        | '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | '\u{30FC}'
+        | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7A3}')
+        && c.is_alphabetic()
+        // A stroke of Han that is a dot, and one that is a line.
+        && !matches!(c, '\u{4E36}' | '\u{4E3F}')
+}
 /// Only an extension that adds nothing to the icon can go. In "Notes 2.0" the
 /// end is part of the name, "invoice.pdf.app" must not pass for a PDF, and
 /// what runs something when opened should say so.
@@ -119,7 +126,7 @@ pub fn can_hide_extension(name: &str) -> bool {
         let plain = |c: char| {
             c.is_ascii_digit()
                 || " .-_&+'’(),!".contains(c)
-                || c.is_alphabetic() && !DOT_LETTERS.contains(&c)
+                || is_clear_letter(c)
         };
         return stem.chars().all(plain)
             && after_dots.all(|part| {
@@ -160,6 +167,12 @@ fn only_harmless_extensions_can_go() {
         "invoice.\u{440}df.app",
     ] {
         assert!(!can_hide_extension(trick), "{trick:?}");
+    }
+    for dot in ['\u{18DF}', '\u{119E}', '\u{11A2}', '\u{4E36}', '\u{5B4}', '\u{1427}', '\u{37A}'] {
+        assert!(!can_hide_extension(&format!("invoice{dot}pdf.app")), "{dot:?}");
+    }
+    for fine in ["Café.app", "Почта.app", "写真.app", "메모.app", "メモ.app", "Σημειώσεις.app"] {
+        assert!(can_hide_extension(fine), "{fine}");
     }
     assert!(!can_hide_extension("run.command"));
     assert!(!can_hide_extension(".zshrc"));

@@ -139,7 +139,8 @@ pub fn checkbox(
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .gap(px(6.))
         .child(tick(on))
-        .child(title)
+        // Longer in some languages: then it goes on below.
+        .child(div().min_w_0().child(title))
         .hover(move |s| s.text_color(t.ink))
         .on_click(cx.listener(move |app, _, w, cx| {
             toggle(app, w, cx);

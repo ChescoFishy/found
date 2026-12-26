@@ -405,7 +405,7 @@ impl Browser {
         let source = s.source(folder);
         let o = s.get(folder);
         let form = self
-            .view_form(110., o, cx)
+            .view_form(125., o, cx)
             .gap()
             .row(
                 "",
@@ -431,7 +431,7 @@ impl Browser {
                 .when(!on, |d| d.opacity(0.4))
         };
         col()
-            .w(px(350.))
+            .w(px(390.))
             .p(px(18.))
             .gap(px(14.))
             .rounded(px(12.))
