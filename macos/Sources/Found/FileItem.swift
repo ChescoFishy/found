@@ -44,29 +44,51 @@ final class FileItem: NSObject {
     var displayName: String {
         if let resolvedDisplayName { return resolvedDisplayName }
         let shown = FileItem.shown(entry.name)
-        if entry.isPackage, shown.lowercased().hasSuffix(".app") {
-            return String(shown.dropLast(4))
-        }
-        guard !Preferences.showsExtensions, !isFolder else { return shown }
-        return FileItem.withoutKnownExtension(shown)
+        let hides = entry.isPackage && shown.lowercased().hasSuffix(".app") || !Preferences.showsExtensions && !isFolder
+        guard hides, FileItem.canHideExtension(of: shown) else { return shown }
+        return String(shown.dropLast(shown.fileExtension.count + 1))
     }
 
     /// Whether the name ends in an extension to step back.
-    var showsExtension: Bool { !entry.isDirectory && Preferences.showsExtensions }
+    var showsExtension: Bool {
+        !entry.isDirectory && (Preferences.showsExtensions || !FileItem.canHideExtension(of: entry.name))
+    }
 
-    private static var knownExtensions: [String: Bool] = [:]
-    /// Leave out what the Mac knows the meaning of. In "Notes 2.0" the end is
-    /// part of the name.
-    private static func withoutKnownExtension(_ name: String) -> String {
+    /// Only an extension that adds nothing to the icon can go. In "Notes 2.0"
+    /// the end is part of the name, "invoice.pdf.app" must not pass for a PDF,
+    /// and what runs something when opened should say so.
+    private static func canHideExtension(of name: String) -> Bool {
         let ext = name.fileExtension
-        guard !ext.isEmpty else { return name }
+        guard !ext.isEmpty else { return false }
+        let stem = name.dropLast(ext.count + 1)
+        if knows(String(stem).fileExtension) { return false }
+        return ext.lowercased() == "app" || knows(ext) && !runs(ext)
+    }
+
+    private static var known: [String: Bool] = [:]
+    private static func knows(_ ext: String) -> Bool {
+        guard !ext.isEmpty else { return false }
+        return remember(ext, in: &known) { UTType(filenameExtension: $0)?.isDynamic == false }
+    }
+
+    private static var running: [String: Bool] = [:]
+    private static func runs(_ ext: String) -> Bool {
+        remember(ext, in: &running) { ext in
+            // These have types that don't say it.
+            if ["command", "tool", "terminal", "workflow", "action", "pkg", "mpkg", "jar", "scpt", "scptd",
+                "webloc", "inetloc", "fileloc", "url"].contains(ext) { return true }
+            guard let type = UTType(filenameExtension: ext) else { return false }
+            return [.executable, .script, .application, .internetLocation].contains(where: type.conforms)
+        }
+    }
+
+    /// Asked for every row, and the answer never changes.
+    private static func remember(_ ext: String, in answers: inout [String: Bool], _ ask: (String) -> Bool) -> Bool {
         let key = ext.lowercased()
-        let isKnown = knownExtensions[key] ?? {
-            let known = UTType(filenameExtension: key)?.isDynamic == false
-            knownExtensions[key] = known
-            return known
-        }()
-        return isKnown ? String(name.dropLast(ext.count + 1)) : name
+        if let answer = answers[key] { return answer }
+        let answer = ask(key)
+        answers[key] = answer
+        return answer
     }
 
     /// Instant cached or type-based icon; never blocks the main thread on disk I/O.

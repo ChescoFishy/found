@@ -224,18 +224,20 @@ final class ViewSettings {
     /// belong. Only a path without settings needs a look at the disk, and only
     /// if there are any settings that could have lost their folder.
     func locate(_ path: String, then: @escaping () -> Void) {
-        if folders[path] != nil {
-            folders[path]?.used = Date()
-            return then()
-        }
-        guard !pathsByIdentity.isEmpty else { return then() }
+        folders[path]?.used = Date()
+        guard folders[path] == nil, !pathsByIdentity.isEmpty else { return then() }
         let known = pathsByIdentity
         ViewSettings.queue.async {
-            var moved: String?
-            if let identity = FolderIdentity(of: path), let old = known[identity], old != path,
-               FolderIdentity(of: old) != identity { moved = old }
+            var moved: (from: String, to: String)?
+            // The folder that was renamed may also be one of those around it.
+            var place = path
+            while moved == nil, place != "/", !place.isEmpty {
+                if let identity = FolderIdentity(of: place), let old = known[identity], old != place,
+                   FolderIdentity(of: old) != identity { moved = (old, place) }
+                place = place.parentFolder
+            }
             DispatchQueue.main.async {
-                if let moved { self.move(moved, to: path) }
+                if let moved { self.move(moved.from, to: moved.to) }
                 then()
             }
         }

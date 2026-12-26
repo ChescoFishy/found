@@ -60,7 +60,6 @@ private final class SettingsTabs: NSTabViewController {
     private func fitWindow(animated: Bool) {
         guard tabViewItems.indices.contains(selectedTabViewItemIndex), let window = view.window,
               let page = tabViewItems[selectedTabViewItemIndex].viewController else { return }
-        window.title = tabViewItems[selectedTabViewItemIndex].label
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: page.view.fittingSize))
         frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
         window.setFrame(frame, display: true, animate: animated && window.isVisible)
@@ -72,6 +71,8 @@ private final class SettingsTabs: NSTabViewController {
         init(_ page: SettingsPage) {
             self.page = page
             super.init(nibName: nil, bundle: nil)
+            // The window takes its title from here.
+            title = page.title
         }
 
         required init?(coder: NSCoder) { fatalError() }

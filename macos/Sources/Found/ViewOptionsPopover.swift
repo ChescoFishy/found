@@ -111,6 +111,7 @@ private final class ViewOptionsController: NSViewController {
         stack.spacing = 14
         stack.edgeInsets = NSEdgeInsets(top: 14, left: 18, bottom: 16, right: 18)
         buttons.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -36).isActive = true
+        form.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor, constant: -36).isActive = true
         view = stack
         form.onRefresh = { [weak self] in self?.showState() }
         showState()

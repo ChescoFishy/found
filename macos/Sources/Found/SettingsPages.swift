@@ -26,8 +26,8 @@ struct SettingsPage {
 
         let settings = ViewSettings.shared
         form.popUp(
-            L("Changing the view:"),
-            { [(L("Is remembered for that folder"), Preferences.ViewChanges.thisFolder), (L("Changes all folders"), .everywhere)] },
+            L("When you change the view:"),
+            { [(L("Remember it for that folder"), Preferences.ViewChanges.thisFolder), (L("Change it in all folders"), .everywhere)] },
             get: { Preferences.viewChanges }, set: { Preferences.viewChanges = $0 })
         form.note(L("Folders with their own settings always keep them. Press ⌘J in a folder to see and change them."))
         form.status("", {

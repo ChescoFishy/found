@@ -240,9 +240,9 @@
 "The same as new windows" = "Lo mismo que las ventanas nuevas";
 "Other…" = "Otra…";
 "Choose" = "Elegir";
-"Changing the view:" = "Al cambiar la vista:";
-"Is remembered for that folder" = "Recordarla para esa carpeta";
-"Changes all folders" = "Cambiarla en todas las carpetas";
+"When you change the view:" = "Al cambiar la vista:";
+"Remember it for that folder" = "Recordarla para esa carpeta";
+"Change it in all folders" = "Cambiarla en todas las carpetas";
 "Folders with their own settings always keep them. Press ⌘J in a folder to see and change them." = "Las carpetas con ajustes propios siempre los conservan. Presiona ⌘J en una carpeta para verlos y cambiarlos.";
 "1 folder has its own settings" = "1 carpeta tiene ajustes propios";
 "%d folders have their own settings" = "%d carpetas tienen ajustes propios";

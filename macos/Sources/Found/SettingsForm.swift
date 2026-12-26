@@ -107,6 +107,7 @@ final class SettingsForm: NSGridView {
             words.stringValue = text ?? ""
             row.isHidden = text == nil
         }
+        refreshers.last?()
     }
 
     /// An explanation of the row above.

@@ -228,7 +228,7 @@ final class PaneController: NSViewController {
     /// Someone changed the view while looking at this folder. The settings
     /// decide what that means; this pane follows them like all others.
     func changeOptions(_ edit: (inout ViewOptions) -> Void) {
-        if let news = ViewSettings.shared.change(from: folder, edit) { announce(news, symbol: "slider.horizontal.3") }
+        if let news = ViewSettings.shared.change(from: folder, edit) { announce(news, symbol: "checkmark.circle") }
     }
 
     @objc private func viewSettingsChanged() {
