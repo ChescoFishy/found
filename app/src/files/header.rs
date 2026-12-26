@@ -110,10 +110,10 @@ impl Browser {
             .pr(px(14.))
             .border_b_1()
             .border_color(t.line)
-            .text_size(px(11.))
-            .font_family(t.theme.details)
+            .text_size(px(t.theme.detail_size - 1.))
+            .font_family(t.theme.family)
             .font_weight(FontWeight::MEDIUM)
-            .text_color(if t.id == 0 { t.ink } else { t.soft })
+            .text_color(t.ink)
             .children(cells)
             .on_mouse_down(
                 MouseButton::Right,

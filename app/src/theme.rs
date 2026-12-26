@@ -328,7 +328,24 @@ fn resolve(id: usize, dark: bool, contrast: bool) -> Look {
     let theme = all().nth(id).unwrap_or(&FOUND);
     let c = &theme.colors[usize::from(dark)];
     let paint = |color: u32| (color != 0).then(|| rgba(color));
-    let window = rgba(c.window);
+    let mut window = rgba(c.window);
+    if theme.glass {
+        // gpui blurs what is behind but leaves out the tint of macOS's own
+        // material, without which text would depend on the picture back there.
+        let tint = if dark {
+            rgba(0x1E1E1E_B2)
+        } else {
+            rgba(0xF6F6F6_B2)
+        };
+        let a = 1. - (1. - window.a) * (1. - tint.a);
+        let mix = |top: f32, under: f32| (top * window.a + under * tint.a * (1. - window.a)) / a;
+        window = Rgba {
+            r: mix(window.r, tint.r),
+            g: mix(window.g, tint.g),
+            b: mix(window.b, tint.b),
+            a,
+        }
+    }
     let list = rgba(c.list);
     let mut hover = rgba(c.hover);
     let strong = |usual: u32, strong: u32| rgba(if contrast { strong } else { usual });

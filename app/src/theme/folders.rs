@@ -3,7 +3,7 @@ use super::*;
 
 // The folder drawings share a 100-point square. Keeping vector source in
 // memory lets gpui cache the raster for each theme and appearance by image ID.
-fn drawing(id: usize, dark: bool) -> Arc<Image> {
+fn drawing(id: usize, dark: bool, small: bool) -> Arc<Image> {
     let shade = |day, night| if dark { night } else { day };
     let front = shade(0x3F9464, 0x4E9E71);
     let shape=match id{
@@ -32,6 +32,8 @@ fn drawing(id: usize, dark: bool) -> Arc<Image> {
             <path fill="#517b69" d="M6 70V25Q6 14 17 14H33C43 14 42 23 52 23H83Q94 23 94 34V70Z"/>
             <rect x="3" y="32" width="94" height="58" rx="14" fill="#784329"/>
             <path d="M3 49Q3 35 17 35H83Q97 35 97 49V77C83 74 78 76 66 80S43 68 30 73S10 73 3 75Z" fill="url(#glaze)"/>"##.into(),
+        // Squared paper is only noise at the size of a row.
+        6 if small=>format!(r##"<path fill="#{paper:06x}" stroke="#{ink:06x}" stroke-width="5" d="M7 84V14H37L47 24H93V84ZM7 32H93"/>"##,ink=shade(0x005BCA,0xA8DEFF),paper=shade(0xFBFDFF,0x0A305D)),
         6=>format!(r##"<g stroke="#{ink:06x}" fill="#{paper:06x}" stroke-width="2.4"><path d="M6 84V14H37L47 23H94V84Z"/>
             <path fill="#{ink:06x}" fill-opacity=".23" d="M6 31V14H37L47 23H94V31Z"/>
             <path d="M6 31H94"/></g>
@@ -58,9 +60,12 @@ fn drawing(id: usize, dark: bool) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
 }
 /// What takes the place of macOS's folder, for themes that draw their own.
-pub fn folder(look: &Look) -> Option<Arc<Image>> {
-    static ART: LazyLock<[[Arc<Image>; 10]; 2]> =
-        LazyLock::new(|| std::array::from_fn(|d| std::array::from_fn(|i| drawing(i + 1, d == 1))));
+pub fn folder(look: &Look, side: f32) -> Option<Arc<Image>> {
+    /// For light and dark, small and large.
+    static ART: LazyLock<[[Arc<Image>; 10]; 4]> = LazyLock::new(|| {
+        std::array::from_fn(|n| std::array::from_fn(|i| drawing(i + 1, n & 1 != 0, n & 2 != 0)))
+    });
     let id = look.id.checked_sub(1)?;
-    Some(ART[usize::from(look.dark)][id].clone())
+    let kind = usize::from(look.dark) + if side <= 32. { 2 } else { 0 };
+    Some(ART[kind][id].clone())
 }

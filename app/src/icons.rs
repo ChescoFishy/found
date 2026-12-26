@@ -135,7 +135,7 @@ impl Browser {
         let t = theme::look();
         if e.is_folder()
             && folder != Folder::Own
-            && let Some(art) = theme::folder(t)
+            && let Some(art) = theme::folder(t, side)
         {
             return div()
                 .relative()
@@ -175,7 +175,7 @@ impl Browser {
                 (None, Folder::Own)
             }
         };
-        match theme::folder(theme::look()).filter(|_| folder != Folder::Own) {
+        match theme::folder(theme::look(), side).filter(|_| folder != Folder::Own) {
             Some(art) => div()
                 .size(px(side))
                 .flex_shrink_0()

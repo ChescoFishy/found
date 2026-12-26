@@ -103,7 +103,7 @@ fn sample(t: &'static Look) -> Div {
                     [false; 2],
                 ))
             })
-            .child(match folder(t).filter(|_| i < 2) {
+            .child(match folder(t, 16.).filter(|_| i < 2) {
                 Some(art) => div().relative().child(img(art).size(px(13.))),
                 None => div().relative().size(px(11.)).rounded(px(2.)).bg(if i < 2 {
                     t.accent

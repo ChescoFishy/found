@@ -94,6 +94,11 @@ fn is_unseen(c: char) -> bool {
         | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
         | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
 }
+/// Letters of a few scripts that are drawn as a dot.
+const DOT_LETTERS: [char; 9] = [
+    '\u{1427}', '\u{318D}', '\u{A4F8}', '\u{A4F9}', '\u{A4FA}', '\u{A4FB}', '\u{A4FC}', '\u{A4FD}',
+    '\u{A78F}',
+];
 /// Only an extension that adds nothing to the icon can go. In "Notes 2.0" the
 /// end is part of the name, "invoice.pdf.app" must not pass for a PDF, and
 /// what runs something when opened should say so.
@@ -111,7 +116,11 @@ pub fn can_hide_extension(name: &str) -> bool {
     if ext.eq_ignore_ascii_case("app") {
         // Any sign that isn't known here could pass for a dot, so only the
         // plain ones will do, and dots only as in "Python 3.12".
-        let plain = |c: char| c.is_alphanumeric() || " .-_&+'’(),!".contains(c);
+        let plain = |c: char| {
+            c.is_ascii_digit()
+                || " .-_&+'’(),!".contains(c)
+                || c.is_alphabetic() && !DOT_LETTERS.contains(&c)
+        };
         return stem.chars().all(plain)
             && after_dots.all(|part| {
                 let number = part.split(' ').next().unwrap_or_default();
@@ -139,6 +148,9 @@ fn only_harmless_extensions_can_go() {
         "invoice\u{2024}pdf.app",
         "invoice\u{22C5}pdf.app",
         "invoice\u{2E33}pdf.app",
+        "invoice\u{A4F8}pdf.app",
+        "invoice\u{660}pdf.app",
+        "invoice\u{6F0}pdf.app",
         "invoice.pdf (1).app",
         "invoice.p d f.app",
         "invoice.pdf .app",
