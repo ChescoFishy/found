@@ -76,6 +76,8 @@ struct Browser {
     glass: bool,
     /// How high the window's buttons were last told to stand.
     lights: f32,
+    /// Whether it fills the screen, once that is known.
+    full: Option<bool>,
     /// The folder the window was last named after.
     titled: PathBuf,
     /// Writes down where the window is once it stays there.
@@ -165,6 +167,7 @@ impl Browser {
             grab: None,
             glass: false,
             lights: 0.,
+            full: None,
             titled: PathBuf::new(),
             placing: None,
             front: true,
