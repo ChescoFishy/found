@@ -361,15 +361,8 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         column.headerCell.dress()
         column.minWidth = compact ? 70 : ListColumn.modified.minWidth
         column.width = compact ? 70 : shownColumns.first { $0.column == .modified }?.width ?? ListColumn.modified.width
-        let visible = outline.rows(in: outline.visibleRect)
-        if visible.length > 0 {
-            for row in visible.location..<(visible.location + visible.length) {
-                if let item = outline.item(atRow: row) as? FileItem,
-                   let rowView = outline.rowView(atRow: row, makeIfNecessary: false) as? ListRowView {
-                    rowView.showDetails(for: item, owner: self)
-                }
-            }
-        }
+        // Not only the visible rows: in the middle of a layout none may be.
+        refreshDetails()
     }
 
     private var fittedWidth: CGFloat = 0
