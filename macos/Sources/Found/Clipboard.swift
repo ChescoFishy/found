@@ -12,6 +12,7 @@ enum Clipboard {
     private static var cut: Set<String> = []
     /// The change count of what is described below.
     private static var seen = -1
+    private static var seenSince: TimeInterval = -10
 
     struct Files: Equatable {
         let count: Int
@@ -62,7 +63,13 @@ enum Clipboard {
     /// Another app may have copied something since; then nothing is cut any more.
     static func check() {
         let pasteboard = NSPasteboard.general
-        guard pasteboard.changeCount != seen else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if pasteboard.changeCount != seen {
+            seenSince = now
+        } else if files != nil || now - seenSince > 1 {
+            // Another app may still be busy copying: a no counts once that is over.
+            return
+        }
         setCut([])
         guard pasteboard.types?.contains(.fileURL) == true else { return nowHolds(nil) }
         let count = pasteboard.pasteboardItems?.count ?? 1

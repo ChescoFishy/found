@@ -165,7 +165,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         // Structural row-level updates preserve selection, scroll position and expanded folders!
         if !diff.removals.isEmpty || !diff.tableMoves.isEmpty || !diff.insertions.isEmpty {
             isRestoring = true
-            let animated = diff.isSmall && !pane.isSearching
+            let animated = diff.isSmall && !pane.isSearching && pane.movesRows
             Motion.changeRows(animated: animated) {
                 outline.beginUpdates()
                 if !diff.removals.isEmpty {

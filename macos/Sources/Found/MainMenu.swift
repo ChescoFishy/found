@@ -107,6 +107,8 @@ enum MainMenu {
         for color in FinderTagColor.allCases {
             let entry = item(color.title, #selector(PaneController.toggleTag(_:)), tag: color.rawValue)
             entry.image = color.dotImage()
+            // macOS 27 hides pictures in menus, but here the color is the point.
+            if #available(macOS 27, *) { entry.preferredImageVisibility = .visible }
             entry.target = target
             if let selection, !selection.isEmpty {
                 let known = selection.compactMap { FinderTags.shared.cached(for: $0) }
@@ -153,10 +155,15 @@ enum MainMenu {
             item(L("Two Panes"), #selector(BrowserWindowController.toggleSecondPane), "2", [.command, .shift]),
             item(L("Toggle Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             item(L("Always Show Tab Bar"), #selector(NSWindow.toggleTabBar(_:))),
+            item(L("Edit Sidebar…"), #selector(BrowserWindowController.editSidebar(_:))),
             .separator(),
             item(L("Show Hidden Files"), #selector(PaneController.toggleHidden), ".", [.command, .shift]),
             item(L("Show Folder Sizes"), #selector(AppDelegate.toggleFolderSizes)),
             item(L("View Options for This Folder…"), #selector(PaneController.showViewOptions), "j"),
+            .separator(),
+            item(L("Hide Toolbar"), #selector(NSWindow.toggleToolbarShown(_:))),
+            item(L("Customize Toolbar…"), #selector(NSWindow.runToolbarCustomizationPalette(_:))),
+            item(L("Reset Toolbar"), #selector(BrowserWindowController.resetToolbar)),
         ])
     }
 

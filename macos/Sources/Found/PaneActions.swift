@@ -105,7 +105,7 @@ extension PaneController: NSMenuItemValidation {
     private func create(isFolder: Bool) {
         let place = target
         guard let path = FileOperations.shared.create(in: place, isFolder: isFolder) else { return }
-        load(place) { [weak self] in
+        load(place, movingRows: false) { [weak self] in
             guard let self, let item = self.store.items(in: place)?.first(where: { $0.path == path }) else { return }
             self.select([path])
             self.beginRenaming(item)
@@ -233,8 +233,7 @@ extension PaneController: NSMenuItemValidation {
     }
 
     @objc func addToFavorites(_ sender: Any?) {
-        let folders = selection.filter(\.isFolder).map(\.path)
-        Preferences.favorites += folders.filter { !Preferences.favorites.contains($0) }
+        SidebarStore.shared.pin(selection.filter(\.isFolder).map(\.path), action: L("Add to Sidebar"))
     }
 
     // MARK: Finder tags
@@ -309,6 +308,11 @@ extension PaneController: NSMenuItemValidation {
     // MARK: Menus
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        validate(item, whileTyping: view.window?.firstResponder is NSText)
+    }
+
+    /// Whether a command can be used now. The toolbar asks this too.
+    func validate(_ item: NSMenuItem, whileTyping isTyping: Bool) -> Bool {
         switch item.action {
         case #selector(changeViewMode):
             item.state = item.tag == viewMode.rawValue ? .on : .off
@@ -332,7 +336,7 @@ extension PaneController: NSMenuItemValidation {
         default: break
         }
         // While a name is being typed, ⌘⌫ and friends belong to the text.
-        if view.window?.firstResponder is NSText { return false }
+        if isTyping { return false }
         let count = selectionCount
         switch item.action {
         case #selector(goUp): return folder != "/"

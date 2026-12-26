@@ -1,18 +1,25 @@
 import Foundation
 
-/// Small persistent frecency history of folders visited in Found, powering the
-/// command palette's instant folder jump.
+/// Small persistent history of the folders visited in Found and how often. It
+/// powers the command palette's folder jump and the sidebar's Most Used.
 final class FrecencyStore {
     static let shared = FrecencyStore()
+    static let changed = Notification.Name("FoundFrecencyChanged")
 
-    private struct Record: Codable {
+    struct Record: Codable {
         var visits: UInt32
         var lastVisited: TimeInterval
+
+        func score(at now: TimeInterval) -> Int32 {
+            Core.frecencyScore(visits: visits, ageSeconds: Int64(max(0, now - lastVisited)))
+        }
     }
 
     private static let key = "frecencyHistory"
     private static let maxEntries = 200
-    private var records: [String: Record] = [:]
+    /// Every visit is saved, but nobody should wait for that.
+    private static let saving = DispatchQueue(label: "found.frecency.save", qos: .utility)
+    private(set) var records: [String: Record] = [:]
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: FrecencyStore.key),
@@ -29,9 +36,7 @@ final class FrecencyStore {
         records[folder] = entry
 
         if records.count > FrecencyStore.maxEntries {
-            let scored = records.map { path, rec in
-                (path, Core.frecencyScore(visits: rec.visits, ageSeconds: Int64(max(0, now - rec.lastVisited))))
-            }.sorted { $0.1 > $1.1 }
+            let scored = records.map { ($0.key, $0.value.score(at: now)) }.sorted { $0.1 > $1.1 }
             let keep = Set(scored.prefix(FrecencyStore.maxEntries).map(\.0))
             records = records.filter { keep.contains($0.key) }
         }
@@ -41,17 +46,48 @@ final class FrecencyStore {
     /// Ranked folders currently in history with their Rust-computed frecency score.
     func rankedFolders() -> [(path: String, score: Int32)] {
         let now = Date().timeIntervalSince1970
-        return records.compactMap { path, rec in
-            guard path.itemExists else { return nil }
-            let age = Int64(max(0, now - rec.lastVisited))
-            return (path, Core.frecencyScore(visits: rec.visits, ageSeconds: age))
+        return records.compactMap { path, record in
+            path.itemExists ? (path, record.score(at: now)) : nil
         }
     }
 
-    private func save() {
-        if let data = try? JSONEncoder().encode(records) {
-            UserDefaults.standard.set(data, forKey: FrecencyStore.key)
+    /// Folders from most to least used. One visit doesn't make a folder used
+    /// often, and equal scores always come out in the same order. Works on a
+    /// copy of the history, so it can run away from the main thread.
+    static func mostUsed(in records: [String: Record]) -> [String] {
+        let now = Date().timeIntervalSince1970
+        return records.filter { $0.value.visits > 1 }
+            .map { (path: $0.key, record: $0.value, score: $0.value.score(at: now)) }
+            .sorted {
+                ($0.score, $0.record.visits, $0.record.lastVisited, $1.path)
+                    > ($1.score, $1.record.visits, $1.record.lastVisited, $0.path)
+            }
+            .map(\.path)
+    }
+
+    /// Forget every visit. Returns the old history, for undo.
+    func clear() -> [String: Record] {
+        let old = records
+        records = [:]
+        save()
+        return old
+    }
+
+    /// Bring back a cleared history; what was visited since then stays.
+    func restore(_ old: [String: Record]) {
+        records.merge(old) { new, old in
+            Record(visits: old.visits.saturatingAdd(new.visits), lastVisited: new.lastVisited)
         }
+        save()
+    }
+
+    private func save() {
+        FrecencyStore.saving.async { [records] in
+            if let data = try? JSONEncoder().encode(records) {
+                UserDefaults.standard.set(data, forKey: FrecencyStore.key)
+            }
+        }
+        NotificationCenter.default.post(name: FrecencyStore.changed, object: nil)
     }
 }
 

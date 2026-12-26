@@ -36,7 +36,9 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 - Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T); windows and tabs come back at the next launch
 - Undo for moves, copies, renames and trash
 - View, order, icon size and list columns for all folders in Settings (⌘,) or for one folder and those inside it (⌘J)
+- A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
 - Icons that resize with a pinch, ⌘+ and ⌘−, or the slider
+- A sidebar of your own: sections, order, names, icons and colors (right-click it, or View > Edit Sidebar…), and a Most Used section that fills itself
 - A command palette (⌘K) for folders, files and every menu command
 
 ## Settings

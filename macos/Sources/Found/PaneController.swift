@@ -43,7 +43,10 @@ final class PaneController: NSViewController {
     private static let searchQueue = DispatchQueue(label: "found.search.results", qos: .userInitiated)
 
     private var measuring: [String: Core.Job] = [:]
-    private var isRenaming = false
+    private(set) var isRenaming = false
+    /// False while rows must appear in place. A row that slides in is put into
+    /// another view when it lands, which would end the typing of its name.
+    private(set) var movesRows = true
     private var lastTyped: TimeInterval = 0
     private var changedWhileRenaming: Set<String> = []
     /// A new order moves everything, so the list fades to it as a whole.
@@ -513,7 +516,7 @@ final class PaneController: NSViewController {
     }
 
     /// Load a folder below this one, or refresh one already on show using row-level diffs.
-    func load(_ path: String, then done: (() -> Void)? = nil) {
+    func load(_ path: String, movingRows: Bool = true, then done: (() -> Void)? = nil) {
         let isNew = store.items(in: path) == nil
         let signpostID = Perf.signposter.makeSignpostID()
         let refreshInterval = Perf.signposter.beginInterval("FolderRefresh", id: signpostID)
@@ -541,7 +544,9 @@ final class PaneController: NSViewController {
                     if loaded.diff.shouldReloadAll { Motion.crossFade(self.contentHolder) }
                 }
                 Perf.measureMain("FolderRefresh.main(\(path.fileName), reloadAll=\(loaded.diff.shouldReloadAll))") {
+                    self.movesRows = movingRows
                     self.content.apply(diff: loaded.diff, in: path, oldCount: loaded.oldCount)
+                    self.movesRows = true
                     if path == self.folder { self.showEmptyMessage() }
                 }
                 if let mode = self.activeMode { self.cachedContent[mode] = (self.content, self.contentVersion) }
