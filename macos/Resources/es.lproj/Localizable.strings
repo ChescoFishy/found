@@ -160,6 +160,7 @@
 "A folder can’t be placed inside itself." = "Una carpeta no se puede poner dentro de sí misma.";
 "This would replace the folder that contains the item." = "Esto reemplazaría la carpeta que contiene el ítem.";
 "This kind of file can’t be copied." = "Este tipo de archivo no se puede copiar.";
+"Something else is there now, so it was left alone." = "Ahora hay otra cosa ahí, así que se dejó como estaba.";
 "Something unexpected went wrong." = "Ocurrió un error inesperado.";
 
 /* Command palette */

@@ -564,4 +564,23 @@ mod tests {
 
         fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn matches_composed_and_decomposed_unicode_names_against_plain_words() {
+        let dir = sys::test_dir("search-unicode");
+        let nfc = "Caf\u{00e9}_\u{00c1}rbol_NFC.pdf";
+        let nfd = "Reunio\u{0301}n_An\u{0303}o_NFD.txt";
+        let sharp = "Stra\u{00df}e_\u{00dc}bung.md";
+        fs::write(dir.join(nfc), "").unwrap();
+        fs::write(dir.join(nfd), "").unwrap();
+        fs::write(dir.join(sharp), "").unwrap();
+
+        assert_eq!(find(&dir, "cafe arbol", false), [nfc]);
+        assert_eq!(find(&dir, "cafe ext:pdf", false), [nfc]);
+        assert_eq!(find(&dir, "reunion ano", false), [nfd]);
+        assert_eq!(find(&dir, "reuni\u{00f3}n a\u{00f1}o", false), [nfd]);
+        assert_eq!(find(&dir, "strasse ubung", false), [sharp]);
+        assert_eq!(find(&dir, "stra\u{00df}e", false), [sharp]);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

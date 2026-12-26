@@ -269,27 +269,26 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
     if needle.is_empty() {
         return haystack.to_owned();
     }
-    let needle_lower: Vec<char> = needle.chars().flat_map(|c| c.to_lowercase()).collect();
-    if needle_lower.is_empty() {
-        return haystack.to_owned();
+    // One source character can lowercase to several (İ → i + combining dot).
+    // Only replace whole characters and keep the original spelling elsewhere.
+    fn consume(chars: &mut std::str::Chars<'_>, mut rest: &str) -> Option<()> {
+        while !rest.is_empty() {
+            for lower in chars.next()?.to_lowercase() {
+                rest = rest.strip_prefix(lower)?;
+            }
+        }
+        Some(())
     }
-    let hay_chars: Vec<(usize, char)> = haystack.char_indices().collect();
-    let hay_lower: Vec<char> = hay_chars
-        .iter()
-        .map(|(_, c)| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
-
+    let needle_lower: String = needle.chars().flat_map(char::to_lowercase).collect();
     let mut out = String::with_capacity(haystack.len());
-    let mut i = 0;
-    while i < hay_chars.len() {
-        if i + needle_lower.len() <= hay_lower.len()
-            && hay_lower[i..i + needle_lower.len()] == needle_lower[..]
-        {
+    let mut chars = haystack.chars();
+    while !chars.as_str().is_empty() {
+        let mut probe = chars.clone();
+        if consume(&mut probe, &needle_lower).is_some() {
             out.push_str(replacement);
-            i += needle_lower.len();
-        } else {
-            out.push(hay_chars[i].1);
-            i += 1;
+            chars = probe;
+        } else if let Some(ch) = chars.next() {
+            out.push(ch);
         }
     }
     out
@@ -299,6 +298,13 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn case_insensitive_replacement_handles_expanding_lowercase() {
+        assert_eq!(replace_case_insensitive("İstanbul.jpg", "İst", "X"), "Xanbul.jpg");
+        assert_eq!(replace_case_insensitive("İi.txt", "İ", "X"), "Xi.txt");
+        assert_eq!(replace_case_insensitive("i\u{307}x", "İ", "Y"), "Yx");
+    }
 
     #[test]
     fn plans_all_three_modes_preserving_extensions() {

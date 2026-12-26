@@ -22,6 +22,9 @@ pub struct Entry {
     /// True for bundle/package directories (e.g. `.app`), cached once so sorts
     /// and the UI do not check per comparison or on the main thread.
     pub is_package: bool,
+    /// Byte offset of the extension inside `name` (or `name.len()` if none),
+    /// packed into the padding after the bools so Kind sorts avoid rescanning.
+    ext_start: u32,
     /// Unknown for a directory whose contents have not been added up yet.
     pub size: Option<u64>,
     /// Milliseconds since 1970.
@@ -64,6 +67,7 @@ impl Entry {
         let is_symlink = item.is_symlink;
         let is_dir = if is_symlink { path.is_dir() } else { item.is_dir };
         let is_package = is_dir && name::is_package_name(&name);
+        let ext_start = ext_offset(name.as_bytes());
         let size = if is_dir {
             size::cached(&path)
         } else {
@@ -77,6 +81,7 @@ impl Entry {
             is_symlink,
             is_hidden: item.is_hidden,
             is_package,
+            ext_start,
             size,
             modified: item.modified,
             created: item.created,
@@ -89,6 +94,7 @@ impl Entry {
         let is_symlink = meta.is_symlink();
         let is_dir = if is_symlink { path.is_dir() } else { meta.is_dir() };
         let is_package = is_dir && name::is_package_name(&name);
+        let ext_start = ext_offset(name.as_bytes());
         Entry {
             size: if is_dir { size::cached(&path) } else { Some(meta.len()) },
             is_hidden: sys::is_hidden(&name, meta),
@@ -99,16 +105,15 @@ impl Entry {
             is_dir,
             is_symlink,
             is_package,
+            ext_start,
             path,
             name,
         }
     }
 
-    pub(crate) fn extension(&self) -> &str {
-        match self.name.rfind('.') {
-            Some(dot) if dot > 0 => &self.name[dot + 1..],
-            _ => "",
-        }
+    #[inline]
+    pub(crate) fn extension_bytes(&self) -> &[u8] {
+        &self.name.as_bytes()[self.ext_start as usize..]
     }
 
     #[inline]
@@ -143,9 +148,13 @@ pub fn list(dir: &Path, show_hidden: bool, order: Order) -> io::Result<Vec<Entry
     for r in records {
         let name_bytes = &arena[r.name_off..r.name_off + r.name_len as usize];
         let path = join_bytes(&prefix, name_bytes);
-        let name = match std::str::from_utf8(name_bytes) {
-            Ok(s) => s.to_owned(),
-            Err(_) => String::from_utf8_lossy(name_bytes).into_owned(),
+        let (name, ext_start) = match std::str::from_utf8(name_bytes) {
+            Ok(s) => (s.to_owned(), r.ext_off),
+            Err(_) => {
+                let s = String::from_utf8_lossy(name_bytes).into_owned();
+                let off = ext_offset(s.as_bytes());
+                (s, off)
+            }
         };
         entries.push(Entry {
             path,
@@ -154,6 +163,7 @@ pub fn list(dir: &Path, show_hidden: bool, order: Order) -> io::Result<Vec<Entry
             is_symlink: r.is_symlink,
             is_hidden: r.is_hidden,
             is_package: r.is_package,
+            ext_start,
             size: if r.size < 0 { None } else { Some(r.size as u64) },
             modified: r.modified,
             created: r.created,
@@ -169,6 +179,7 @@ pub fn list(dir: &Path, show_hidden: bool, order: Order) -> io::Result<Vec<Entry
 pub struct ArenaEntry {
     pub name_off: usize,
     pub name_len: u32,
+    ext_off: u32,
     pub size: i64,
     pub modified: i64,
     pub created: i64,
@@ -191,13 +202,24 @@ impl ArenaEntry {
         &arena[self.name_off..self.name_off + self.name_len as usize]
     }
 
-    fn extension<'a>(&self, arena: &'a [u8]) -> &'a str {
-        let name = std::str::from_utf8(self.name_bytes(arena)).unwrap_or("");
-        match name.rfind('.') {
-            Some(dot) if dot > 0 => &name[dot + 1..],
-            _ => "",
+    #[inline]
+    fn extension_bytes<'a>(&self, arena: &'a [u8]) -> &'a [u8] {
+        &arena[self.name_off + self.ext_off as usize..self.name_off + self.name_len as usize]
+    }
+}
+
+/// Offset of the extension after the last dot (ignoring a leading dot), or
+/// `bytes.len()` when there is no extension.
+#[inline]
+fn ext_offset(bytes: &[u8]) -> u32 {
+    let mut i = bytes.len();
+    while i > 1 {
+        i -= 1;
+        if bytes[i] == b'.' {
+            return (i + 1) as u32;
         }
     }
+    bytes.len() as u32
 }
 
 /// Fast path for `fd_list`: stores only entry names in a single contiguous
@@ -259,10 +281,12 @@ pub fn list_arena(
             item.size as i64
         };
         let key = name::sort_key(name_str);
+        let ext_off = ext_offset(item.name);
 
         records.push(ArenaEntry {
             name_off,
             name_len,
+            ext_off,
             size,
             modified: item.modified,
             created: item.created,
@@ -291,9 +315,9 @@ pub fn list_arena(
             SortBy::Modified => a.modified.cmp(&b.modified),
             SortBy::Created => a.created.cmp(&b.created),
             SortBy::Size => a.size.cmp(&b.size),
-            SortBy::Kind => (!a.is_folder())
-                .cmp(&(!b.is_folder()))
-                .then_with(|| cmp_ext_ignore_ascii_case(a.extension(&arena), b.extension(&arena))),
+            SortBy::Kind => (!a.is_folder()).cmp(&(!b.is_folder())).then_with(|| {
+                cmp_ext_ignore_ascii_case(a.extension_bytes(&arena), b.extension_bytes(&arena))
+            }),
         };
         let main = if order.ascending { main } else { main.reverse() };
         if main == Ordering::Equal { by_name() } else { main }
@@ -302,10 +326,13 @@ pub fn list_arena(
 }
 
 #[inline]
-fn cmp_ext_ignore_ascii_case(a: &str, b: &str) -> Ordering {
-    a.bytes()
+fn cmp_ext_ignore_ascii_case(a: &[u8], b: &[u8]) -> Ordering {
+    if a == b {
+        return Ordering::Equal;
+    }
+    a.iter()
         .map(|x| x.to_ascii_lowercase())
-        .cmp(b.bytes().map(|x| x.to_ascii_lowercase()))
+        .cmp(b.iter().map(|x| x.to_ascii_lowercase()))
 }
 
 pub fn sort(entries: &mut [Entry], order: Order) {
@@ -319,9 +346,9 @@ pub fn sort(entries: &mut [Entry], order: Order) {
             SortBy::Modified => a.modified.cmp(&b.modified),
             SortBy::Created => a.created.cmp(&b.created),
             SortBy::Size => a.size.cmp(&b.size),
-            SortBy::Kind => (!a.is_folder())
-                .cmp(&(!b.is_folder()))
-                .then_with(|| cmp_ext_ignore_ascii_case(a.extension(), b.extension())),
+            SortBy::Kind => (!a.is_folder()).cmp(&(!b.is_folder())).then_with(|| {
+                cmp_ext_ignore_ascii_case(a.extension_bytes(), b.extension_bytes())
+            }),
         };
         let main = if order.ascending { main } else { main.reverse() };
         if main == Ordering::Equal { by_name() } else { main }

@@ -17,6 +17,8 @@ pub const ERROR_UNKNOWN: i32 = -1;
 pub const ERROR_INTO_ITSELF: i32 = -2;
 pub const ERROR_REPLACES_SOURCE: i32 = -3;
 pub const ERROR_UNSUPPORTED_FILE: i32 = -4;
+/// Something else is there now than when it was asked for.
+pub const ERROR_CHANGED: i32 = -5;
 
 /// Push callback into the host app, with an explicit release hook so lifetime
 /// across FFI threads is reference-counted and leak-free.
@@ -30,6 +32,9 @@ unsafe impl Send for Notifier {}
 unsafe impl Sync for Notifier {}
 
 impl Notifier {
+    /// # Safety
+    /// Both functions may be called from any thread, `notify` as often as the
+    /// job likes and `release` once, after which `ctx` is not used again.
     pub unsafe fn new(
         notify: extern "C" fn(*mut c_void),
         release: extern "C" fn(*mut c_void),

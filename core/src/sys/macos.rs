@@ -110,6 +110,13 @@ extern "C" {
         attr_buf_size: usize,
         options: u64,
     ) -> c_int;
+    fn getattrlist(
+        path: *const c_char,
+        attr_list: *mut AttrList,
+        attr_buf: *mut c_void,
+        attr_buf_size: usize,
+        options: u32,
+    ) -> c_int;
     fn copyfile(from: *const c_char, to: *const c_char, state: *mut c_void, flags: u32) -> c_int;
     fn copyfile_state_alloc() -> *mut c_void;
     fn copyfile_state_free(state: *mut c_void) -> c_int;
@@ -717,6 +724,50 @@ pub fn copy_file(from: &Path, to: &Path, on_bytes: &mut dyn FnMut(u64) -> bool) 
         }
     }
     Ok(())
+}
+
+/// On disks without room for tags and other attributes, such as USB sticks with
+/// FAT or exFAT, macOS keeps those of `name` in a file `._name`. It is written
+/// and deleted together with `name`, so it is no item of its own there.
+pub fn is_companion(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.as_bytes()).unwrap_or_default();
+    let Some(owner) = name.strip_prefix(b"._").filter(|n| !n.is_empty()) else { return false };
+    let owner = path.with_file_name(OsStr::from_bytes(owner));
+    owner.symlink_metadata().is_ok() && !keeps_attributes(&owner)
+}
+
+/// Whether the disk itself has room for extended attributes. Yes if in doubt.
+fn keeps_attributes(path: &Path) -> bool {
+    const ATTR_VOL_INFO: u32 = 0x8000_0000;
+    const ATTR_VOL_CAPABILITIES: u32 = 0x0002_0000;
+    const INTERFACES: usize = 1;
+    const EXTENDED_ATTRIBUTES: u32 = 0x4000;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Answer {
+        length: u32,
+        capabilities: [u32; 4],
+        valid: [u32; 4],
+    }
+    let Ok(path) = c_path(path) else { return true };
+    let mut wanted = AttrList {
+        bitmapcount: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: 0,
+        volattr: ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut answer = Answer::default();
+    let size = std::mem::size_of::<Answer>();
+    // SAFETY: both structures live through the call and `size` is that of the answer.
+    let failed = unsafe {
+        getattrlist(path.as_ptr(), &mut wanted, std::ptr::from_mut(&mut answer).cast(), size, 0)
+    } != 0;
+    failed
+        || answer.valid[INTERFACES] & EXTENDED_ATTRIBUTES == 0
+        || answer.capabilities[INTERFACES] & EXTENDED_ATTRIBUTES != 0
 }
 
 /// Give `to` the permissions, dates, tags and other attributes of `from`.
