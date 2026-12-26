@@ -189,11 +189,7 @@ fn transfer_one(
         if action == Action::Move {
             add_to_total(from, job);
         }
-        if !copy_tree(from, &target, job) {
-            // Half a replacement is no use, nor is what a cancelled copy left.
-            if replacing || job.is_cancelled() {
-                let _ = remove(&target);
-            }
+        if !copy_tree(from, &target, job, replacing) {
             return;
         }
     }
@@ -318,10 +314,7 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
             if action == Action::Move {
                 add_to_total(&child_src, job);
             }
-            if !copy_tree(&child_src, &child_dst, job) {
-                if job.is_cancelled() {
-                    let _ = remove(&child_dst);
-                }
+            if !copy_tree(&child_src, &child_dst, job, false) {
                 complete = false;
                 continue;
             }
@@ -356,7 +349,7 @@ fn swap_in(new: &Path, old: &Path) -> io::Result<Option<io::Error>> {
 
 /// Returns true if every part was copied. Failures are recorded and the rest of
 /// the tree is still attempted.
-fn copy_tree(from: &Path, to: &Path, job: &State) -> bool {
+fn copy_tree(from: &Path, to: &Path, job: &State, replacing: bool) -> bool {
     if job.is_cancelled() {
         return false;
     }
@@ -370,17 +363,24 @@ fn copy_tree(from: &Path, to: &Path, job: &State) -> bool {
     let kind = meta.file_type();
 
     if kind.is_dir() {
-        let items = match fs::create_dir(to).and_then(|()| fs::read_dir(from)) {
+        // Only clean up a directory we actually created. Even a scratch
+        // name can already belong to someone else.
+        if let Err(error) = fs::create_dir(to) {
+            job.fail(to, &error);
+            return false;
+        }
+        let items = match fs::read_dir(from) {
             Ok(items) => items,
             Err(error) => {
                 job.fail(from, &error);
+                let _ = fs::remove_dir(to);
                 return false;
             }
         };
         let mut complete = true;
         for item in items {
             complete &= match item {
-                Ok(item) => copy_tree(&item.path(), &to.join(item.file_name()), job),
+                Ok(item) => copy_tree(&item.path(), &to.join(item.file_name()), job, false),
                 Err(error) => {
                     job.fail(from, &error);
                     false
@@ -392,6 +392,9 @@ fn copy_tree(from: &Path, to: &Path, job: &State) -> bool {
         if let Err(error) = sys::copy_metadata(from, to) {
             job.fail(from, &error);
             complete = false;
+        }
+        if !complete && (replacing || job.is_cancelled()) {
+            let _ = fs::remove_dir_all(to);
         }
         return complete;
     }
@@ -626,6 +629,29 @@ mod tests {
         let job = run(Action::Move, &dir.join("a/a"), &dir.join("a"), Conflict::Replace);
         assert_eq!(codes(&job), [ERROR_REPLACES_SOURCE]);
         assert_eq!(read(&dir.join("a/a/keep")), "x");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replacement_never_cleans_up_someone_elses_scratch_folder() {
+        let dir = test_dir("occupied-scratch");
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::write(dir.join("dst"), "old").unwrap();
+        // Other tests can be reserving names at the same time.
+        let names: Vec<_> = (0..64)
+            .map(|n| dir.join(format!(".found-{}-{n}", std::process::id())))
+            .collect();
+        for path in &names {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("keep"), "mine").unwrap();
+        }
+        let job = run(Action::Copy, &dir.join("src"), &dir.join("dst"), Conflict::Replace);
+        for path in names {
+            assert_eq!(read(&path.join("keep")), "mine");
+        }
+        if !codes(&job).is_empty() {
+            assert_eq!(read(&dir.join("dst")), "old");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
