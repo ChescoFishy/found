@@ -277,24 +277,34 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
     }
 
     /// Show the columns that apply and fit, and give the name what they leave.
-    private func fitColumns() {
+    func fitColumns() {
         let width = view.bounds.width
         guard width > 0 else { return }
         setCompact(width < 600)
         for column in outline.tableColumns {
             let isHidden = switch Column(rawValue: column.identifier.rawValue) {
             case .location: !pane.isSearching
-            case .kind: width < 600
+            // Where a result is says more than what kind of file it is.
+            case .kind: width < (pane.isSearching ? 760 : 600)
             case .modified: width < 340
             case .size: width < 300
             default: false
             }
             if column.isHidden != isHidden { column.isHidden = isHidden }
         }
-        let others = outline.tableColumns.dropFirst().filter { !$0.isHidden }
-            .map { $0.width + outline.intercellSpacing.width }.reduce(0, +)
+        let gap = outline.intercellSpacing.width
+        let shown = outline.tableColumns.dropFirst().filter { !$0.isHidden }
         // The inset style keeps a margin on both sides.
-        outline.tableColumns[0].width = max(140, width - others - 60)
+        var room = width - 60
+        if let location = shown.first(where: { $0.identifier.rawValue == Column.location.rawValue }) {
+            let rest = shown.filter { $0 !== location }.map { $0.width + gap }.reduce(0, +)
+            // The name comes first; the location gives way until neither fits.
+            location.width = min(Column.location.width, max(location.minWidth, room - rest - gap - 180))
+            room -= rest + location.width + gap
+        } else {
+            room -= shown.map { $0.width + gap }.reduce(0, +)
+        }
+        outline.tableColumns[0].width = max(140, room)
         markVisibleDetailsNeedDisplay()
     }
 
