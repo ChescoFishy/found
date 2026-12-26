@@ -29,6 +29,7 @@ struct Theme {
         .cyanotype,
         .herbarium,
         .overprint,
+        .twilight,
     ]
 
     /// Today's look: the system's colors and type, and no color but the files'.
