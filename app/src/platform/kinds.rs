@@ -86,6 +86,14 @@ pub fn kind(e: &Entry) -> Arc<str> {
         }
     }
 }
+/// What Unicode calls ignorable when drawing, and what changes the direction.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}'..='\u{1160}' | '\u{17B4}'..='\u{17B5}'
+        | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+        | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
 /// Only an extension that adds nothing to the icon can go. In "Notes 2.0" the
 /// end is part of the name, "invoice.pdf.app" must not pass for a PDF, and
 /// what runs something when opened should say so.
@@ -94,12 +102,11 @@ pub fn can_hide_extension(name: &str) -> bool {
     if ext.is_empty() {
         return false;
     }
-    let stem = &name[..name.len() - ext.len() - 1];
     // Characters that turn the text around or can't be seen are no accident.
-    let trick = |c| matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
-    if name.contains(trick) {
+    if name.chars().any(is_unseen) {
         return false;
     }
+    let stem = &name[..name.len() - ext.len() - 1];
     // A dot, or one of those that only look like it.
     let dot = |c| {
         matches!(
@@ -107,12 +114,14 @@ pub fn can_hide_extension(name: &str) -> bool {
             '.' | '·' | '․' | '‧' | '。' | '﹒' | '．' | '｡' | '٠' | '۰' | 'ꓸ'
         )
     };
-    if let Some((_, inner)) = stem.rsplit_once(dot) {
-        // Spaces and characters that can't be seen don't make it another ending.
-        let inner: String = inner.chars().filter(|c| c.is_alphanumeric()).collect();
-        if !inner.is_empty() && about(&inner).known {
-            return false;
-        }
+    let seems_an_ending = |part: &str| {
+        // Spaces and signs don't make it anything else.
+        let part: String = part.chars().filter(|c| c.is_alphanumeric()).collect();
+        let odd = !part.is_ascii() && part.chars().count() <= 5;
+        !part.is_empty() && (odd || about(&part).known)
+    };
+    if stem.split(dot).skip(1).any(seems_an_ending) {
+        return false;
     }
     let about = about(ext);
     ext.eq_ignore_ascii_case("app") || about.known && !about.runs
@@ -129,6 +138,11 @@ fn only_harmless_extensions_can_go() {
     assert!(!can_hide_extension("invoice\u{FF0E}pdf.app"));
     assert!(!can_hide_extension("invoice\u{202E}fdp.app"));
     assert!(!can_hide_extension("invoice.\u{200B}pdf.app"));
+    assert!(!can_hide_extension("invoice.pdf·.app"));
+    assert!(!can_hide_extension("invoice.pdf\u{2024}.app"));
+    assert!(!can_hide_extension("invoice.pdf . .app"));
+    assert!(!can_hide_extension("invoice.p\u{AD}df.app"));
+    assert!(!can_hide_extension("invoice.\u{440}df.app"));
     assert!(can_hide_extension("Col·lecció.jpg"));
     assert!(!can_hide_extension("run.command"));
     assert!(!can_hide_extension(".zshrc"));

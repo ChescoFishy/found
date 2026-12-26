@@ -293,19 +293,17 @@ impl Browser {
         if self.page.is_some() {
             return self.run_in_settings(cmd, w, cx);
         }
-        if self.panel == "Confirm"
-            && !matches!(
-                cmd,
-                "Keep Both"
-                    | "Merge"
-                    | "Replace"
-                    | "Skip"
-                    | "Delete Permanently"
-                    | "Cancel"
-                    | "Dismiss"
-            )
-        {
-            return;
+        if self.panel == "Confirm" {
+            // Until a question is answered nothing else happens.
+            match cmd {
+                "Keep Both" | "Merge" | "Replace" | "Skip" | "Delete Permanently" => {
+                    self.answer(cmd, cx);
+                    w.focus(&self.focus, cx)
+                }
+                "Cancel" | "Dismiss" => self.dismiss(w, cx),
+                _ => {}
+            }
+            return cx.notify();
         }
         if self.customize(cmd, w, cx) || self.workspace_action(cmd, w, cx) {
             return;

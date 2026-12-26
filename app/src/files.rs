@@ -112,7 +112,17 @@ impl Browser {
         // gpui mixes a translucent color with the one already there.
         let list = theme::over(t.list, t.window);
         let soft = match shade {
-            Shade::Chosen => theme::over(t.chosen_soft, theme::over(t.selection, list)),
+            Shade::Chosen => {
+                let soft = if t.id == 0 {
+                    Rgba {
+                        a: 0.75,
+                        ..t.chosen
+                    }
+                } else {
+                    t.chosen_soft
+                };
+                theme::over(soft, theme::over(t.selection, list))
+            }
             _ => theme::over(t.soft, list),
         };
         let dim = HighlightStyle {

@@ -30,8 +30,17 @@ pub fn error(code: i32) -> String {
         unsafe { NSError::errorWithDomain_code_userInfo(NSPOSIXErrorDomain, code as isize, None) };
     e.localizedDescription().to_string()
 }
+/// The one everybody shares, except in a test: that must not take away what
+/// someone copied.
+fn pasteboard() -> Retained<NSPasteboard> {
+    if std::env::var_os("FOUND_GPUI_DATA").is_some() {
+        NSPasteboard::pasteboardWithName(&NSString::from_str("app.found.Found.gpui.test"))
+    } else {
+        NSPasteboard::generalPasteboard()
+    }
+}
 pub fn put_files(files: Vec<(PathBuf, bool)>, cut: bool) -> isize {
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = pasteboard();
     let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = files
         .iter()
         .filter_map(|(p, d)| file_url(p, *d).map(ProtocolObject::from_retained))
@@ -58,7 +67,7 @@ pub struct Clipboard {
     pub text: bool,
 }
 pub fn clipboard() -> Clipboard {
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = pasteboard();
     let types = pb.types();
     let has = |s: &str| {
         types
@@ -77,13 +86,13 @@ pub fn clipboard() -> Clipboard {
     }
 }
 pub fn finish_cut(stamp: isize) {
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = pasteboard();
     if stamp == pb.changeCount() {
         pb.clearContents();
     }
 }
 pub fn pasted() -> Vec<PathBuf> {
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = pasteboard();
     let Some(items) = pb.pasteboardItems() else {
         return vec![];
     };
