@@ -32,7 +32,7 @@ final class PaneBar: NSView {
         pasteButton.action = #selector(paste)
         pasteButton.wantsLayer = true
         pasteButton.isHidden = true
-        pasteButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        pasteButton.setContentCompressionResistancePriority(PaneBar.yielding, for: .horizontal)
         NotificationCenter.default.addObserver(
             self, selector: #selector(showPaste), name: Clipboard.changed, object: nil)
         registerForDraggedTypes([.fileURL])
@@ -40,8 +40,11 @@ final class PaneBar: NSView {
         label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         label.wantsLayer = true
-        // The path gives way first: it can fold, the count cannot.
-        label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        // The path gives way first, as it can fold, but not to nothing.
+        label.setContentCompressionResistancePriority(PaneBar.yielding - 2, for: .horizontal)
+        let pathWidth = trail.widthAnchor.constraint(greaterThanOrEqualToConstant: 84)
+        pathWidth.priority = PaneBar.yielding - 1
+        pathWidth.isActive = true
         line.boxType = .separator
         activeLine.boxType = .custom
         activeLine.borderWidth = 0
@@ -71,6 +74,9 @@ final class PaneBar: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Weaker than what holds the divider between two panes in place, or words
+    /// that come and go down here would move it.
+    private static let yielding = NSLayoutConstraint.Priority.defaultLow - 1
     private static let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
 
     var role = Role.only {
@@ -100,10 +106,8 @@ final class PaneBar: NSView {
                     slider = s
                 }
                 slider?.doubleValue = iconSize
-                slider?.isHidden = false
-            } else {
-                slider?.isHidden = true
             }
+            fitSlider()
         }
     }
     var status = "" { didSet { showLabel() } }
@@ -142,6 +146,13 @@ final class PaneBar: NSView {
     private func fitPaste() {
         let position: NSControl.ImagePosition = bounds.width < 460 ? .imageOnly : .imageLeading
         if pasteButton.imagePosition != position { pasteButton.imagePosition = position }
+    }
+
+    /// The view options next to it have the same slider.
+    private func fitSlider() {
+        guard let slider else { return }
+        let isHidden = !showsSlider || bounds.width < 400
+        if slider.isHidden != isHidden { slider.isHidden = isHidden }
     }
 
     // MARK: The path as text
@@ -189,8 +200,11 @@ final class PaneBar: NSView {
             .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
         let message = NSMutableAttributedString(attachment: attachment)
         message.append(NSAttributedString(string: "  " + text))
+        let oneLine = NSMutableParagraphStyle()
+        oneLine.lineBreakMode = .byTruncatingTail
         message.addAttributes(
-            [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.labelColor],
+            [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.labelColor,
+             .paragraphStyle: oneLine],
             range: NSRange(location: 0, length: message.length))
         announcement = message
         Motion.crossFade(label, duration: Motion.quick)
@@ -214,6 +228,7 @@ final class PaneBar: NSView {
         super.setFrameSize(size)
         showLabel()
         fitPaste()
+        fitSlider()
     }
 
     private func showLabel() {

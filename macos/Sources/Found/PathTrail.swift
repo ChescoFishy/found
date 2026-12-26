@@ -100,6 +100,8 @@ final class PathTrail: NSView {
 
         // From the end back: the nearer a folder, the more it says about where you are.
         var room = bounds.width - first.fullWidth - (steps.count > 1 ? last.fullWidth + gap : 0)
+        // Not even the start fits: it folds with the rest.
+        let foldsAll = steps.count > 1 && room < (middle.isEmpty ? 0 : more.fullWidth + gap)
         let whole = middle.map { $0.fullWidth + gap }.reduce(0, +)
         if whole > room { room -= more.fullWidth + gap }
         var shown: [Crumb] = []
@@ -108,12 +110,12 @@ final class PathTrail: NSView {
             room -= crumb.fullWidth + gap
             shown.insert(crumb, at: 0)
         }
-        folded = Array(middle.dropLast(shown.count))
+        folded = (foldsAll ? [first] : []) + Array(middle.dropLast(shown.count))
         more.isHidden = folded.isEmpty
         folded.forEach { $0.isHidden = true }
 
         var x: CGFloat = 0
-        let line = [first] + (folded.isEmpty ? [] : [more]) + shown + (steps.count > 1 ? [last] : [])
+        let line = (foldsAll ? [] : [first]) + (folded.isEmpty ? [] : [more]) + shown + (steps.count > 1 ? [last] : [])
         for (index, crumb) in line.enumerated() {
             if index > 0 {
                 chevrons.append(x)
