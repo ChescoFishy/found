@@ -246,7 +246,14 @@ final class Look {
         case .rounded: return design(.rounded)
         case .serif: return design(.serif)
         case .mono: return .monospacedSystemFont(ofSize: size, weight: weight)
-        case .width(let width): return .systemFont(ofSize: size, weight: weight, width: width)
+        case .width(let width):
+            let font = NSFont.systemFont(ofSize: size, weight: weight, width: width)
+            guard digits else { return font }
+            let even = font.fontDescriptor.addingAttributes([.featureSettings: [[
+                NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+                .selectorIdentifier: kMonospacedNumbersSelector,
+            ]]])
+            return NSFont(descriptor: even, size: size) ?? font
         case .named(let name):
             let traits = [NSFontDescriptor.TraitKey.weight: weight.rawValue]
             let descriptor = NSFontDescriptor(fontAttributes: [.family: name, .traits: traits])

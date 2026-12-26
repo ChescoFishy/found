@@ -26,6 +26,7 @@ struct Theme {
     /// In the order of the menu.
     static let all: [Theme] = [
         .found,
+        .greenbar,
         .cyanotype,
         .herbarium,
         .overprint,

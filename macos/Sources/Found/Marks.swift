@@ -2,14 +2,14 @@ import AppKit
 
 extension Theme.RowMark {
     /// How far the filled part stays from the sides.
-    private var inset: CGFloat {
+    fileprivate var inset: CGFloat {
         switch self {
         case .fill(let inset, _), .outline(let inset, _, _), .underline(let inset, _): inset
         case .edge: 0
         }
     }
 
-    private var corner: CGFloat {
+    fileprivate var corner: CGFloat {
         switch self {
         case .fill(_, let corner), .outline(_, let corner, _): corner
         case .edge, .underline: 0
@@ -130,9 +130,11 @@ final class SidebarRowView: MarkedRowView {
         let look = Style.look
         let mark = look.theme.sidebar.mark
         mark.draw(in: bounds, gap: 0, fill: look.sidebarSelection, mark: look.selectionMark)
-        guard isEmphasized, case .fill(let inset, let corner) = mark else { return }
-        // The keyboard is here: say so with a ring.
-        Theme.RowMark.outline(inset: inset, corner: corner, width: 2)
+        guard isEmphasized else { return }
+        // The keyboard is here: say so with a ring, a heavier one if there is one already.
+        var width: CGFloat = 2
+        if case .outline(_, _, let own) = mark { width += own }
+        Theme.RowMark.outline(inset: mark.inset, corner: mark.corner, width: width)
             .draw(in: bounds, gap: 0, fill: .clear, mark: look.selectionMark)
     }
 }
