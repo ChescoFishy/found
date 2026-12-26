@@ -1,6 +1,9 @@
 //! The C interface. `include/found_core.h` declares and documents it; keep the
 //! two in step.
 
+// What a caller has to keep to is in the header, where callers look.
+#![allow(clippy::missing_safety_doc)]
+
 use std::ffi::{c_char, c_void, CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};

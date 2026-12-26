@@ -12,3 +12,7 @@ crate-type = ["staticlib", "rlib"]
 [features]
 default = ["ffi"]
 ffi = []
+
+[[example]]
+name = "bench"
+required-features = ["ffi"]

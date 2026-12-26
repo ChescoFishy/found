@@ -30,6 +30,9 @@ unsafe impl Send for Notifier {}
 unsafe impl Sync for Notifier {}
 
 impl Notifier {
+    /// # Safety
+    /// Both functions may be called from any thread, `notify` as often as the
+    /// job likes and `release` once, after which `ctx` is not used again.
     pub unsafe fn new(
         notify: extern "C" fn(*mut c_void),
         release: extern "C" fn(*mut c_void),
