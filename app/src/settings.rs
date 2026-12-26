@@ -275,6 +275,36 @@ impl Settings {
             self.folders.remove(&path);
         }
     }
+    /// Saved indices can refer to fields that no longer exist.
+    pub fn normalize(&mut self) {
+        fn columns(mut list: [Column; 4]) -> Option<[Column; 4]> {
+            let mut seen = [false; FIELDS.len()];
+            for c in &mut list {
+                if c.field == 0 || std::mem::replace(seen.get_mut(c.field)?, true) {
+                    return None;
+                }
+                c.width = c.width.clamp(narrowest(c.field), 600.);
+            }
+            Some(list)
+        }
+        self.layout.normalize();
+        self.dates = self.dates.min(3);
+        let defaults = Options::default();
+        if self.base.mode >= MODES.len() {
+            self.base.mode = defaults.mode;
+        }
+        if self.base.sort.0 >= FIELDS.len() {
+            self.base.sort = defaults.sort;
+        }
+        self.base.size = self.base.size.clamp(40., 200.);
+        self.base.columns = columns(self.base.columns).unwrap_or(defaults.columns);
+        for patch in self.folders.values_mut() {
+            patch.mode = patch.mode.filter(|&m| m < MODES.len());
+            patch.sort = patch.sort.filter(|s| s.0 < FIELDS.len());
+            patch.size = patch.size.map(|s| s.clamp(40., 200.));
+            patch.columns = patch.columns.and_then(columns);
+        }
+    }
     pub fn read() -> Self {
         let path = data_dir().join("settings.json");
         std::fs::read(path)
@@ -501,6 +531,24 @@ mod tests {
     fn settings_of_another_version_still_open() {
         let s: Settings = serde_json::from_str(r#"{"theme": 3, "gone": 1}"#).unwrap();
         assert_eq!((s.theme, s.side_width), (3, 210.));
+    }
+    #[::core::prelude::v1::test]
+    fn damaged_view_settings_cannot_index_past_the_fields() {
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json["base"]["sort"] = serde_json::json!([99, true]);
+        json["base"]["columns"][1]["field"] = 99.into();
+        json["folders"]["/test"] = serde_json::json!({"sort": [6, true], "mode": 15});
+        json["dates"] = 42.into();
+        let mut s: Settings = serde_json::from_value(json).unwrap();
+        s.normalize();
+        for o in [s.base, s.get(Path::new("/test"))] {
+            let _ = o.order();
+            assert!(o.mode < MODES.len());
+            for c in o.columns {
+                assert!((1..FIELDS.len()).contains(&c.field));
+            }
+        }
+        assert!(s.dates < 4);
     }
     #[::core::prelude::v1::test]
     fn sparse_overrides_follow_ancestors() {

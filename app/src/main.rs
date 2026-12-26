@@ -253,7 +253,7 @@ fn main() {
         let data = cx.background_executor().spawn(async move {
             locale::init();
             let mut settings = Settings::read();
-            settings.layout.normalize();
+            settings.normalize();
             let mut windows = if settings.no_restore || explicit.is_some() {
                 vec![]
             } else {
