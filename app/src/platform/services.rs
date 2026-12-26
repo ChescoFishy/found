@@ -302,7 +302,8 @@ pub fn compress(files: &[PathBuf]) -> Result<PathBuf, String> {
         c
     } else {
         let mut c = Command::new("/usr/bin/zip");
-        c.current_dir(parent).arg("-qry").arg(&part);
+        // By default zip silently leaves missing or unreadable inputs out.
+        c.current_dir(parent).args(["-qry", "-MM"]).arg(&part);
         // "./" keeps a name that starts with "-" from being read as an option.
         c.args(
             files

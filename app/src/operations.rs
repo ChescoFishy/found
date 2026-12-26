@@ -685,6 +685,17 @@ mod tests {
         assert_eq!(out.made, [f.0.join("note.zip")]);
     }
     #[::core::prelude::v1::test]
+    fn compress_never_reports_an_incomplete_archive_as_success() {
+        let f = Folder::new("zip-missing");
+        let items = vec![f.file("one", "a"), f.0.join("missing")];
+        let out = run(Work::Compress(items), false);
+        assert!(out.made.is_empty());
+        assert_eq!(out.errors.len(), 1);
+        assert_eq!(std::fs::read_dir(&f.0).unwrap().count(), 1);
+        let items = vec![f.0.join("one"), f.file("-two", "b")];
+        assert_eq!(run(Work::Compress(items), false).made.len(), 1);
+    }
+    #[::core::prelude::v1::test]
     fn compressing_leaves_other_archives_alone() {
         let f = Folder::new("zip");
         let a = f.file("a.txt", "a");
