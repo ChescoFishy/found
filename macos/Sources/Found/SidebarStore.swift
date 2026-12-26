@@ -45,6 +45,7 @@ final class SidebarStore {
     /// everything on other disks: a name that appears is calmer than one that goes.
     private var missing: Set<String>
     private var generation = 0
+    private var pendingLook: DispatchWorkItem?
 
     private init() {
         layout = defaults.data(forKey: SidebarStore.layoutKey)
@@ -58,7 +59,7 @@ final class SidebarStore {
         })
 
         let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(lookAgain), name: FrecencyStore.changed, object: nil)
+        center.addObserver(self, selector: #selector(lookSoon), name: FrecencyStore.changed, object: nil)
         // Folders come and go while other apps are in front.
         center.addObserver(self, selector: #selector(lookAgain), name: NSApplication.didBecomeActiveNotification, object: nil)
         for change in [
@@ -269,6 +270,15 @@ final class SidebarStore {
 
     /// See which folders are still there and which are used most.
     @objc private func lookAgain() { look(forDisks: false) }
+    /// After a visit: the folder that is opening comes first, and going through
+    /// several in a row is one change.
+    @objc private func lookSoon() {
+        pendingLook?.cancel()
+        let look = DispatchWorkItem { [weak self] in self?.lookAgain() }
+        pendingLook = look
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2 * Motion.standard, execute: look)
+    }
+
     @objc private func lookForDisks() { look(forDisks: true) }
 
     private func look(forDisks: Bool) {
