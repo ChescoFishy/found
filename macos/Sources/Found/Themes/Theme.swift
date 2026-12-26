@@ -27,6 +27,7 @@ struct Theme {
     static let all: [Theme] = [
         .found,
         .cyanotype,
+        .herbarium,
     ]
 
     /// Today's look: the system's colors and type, and no color but the files'.
