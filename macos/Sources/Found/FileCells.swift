@@ -5,6 +5,8 @@ final class NameField: NSTextField, NSTextFieldDelegate {
     private var original = NSAttributedString()
     private var finish: ((String?) -> Void)?
     private var fullName = ""
+    /// On a selected row of the pane with the keyboard.
+    var isChosen = false
     /// Told when editing starts and ends, for cells that make room for it.
     var onEditing: (() -> Void)?
 
@@ -22,7 +24,10 @@ final class NameField: NSTextField, NSTextFieldDelegate {
     /// Show a name that is not being edited right now.
     func show(_ name: String, of item: FileItem) {
         guard !isCurrentlyEditing else { return }
-        show(name, as: Style.fileName(name, font: font!, alignment: .left, dimsExtension: !item.entry.isDirectory))
+        let look = Style.look
+        show(name, as: Style.fileName(
+            name, font: item.isFolder ? look.folderFont : look.nameFont, alignment: .left,
+            dimsExtension: !item.entry.isDirectory, isChosen: isChosen))
     }
 
     /// The same, for a cell that lays the name out itself and may shorten it.
@@ -75,7 +80,7 @@ final class NameField: NSTextField, NSTextFieldDelegate {
 }
 
 /// Icon, name, Finder tag dots and optional chevron, used in list rows and columns.
-final class FileCell: NSTableCellView, FileFace {
+final class FileCell: NSTableCellView, FileFace, InkFollower {
     static let identifier = NSUserInterfaceItemIdentifier("FileCell")
     let nameField = NameField()
     let tagDots = TagDotsView()
@@ -86,13 +91,14 @@ final class FileCell: NSTableCellView, FileFace {
         .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
     private var currentPath = ""
     private weak var currentItem: FileItem?
+    private var iconSides: [NSLayoutConstraint] = []
+    private var styled = 0
 
     init(showsChevron: Bool) {
         super.init(frame: .zero)
         identifier = FileCell.identifier
         if showsChevron {
             chevron.image = FileCell.chevronImage
-            chevron.contentTintColor = .tertiaryLabelColor
         }
         let stack = NSStackView(views: [icon, nameField, tagDots] + (showsChevron ? [chevron] : []))
         stack.spacing = 7
@@ -102,9 +108,8 @@ final class FileCell: NSTableCellView, FileFace {
         imageView = icon
         nameField.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
         nameField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 20),
-            icon.heightAnchor.constraint(equalToConstant: 20),
+        iconSides = [icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20)]
+        NSLayoutConstraint.activate(iconSides + [
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -119,7 +124,26 @@ final class FileCell: NSTableCellView, FileFace {
         NotificationCenter.default.removeObserver(self)
     }
 
+    var isChosen = false {
+        didSet {
+            guard isChosen != oldValue else { return }
+            nameField.isChosen = isChosen
+            chevron.contentTintColor = isChosen ? Style.look.selectionInkSoft : Style.look.inkFaint
+            if let currentItem { nameField.show(currentItem.displayName, of: currentItem) }
+        }
+    }
+
+    private func restyle() {
+        styled = Style.look.version
+        currentItem = nil
+        isChosen = false
+        nameField.font = Style.look.nameFont
+        chevron.contentTintColor = Style.look.inkFaint
+        iconSides.forEach { $0.constant = Style.look.theme.list.iconSize }
+    }
+
     func show(_ item: FileItem) {
+        if styled != Style.look.version { restyle() }
         let path = item.path
         currentPath = path
         currentItem = item

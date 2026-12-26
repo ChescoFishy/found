@@ -32,6 +32,8 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     private var current = ""
     private var isUpdating = false
     private var rebuildGeneration = 0
+    /// The row size the system picked for this list, which follows its settings.
+    private var ownRowSize = NSTableView.RowSizeStyle.default
     private static let sidebarQueue = DispatchQueue(label: "found.sidebar", qos: .userInitiated)
     private static var cachedVolumes: [(path: String, name: String, symbol: String, isEjectable: Bool)] = []
 
@@ -58,7 +60,14 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
-        view = scroll
+        // The system's sidebar paints over a scroll view's own background.
+        view = Surface()
+        scroll.frame = view.bounds
+        scroll.autoresizingMask = [.width, .height]
+        view.addSubview(scroll)
+        ownRowSize = outline.rowSizeStyle
+        dress()
+        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(rebuild), name: Preferences.changed, object: nil)
@@ -67,6 +76,25 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
                 self, selector: #selector(rebuild), name: change, object: nil)
         }
         rebuild()
+    }
+
+    private func dress() {
+        let look = Style.look
+        let height = look.theme.sidebar.rowHeight
+        outline.rowSizeStyle = look.isSystem || height == 0 ? ownRowSize : .custom
+        if !look.isSystem, height > 0 { outline.rowHeight = height }
+        (view as? Surface)?.fill = look.sidebar
+    }
+
+    @objc private func restyle() {
+        dress()
+        outline.reloadData()
+        outline.expandItem(nil, expandChildren: true)
+        highlight(current)
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        Style.look.isSystem ? nil : SidebarRowView()
     }
 
     @objc private func rebuild() {
@@ -187,25 +215,28 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
 
     func outlineView(_ outlineView: NSOutlineView, viewFor column: NSTableColumn?, item: Any) -> NSView? {
         let place = item as? Place
-        let identifier = NSUserInterfaceItemIdentifier(place == nil ? "section" : "place")
-        let cell = outlineView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView
+        let identifier = NSUserInterfaceItemIdentifier((place == nil ? "section" : "place") + "\(Style.look.version)")
+        let cell = outlineView.makeView(withIdentifier: identifier, owner: nil) as? PlaceCell
             ?? makeCell(identifier, withIcon: place != nil)
-        cell.textField?.stringValue = place?.name ?? (item as! Section).title
+        cell.label.stringValue = place?.name ?? (item as! Section).title
         if let place {
-            cell.imageView?.image = NSImage(systemSymbolName: place.symbol, accessibilityDescription: nil)
+            cell.imageView?.image = Style.look.isSystem
+                ? NSImage(systemSymbolName: place.symbol, accessibilityDescription: nil) : Style.look.placeImage(place.symbol)
             cell.toolTip = place.path
         }
         return cell
     }
 
-    private func makeCell(_ identifier: NSUserInterfaceItemIdentifier, withIcon: Bool) -> NSTableCellView {
-        let cell = NSTableCellView()
+    private func makeCell(_ identifier: NSUserInterfaceItemIdentifier, withIcon: Bool) -> PlaceCell {
+        let cell = PlaceCell()
         cell.identifier = identifier
-        let label = NSTextField(labelWithString: "")
+        cell.isTitle = !withIcon
+        let label = cell.label
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(label)
-        cell.textField = label
+        // The system sets the type of what it knows about; a theme brings its own.
+        if Style.look.isSystem { cell.textField = label }
         var leading = cell.leadingAnchor
         if withIcon {
             let icon = NSImageView()
@@ -224,6 +255,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
+        if !Style.look.isSystem { cell.dress() }
         return cell
     }
 
@@ -275,6 +307,20 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             }
         }
         return true
+    }
+}
+
+/// A place or a section's title. In a theme it brings its own type and ink.
+private final class PlaceCell: NSTableCellView, InkFollower {
+    let label = NSTextField(labelWithString: "")
+    var isTitle = false
+    var isChosen = false { didSet { if isChosen != oldValue { dress() } } }
+
+    func dress() {
+        let look = Style.look
+        label.font = isTitle ? look.sidebarHeaderFont : look.sidebarFont
+        label.textColor = isChosen ? look.sidebarSelectionInk : isTitle ? look.sidebarInkSoft : look.sidebarInk
+        imageView?.contentTintColor = isChosen ? look.sidebarSelectionInk : look.sidebarIcon
     }
 }
 

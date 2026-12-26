@@ -71,6 +71,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         window.center()
         window.setFrameAutosaveName("Browser")
         setUpToolbar(window)
+        dress()
+        NotificationCenter.default.addObserver(self, selector: #selector(dress), name: Style.changed, object: nil)
         split.splitView.layoutSubtreeIfNeeded()
         split.splitView.setPosition(210, ofDividerAt: 0)
         for change in [Notification.Name.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange] {
@@ -87,6 +89,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func dress() {
+        let look = Style.look
+        window?.toolbarStyle = look.theme.window.hasCompactToolbar ? .unifiedCompact : .unified
+        window?.backgroundColor = look.window
+        // Files that stop below the toolbar leave it nothing to stand out from.
+        window?.titlebarAppearsTransparent = look.theme.window.margin > 0 || look.theme.bar.edge == .top
+    }
 
     func windowWillClose(_ notification: Notification) { BrowserWindowController.open.remove(self) }
     func windowDidBecomeKey(_ notification: Notification) { Clipboard.check() }
@@ -257,7 +267,6 @@ extension BrowserWindowController: NSToolbarDelegate, NSSearchFieldDelegate {
         let toolbar = NSToolbar(identifier: "browser")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
-        window.toolbarStyle = .unified
         window.toolbar = toolbar
     }
 

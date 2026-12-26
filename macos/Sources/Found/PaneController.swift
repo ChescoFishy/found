@@ -16,7 +16,10 @@ final class PaneController: NSViewController {
     private var loading = 0
 
     private var content: FileViewController!
-    private let contentHolder = NSView()
+    private let contentHolder = Surface()
+    private let backdrop = Surface()
+    private var glass: NSVisualEffectView?
+    private var placement: [NSLayoutConstraint] = []
     let shelfBar = ShelfBar()
     let bar = PaneBar()
     private let message = MessageView()
@@ -78,30 +81,27 @@ final class PaneController: NSViewController {
 
     override func loadView() {
         view = NSView()
-        contentHolder.wantsLayer = true
         contentHolder.layer?.masksToBounds = true
-        for part in [contentHolder, shelfBar, bar] {
+        for part in [backdrop, contentHolder, shelfBar, bar] {
             part.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(part)
         }
         message.translatesAutoresizingMaskIntoConstraints = false
         contentHolder.addSubview(message)
         NSLayoutConstraint.activate([
-            contentHolder.topAnchor.constraint(equalTo: view.topAnchor),
-            contentHolder.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            contentHolder.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            contentHolder.bottomAnchor.constraint(equalTo: shelfBar.topAnchor),
+            backdrop.topAnchor.constraint(equalTo: view.topAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             shelfBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             shelfBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            shelfBar.bottomAnchor.constraint(equalTo: bar.topAnchor),
-            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            bar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             message.centerXAnchor.constraint(equalTo: contentHolder.centerXAnchor),
             message.centerYAnchor.constraint(equalTo: contentHolder.centerYAnchor),
             message.widthAnchor.constraint(lessThanOrEqualTo: contentHolder.widthAnchor, constant: -40),
             view.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
         ])
+        dress()
+        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
         bar.trail.onGo = { [weak self] in self?.go(to: $0) }
         bar.trail.onDrop = { [weak self] paths, folder, move in
             FileOperations.shared.transfer(paths, to: folder, move: move) { self?.show($0, in: folder) }
@@ -115,6 +115,55 @@ final class PaneController: NSViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(cutChanged), name: Clipboard.cutChanged, object: nil)
         go(to: folder)
+    }
+
+    /// Surfaces of the theme, and where it wants the files and the bar.
+    private func dress() {
+        let look = Style.look
+        let (sheet, strip) = (look.theme.window, look.theme.bar)
+        backdrop.isHidden = look.isSystem
+        backdrop.fill = look.isSystem ? nil : look.window
+        backdrop.fillEnd = look.windowEnd
+        contentHolder.fill = look.isSystem ? nil : look.list
+        contentHolder.corner = sheet.corner
+        contentHolder.outline = sheet.isOutlined ? look.line : nil
+        if !sheet.isGlass {
+            glass?.removeFromSuperview()
+            glass = nil
+        } else if glass == nil {
+            let effect = NSVisualEffectView(frame: view.bounds)
+            effect.material = .underWindowBackground
+            effect.autoresizingMask = [.width, .height]
+            view.addSubview(effect, positioned: .below, relativeTo: backdrop)
+            glass = effect
+        }
+
+        let isTop = strip.edge == .top
+        // An inset sheet starts under the toolbar instead of running behind it.
+        let top = isTop ? bar.bottomAnchor : sheet.margin > 0 ? view.safeAreaLayoutGuide.topAnchor : view.topAnchor
+        NSLayoutConstraint.deactivate(placement)
+        placement = [
+            contentHolder.topAnchor.constraint(equalTo: top, constant: isTop ? strip.margin : 0),
+            contentHolder.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: sheet.margin),
+            contentHolder.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -sheet.margin),
+            contentHolder.bottomAnchor.constraint(equalTo: shelfBar.topAnchor, constant: isTop ? -sheet.margin : 0),
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: strip.margin),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -strip.margin),
+        ] + (isTop ? [
+            bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            shelfBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ] : [
+            shelfBar.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -strip.margin),
+            bar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -strip.margin),
+        ])
+        NSLayoutConstraint.activate(placement)
+    }
+
+    @objc private func restyle() {
+        Motion.crossFade(view)
+        dress()
+        content.restyle()
+        view.layoutSubtreeIfNeeded()
     }
 
     private func showContentView() {

@@ -134,6 +134,17 @@ enum MainMenu {
         return sort
     }
 
+    private static func themeItem() -> NSMenuItem {
+        let root = NSMenuItem(title: L("Theme"), action: nil, keyEquivalent: "")
+        root.submenu = menu(L("Theme"), Theme.all.enumerated().map { index, theme in
+            let entry = item(theme.name, #selector(AppDelegate.changeTheme(_:)), tag: index)
+            entry.toolTip = L(theme.idea)
+            entry.image = theme.swatch
+            return entry
+        })
+        return root
+    }
+
     private static func view() -> NSMenu {
         let mode = #selector(PaneController.changeViewMode)
         return menu(L("View"), [
@@ -145,6 +156,8 @@ enum MainMenu {
             .separator(),
             item(L("Larger Icons"), #selector(PaneController.makeIconsLarger), "+"),
             item(L("Smaller Icons"), #selector(PaneController.makeIconsSmaller), "-"),
+            .separator(),
+            themeItem(),
             .separator(),
             item(L("Two Panes"), #selector(BrowserWindowController.toggleSecondPane), "2", [.command, .shift]),
             item(L("Toggle Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),

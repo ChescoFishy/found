@@ -15,9 +15,6 @@ final class PathTrail: NSView {
         didSet { if isQuiet != oldValue { rebuild() } }
     }
 
-    private static let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 7.5, weight: .medium)
-            .applying(.init(paletteColors: [.secondaryLabelColor])))
     private static let chevronWidth: CGFloat = 9
 
     private var steps: [Crumb] = []
@@ -42,6 +39,12 @@ final class PathTrail: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+
+    func restyle() {
+        more.show("…", symbol: nil, isCurrent: false, isQuiet: false)
+        rebuild()
+        needsDisplay = true
+    }
 
     private func rebuild() {
         let places = PathTrail.places(on: path)
@@ -120,7 +123,7 @@ final class PathTrail: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let image = PathTrail.chevron else { return }
+        guard let image = Style.look.stepMark else { return }
         for x in chevrons {
             image.draw(in: NSRect(
                 x: x + (PathTrail.chevronWidth - image.size.width) / 2, y: (bounds.height - image.size.height) / 2,
@@ -180,18 +183,19 @@ private final class Crumb: NSButton {
         self.name = name
         self.isCurrent = isCurrent
         let strong = isCurrent && !isQuiet
-        let color: NSColor = strong ? .labelColor : .secondaryLabelColor
+        let look = Style.look
+        let color = strong ? look.ink : look.inkSoft
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingMiddle
         paragraph.alignment = .center
         // The start is always the same few places, so its symbol is enough.
         let showsName = symbol == nil || isCurrent
         attributedTitle = NSAttributedString(string: showsName ? name : "", attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: strong ? .semibold : .regular),
+            .font: strong ? look.stepFontStrong : look.stepFont,
             .foregroundColor: color, .paragraphStyle: paragraph,
         ])
         image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: look.theme.bar.size, weight: .regular))
         contentTintColor = color
         imagePosition = symbol == nil ? .noImage : showsName ? .imageLeading : .imageOnly
         let widest: CGFloat = isCurrent ? 260 : 150
@@ -209,11 +213,12 @@ private final class Crumb: NSButton {
     override var wantsUpdateLayer: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
-        let fill: NSColor? = isTarget ? .controlAccentColor.withAlphaComponent(0.35)
-            : isHighlighted ? Style.pressed : isHovered ? Style.hover : nil
+        let strip = Style.look.theme.bar
+        let fill: NSColor? = isTarget ? Style.look.accent.withAlphaComponent(0.35)
+            : isHighlighted || (isHovered && strip.hasPlates) ? Style.pressed : isHovered || strip.hasPlates ? Style.hover : nil
         if let fill {
             fill.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+            NSBezierPath(roundedRect: bounds, xRadius: strip.stepCorner, yRadius: strip.stepCorner).fill()
         }
         super.draw(dirtyRect)
     }

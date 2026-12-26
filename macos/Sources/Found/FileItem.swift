@@ -8,7 +8,13 @@ final class FileItem: NSObject {
     private(set) var entry: Core.Entry
 
     /// Populated asynchronously off the main thread for visible items only.
-    var cachedIcon: NSImage?
+    var cachedIcon: NSImage? {
+        // Folders look different in another theme.
+        get { iconVersion == Style.look.version ? storedIcon : nil }
+        set { (storedIcon, iconVersion) = (newValue, Style.look.version) }
+    }
+    private var storedIcon: NSImage?
+    private var iconVersion = 0
     var resolvedDisplayName: String?
     var displayNameResolved = false
     var loadedTags: [FinderTag]?

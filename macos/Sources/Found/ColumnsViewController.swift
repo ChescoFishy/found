@@ -24,6 +24,16 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
         scroller.autohidesScrollers = true
         scroller.backgroundColor = .controlBackgroundColor
         view = scroller
+        restyle()
+    }
+
+    override func restyle() {
+        scroller.drawsBackground = Style.look.isSystem
+        for column in columns {
+            column.table.dress()
+            column.divider.dress()
+            reload(column.folder)
+        }
     }
 
     override func viewDidLayout() {
@@ -230,7 +240,6 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
         table.addTableColumn(NSTableColumn(identifier: .init("name")))
         table.headerView = nil
         table.style = .inset
-        table.rowHeight = Style.rowHeight
         table.allowsMultipleSelection = true
         table.pane = pane
         table.dataSource = self
@@ -245,7 +254,8 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
         column.scroll.documentView = table
         column.scroll.hasVerticalScroller = true
         column.scroll.autohidesScrollers = true
-        column.divider.boxType = .separator
+        table.dress()
+        column.divider.dress()
         columns.append(column)
         strip.addSubview(column.scroll)
         strip.addSubview(column.divider)

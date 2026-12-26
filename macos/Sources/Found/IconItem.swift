@@ -6,7 +6,8 @@ final class IconItem: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("IconItem")
 
     static func size(for side: CGFloat) -> NSSize {
-        NSSize(width: max(side + 32, 116), height: side + IconView.textHeight)
+        let grid = Style.look.theme.grid
+        return NSSize(width: max(side + grid.padding, grid.narrowest), height: side + IconView.textHeight)
     }
 
     private final class Thumbnail {
@@ -72,7 +73,7 @@ final class IconItem: NSCollectionViewItem {
         self.item = item
         currentPath = path
         self.onOpen = onOpen
-        face.show(item.displayName, dimsExtension: !item.entry.isDirectory)
+        face.show(item.displayName, dimsExtension: !item.entry.isDirectory, isFolder: item.isFolder)
         face.showFading(of: item)
         view.toolTip = toolTip(for: item)
         if let readyTags = FinderTags.shared.cached(for: item) {
@@ -90,7 +91,7 @@ final class IconItem: NSCollectionViewItem {
         if !item.displayNameResolved {
             MetadataCache.shared.loadDisplayName(for: item) { [weak self] localized in
                 guard let self, self.currentPath == path else { return }
-                self.face.show(localized, dimsExtension: false)
+                self.face.show(localized, dimsExtension: false, isFolder: item.isFolder)
                 self.view.toolTip = self.toolTip(for: item)
             }
         }

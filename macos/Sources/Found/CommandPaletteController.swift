@@ -90,7 +90,9 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
         let root = NSView()
 
         searchField.placeholderString = L("Jump to folder, item, or command…")
-        searchField.font = .systemFont(ofSize: 20, weight: .light)
+        let look = Style.look
+        searchField.font = look.font(20, .light)
+        searchField.textColor = look.isSystem ? .controlTextColor : look.ink
         searchField.isBordered = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
@@ -98,10 +100,10 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
 
         let lens = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
         lens.symbolConfiguration = .init(pointSize: 17, weight: .regular)
-        lens.contentTintColor = .secondaryLabelColor
+        lens.contentTintColor = look.inkSoft
 
         let divider = NSBox()
-        divider.boxType = .separator
+        divider.dress()
 
         let col = NSTableColumn(identifier: .init("result"))
         col.resizingMask = .autoresizingMask
@@ -124,10 +126,10 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
         scroll.drawsBackground = false
 
         let hint = NSTextField(labelWithString: L("Return to open · ⌘Return for new tab · Esc to close"))
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-        nothing.font = .systemFont(ofSize: 13)
-        nothing.textColor = .secondaryLabelColor
+        hint.font = look.font(11)
+        hint.textColor = look.inkSoft
+        nothing.font = look.font(13)
+        nothing.textColor = look.inkSoft
 
         for sub in [lens, searchField, divider, scroll, hint, nothing] {
             sub.translatesAutoresizingMaskIntoConstraints = false
@@ -142,6 +144,7 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
 
             divider.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 14),
+            divider.heightAnchor.constraint(equalToConstant: 1),
             divider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
 
@@ -438,11 +441,20 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
 
 /// The search box keeps the keyboard, but Return acts on the list, so its
 /// selection looks as active as it is.
-private final class PaletteRowView: NSTableRowView {
+private final class PaletteRowView: MarkedRowView {
     override var isEmphasized: Bool { get { true } set {} }
 }
 
-private final class PaletteCell: NSTableCellView {
+private final class PaletteCell: NSTableCellView, InkFollower {
+    var isChosen = false {
+        didSet {
+            colorTitle(bright: isChosen)
+            for label in [subtitleLabel, shortcutLabel] {
+                label.textColor = isChosen ? Style.look.selectionInkSoft : Style.look.inkSoft
+            }
+            iconView.contentTintColor = isChosen ? Style.look.selectionInk : Style.look.inkSoft
+        }
+    }
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
@@ -453,11 +465,11 @@ private final class PaletteCell: NSTableCellView {
         identifier = id
 
         titleLabel.lineBreakMode = .byTruncatingMiddle
-        subtitleLabel.font = .systemFont(ofSize: 11)
-        subtitleLabel.textColor = .secondaryLabelColor
+        subtitleLabel.font = Style.look.font(11)
+        subtitleLabel.textColor = Style.look.inkSoft
         subtitleLabel.lineBreakMode = .byTruncatingHead
-        shortcutLabel.font = .systemFont(ofSize: 12)
-        shortcutLabel.textColor = .secondaryLabelColor
+        shortcutLabel.font = Style.look.font(12)
+        shortcutLabel.textColor = Style.look.inkSoft
         shortcutLabel.alignment = .right
         shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
         shortcutLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -511,26 +523,26 @@ private final class PaletteCell: NSTableCellView {
     /// Matches are in the accent color, which disappears on the accent-colored
     /// selection; there their weight has to do.
     override var backgroundStyle: NSView.BackgroundStyle {
-        didSet {
-            let bright = backgroundStyle == .emphasized
-            let text = NSMutableAttributedString(attributedString: titleLabel.attributedStringValue)
-            text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { font, range, _ in
-                let isMatch = (font as? NSFont) == PaletteCell.matchFont
-                text.addAttribute(
-                    .foregroundColor,
-                    value: bright ? NSColor.alternateSelectedControlTextColor : isMatch ? .controlAccentColor : .labelColor,
-                    range: range)
-            }
-            titleLabel.attributedStringValue = text
-        }
+        didSet { if Style.look.isSystem { colorTitle(bright: backgroundStyle == .emphasized) } }
     }
 
-    private static let matchFont = NSFont.systemFont(ofSize: 13, weight: .bold)
+    private func colorTitle(bright: Bool) {
+        let look = Style.look
+        let text = NSMutableAttributedString(attributedString: titleLabel.attributedStringValue)
+        text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { font, range, _ in
+            let isMatch = (font as? NSFont) == PaletteCell.matchFont
+            text.addAttribute(
+                .foregroundColor, value: bright ? look.selectionInk : isMatch ? look.accent : look.ink, range: range)
+        }
+        titleLabel.attributedStringValue = text
+    }
+
+    private static var matchFont: NSFont { Style.look.font(13, .bold) }
 
     private static func highlighted(_ text: String, byteOffsets: [Int]) -> NSAttributedString {
         let attr = NSMutableAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 13),
-            .foregroundColor: NSColor.labelColor,
+            .font: Style.look.font(13),
+            .foregroundColor: Style.look.ink,
         ])
         guard !byteOffsets.isEmpty else { return attr }
         let utf8 = text.utf8
@@ -540,7 +552,7 @@ private final class PaletteCell: NSTableCellView {
             let range = NSRange(start..<end, in: text)
             attr.addAttributes([
                 .font: PaletteCell.matchFont,
-                .foregroundColor: NSColor.controlAccentColor,
+                .foregroundColor: Style.look.accent,
             ], range: range)
         }
         return attr

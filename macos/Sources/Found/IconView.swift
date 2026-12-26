@@ -7,10 +7,9 @@ final class IconView: NSView, FileFace {
 
     private static let top: CGFloat = 8
     private static let gap: CGFloat = 7
-    private static let font = NSFont.systemFont(ofSize: 12)
-    private static let lineHeight = ceil(font.ascender - font.descender + font.leading)
+    private static var lineHeight: CGFloat { Style.look.gridLineHeight }
     /// Everything in a cell that is not the picture.
-    static let textHeight = top + gap + lineHeight * 2 + 8
+    static var textHeight: CGFloat { top + gap + lineHeight * 2 + 8 }
 
     let nameField = NameField()
     private let picture = PictureView()
@@ -25,6 +24,8 @@ final class IconView: NSView, FileFace {
     private var name = ""
     private var tags: [NSColor] = []
     private var dimsExtension = false
+    private var isFolder = false
+    private var styled = 0
     private var text = NSAttributedString()
     private var textSize = NSSize.zero
     private var textWidth: CGFloat = 0
@@ -43,15 +44,12 @@ final class IconView: NSView, FileFace {
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        plate.cornerRadius = 12
         plate.cornerCurve = .continuous
-        pill.cornerRadius = 5
         pill.cornerCurve = .continuous
         for part in [plate, pill] {
             part.actions = ["position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull()]
             layer?.addSublayer(part)
         }
-        nameField.font = IconView.font
         nameField.alignment = .center
         nameField.cell?.usesSingleLineMode = false
         nameField.cell?.wraps = true
@@ -89,10 +87,22 @@ final class IconView: NSView, FileFace {
         if fades { Motion.crossFade(picture, duration: Motion.quick) }
     }
 
-    func show(_ name: String, dimsExtension: Bool) {
-        guard name != self.name || dimsExtension != self.dimsExtension else { return }
+    private func restyle() {
+        styled = Style.look.version
+        let grid = Style.look.theme.grid
+        plate.cornerRadius = grid.corner
+        pill.cornerRadius = grid.labelCorner
+        nameField.font = Style.look.gridFont
+        name = ""
+        needsDisplay = true
+    }
+
+    func show(_ name: String, dimsExtension: Bool, isFolder: Bool) {
+        if styled != Style.look.version { restyle() }
+        guard name != self.name || dimsExtension != self.dimsExtension || isFolder != self.isFolder else { return }
         self.name = name
         self.dimsExtension = dimsExtension
+        self.isFolder = isFolder
         textWidth = 0
         needsLayout = true
     }
@@ -121,6 +131,12 @@ final class IconView: NSView, FileFace {
         }
     }
 
+    /// The plate is the whole cell: it holds the name too.
+    private var isCell: Bool {
+        if case .cell = Style.look.theme.grid.mark { return true }
+        return false
+    }
+
     override func layout() {
         super.layout()
         let side = bounds.height - IconView.textHeight
@@ -128,7 +144,7 @@ final class IconView: NSView, FileFace {
         picture.show(in: box, of: self)
 
         let nameTop = box.maxY + IconView.gap
-        plate.frame = NSRect(x: box.minX - 7, y: box.minY - 6, width: side + 14, height: side + 10)
+        plate.frame = isCell ? bounds : NSRect(x: box.minX - 7, y: box.minY - 6, width: side + 14, height: side + 10)
         if nameField.isCurrentlyEditing {
             nameField.frame = NSRect(x: 2, y: nameTop, width: bounds.width - 4, height: IconView.lineHeight * 2)
             pill.isHidden = true
@@ -153,8 +169,9 @@ final class IconView: NSView, FileFace {
     /// the end is where dates, numbers and extensions are.
     private func fitName(in width: CGFloat) {
         func measure(_ string: String) -> (NSAttributedString, NSSize, fits: Bool) {
+            let look = Style.look
             let text = NSMutableAttributedString(attributedString: Style.fileName(
-                string, font: IconView.font, alignment: .center, dimsExtension: dimsExtension))
+                string, font: isFolder ? look.gridFolderFont : look.gridFont, alignment: .center, dimsExtension: dimsExtension))
             if !tags.isEmpty {
                 let dots = NSTextAttachment()
                 dots.image = TagDotsView.image(of: tags)
@@ -188,7 +205,7 @@ final class IconView: NSView, FileFace {
         guard state == .selected || state == .dropTarget else { return nameField.show(name, as: text) }
         let bright = NSMutableAttributedString(attributedString: text)
         bright.addAttribute(
-            .foregroundColor, value: NSColor.alternateSelectedControlTextColor,
+            .foregroundColor, value: Style.look.selectionInk,
             range: NSRange(location: 0, length: bright.length))
         nameField.show(name, as: bright)
     }
@@ -198,13 +215,27 @@ final class IconView: NSView, FileFace {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        let accent = NSColor.controlAccentColor
-        let (back, label): (NSColor, NSColor) = switch state {
-        case .plain: (isHovered ? Style.hover : .clear, .clear)
-        case .selected: (accent.withAlphaComponent(0.18), .selectedContentBackgroundColor)
-        case .selectedElsewhere: (Style.pressed, .unemphasizedSelectedContentBackgroundColor)
-        case .dropTarget: (accent.withAlphaComponent(0.35), .selectedContentBackgroundColor)
+        let look = Style.look
+        let accent = look.accent
+        var (back, label): (NSColor, NSColor) = switch state {
+        case .plain: (isHovered ? Style.hover : look.card ?? .clear, .clear)
+        case .selected: (accent.withAlphaComponent(0.18), look.selection)
+        case .selectedElsewhere: (Style.pressed, look.selectionIdle)
+        case .dropTarget: (accent.withAlphaComponent(0.35), look.selection)
         }
+        var ring: (width: CGFloat, color: NSColor) = (look.card == nil ? 0 : 1, look.line)
+        switch look.theme.grid.mark {
+        case .plateAndLabel: break
+        case .cell:
+            if state != .plain { (back, label) = (label, .clear) }
+            if state == .selected || state == .dropTarget { ring = (ring.width, look.selectionMark) }
+        case .ring(let width):
+            if state != .plain { back = look.card ?? .clear }
+            if state == .selected || state == .dropTarget { ring = (width, look.selectionMark) }
+            if state == .selectedElsewhere { ring = (width, look.selectionIdle) }
+        }
+        plate.borderWidth = ring.width
+        plate.borderColor = ring.color.cgColor
         plate.backgroundColor = back.cgColor
         pill.backgroundColor = label.cgColor
         picture.updateEdge()

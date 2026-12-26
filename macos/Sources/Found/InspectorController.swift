@@ -10,7 +10,17 @@ final class InspectorController: NSViewController {
     private var hosted: NSHostingController<InspectorView>?
 
     override func loadView() {
-        view = NSView()
+        view = surface
+        dress()
+        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
+    }
+
+    private let surface = Surface()
+    private func dress() { surface.fill = Style.look.isSystem ? nil : Style.look.window }
+
+    @objc private func restyle() {
+        dress()
+        model.objectWillChange.send()
     }
 
     /// Nothing is read, measured or hosted in SwiftUI while the panel is closed.
@@ -182,12 +192,18 @@ final class InspectorModel: ObservableObject {
 
 struct InspectorView: View {
     @ObservedObject var model: InspectorModel
+    private var look: Look { Style.look }
+
+    private func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> Font {
+        guard look.isSystem else { return Font(look.font(size, weight)) }
+        return .system(size: size, weight: weight == .semibold ? .semibold : .regular)
+    }
 
     var body: some View {
         if model.title.isEmpty {
             VStack(spacing: 10) {
                 Image(systemName: "info.circle").font(.system(size: 30, weight: .light)).foregroundStyle(.tertiary)
-                Text(L("Nothing selected")).font(.callout).foregroundStyle(.secondary)
+                Text(L("Nothing selected")).font(look.isSystem ? .callout : font(12)).foregroundStyle(look.softStyle)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -199,13 +215,14 @@ struct InspectorView: View {
                         .padding(.bottom, 14)
                         .accessibilityHidden(true)
                     Text(model.title)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(font(15, .semibold))
+                        .foregroundStyle(look.inkStyle)
                         .multilineTextAlignment(.center)
                         .lineLimit(3)
                         .textSelection(.enabled)
                     Text(model.summary)
-                        .font(.system(size: 12)).monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .font(font(12)).monospacedDigit()
+                        .foregroundStyle(look.softStyle)
                         .padding(.top, 3)
                     if !model.tags.isEmpty { tags.padding(.top, 10) }
                     if !model.facts.isEmpty {
@@ -213,9 +230,10 @@ struct InspectorView: View {
                         VStack(alignment: .leading, spacing: 11) {
                             ForEach(model.facts) { fact in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(fact.id).font(.system(size: 11)).foregroundStyle(.secondary)
+                                    Text(fact.id).font(font(11)).foregroundStyle(look.softStyle)
                                     Text(fact.value)
-                                        .font(.system(size: 12)).monospacedDigit()
+                                        .font(font(12)).monospacedDigit()
+                                        .foregroundStyle(look.inkStyle)
                                         .lineLimit(4).textSelection(.enabled)
                                 }
                                 .accessibilityElement(children: .combine)

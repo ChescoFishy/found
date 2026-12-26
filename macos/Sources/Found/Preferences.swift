@@ -27,6 +27,12 @@ enum Preferences {
         }
     }
 
+    /// Which of `Theme.all`; nil until one is picked.
+    static var theme: String? {
+        get { store.string(forKey: "theme") }
+        set { store.set(newValue, forKey: "theme") }
+    }
+
     static var lastFolder: String {
         get { store.string(forKey: "lastFolder") ?? NSHomeDirectory() }
         set { store.set(newValue, forKey: "lastFolder") }

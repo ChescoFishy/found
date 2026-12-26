@@ -129,7 +129,7 @@ final class MetadataCache {
     /// Instant, zero-I/O placeholder icon suitable for synchronous cell setup.
     func placeholderIcon(for entry: Core.Entry) -> NSImage {
         if entry.isDirectory && !entry.isPackage {
-            return folderIcon
+            return Style.look.folder ?? folderIcon
         }
         let ext = entry.name.fileExtension.lowercased()
         if ext.isEmpty { return genericFileIcon }
@@ -163,9 +163,13 @@ final class MetadataCache {
         }
         let path = item.path
         let key = iconKey(for: item)
+        let look = Style.look
+        let isThemed = look.folder != nil && item.isFolder
         iconQueue.async { [weak self, weak item] in
-            let image = NSWorkspace.shared.icon(forFile: path)
+            var image = NSWorkspace.shared.icon(forFile: path)
+            if isThemed { image = FolderArt.picture(of: path, system: image, in: look) }
             DispatchQueue.main.async {
+                guard look === Style.look else { return }
                 self?.fileIcons.setObject(image, forKey: key, cost: 32 * 1024)
                 item?.cachedIcon = image
                 completion(image)
@@ -198,6 +202,6 @@ final class MetadataCache {
     }
 
     private func iconKey(for item: FileItem) -> NSString {
-        "\(item.path)|\(item.entry.modified.timeIntervalSince1970)" as NSString
+        "\(item.path)|\(item.entry.modified.timeIntervalSince1970)|\(Style.look.version)" as NSString
     }
 }

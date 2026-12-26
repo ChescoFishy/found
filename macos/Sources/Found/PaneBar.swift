@@ -12,6 +12,10 @@ final class PaneBar: NSView {
         maxValue: Preferences.iconSizes.upperBound, target: nil, action: nil)
     private let line = NSBox()
     private let activeLine = NSBox()
+    private let plate = Surface()
+    private var height: NSLayoutConstraint!
+    private var lineAbove: [NSLayoutConstraint] = []
+    private var lineBelow: [NSLayoutConstraint] = []
     private var freeSpace = ""
     private var announcement: NSAttributedString?
     private var endOfAnnouncement: DispatchWorkItem?
@@ -19,8 +23,6 @@ final class PaneBar: NSView {
     init() {
         super.init(frame: .zero)
         registerForDraggedTypes([.fileURL])
-        label.font = PaneBar.font
-        label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         label.wantsLayer = true
         // The path gives way first: it can fold, the count cannot.
@@ -34,23 +36,27 @@ final class PaneBar: NSView {
         NotificationCenter.default.addObserver(
             self, selector: #selector(iconSizeChanged), name: Preferences.iconSizeChanged, object: nil)
 
-        line.boxType = .separator
         activeLine.boxType = .custom
         activeLine.borderWidth = 0
-        activeLine.fillColor = .controlAccentColor
         activeLine.isHidden = true
         let stack = NSStackView(views: [trail, label, slider])
         stack.spacing = 12
-        for view in [line, activeLine, stack] {
+        for view in [plate, line, activeLine, stack] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        height = heightAnchor.constraint(equalToConstant: 30)
+        lineAbove = [line, activeLine].map { $0.topAnchor.constraint(equalTo: topAnchor) }
+        lineBelow = [line, activeLine].map { $0.bottomAnchor.constraint(equalTo: bottomAnchor) }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
-            line.topAnchor.constraint(equalTo: topAnchor),
+            height,
+            line.heightAnchor.constraint(equalToConstant: 1),
+            plate.topAnchor.constraint(equalTo: topAnchor),
+            plate.bottomAnchor.constraint(equalTo: bottomAnchor),
+            plate.leadingAnchor.constraint(equalTo: leadingAnchor),
+            plate.trailingAnchor.constraint(equalTo: trailingAnchor),
             line.leadingAnchor.constraint(equalTo: leadingAnchor),
             line.trailingAnchor.constraint(equalTo: trailingAnchor),
-            activeLine.topAnchor.constraint(equalTo: topAnchor),
             activeLine.leadingAnchor.constraint(equalTo: leadingAnchor),
             activeLine.trailingAnchor.constraint(equalTo: trailingAnchor),
             activeLine.heightAnchor.constraint(equalToConstant: 2),
@@ -59,15 +65,42 @@ final class PaneBar: NSView {
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 1),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        restyle()
+        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
+    }
+
+    @objc private func restyle() {
+        let (look, strip) = (Style.look, Style.look.theme.bar)
+        label.font = look.barFont
+        label.textColor = look.inkSoft
+        plate.isHidden = look.isSystem
+        plate.fill = look.bar
+        plate.corner = strip.corner
+        line.dress()
+        line.isHidden = !strip.hasLine
+        activeLine.fillColor = look.accent
+        slider.trackFillColor = look.isSystem ? nil : look.accent
+        height.constant = strip.height
+        // The line is between the bar and the files.
+        NSLayoutConstraint.deactivate(strip.edge == .top ? lineAbove : lineBelow)
+        NSLayoutConstraint.activate(strip.edge == .top ? lineBelow : lineAbove)
+        showRole()
+        trail.restyle()
+    }
+
+    /// A line along the bar of the active pane, or around it if it has round ends.
+    private func showRole() {
+        let (look, strip) = (Style.look, Style.look.theme.bar)
+        let isRing = strip.corner > 0
+        activeLine.isHidden = role != .active || isRing
+        plate.outline = role == .active && isRing ? look.accent : strip.isOutlined ? look.line : nil
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-
     var role = Role.only {
         didSet {
-            activeLine.isHidden = role != .active
+            showRole()
             trail.isQuiet = role == .waiting
         }
     }
@@ -101,7 +134,7 @@ final class PaneBar: NSView {
         let message = NSMutableAttributedString(attachment: attachment)
         message.append(NSAttributedString(string: "  " + text))
         message.addAttributes(
-            [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.labelColor],
+            [.font: Style.look.font(Style.look.theme.bar.size, .medium), .foregroundColor: Style.look.ink],
             range: NSRange(location: 0, length: message.length))
         announcement = message
         Motion.crossFade(label, duration: Motion.quick)
@@ -163,11 +196,8 @@ final class MessageView: NSStackView {
         orientation = .vertical
         spacing = 6
         symbol.symbolConfiguration = .init(pointSize: 38, weight: .light)
-        symbol.contentTintColor = .tertiaryLabelColor
-        title.font = .systemFont(ofSize: 15, weight: .semibold)
-        title.textColor = .secondaryLabelColor
-        detail.font = .systemFont(ofSize: 12)
-        detail.textColor = .secondaryLabelColor
+        restyle()
+        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
         for label in [title, detail] {
             label.alignment = .center
             label.isSelectable = false
@@ -180,6 +210,14 @@ final class MessageView: NSStackView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func restyle() {
+        let look = Style.look
+        symbol.contentTintColor = look.inkFaint
+        title.font = look.font(15, .semibold)
+        detail.font = look.font(12)
+        for label in [title, detail] { label.textColor = look.inkSoft }
+    }
 
     /// Clicks go to the folder underneath, except on the button.
     override func hitTest(_ point: NSPoint) -> NSView? {

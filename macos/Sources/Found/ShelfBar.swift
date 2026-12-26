@@ -8,6 +8,7 @@ final class ShelfBar: NSView {
     var onClear: (() -> Void)?
 
     private let countLabel = NSTextField(labelWithString: "")
+    private let topLine = NSBox()
     private let chipsStack = NSStackView()
     private let chipsScroll = NSScrollView()
     private let copyButton = NSButton(title: L("Copy Here"), target: nil, action: nil)
@@ -31,11 +32,6 @@ final class ShelfBar: NSView {
         wantsLayer = true
         layer?.masksToBounds = true
 
-        let topLine = NSBox()
-        topLine.boxType = .separator
-
-        countLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        countLabel.textColor = .secondaryLabelColor
         countLabel.setContentHuggingPriority(.required, for: .horizontal)
         countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -86,6 +82,7 @@ final class ShelfBar: NSView {
         NSLayoutConstraint.activate([
             heightConstraint,
             topLine.topAnchor.constraint(equalTo: topAnchor),
+            topLine.heightAnchor.constraint(equalToConstant: 1),
             topLine.leadingAnchor.constraint(equalTo: leadingAnchor),
             topLine.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
@@ -96,10 +93,19 @@ final class ShelfBar: NSView {
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(refresh), name: ShelfStore.changed, object: nil)
+        restyle()
+        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
         refresh()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func restyle() {
+        topLine.dress()
+        countLabel.font = Style.look.font(11, .medium)
+        countLabel.textColor = Style.look.inkSoft
+        chips.values.forEach { $0.restyle() }
+    }
 
     @objc func refresh() {
         let paths = isWanted ? ShelfStore.shared.paths : []
@@ -159,7 +165,7 @@ final class ShelfBar: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard isTarget else { return }
-        NSColor.controlAccentColor.withAlphaComponent(0.18).setFill()
+        Style.look.accent.withAlphaComponent(0.18).setFill()
         bounds.fill()
     }
 
@@ -177,6 +183,7 @@ private final class ShelfChip: NSView, NSDraggingSource {
     private let path: String
     private let onRemove: () -> Void
     private let icon = NSImageView()
+    private let label = NSTextField(labelWithString: "")
     private var isHovered = false { didSet { needsDisplay = true } }
 
     init(path: String, onRemove: @escaping () -> Void) {
@@ -188,8 +195,8 @@ private final class ShelfChip: NSView, NSDraggingSource {
         layer?.cornerCurve = .continuous
 
         loadIcon()
-        let label = NSTextField(labelWithString: FileItem.shown(path.fileName))
-        label.font = .systemFont(ofSize: 11)
+        label.stringValue = FileItem.shown(path.fileName)
+        restyle()
         label.lineBreakMode = .byTruncatingMiddle
         label.maximumNumberOfLines = 1
         label.widthAnchor.constraint(lessThanOrEqualToConstant: 140).isActive = true
@@ -222,6 +229,12 @@ private final class ShelfChip: NSView, NSDraggingSource {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func restyle() {
+        label.font = Style.look.font(11)
+        label.textColor = Style.look.ink
+        needsDisplay = true
+    }
 
     private func loadIcon() {
         DispatchQueue.global(qos: .userInitiated).async { [path, weak self] in

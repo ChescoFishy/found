@@ -248,7 +248,7 @@ final class TagDotsView: NSView {
             let path = NSBezierPath(ovalIn: NSRect(x: x, y: y, width: dotSize, height: dotSize))
             color.setFill()
             path.fill()
-            NSColor.controlBackgroundColor.setStroke()
+            Style.look.list.setStroke()
             path.lineWidth = 0.75
             path.stroke()
         }

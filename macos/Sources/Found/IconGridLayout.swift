@@ -4,8 +4,8 @@ import AppKit
 /// from its index, so 10,000 icons cost the same to lay out as ten, and the
 /// size can follow a finger.
 final class IconGridLayout: NSCollectionViewLayout {
-    static let inset: CGFloat = 14
-    private static let rowGap: CGFloat = 6
+    var inset: CGFloat { Style.look.theme.grid.margin }
+    private var rowGap: CGFloat { Style.look.theme.grid.rowGap }
 
     var itemSize = NSSize(width: 100, height: 120) {
         didSet { if itemSize != oldValue { invalidateLayout() } }
@@ -28,15 +28,15 @@ final class IconGridLayout: NSCollectionViewLayout {
         guard let collectionView else { return }
         count = collectionView.numberOfSections > 0 ? collectionView.numberOfItems(inSection: 0) : 0
         laidOutWidth = visibleWidth
-        let width = max(visibleWidth - IconGridLayout.inset * 2, itemSize.width)
+        let width = max(visibleWidth - inset * 2, itemSize.width)
         columns = max(1, Int(width / (itemSize.width + 4)))
         slot = width / CGFloat(columns)
     }
 
     func frame(at index: Int) -> NSRect {
         NSRect(
-            x: (IconGridLayout.inset + (CGFloat(index % columns) + 0.5) * slot - itemSize.width / 2).rounded(),
-            y: IconGridLayout.inset + CGFloat(index / columns) * (itemSize.height + IconGridLayout.rowGap),
+            x: (inset + (CGFloat(index % columns) + 0.5) * slot - itemSize.width / 2).rounded(),
+            y: inset + CGFloat(index / columns) * (itemSize.height + rowGap),
             width: itemSize.width, height: itemSize.height)
     }
 
@@ -44,14 +44,14 @@ final class IconGridLayout: NSCollectionViewLayout {
         let rows = (count + columns - 1) / columns
         return NSSize(
             width: visibleWidth,
-            height: IconGridLayout.inset * 2 + CGFloat(rows) * (itemSize.height + IconGridLayout.rowGap))
+            height: inset * 2 + CGFloat(rows) * (itemSize.height + rowGap))
     }
 
     override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
         guard count > 0 else { return [] }
-        let height = itemSize.height + IconGridLayout.rowGap
-        let first = max(0, Int((rect.minY - IconGridLayout.inset) / height)) * columns
-        let end = min(count, (max(0, Int((rect.maxY - IconGridLayout.inset) / height)) + 1) * columns)
+        let height = itemSize.height + rowGap
+        let first = max(0, Int((rect.minY - inset) / height)) * columns
+        let end = min(count, (max(0, Int((rect.maxY - inset) / height)) + 1) * columns)
         guard first < end else { return [] }
         return (first..<end).compactMap { layoutAttributesForItem(at: IndexPath(item: $0, section: 0)) }
     }

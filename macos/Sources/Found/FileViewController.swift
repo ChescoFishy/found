@@ -32,6 +32,9 @@ class FileViewController: NSViewController {
     func select(_ paths: Set<String>, reveal: Bool) {}
     /// Scroll until this file comes first.
     func scrollToTop(_ path: String) {}
+    /// Another theme: change what cells do not change by themselves, and show
+    /// them again.
+    func restyle() {}
     func nameField(for item: FileItem) -> NameField? { nil }
 
     // MARK: What is on screen
@@ -236,7 +239,7 @@ final class RowHover: NSObject {
     }
 }
 
-final class FileRowView: NSTableRowView {
+final class FileRowView: MarkedRowView {
     static let identifier = NSUserInterfaceItemIdentifier("FileRow")
 
     var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }
@@ -255,9 +258,40 @@ final class FileRowView: NSTableRowView {
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
+        let look = Style.look
+        guard look.isSystem else { return drawBackground(look) }
         guard isHovered, !isSelected else { return }
         Style.hover.setFill()
         // The inset table style leaves this much on either side of its selection.
         NSBezierPath(roundedRect: bounds.insetBy(dx: 10, dy: 0), xRadius: Style.corner, yRadius: Style.corner).fill()
+    }
+
+    private func drawBackground(_ look: Look) {
+        if let stripe = look.stripe, Int(frame.minY / max(frame.height, 1)) % 2 == 1 {
+            stripe.setFill()
+            bounds.fill(using: .sourceOver)
+        }
+        if look.theme.list.hasLines {
+            look.line.setFill()
+            NSRect(x: bounds.minX, y: bounds.maxY - 1, width: bounds.width, height: 1).fill(using: .sourceOver)
+        }
+        if isHovered, !isSelected { look.theme.list.mark.draw(in: bounds, gap: look.theme.list.gap, fill: look.hover, mark: nil) }
+    }
+
+    /// Stripes belong to places, not to files: a row that moves changes its own.
+    override func setFrameOrigin(_ origin: NSPoint) {
+        super.setFrameOrigin(origin)
+        if Style.look.stripe != nil { needsDisplay = true }
+    }
+}
+
+extension NSTableView {
+    /// Rows, spacing and surfaces of the theme, for a table of files.
+    func dress() {
+        let look = Found.Style.look // Tables have a Style of their own.
+        rowHeight = look.theme.list.rowHeight
+        backgroundColor = look.isSystem ? .controlBackgroundColor : .clear
+        intercellSpacing.height = look.theme.list.gap
+        enclosingScrollView?.drawsBackground = look.isSystem
     }
 }

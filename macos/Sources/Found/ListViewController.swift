@@ -60,7 +60,6 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         outline.outlineTableColumn = outline.tableColumns[0]
         outline.pane = pane
         outline.style = .inset
-        outline.rowHeight = Style.rowHeight
         outline.allowsMultipleSelection = true
         outline.columnAutoresizingStyle = .noColumnAutoresizing
         outline.autosaveName = "FoundList"
@@ -79,7 +78,18 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         view = scroll
+        dress()
         showOrder()
+    }
+
+    private func dress() {
+        outline.dress()
+        outline.tableColumns.forEach { $0.headerCell.dress() }
+    }
+
+    override func restyle() {
+        dress()
+        reload(pane.folder)
     }
 
     override var focusTarget: NSView { outline }
@@ -214,8 +224,8 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
                   let view = outline.view(atColumn: colIdx, row: row, makeIfNecessary: false) else { continue }
             if kind == .name, let cell = view as? FileCell {
                 cell.show(item)
-            } else if let cell = view as? NSTableCellView {
-                cell.textField?.stringValue = detailText(for: kind, item: item)
+            } else if let cell = view as? DetailCell {
+                cell.show(detailText(for: kind, item: item))
             }
         }
     }
@@ -266,6 +276,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         isCompact = compact
         let column = outline.tableColumns[index]
         column.title = compact ? L("Modified") : Column.modified.title
+        column.headerCell.dress()
         if compact { fullDateWidth = column.width }
         column.minWidth = compact ? 70 : 130
         column.width = compact ? 70 : fullDateWidth
@@ -387,21 +398,19 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
             cell.show(item)
             return cell
         }
-        let cell = outlineView.makeView(withIdentifier: column.identifier, owner: nil) as? NSTableCellView
+        let cell = outlineView.makeView(withIdentifier: column.identifier, owner: nil) as? DetailCell
             ?? detailCell(column.identifier, alignment: kind == .size ? .right : .left)
-        cell.textField?.stringValue = detailText(for: kind, item: item)
+        cell.show(detailText(for: kind, item: item))
         return cell
     }
 
-    private func detailCell(_ identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment) -> NSTableCellView {
-        let cell = NSTableCellView()
+    private func detailCell(_ identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment) -> DetailCell {
+        let cell = DetailCell()
         cell.identifier = identifier
         let label = NSTextField(labelWithString: "")
         label.alignment = alignment
-        label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         label.allowsExpansionToolTips = true
-        label.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize + 1, weight: .regular)
         label.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(label)
         cell.textField = label

@@ -14,7 +14,6 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
         collection.isSelectable = true
         collection.allowsMultipleSelection = true
         collection.allowsEmptySelection = true
-        collection.backgroundColors = [.controlBackgroundColor]
         collection.dataSource = self
         collection.delegate = self
         collection.pane = pane
@@ -28,9 +27,23 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
         scroll.autohidesScrollers = true
         scroll.addSubview(glow)
         view = scroll
+        dress()
         collection.onMagnify = { [weak self] in self?.magnify($0) }
         NotificationCenter.default.addObserver(
             self, selector: #selector(resize), name: Preferences.iconSizeChanged, object: nil)
+    }
+
+    private func dress() {
+        let isSystem = Style.look.isSystem
+        collection.backgroundColors = [isSystem ? .controlBackgroundColor : .clear]
+        (view as? NSScrollView)?.drawsBackground = isSystem
+    }
+
+    override func restyle() {
+        dress()
+        layout.itemSize = IconItem.size(for: Preferences.iconSize)
+        layout.invalidateLayout()
+        reload(pane.folder)
     }
 
     // MARK: Icon size
@@ -230,7 +243,7 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
 
     override func scrollToTop(_ path: String) {
         guard let index = pane.store.index(of: path, in: pane.folder) else { return }
-        (view as? NSScrollView)?.scrollToTop(layout.frame(at: index).minY - IconGridLayout.inset)
+        (view as? NSScrollView)?.scrollToTop(layout.frame(at: index).minY - layout.inset)
     }
 
     override func nameField(for item: FileItem) -> NameField? {
@@ -456,9 +469,9 @@ private final class DropGlow: NSView {
         guard isShown else { return }
         let outline = NSBezierPath(
             roundedRect: safeAreaRect.insetBy(dx: 5, dy: 5), xRadius: Style.corner, yRadius: Style.corner)
-        NSColor.controlAccentColor.withAlphaComponent(0.07).setFill()
+        Style.look.accent.withAlphaComponent(0.07).setFill()
         outline.fill()
-        NSColor.controlAccentColor.setStroke()
+        Style.look.accent.setStroke()
         outline.lineWidth = 2
         outline.stroke()
     }

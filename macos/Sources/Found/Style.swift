@@ -1,12 +1,25 @@
 import AppKit
 
 /// How Found looks. Files carry the color; everything around them stays quiet.
+/// The theme decides how that is done; views read it here.
 enum Style {
-    static let rowHeight: CGFloat = 26
+    /// Posted once everything here is the new theme's.
+    static let changed = Notification.Name("FoundStyleChanged")
+    /// The theme, worked out once. Everything in it is ready to use.
+    private(set) static var look = Look(.named(Preferences.theme))
+
+    static func use(_ theme: Theme) {
+        guard theme.id != look.theme.id else { return }
+        Preferences.theme = theme.id
+        look = Look(theme)
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
+
+    static var rowHeight: CGFloat { look.theme.list.rowHeight }
     /// Selection, hover and drop shapes share one softness.
     static let corner: CGFloat = 8
-    static let hover = NSColor.labelColor.withAlphaComponent(0.055)
-    static let pressed = NSColor.labelColor.withAlphaComponent(0.11)
+    static var hover: NSColor { look.hover }
+    static var pressed: NSColor { look.pressed }
     /// Hidden files, and files that were cut and are about to leave.
     static let faded: CGFloat = 0.45
 
@@ -14,6 +27,8 @@ enum Style {
     static func floating(_ content: NSView, corner: CGFloat = 22) -> NSView {
         if #available(macOS 26, *) {
             let glass = NSGlassEffectView()
+            // A theme's text was chosen for its own surface, so bring that along.
+            if !look.isSystem { glass.tintColor = look.panel }
             glass.cornerRadius = corner
             glass.contentView = content
             return glass
@@ -44,15 +59,17 @@ enum Style {
 
     /// A file's name with its extension stepped back: what a file is called
     /// matters more than its type, which the icon already shows.
-    static func fileName(_ name: String, font: NSFont, alignment: NSTextAlignment, dimsExtension: Bool) -> NSAttributedString {
+    static func fileName(
+        _ name: String, font: NSFont, alignment: NSTextAlignment, dimsExtension: Bool, isChosen: Bool = false
+    ) -> NSAttributedString {
         var base = attributes[alignment]!
         base[.font] = font
-        base[.foregroundColor] = NSColor.labelColor
+        base[.foregroundColor] = isChosen ? look.selectionInk : look.ink
         let text = NSMutableAttributedString(string: name, attributes: base)
         let length = name.fileExtension.utf16.count
         if dimsExtension, length > 0, length + 1 < text.length {
             text.addAttribute(
-                .foregroundColor, value: NSColor.secondaryLabelColor,
+                .foregroundColor, value: isChosen ? look.selectionInkSoft : look.inkSoft,
                 range: NSRange(location: text.length - length - 1, length: length + 1))
         }
         return text
@@ -68,11 +85,11 @@ enum Style {
 /// their final state, so cutting an animation short is never wrong.
 enum Motion {
     /// Small acknowledgements: hover, a chip, a panel going away.
-    static let quick: TimeInterval = 0.14
+    static var quick: TimeInterval { Style.look.theme.motion.quick }
     /// Things that travel: folders, panes, rows.
-    static let standard: TimeInterval = 0.22
+    static var standard: TimeInterval { Style.look.theme.motion.standard }
     /// Leaves at once and lands softly, so it never feels like waiting.
-    static let settle = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
+    static var settle: CAMediaTimingFunction { Style.look.settle }
     /// More than this is a new list, not a few rows changing places.
     static let mostRows = 60
 
@@ -104,7 +121,8 @@ enum Motion {
         // top of each other can't be read.
         crossFade(holder, duration: quick)
         guard heading != .elsewhere, !isReduced else { return }
-        slide(content, from: CGVector(dx: heading == .inward ? 40 : -40, dy: 0))
+        let travel = Style.look.theme.motion.travel
+        slide(content, from: CGVector(dx: heading == .inward ? travel : -travel, dy: 0))
     }
 
     static func crossFade(_ view: NSView, duration: TimeInterval = standard) {
