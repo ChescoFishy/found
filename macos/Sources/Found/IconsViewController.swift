@@ -7,6 +7,7 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
     private var displayedCount = 0
     private var shownFolder = ""
     private let glow = DropGlow()
+    private var topInset: CGFloat = 0
 
     override func loadView() {
         layout.itemSize = IconItem.size(for: pane.options.iconSize)
@@ -40,12 +41,16 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
     override func restyle() {
         dress()
         layout.itemSize = IconItem.size(for: pane.options.iconSize)
-        // A scroll bar takes width, which can be just what makes it necessary:
-        // try without the one the last theme needed.
+        reload(pane.folder)
+        fitWithoutScroller()
+    }
+
+    /// A scroll bar takes width, which can be just what makes it necessary:
+    /// try without the one the last theme needed.
+    private func fitWithoutScroller() {
         let scroll = view as? NSScrollView
         scroll?.hasVerticalScroller = false
         layout.invalidateLayout()
-        reload(pane.folder)
         view.layoutSubtreeIfNeeded()
         scroll?.hasVerticalScroller = true
     }
@@ -157,6 +162,12 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
         super.viewDidLayout()
         glow.frame = view.bounds
         if !layout.fitsWidth { rearrange(glides: false) { layout.followWidth() } }
+        // While the toolbar and the tabs change height, a scroll bar can come
+        // up that is not needed in the end.
+        guard let scroll = view as? NSScrollView, scroll.contentInsets.top != topInset else { return }
+        topInset = scroll.contentInsets.top
+        guard scroll.verticalScroller?.isHidden == false else { return }
+        DispatchQueue.main.async { [weak self] in self?.fitWithoutScroller() }
     }
 
     /// Tables outline themselves when they are the target; a collection does not.

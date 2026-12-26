@@ -59,6 +59,9 @@ final class SidebarController: NSViewController, NSOutlineViewDelegate {
         outline.rowHeight = look.sidebarRowHeight(size)
         // The system paints a source list's selection itself, in its own
         // colors; a theme's rows do it instead.
+        // Changing this selects the row again, which is not a click on it.
+        isHighlighting = true
+        defer { isHighlighting = false }
         outline.selectionHighlightStyle = look.isSystem ? ownHighlight : .none
         (view as? Surface)?.fill = look.sidebar
         view.needsLayout = true
