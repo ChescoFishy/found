@@ -224,7 +224,7 @@ final class PaneController: NSViewController {
     }
 
     @discardableResult
-    private func showContentView() -> (reused: Bool, synced: Bool, resized: Bool) {
+    private func showContentView(selecting: Set<String>? = nil) -> (reused: Bool, synced: Bool, resized: Bool) {
         let mode: ViewMode = isSearching ? .list : viewMode
         let hadFocus = content.map { isFocused(in: $0.view) } ?? false
         cachedSelection = nil
@@ -249,7 +249,9 @@ final class PaneController: NSViewController {
             content.view.isHidden = false
             reused = true
             if cached.version != contentVersion {
-                content.reload(folder)
+                // It may still show another folder, seen with other options.
+                content.showOptions()
+                if let selecting { content.reload(folder, selecting: selecting) } else { content.reload(folder) }
                 cachedContent[mode] = (content, contentVersion)
                 synced = false
             } else {
@@ -293,8 +295,9 @@ final class PaneController: NSViewController {
         return (reused, synced, resized)
     }
 
-    /// Release inactive cached view controllers when leaving a folder so old views,
-    /// layers and item references are never retained across navigation.
+    /// Let go of the views that are not on show. Another folder does not need
+    /// that: one view of each kind stays and is filled again when its turn
+    /// comes, which takes less than half as long as making a new one.
     private func evictInactiveContent() {
         let active = content
         for (mode, entry) in cachedContent where entry.controller !== active {
@@ -509,10 +512,7 @@ final class PaneController: NSViewController {
         bar.viewOptions.source = ViewSettings.shared.source(of: path)
         bar.iconSize = options.iconSize
         contentVersion += 1
-        if changedFolder {
-            evictInactiveContent()
-            bar.viewOptions.closeOptions()
-        }
+        if changedFolder { bar.viewOptions.closeOptions() }
         Preferences.lastFolder = path
         measuring = [:]
         cachedSelection = nil
@@ -524,8 +524,7 @@ final class PaneController: NSViewController {
             content.select(selecting, reveal: true)
         } else if activeMode != viewMode {
             // This folder is shown another way than the one before it.
-            showContentView()
-            if changedFolder { evictInactiveContent() }
+            showContentView(selecting: selecting)
             if !selecting.isEmpty {
                 contentHolder.layoutSubtreeIfNeeded()
                 content.select(selecting, reveal: true)
