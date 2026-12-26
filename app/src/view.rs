@@ -167,7 +167,8 @@ impl Browser {
             Grab::Column(n, from, width) => {
                 let p = self.current();
                 let c = &mut p.opts.columns[n];
-                c.width = (width + x - from).clamp(settings::narrowest(c.field), 600.)
+                // The edge is on its left, and the names give or take the rest.
+                c.width = (width + from - x).clamp(settings::narrowest(c.field), 600.)
             }
             Grab::Marquee(mut m) => {
                 self.sweep(&mut m, e.position);
