@@ -62,7 +62,7 @@ with what the window said, always on throwaway copies.
 VoiceOver itself was never used, only the tree it reads. Pinching and scrolling
 were only tried with posted events, not on a trackpad.
 
-## Missing or different (13)
+## Missing or different (12)
 
 1. Files dropped from other apps: gpui does not say which operations the other
    app allows. The rule is Found's own: move on one disk, copy across disks or
@@ -80,15 +80,12 @@ were only tried with posted events, not on a trackpad.
    arrow keys.
 8. A shortcut taken out of the sidebar, whose folder is moved elsewhere before
    the removal is undone, comes back at the old place.
-9. A frame can wait for the display inside gpui when input comes faster than
-   the display hands back its buffers. That is waiting, not work, but it delays
-   what comes next.
-10. Memory is higher: 80 MB after launch, 137 MB after 10,000 icons, at most
-    190 MB and then steady near 150 MB over 30 rounds through two such folders.
-    Found was measured at 62 to 80 MB.
+9. In full screen a frame can still wait for the display inside gpui when input
+   comes faster than the display hands back its buffers. In a window it no
+   longer does.
+10. Memory is higher: 79 MB after launch, 33 MB of it window buffers, and about
+    240 MB in a folder of 1,200 photos at the largest size, where it stays.
+    Found was measured at 62 to 80 MB, without such a folder.
 11. Apps that hide `.app` in a name with letters that look alike are shown with
     the ending. Found does not check this.
-12. Several files of one name dropped together with Replace: the second is kept
-    next to the first. By its code Found lets it replace the first, which is then lost;
-    this was not tried.
-13. Quitting during a job stops it without a question. Found does the same.
+12. Quitting during a job stops it without a question. Found does the same.
