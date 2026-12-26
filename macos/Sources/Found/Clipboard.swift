@@ -53,8 +53,13 @@ enum Clipboard {
     static var paths: [String] { FileViewController.paths(on: .general) }
     static var text: String? { NSPasteboard.general.string(forType: .string) }
 
-    /// What was cut has gone from there, so it cannot be pasted again.
-    static func finishMove() {
+    /// Which copy this is. It is another one as soon as anything is copied.
+    static var current: Int { NSPasteboard.general.changeCount }
+
+    /// What was cut has gone from there, so it cannot be pasted again. Moving
+    /// can take a while; what was copied since is not ours to throw away.
+    static func finishMove(of pasted: Int) {
+        guard pasted == current else { return }
         NSPasteboard.general.clearContents()
         setCut([])
         nowHolds(nil)

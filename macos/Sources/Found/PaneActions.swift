@@ -187,8 +187,9 @@ extension PaneController: NSMenuItemValidation {
     private func paste(into place: String, move: Bool) {
         Clipboard.check()
         let wasCut = Clipboard.isMove
+        let pasted = Clipboard.current
         receive(Clipboard.paths, in: place, move: move || wasCut) {
-            if wasCut { Clipboard.finishMove() }
+            if wasCut { Clipboard.finishMove(of: pasted) }
         }
     }
 
