@@ -35,6 +35,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     /// The row size the system picked for this list, which follows its settings.
     private var ownRowSize = NSTableView.RowSizeStyle.default
     private var ownRowHeight: CGFloat = 0
+    private var ownHighlight = NSTableView.SelectionHighlightStyle.regular
     private static let sidebarQueue = DispatchQueue(label: "found.sidebar", qos: .userInitiated)
     private static var cachedVolumes: [(path: String, name: String, symbol: String, isEjectable: Bool)] = []
 
@@ -67,6 +68,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         scroll.autoresizingMask = [.width, .height]
         view.addSubview(scroll)
         (ownRowSize, ownRowHeight) = (outline.rowSizeStyle, outline.rowHeight)
+        ownHighlight = outline.selectionHighlightStyle
         dress()
         NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
 
@@ -89,6 +91,9 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             outline.rowSizeStyle = .custom
             outline.rowHeight = height
         }
+        // The system paints a source list's selection itself, in its own
+        // colors; a theme's rows do it instead.
+        outline.selectionHighlightStyle = look.isSystem ? ownHighlight : .none
         (view as? Surface)?.fill = look.sidebar
     }
 
@@ -245,7 +250,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         if Style.look.isSystem { cell.textField = label }
         var leading = cell.leadingAnchor
         if withIcon {
-            let icon = NSImageView()
+            let icon = Style.look.isSystem ? NSImageView() : PlainImageView()
             icon.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(icon)
             cell.imageView = icon
@@ -314,6 +319,11 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         }
         return true
     }
+}
+
+/// A picture in exactly its tint: the sidebar's material would blend it away.
+private final class PlainImageView: NSImageView {
+    override var allowsVibrancy: Bool { false }
 }
 
 /// A place or a section's title. In a theme it brings its own type and ink.

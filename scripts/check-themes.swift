@@ -40,7 +40,7 @@ enum CheckThemes {
                     let ratio = surface.under(ink).contrast(with: surface)
                     worst.append((ratio / needed, "\(what) \(String(format: "%.2f", ratio)) (needs \(needed))"))
                 }
-                for (end, base) in [("", c.window), (" (bottom)", c.windowEnd ?? c.window)] {
+                for (end, base) in [("", c.window), (" (middle)", c.windowMiddle ?? c.window), (" (bottom)", c.windowEnd ?? c.window)] {
                     let window = RGB(base), list = window.under(c.list)
                     var places = [("list", list)]
                     if let stripe = c.stripe { places.append(("stripe", list.under(stripe))) }

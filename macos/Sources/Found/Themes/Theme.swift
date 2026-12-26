@@ -75,6 +75,9 @@ extension Theme {
         var window: Shade
         /// Where `window` ends up at the bottom, for a surface that changes on the way.
         var windowEnd: Shade?
+        /// What it passes through halfway down. Two colors that are far apart
+        /// turn muddy on the way without one.
+        var windowMiddle: Shade?
         /// Less than opaque lets the system's sidebar material through.
         var sidebar: Shade
         /// Behind the files. Less than opaque lets `window` through.

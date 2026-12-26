@@ -122,7 +122,11 @@ final class SidebarRowView: MarkedRowView {
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
-    override func drawSelection(in dirtyRect: NSRect) {
+    override var isSelected: Bool { didSet { needsDisplay = true } }
+    override var isEmphasized: Bool { didSet { needsDisplay = true } }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        guard isSelected else { return }
         let look = Style.look
         let mark = look.theme.sidebar.mark
         mark.draw(in: bounds, gap: 0, fill: look.sidebarSelection, mark: look.selectionMark)

@@ -9,7 +9,7 @@ final class Look {
     /// The system's own colors, drawn by the system.
     let isSystem: Bool
 
-    let window: NSColor, windowEnd: NSColor?, sidebar: NSColor?, list: NSColor, bar: NSColor?
+    let window: NSColor, windowMiddle: NSColor?, windowEnd: NSColor?, sidebar: NSColor?, list: NSColor, bar: NSColor?
     let stripe: NSColor?, card: NSColor?
     let ink: NSColor, inkSoft: NSColor, inkFaint: NSColor, line: NSColor, accent: NSColor
     let selection: NSColor, selectionInk: NSColor, selectionInkSoft: NSColor, selectionMark: NSColor
@@ -58,7 +58,7 @@ final class Look {
 
         guard let light = theme.light, let dark = theme.dark else {
             isSystem = true
-            (window, windowEnd, sidebar, bar, stripe, card) = (.windowBackgroundColor, nil, nil, nil, nil, nil)
+            (window, windowMiddle, windowEnd, sidebar, bar, stripe, card) = (.windowBackgroundColor, nil, nil, nil, nil, nil, nil)
             list = .controlBackgroundColor
             (ink, inkSoft, inkFaint, line) = (.labelColor, .secondaryLabelColor, .tertiaryLabelColor, .separatorColor)
             accent = .controlAccentColor
@@ -89,6 +89,7 @@ final class Look {
         }
         window = color(\.window)
         panel = Look.color(light.list.over(light.window, 0.85), dark.list.over(dark.window, 0.85))
+        windowMiddle = has(\.windowMiddle) ? optional(\.windowMiddle, or: \.window) : nil
         windowEnd = has(\.windowEnd) ? optional(\.windowEnd, or: \.window) : nil
         sidebar = color(\.sidebar)
         list = color(\.list)
@@ -385,6 +386,7 @@ private extension Shade {
 /// and an outline if the theme asks for them. Drawn by its layer.
 final class Surface: NSView {
     var fill: NSColor? { didSet { needsDisplay = true } }
+    var fillMiddle: NSColor? { didSet { needsDisplay = true } }
     var fillEnd: NSColor? { didSet { needsDisplay = true } }
     var outline: NSColor? { didSet { needsDisplay = true } }
     var corner: CGFloat = 0 { didSet { needsDisplay = true } }
@@ -415,7 +417,7 @@ final class Surface: NSView {
         let fade = fade ?? CAGradientLayer()
         self.fade = fade
         fade.actions = ["bounds": NSNull(), "position": NSNull(), "colors": NSNull()]
-        fade.colors = [fillEnd.cgColor, fill.cgColor]
+        fade.colors = [fillEnd, fillMiddle, fill].compactMap { $0?.cgColor }
         fade.frame = bounds
         if fade.superlayer == nil { layer.insertSublayer(fade, at: 0) }
     }

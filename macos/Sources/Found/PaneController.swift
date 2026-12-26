@@ -129,6 +129,7 @@ final class PaneController: NSViewController {
         let (sheet, strip) = (look.theme.window, look.theme.bar)
         backdrop.isHidden = look.isSystem
         backdrop.fill = look.isSystem ? nil : look.window
+        backdrop.fillMiddle = look.windowMiddle
         backdrop.fillEnd = look.windowEnd
         contentHolder.fill = look.isSystem ? nil : look.list
         contentHolder.corner = sheet.corner

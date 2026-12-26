@@ -93,6 +93,15 @@ final class PathTrail: NSView {
         let gap = PathTrail.chevronWidth
         let middle = steps.dropFirst().dropLast()
 
+        // No room for more than one step: then only where you are, as much of it as fits.
+        let least = first.fullWidth + (middle.isEmpty ? 0 : more.fullWidth + gap) + (steps.count > 1 ? last.fullWidth + gap : 0)
+        guard steps.count == 1 || bounds.width >= least else {
+            (steps.dropLast() + [more]).forEach { $0.isHidden = true }
+            last.isHidden = bounds.width < 24
+            last.frame = NSRect(x: 0, y: (bounds.height - 20) / 2, width: min(last.fullWidth, bounds.width), height: 20)
+            return needsDisplay = true
+        }
+
         // From the end back: the nearer a folder, the more it says about where you are.
         var room = bounds.width - first.fullWidth - (steps.count > 1 ? last.fullWidth + gap : 0)
         let whole = middle.map { $0.fullWidth + gap }.reduce(0, +)

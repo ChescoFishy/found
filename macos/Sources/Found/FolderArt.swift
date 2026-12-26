@@ -116,7 +116,7 @@ enum FolderArt {
         let (this, plain) = (thumbnail(system), plainThumbnail)
         if this == plain { return folder }
         // The upper part of an embossed or locked folder is still the plain one.
-        guard this.prefix(6 * 16 * 4).elementsEqual(plain.prefix(6 * 16 * 4)) else { return system }
+        guard zip(this, plain).prefix(6 * 16 * 4).allSatisfy({ abs(Int($0) - Int($1)) <= 4 }) else { return system }
         if let locked = look.lockedFolder { return access(path, R_OK | X_OK) == 0 ? folder : locked }
         return tinted(system, light, dark)
     }

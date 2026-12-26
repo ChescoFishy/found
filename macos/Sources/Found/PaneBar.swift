@@ -26,8 +26,13 @@ final class PaneBar: NSView {
         registerForDraggedTypes([.fileURL])
         label.lineBreakMode = .byTruncatingTail
         label.wantsLayer = true
-        // The path gives way first: it can fold, the count cannot.
-        label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        // The path gives way first: it can fold, the count cannot. Neither may
+        // push the divider between two panes.
+        label.setContentCompressionResistancePriority(.dragThatCannotResizeWindow - 2, for: .horizontal)
+        // Only the folder's own name stays, whatever the width.
+        let name = trail.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
+        name.priority = .dragThatCannotResizeWindow - 1
+        name.isActive = true
         NotificationCenter.default.addObserver(
             self, selector: #selector(iconSizeChanged), name: Preferences.iconSizeChanged, object: nil)
 
@@ -98,26 +103,28 @@ final class PaneBar: NSView {
             trail.isQuiet = role == .waiting
         }
     }
-    var showsSlider = false {
-        didSet {
-            if showsSlider {
-                if slider == nil {
-                    let s = NSSlider(
-                        value: Preferences.iconSize, minValue: Preferences.iconSizes.lowerBound,
-                        maxValue: Preferences.iconSizes.upperBound, target: self, action: #selector(resized))
-                    s.controlSize = .small
-                    s.toolTip = L("Icon size")
-                    s.setAccessibilityLabel(L("Icon size"))
-                    s.widthAnchor.constraint(equalToConstant: 90).isActive = true
-                    stack.addArrangedSubview(s)
-                    s.trackFillColor = Style.look.isSystem ? nil : Style.look.accent
-                    slider = s
-                }
-                slider?.doubleValue = Preferences.iconSize
-                slider?.isHidden = false
-            } else {
-                slider?.isHidden = true
+    var showsSlider = false { didSet { placeSlider() } }
+    /// In a narrow pane the path needs the slider's place; pinching still works.
+    private var hasRoomForSlider = true { didSet { if hasRoomForSlider != oldValue { placeSlider() } } }
+
+    private func placeSlider() {
+        if showsSlider, hasRoomForSlider {
+            if slider == nil {
+                let s = NSSlider(
+                    value: Preferences.iconSize, minValue: Preferences.iconSizes.lowerBound,
+                    maxValue: Preferences.iconSizes.upperBound, target: self, action: #selector(resized))
+                s.controlSize = .small
+                s.toolTip = L("Icon size")
+                s.setAccessibilityLabel(L("Icon size"))
+                s.widthAnchor.constraint(equalToConstant: 90).isActive = true
+                stack.addArrangedSubview(s)
+                s.trackFillColor = Style.look.isSystem ? nil : Style.look.accent
+                slider = s
             }
+            slider?.doubleValue = Preferences.iconSize
+            slider?.isHidden = false
+        } else {
+            slider?.isHidden = true
         }
     }
     var status = "" { didSet { showLabel() } }
@@ -171,6 +178,7 @@ final class PaneBar: NSView {
 
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
+        if size.width > 0 { hasRoomForSlider = size.width >= 320 }
         showLabel()
     }
 
