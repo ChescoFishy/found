@@ -3,8 +3,10 @@ import UniformTypeIdentifiers
 
 /// Fuzzy command palette (⌘K): jumps to frequent/recent folders, favorites,
 /// volumes, items in the current folder, and any enabled menu command.
+/// Hosted as an in-window floating glass overlay so opening and closing never
+/// resigns key state on the browser window (avoiding a full window/toolbar repaint).
 final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableViewDelegate,
-    NSTextFieldDelegate, NSWindowDelegate
+    NSTextFieldDelegate
 {
     enum Kind {
         case folder(path: String, subtitle: String, symbol: String)
@@ -23,26 +25,82 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
         let positions: [Int]
     }
 
-    /// Exposed so the visual/motion layer can style or animate the palette panel.
-    let panel: PalettePanel
+    /// Immutable snapshot of one current-folder item so full indexing runs off the main thread.
+    private struct ItemSnapshot {
+        let path: String
+        let rawName: String
+        let resolvedName: String?
+        let isFolder: Bool
+        let isPackage: Bool
+    }
+
+    /// Search index built and queried exclusively on `rankQueue`.
+    private struct SearchIndex {
+        let candidates: [Candidate]
+        let titles: [String]
+        let scores: [Int32]
+    }
+
     let searchField = NSTextField()
     let tableView = NSTableView()
 
+    private let backdrop = PaletteBackdrop()
+    private let card: NSView
     private weak var host: BrowserWindowController?
     private weak var pane: PaneController?
-    private var candidates: [Candidate] = []
-    private var candidateTitles: [String] = []
-    private var candidateScores: [Int32] = []
+    private var emptyRows: [Row] = []
     private var rows: [Row] = []
-    private var isClosing = false
+    private var isOpen = false
+    private var sessionID = 0
+    private var queryGeneration = 0
+    private var renderedQuery = ""
+    private var pendingQuery = ""
+    private var rankInFlight = false
+    private var needsRerank = false
+    private var fullIndex: SearchIndex?
+    private var indexBuildScheduled = false
+    private var sessionBaseCandidates: [Candidate] = []
+    private var sessionMenuCommands: [Candidate] = []
+    private var sessionFolderPaths: Set<String> = []
     private let nothing = NSTextField(labelWithString: "")
 
-    final class PalettePanel: NSPanel {
+    private static let rankQueue = DispatchQueue(label: "found.palette.rank", qos: .userInteractive)
+    private static let maxResults = 60
+    private static let size = NSSize(width: 580, height: 420)
+
+    var isShown: Bool { isOpen }
+
+    /// Full-window transparent layer that keeps the palette centered, closes it
+    /// on outside clicks, and catches Escape / ⌘Return.
+    private final class PaletteBackdrop: NSView {
+        var card: NSView?
         var onCommandReturn: (() -> Void)?
         var onEscape: (() -> Void)?
+        var onOutsideClick: (() -> Void)?
 
-        override var canBecomeKey: Bool { true }
-        override var canBecomeMain: Bool { false }
+        override func layout() {
+            super.layout()
+            guard let card else { return }
+            let size = CommandPaletteController.size
+            let w = min(size.width, max(260, bounds.width - 24))
+            let h = min(size.height, max(200, bounds.height - 64))
+            let x = round((bounds.width - w) / 2)
+            let y = max(20, round(bounds.height - h - 76))
+            card.frame = NSRect(x: x, y: y, width: w, height: h)
+            card.layer?.shadowPath = CGPath(
+                roundedRect: card.bounds, cornerWidth: 22, cornerHeight: 22, transform: nil)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            if let card, !card.frame.contains(point) {
+                onOutsideClick?()
+            }
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            mouseDown(with: event)
+        }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -50,7 +108,7 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
                 onCommandReturn?()
                 return true
             }
-            if event.keyCode == 53 { // Escape
+            if event.keyCode == 53 {
                 onEscape?()
                 return true
             }
@@ -65,30 +123,33 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
     init(host: BrowserWindowController) {
         self.host = host
         self.pane = host.activePane
-        panel = PalettePanel(
-            contentRect: NSRect(origin: .zero, size: CommandPaletteController.size),
-            styleMask: [.borderless],
-            backing: .buffered, defer: false)
+        let root = NSView()
+        let surface = Style.floating(root)
+        let container = NSView(frame: NSRect(origin: .zero, size: CommandPaletteController.size))
+        container.wantsLayer = true
+        container.layer?.masksToBounds = false
+        container.layer?.shadowColor = NSColor.black.cgColor
+        container.layer?.shadowOpacity = 0.28
+        container.layer?.shadowRadius = 22
+        container.layer?.shadowOffset = CGSize(width: 0, height: -10)
+        surface.frame = container.bounds
+        surface.autoresizingMask = [.width, .height]
+        container.addSubview(surface)
+        card = container
         super.init()
 
-        panel.isFloatingPanel = true
-        panel.becomesKeyOnlyIfNeeded = false
-        panel.isMovableByWindowBackground = false
-        panel.isReleasedWhenClosed = false
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        // Found moves it itself, the same way on every version of macOS.
-        panel.animationBehavior = .none
-        panel.delegate = self
-        panel.onCommandReturn = { [weak self] in self?.activateSelected(newTab: true) }
-        panel.onEscape = { [weak self] in self?.close() }
+        buildUI(in: root)
 
-        buildUI()
+        backdrop.card = card
+        backdrop.autoresizingMask = [.width, .height]
+        backdrop.isHidden = true
+        backdrop.addSubview(card)
+        backdrop.onCommandReturn = { [weak self] in self?.activateSelected(newTab: true) }
+        backdrop.onEscape = { [weak self] in self?.close() }
+        backdrop.onOutsideClick = { [weak self] in self?.close() }
     }
 
-    private func buildUI() {
-        let root = NSView()
-
+    private func buildUI(in root: NSView) {
         searchField.placeholderString = L("Jump to folder, item, or command…")
         searchField.font = .systemFont(ofSize: 20, weight: .light)
         searchField.isBordered = false
@@ -157,55 +218,96 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
             hint.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
             hint.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -11),
         ])
-        panel.contentView = Style.floating(root)
     }
 
     func show() {
-        guard let host, let parent = host.window else { return }
-        // Gather and validate menu commands BEFORE the palette steals first responder!
-        collectCandidates(host: host, pane: host.activePane)
-        searchField.stringValue = ""
-        updateMatches()
+        guard let host, let parent = host.window,
+              let hostView = (parent.contentView is NSSplitView ? parent.contentView?.superview : parent.contentView)
+        else { return }
+        pane = host.activePane
+        isOpen = true
+        sessionID += 1
+        queryGeneration += 1
+        renderedQuery = ""
+        pendingQuery = ""
+        rankInFlight = false
+        needsRerank = false
+        indexBuildScheduled = false
 
-        let parentFrame = parent.frame
-        let size = CommandPaletteController.size
-        let x = parentFrame.midX - size.width / 2
-        let y = parentFrame.maxY - size.height - 76
-        panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: false)
-        parent.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(searchField)
-        if let content = panel.contentView { Motion.arrive(content, scale: 0.96, duration: Motion.quick) }
+        // Gather menu commands BEFORE the palette steals first responder, and
+        // build only the top 60 empty-query rows synchronously; full 10k indexing
+        // runs on `rankQueue`.
+        prepareCandidates(host: host, pane: host.activePane, session: sessionID)
+        searchField.stringValue = ""
+        applyRows(emptyRows, query: "")
+
+        let wasInHost = backdrop.superview === hostView
+        backdrop.frame = hostView.bounds
+        if !wasInHost {
+            hostView.addSubview(backdrop, positioned: .above, relativeTo: nil)
+        } else if hostView.subviews.last !== backdrop {
+            hostView.addSubview(backdrop, positioned: .above, relativeTo: nil)
+        }
+        backdrop.isHidden = false
+        if !wasInHost {
+            backdrop.layoutSubtreeIfNeeded()
+        }
+        Motion.arrive(card, scale: 0.96, duration: Motion.quick)
+        parent.makeFirstResponder(searchField)
     }
 
-    private static let size = NSSize(width: 580, height: 420)
-
     func close() {
-        guard !isClosing else { return }
-        isClosing = true
-        // The keyboard goes back to the window now; the panel fades on its own.
-        let panel = panel
-        panel.ignoresMouseEvents = true
-        let away = {
-            panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
+        guard isOpen else { return }
+        isOpen = false
+        sessionID += 1
+        queryGeneration += 1
+        rankInFlight = false
+        needsRerank = false
+        indexBuildScheduled = false
+        sessionBaseCandidates = []
+        sessionMenuCommands = []
+        sessionFolderPaths = []
+
+        // Release the 10k search index off the main thread so closing never stalls on deallocation.
+        CommandPaletteController.rankQueue.async { [weak self] in
+            self?.fullIndex = nil
         }
-        if let content = panel.contentView { Motion.leave(content, scale: 0.98, then: away) } else { away() }
-        host?.window?.makeKeyAndOrderFront(nil)
+
+        // The keyboard goes back to the pane now; the card fades on its own.
+        Motion.leave(card, scale: 0.98) { [weak self] in
+            guard let self, !self.isOpen else { return }
+            self.backdrop.isHidden = true
+        }
         pane?.focus()
         onClosed?()
     }
 
-    var onClosed: (() -> Void)?
-
-    func windowDidResignKey(_ notification: Notification) {
-        close()
+    /// Called when the browser window itself closes so the overlay never leaks.
+    func tearDown() {
+        isOpen = false
+        sessionID += 1
+        backdrop.removeFromSuperview()
+        CommandPaletteController.rankQueue.async { [weak self] in
+            self?.fullIndex = nil
+        }
     }
+
+    var onClosed: (() -> Void)?
 
     // MARK: Gathering candidates
 
-    private func collectCandidates(host: BrowserWindowController, pane: PaneController) {
-        var list: [Candidate] = []
+    private static func fastDisplayName(rawName: String, resolvedName: String?, isPackage: Bool) -> String {
+        if let resolvedName { return resolvedName }
+        // Avoid bridging every filename to NSString when it has no ":" (the 99.99% case).
+        let shown = rawName.utf8.contains(UInt8(ascii: ":")) ? FileItem.shown(rawName) : rawName
+        if isPackage, shown.count >= 4, shown.lowercased().hasSuffix(".app") {
+            return String(shown.dropLast(4))
+        }
+        return shown
+    }
+
+    private func prepareCandidates(host: BrowserWindowController, pane: PaneController, session: Int) {
+        var baseList: [Candidate] = []
         var folderScores: [String: (title: String, score: Int32, subtitle: String, symbol: String)] = [:]
 
         // 1. Recent & frequent folders (frecency history).
@@ -238,37 +340,121 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
             }
         }
 
+        baseList.reserveCapacity(folderScores.count + 96)
         for (path, info) in folderScores {
-            list.append(Candidate(
+            baseList.append(Candidate(
                 title: info.title, baseScore: info.score,
                 kind: .folder(path: path, subtitle: info.subtitle, symbol: info.symbol)))
         }
 
-        // 4. Items in the current folder (already loaded in memory).
         let currentItems = pane.items
         let currentSubtitle = L("In this folder")
+        let folderPaths = Set(folderScores.keys)
+
+        // 4a. Only the first 60 folders (score 90) and 60 files (score 70) can ever
+        // reach the top 60 for an empty query; avoid touching all 10k items synchronously.
+        var initialList = baseList
+        var pickedFolders = 0
+        var pickedFiles = 0
         for item in currentItems {
             if item.isFolder {
-                if folderScores[item.path] == nil {
-                    list.append(Candidate(
-                        title: item.displayName, baseScore: 90,
+                if pickedFolders < CommandPaletteController.maxResults, !folderPaths.contains(item.path) {
+                    let name = CommandPaletteController.fastDisplayName(
+                        rawName: item.entry.name, resolvedName: item.resolvedDisplayName, isPackage: item.entry.isPackage)
+                    initialList.append(Candidate(
+                        title: name, baseScore: 90,
                         kind: .folder(path: item.path, subtitle: currentSubtitle, symbol: "folder")))
+                    pickedFolders += 1
                 }
-            } else {
-                list.append(Candidate(
-                    title: item.displayName, baseScore: 70,
+            } else if pickedFiles < CommandPaletteController.maxResults {
+                let name = CommandPaletteController.fastDisplayName(
+                    rawName: item.entry.name, resolvedName: item.resolvedDisplayName, isPackage: item.entry.isPackage)
+                initialList.append(Candidate(
+                    title: name, baseScore: 70,
                     kind: .file(path: item.path, subtitle: currentSubtitle)))
+                pickedFiles += 1
+            }
+            if pickedFolders >= CommandPaletteController.maxResults && pickedFiles >= CommandPaletteController.maxResults {
+                break
             }
         }
 
         // 5. Every enabled menu command with its keyboard shortcut.
+        var menuCommands: [Candidate] = []
         if let mainMenu = NSApp.mainMenu {
-            collectMenuCommands(from: mainMenu, prefix: [], into: &list)
+            collectMenuCommands(from: mainMenu, prefix: [], into: &menuCommands)
+        }
+        initialList.append(contentsOf: menuCommands)
+
+        // Compute the empty-query top 60 directly in Swift (matching Rust's score desc, index asc).
+        let rankedEmpty = initialList.enumerated()
+            .sorted { a, b in
+                a.element.baseScore != b.element.baseScore
+                    ? a.element.baseScore > b.element.baseScore
+                    : a.offset < b.offset
+            }
+            .prefix(CommandPaletteController.maxResults)
+            .map { Row(candidate: $0.element, positions: []) }
+        emptyRows = Array(rankedEmpty)
+        sessionBaseCandidates = baseList
+        sessionMenuCommands = menuCommands
+        sessionFolderPaths = folderPaths
+    }
+
+    /// Snapshot current-folder item metadata lazily on the first typed character
+    /// so opening the palette touches at most 60 items on the main thread.
+    private func ensureFullIndexQueued() {
+        guard !indexBuildScheduled, let pane else { return }
+        indexBuildScheduled = true
+        let currentItems = pane.items
+        let currentSubtitle = L("In this folder")
+        let baseList = sessionBaseCandidates
+        let menuCommands = sessionMenuCommands
+        let folderPaths = sessionFolderPaths
+
+        var snapshots: [ItemSnapshot] = []
+        snapshots.reserveCapacity(currentItems.count)
+        for item in currentItems {
+            snapshots.append(ItemSnapshot(
+                path: item.path,
+                rawName: item.entry.name,
+                resolvedName: item.resolvedDisplayName,
+                isFolder: item.isFolder,
+                isPackage: item.entry.isPackage))
         }
 
-        candidates = list
-        candidateTitles = list.map(\.title)
-        candidateScores = list.map(\.baseScore)
+        CommandPaletteController.rankQueue.async { [weak self] in
+            guard let self else { return }
+            var all = baseList
+            all.reserveCapacity(baseList.count + snapshots.count + menuCommands.count)
+            for snap in snapshots {
+                if snap.isFolder {
+                    if !folderPaths.contains(snap.path) {
+                        let name = CommandPaletteController.fastDisplayName(
+                            rawName: snap.rawName, resolvedName: snap.resolvedName, isPackage: snap.isPackage)
+                        all.append(Candidate(
+                            title: name, baseScore: 90,
+                            kind: .folder(path: snap.path, subtitle: currentSubtitle, symbol: "folder")))
+                    }
+                } else {
+                    let name = CommandPaletteController.fastDisplayName(
+                        rawName: snap.rawName, resolvedName: snap.resolvedName, isPackage: snap.isPackage)
+                    all.append(Candidate(
+                        title: name, baseScore: 70,
+                        kind: .file(path: snap.path, subtitle: currentSubtitle)))
+                }
+            }
+            all.append(contentsOf: menuCommands)
+            var titles: [String] = []
+            var scores: [Int32] = []
+            titles.reserveCapacity(all.count)
+            scores.reserveCapacity(all.count)
+            for c in all {
+                titles.append(c.title)
+                scores.append(c.baseScore)
+            }
+            self.fullIndex = SearchIndex(candidates: all, titles: titles, scores: scores)
+        }
     }
 
     private func collectMenuCommands(from menu: NSMenu, prefix: [String], into list: inout [Candidate]) {
@@ -337,18 +523,101 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
 
     private func updateMatches() {
         let query = searchField.stringValue
-        let matches = Core.fuzzyRank(
-            query: query, candidates: candidateTitles, baseScores: candidateScores, maxResults: 60)
-        rows = matches.map { Row(candidate: candidates[$0.index], positions: $0.positions) }
-        tableView.reloadData()
+        pendingQuery = query
+        queryGeneration += 1
+        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            needsRerank = false
+            applyRows(emptyRows, query: query)
+            return
+        }
+        if rankInFlight {
+            needsRerank = true
+            return
+        }
+        scheduleRank()
+    }
+
+    private func scheduleRank() {
+        ensureFullIndexQueued()
+        let query = pendingQuery
+        let gen = queryGeneration
+        let session = sessionID
+        rankInFlight = true
+        needsRerank = false
+
+        CommandPaletteController.rankQueue.async { [weak self] in
+            guard let self, let index = self.fullIndex else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.sessionID == session else { return }
+                    self.rankInFlight = false
+                }
+                return
+            }
+            let matches = Core.fuzzyRank(
+                query: query, candidates: index.titles, baseScores: index.scores,
+                maxResults: CommandPaletteController.maxResults)
+            let nextRows = matches.map { Row(candidate: index.candidates[$0.index], positions: $0.positions) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.sessionID == session else { return }
+                self.rankInFlight = false
+                if self.queryGeneration == gen {
+                    self.applyRows(nextRows, query: query)
+                }
+                if self.needsRerank, self.queryGeneration != gen {
+                    self.scheduleRank()
+                }
+            }
+        }
+    }
+
+    /// Update the table in place without tearing down visible rows on every keystroke.
+    private func applyRows(_ nextRows: [Row], query: String) {
+        let oldCount = rows.count
+        rows = nextRows
+        renderedQuery = query
+        if nextRows.count != oldCount {
+            tableView.noteNumberOfRowsChanged()
+        }
         nothing.stringValue = rows.isEmpty ? L("No results for “%@”", query) : ""
         if !rows.isEmpty {
-            tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-            tableView.scrollRowToVisible(0)
+            if tableView.selectedRow != 0 {
+                tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            }
+            if tableView.visibleRect.minY > 0 {
+                tableView.scrollRowToVisible(0)
+            }
+            let visible = tableView.rows(in: tableView.visibleRect)
+            if visible.length > 0 {
+                for row in visible.location..<(visible.location + visible.length) where rows.indices.contains(row) {
+                    if let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? PaletteCell {
+                        let entry = rows[row]
+                        cell.show(entry.candidate, positions: entry.positions)
+                    }
+                }
+            }
         }
     }
 
     private func activateSelected(newTab: Bool) {
+        // If Return arrived before the latest background rank landed, finish it synchronously.
+        let currentQuery = searchField.stringValue
+        if renderedQuery != currentQuery {
+            let trimmed = currentQuery.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                applyRows(emptyRows, query: currentQuery)
+            } else {
+                ensureFullIndexQueued()
+                let nextRows: [Row] = CommandPaletteController.rankQueue.sync {
+                    guard let index = self.fullIndex else { return self.rows }
+                    let matches = Core.fuzzyRank(
+                        query: currentQuery, candidates: index.titles, baseScores: index.scores,
+                        maxResults: CommandPaletteController.maxResults)
+                    return matches.map { Row(candidate: index.candidates[$0.index], positions: $0.positions) }
+                }
+                applyRows(nextRows, query: currentQuery)
+            }
+        }
+
         let idx = tableView.selectedRow
         guard rows.indices.contains(idx) else { return }
         let chosen = rows[idx].candidate
@@ -425,7 +694,9 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PaletteRowView() }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        PaletteRowView.make(in: tableView)
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let id = NSUserInterfaceItemIdentifier("PaletteRow")
@@ -439,72 +710,128 @@ final class CommandPaletteController: NSObject, NSTableViewDataSource, NSTableVi
 /// The search box keeps the keyboard, but Return acts on the list, so its
 /// selection looks as active as it is.
 private final class PaletteRowView: NSTableRowView {
+    private static let reuseID = NSUserInterfaceItemIdentifier("PaletteRowView")
     override var isEmphasized: Bool { get { true } set {} }
+
+    static func make(in tableView: NSTableView) -> PaletteRowView {
+        if let row = tableView.makeView(withIdentifier: reuseID, owner: nil) as? PaletteRowView { return row }
+        let row = PaletteRowView()
+        row.identifier = reuseID
+        return row
+    }
 }
 
+/// Uses direct frame layout and cached icons so keystroke updates never pay
+/// Auto Layout constraint solving or LaunchServices lookups.
 private final class PaletteCell: NSTableCellView {
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let shortcutLabel = NSTextField(labelWithString: "")
 
+    private var currentTitle = ""
+    private var currentPositions: [Int] = []
+    private var hasSubtitle = false
+    private var shortcutWidth: CGFloat = 0
+
+    private static let titleFont = NSFont.systemFont(ofSize: 13)
+    private static let matchFont = NSFont.systemFont(ofSize: 13, weight: .bold)
+    private static let subtitleFont = NSFont.systemFont(ofSize: 11)
+    private static let shortcutFont = NSFont.systemFont(ofSize: 12)
+    private static let titleHeight: CGFloat = 17
+    private static let subtitleHeight: CGFloat = 14
+    private static let shortcutHeight: CGFloat = 16
+    private static var symbolCache: [String: NSImage] = [:]
+    private static var extIconCache: [String: NSImage] = [:]
+    private static let genericDocImage = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+
     init(_ id: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         identifier = id
 
+        iconView.imageScaling = .scaleProportionallyDown
         titleLabel.lineBreakMode = .byTruncatingMiddle
-        subtitleLabel.font = .systemFont(ofSize: 11)
+        subtitleLabel.font = PaletteCell.subtitleFont
         subtitleLabel.textColor = .secondaryLabelColor
         subtitleLabel.lineBreakMode = .byTruncatingHead
-        shortcutLabel.font = .systemFont(ofSize: 12)
+        shortcutLabel.font = PaletteCell.shortcutFont
         shortcutLabel.textColor = .secondaryLabelColor
         shortcutLabel.alignment = .right
-        shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
-        shortcutLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let textStack = NSStackView(views: [titleLabel, subtitleLabel])
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 1
-        // The text takes the slack, so shortcuts line up on the right.
-        textStack.setHuggingPriority(.defaultLow - 1, for: .horizontal)
-
-        let rowStack = NSStackView(views: [iconView, textStack, shortcutLabel])
-        rowStack.spacing = 10
-        rowStack.alignment = .centerY
-        rowStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(rowStack)
-
-        NSLayoutConstraint.activate([
-            iconView.widthAnchor.constraint(equalToConstant: 24),
-            iconView.heightAnchor.constraint(equalToConstant: 24),
-            rowStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            rowStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            rowStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        addSubview(iconView)
+        addSubview(titleLabel)
+        addSubview(subtitleLabel)
+        addSubview(shortcutLabel)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        let h = bounds.height
+        let iconSize: CGFloat = 24
+        iconView.frame = NSRect(x: 8, y: floor((h - iconSize) / 2), width: iconSize, height: iconSize)
+
+        let textX: CGFloat = 8 + iconSize + 10
+        let rightPad: CGFloat = 10
+        let textRight: CGFloat
+        if shortcutWidth > 0 {
+            let sw = ceil(shortcutWidth) + 2
+            let sx = max(textX, w - rightPad - sw)
+            shortcutLabel.frame = NSRect(x: sx, y: floor((h - PaletteCell.shortcutHeight) / 2), width: sw, height: PaletteCell.shortcutHeight)
+            textRight = sx - 10
+        } else {
+            shortcutLabel.frame = .zero
+            textRight = w - rightPad
+        }
+        let textW = max(0, textRight - textX)
+        if hasSubtitle {
+            let totalH = PaletteCell.titleHeight + 1 + PaletteCell.subtitleHeight
+            let baseY = floor((h - totalH) / 2)
+            subtitleLabel.frame = NSRect(x: textX, y: baseY, width: textW, height: PaletteCell.subtitleHeight)
+            titleLabel.frame = NSRect(x: textX, y: baseY + PaletteCell.subtitleHeight + 1, width: textW, height: PaletteCell.titleHeight)
+        } else {
+            titleLabel.frame = NSRect(x: textX, y: floor((h - PaletteCell.titleHeight) / 2), width: textW, height: PaletteCell.titleHeight)
+            subtitleLabel.frame = .zero
+        }
+    }
+
     func show(_ candidate: CommandPaletteController.Candidate, positions: [Int]) {
-        titleLabel.attributedStringValue = PaletteCell.highlighted(candidate.title, byteOffsets: positions)
+        currentTitle = candidate.title
+        currentPositions = positions
+        applyTitle()
+
+        let subtitle: String
+        let shortcut: String
         switch candidate.kind {
-        case let .folder(_, subtitle, symbol):
-            iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            subtitleLabel.stringValue = subtitle
-            subtitleLabel.isHidden = subtitle.isEmpty
-            shortcutLabel.stringValue = ""
-        case let .file(path, subtitle):
-            iconView.image = UTType(filenameExtension: path.fileExtension).map(NSWorkspace.shared.icon(for:))
-                ?? NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
-            subtitleLabel.stringValue = subtitle
-            subtitleLabel.isHidden = subtitle.isEmpty
-            shortcutLabel.stringValue = ""
-        case let .command(_, shortcut, menuPath):
-            iconView.image = NSImage(systemSymbolName: "command", accessibilityDescription: nil)
-            subtitleLabel.stringValue = menuPath
-            subtitleLabel.isHidden = menuPath.isEmpty
+        case let .folder(_, sub, symbol):
+            iconView.image = PaletteCell.symbolImage(symbol)
+            subtitle = sub
+            shortcut = ""
+        case let .file(path, sub):
+            iconView.image = PaletteCell.fileIcon(forPath: path)
+            subtitle = sub
+            shortcut = ""
+        case let .command(_, sc, menuPath):
+            iconView.image = PaletteCell.symbolImage("command")
+            subtitle = menuPath
+            shortcut = sc
+        }
+
+        let prevHasSubtitle = hasSubtitle
+        hasSubtitle = !subtitle.isEmpty
+        if subtitleLabel.stringValue != subtitle { subtitleLabel.stringValue = subtitle }
+        if subtitleLabel.isHidden == hasSubtitle { subtitleLabel.isHidden = !hasSubtitle }
+
+        let prevShortcutW = shortcutWidth
+        if shortcutLabel.stringValue != shortcut {
             shortcutLabel.stringValue = shortcut
+            shortcutWidth = shortcut.isEmpty ? 0 : (shortcut as NSString).size(withAttributes: [.font: PaletteCell.shortcutFont]).width
+        }
+        shortcutLabel.isHidden = shortcut.isEmpty
+        if prevHasSubtitle != hasSubtitle || prevShortcutW != shortcutWidth {
+            needsLayout = true
         }
     }
 
@@ -512,35 +839,49 @@ private final class PaletteCell: NSTableCellView {
     /// selection; there their weight has to do.
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet {
-            let bright = backgroundStyle == .emphasized
-            let text = NSMutableAttributedString(attributedString: titleLabel.attributedStringValue)
-            text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { font, range, _ in
-                let isMatch = (font as? NSFont) == PaletteCell.matchFont
-                text.addAttribute(
-                    .foregroundColor,
-                    value: bright ? NSColor.alternateSelectedControlTextColor : isMatch ? .controlAccentColor : .labelColor,
-                    range: range)
-            }
-            titleLabel.attributedStringValue = text
+            guard backgroundStyle != oldValue else { return }
+            applyTitle()
         }
     }
 
-    private static let matchFont = NSFont.systemFont(ofSize: 13, weight: .bold)
+    private func applyTitle() {
+        let bright = backgroundStyle == .emphasized
+        titleLabel.attributedStringValue = PaletteCell.highlighted(
+            currentTitle, byteOffsets: currentPositions, bright: bright)
+    }
 
-    private static func highlighted(_ text: String, byteOffsets: [Int]) -> NSAttributedString {
+    private static func symbolImage(_ name: String) -> NSImage? {
+        if let cached = symbolCache[name] { return cached }
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+        symbolCache[name] = img
+        return img
+    }
+
+    private static func fileIcon(forPath path: String) -> NSImage? {
+        let ext = path.fileExtension.lowercased()
+        if ext.isEmpty { return genericDocImage }
+        if let cached = extIconCache[ext] { return cached }
+        let img = UTType(filenameExtension: ext).map(NSWorkspace.shared.icon(for:)) ?? genericDocImage
+        if let img { extIconCache[ext] = img }
+        return img
+    }
+
+    private static func highlighted(_ text: String, byteOffsets: [Int], bright: Bool) -> NSAttributedString {
+        let baseColor: NSColor = bright ? .alternateSelectedControlTextColor : .labelColor
         let attr = NSMutableAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 13),
-            .foregroundColor: NSColor.labelColor,
+            .font: titleFont,
+            .foregroundColor: baseColor,
         ])
         guard !byteOffsets.isEmpty else { return attr }
+        let matchColor: NSColor = bright ? .alternateSelectedControlTextColor : .controlAccentColor
         let utf8 = text.utf8
         for offset in byteOffsets where offset >= 0 && offset < utf8.count {
             let start = utf8.index(utf8.startIndex, offsetBy: offset)
             let end = text.index(after: start)
             let range = NSRange(start..<end, in: text)
             attr.addAttributes([
-                .font: PaletteCell.matchFont,
-                .foregroundColor: NSColor.controlAccentColor,
+                .font: matchFont,
+                .foregroundColor: matchColor,
             ], range: range)
         }
         return attr

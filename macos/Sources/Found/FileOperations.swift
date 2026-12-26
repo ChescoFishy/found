@@ -107,12 +107,42 @@ final class FileOperations {
             }
         }
         if !moved.isEmpty {
-            registerUndo(L("Move to Trash")) {
-                $0.run(.move, moved, conflict: .keepBoth, then: nil)
+            registerUndo(L("Move to Trash")) { ops in
+                ops.run(.move, moved, conflict: .keepBoth) { restored in
+                    ops.selectRestored(restored)
+                }
             }
         }
         report(failures)
         done?(moved.map(\.to))
+    }
+
+    /// Select items restored from the Trash in any open pane showing their folder.
+    private func selectRestored(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        let byFolder = Dictionary(grouping: paths, by: \.parentFolder)
+        var seen: Set<ObjectIdentifier> = []
+        for window in NSApp.windows {
+            guard let browser = window.windowController as? BrowserWindowController else { continue }
+            let panes = [browser.activePane, browser.otherPane(than: browser.activePane)].compactMap { $0 }
+            for pane in panes where seen.insert(ObjectIdentifier(pane)).inserted {
+                guard !pane.isSearching else { continue }
+                let matching = byFolder.filter { pane.store.items(in: $0.key) != nil }
+                guard !matching.isEmpty else { continue }
+                if matching.count == 1, let (folder, files) = matching.first {
+                    pane.show(files, in: folder)
+                } else {
+                    let allPaths = Set(matching.values.flatMap { $0 })
+                    var remaining = matching.count
+                    for folder in matching.keys {
+                        pane.load(folder) { [weak pane] in
+                            remaining -= 1
+                            if remaining == 0 { pane?.select(allPaths) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func deleteForever(_ paths: [String], then done: Completion? = nil) {
@@ -244,12 +274,16 @@ final class FileOperations {
             var failures: [Core.Failure] = []
             var succeeded: [String: [FinderTag]] = [:]
             var undoPrev: [String: [FinderTag]] = [:]
+            var stamps: [String: (modified: Date, changed: Int64)] = [:]
             for path in paths {
                 let tags = target[path] ?? []
                 do {
                     try FinderTags.shared.writeSync(tags, at: path)
                     succeeded[path] = tags
                     undoPrev[path] = previous[path] ?? []
+                    if let stamp = FinderTags.fileStamp(at: path) {
+                        stamps[path] = stamp
+                    }
                 } catch let failure as Core.Failure {
                     failures.append(failure)
                 } catch {
@@ -258,7 +292,8 @@ final class FileOperations {
             }
             DispatchQueue.main.async {
                 if !succeeded.isEmpty {
-                    FinderTags.shared.invalidate(paths: Array(succeeded.keys), newTags: succeeded)
+                    FinderTags.shared.invalidate(
+                        paths: Array(succeeded.keys), newTags: succeeded, stamps: stamps)
                     self.registerUndo(L("Tags")) { $0.applyTags(undoPrev, previous: succeeded) }
                 }
                 self.report(failures)

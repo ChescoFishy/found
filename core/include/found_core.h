@@ -34,6 +34,7 @@ typedef struct {
     int64_t size; // -1 when unknown
     int64_t modified; // milliseconds since 1970
     int64_t created;
+    int64_t changed; // inode status change time (ctime), nanoseconds since 1970
     bool is_dir;
     bool is_symlink;
     bool is_hidden;

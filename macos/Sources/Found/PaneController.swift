@@ -16,6 +16,11 @@ final class PaneController: NSViewController {
     private var loading = 0
 
     private var content: FileViewController!
+    private var activeMode: ViewMode?
+    /// Cached view controllers for the current folder so switching views stays instant.
+    /// Evicted whenever the pane navigates to a different folder.
+    private var cachedContent: [ViewMode: (controller: FileViewController, version: Int)] = [:]
+    private var contentVersion = 0
     private let contentHolder = NSView()
     let shelfBar = ShelfBar()
     let bar = PaneBar()
@@ -23,6 +28,7 @@ final class PaneController: NSViewController {
     private var batchRenameSheet: BatchRenameController?
 
     private var search: Core.Search?
+    private var pendingSearch: DispatchWorkItem?
     private var searchGeneration = 0
     private var searchFetchInFlight = false
     private var searchNeedsRefetch = false
@@ -117,24 +123,85 @@ final class PaneController: NSViewController {
         go(to: folder)
     }
 
-    private func showContentView() {
-        let mode = isSearching ? .list : viewMode
+    @discardableResult
+    private func showContentView() -> (reused: Bool, synced: Bool, resized: Bool) {
+        let mode: ViewMode = isSearching ? .list : viewMode
         let hadFocus = content.map { isFocused(in: $0.view) } ?? false
         cachedSelection = nil
-        content?.view.removeFromSuperview()
-        content?.removeFromParent()
-        content = switch mode {
-        case .icons: IconsViewController(pane: self)
-        case .list: ListViewController(pane: self)
-        case .columns: ColumnsViewController(pane: self)
+
+        if content != nil, activeMode == mode {
+            content.reload(folder)
+            if hadFocus { focus() }
+            return (true, false, false)
         }
-        addChild(content)
-        content.view.frame = contentHolder.bounds
-        content.view.autoresizingMask = [.width, .height]
-        contentHolder.addSubview(content.view, positioned: .below, relativeTo: message)
+
+        let previous = content
+        let previousMode = activeMode
+        let reused: Bool
+        let synced: Bool
+        var resized = false
+        if !isSearching, let cached = cachedContent[mode] {
+            content = cached.controller
+            if content.view.frame != contentHolder.bounds {
+                content.view.frame = contentHolder.bounds
+                resized = true
+            }
+            content.view.isHidden = false
+            reused = true
+            if cached.version != contentVersion {
+                content.reload(folder)
+                cachedContent[mode] = (content, contentVersion)
+                synced = false
+            } else {
+                synced = true
+            }
+        } else {
+            let created: FileViewController = switch mode {
+            case .icons: IconsViewController(pane: self)
+            case .list: ListViewController(pane: self)
+            case .columns: ColumnsViewController(pane: self)
+            }
+            content = created
+            addChild(created)
+            created.view.frame = contentHolder.bounds
+            created.view.autoresizingMask = [.width, .height]
+            contentHolder.addSubview(created.view, positioned: .below, relativeTo: message)
+            created.reload(folder)
+            if !isSearching {
+                cachedContent[mode] = (created, contentVersion)
+            }
+            reused = false
+            synced = false
+        }
+
+        activeMode = mode
         bar.showsSlider = mode == .icons
-        content.reload(folder)
+        // Move focus before hiding/removing the old view so AppKit does not walk
+        // the entire window key-view loop searching for a replacement responder.
         if hadFocus { focus() }
+
+        if let previous, previous !== content {
+            if !isSearching, let oldMode = previousMode {
+                cachedContent[oldMode] = (previous, contentVersion)
+                previous.view.isHidden = true
+            } else {
+                previous.view.removeFromSuperview()
+                previous.removeFromParent()
+                if let oldMode = previousMode { cachedContent.removeValue(forKey: oldMode) }
+            }
+        }
+        return (reused, synced, resized)
+    }
+
+    /// Release inactive cached view controllers when leaving a folder so old views,
+    /// layers and item references are never retained across navigation.
+    private func evictInactiveContent() {
+        let active = content
+        for (mode, entry) in cachedContent where entry.controller !== active {
+            entry.controller.view.removeFromSuperview()
+            entry.controller.removeFromParent()
+            cachedContent.removeValue(forKey: mode)
+        }
     }
 
     private func isFocused(in view: NSView) -> Bool {
@@ -157,12 +224,34 @@ final class PaneController: NSViewController {
         }
         let before = content.visibleIcons()
         Motion.crossFade(contentHolder)
-        showContentView()
-        contentHolder.layoutSubtreeIfNeeded()
-        if let first = before.first?.path, first != items.first?.path { content.scrollToTop(first) }
-        content.select(selected, reveal: true)
+        let state = showContentView()
+        let firstBefore = before.first?.path
+        let needsScroll: Bool
+        if state.reused && state.synced {
+            needsScroll = firstBefore != nil && firstBefore != content.visibleIcons().first?.path
+        } else {
+            needsScroll = firstBefore != nil && firstBefore != items.first?.path
+        }
+        var didChangeLayout = !state.reused || !state.synced || state.resized
+        if needsScroll || !selected.isEmpty {
+            if didChangeLayout { contentHolder.layoutSubtreeIfNeeded() }
+            if let first = firstBefore, needsScroll {
+                content.scrollToTop(first)
+                didChangeLayout = true
+            }
+            if !selected.isEmpty {
+                content.select(selected, reveal: true)
+                didChangeLayout = true
+            }
+        } else if state.reused {
+            let hadSelection = content.selectionCount > 0
+            if hadSelection || viewMode == .columns {
+                content.select([], reveal: false)
+                if hadSelection { didChangeLayout = true }
+            }
+        }
         host?.paneChanged(self)
-        contentHolder.layoutSubtreeIfNeeded()
+        if didChangeLayout { contentHolder.layoutSubtreeIfNeeded() }
         let after = Dictionary(content.visibleIcons().map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let flying = Set(before.prefix(Motion.mostRows).map(\.path))
         content.forEachVisible { item, face in
@@ -180,11 +269,15 @@ final class PaneController: NSViewController {
         guard order != store.order else { return }
         store.order = order
         Preferences.order = order
+        contentVersion += 1
         isReordering = true
         if isSearching { fetchSearchResults() } else { store.loadedFolders.forEach { load($0) } }
     }
 
-    @objc private func cutChanged() { content?.showCut() }
+    @objc private func cutChanged() {
+        contentVersion += 1
+        content?.showCut()
+    }
 
     /// Say in the bar what was just done here.
     func announce(_ text: String, symbol: String) { bar.announce(text, symbol: symbol) }
@@ -204,6 +297,7 @@ final class PaneController: NSViewController {
     var contentArea: NSView { contentHolder }
 
     @objc private func preferencesChanged() {
+        contentVersion += 1
         store.loadedFolders.forEach { load($0) }
         if isSearching { startSearch(searchText) }
         if Preferences.showFolderSizes { measure(folder) } else { measuring = [:] }
@@ -244,7 +338,8 @@ final class PaneController: NSViewController {
         at path: String, _ result: Result<FolderStore.LoadResult, Error>,
         selecting: Set<String>, step: HistoryStep
     ) {
-        if path != folder {
+        let changedFolder = path != folder
+        if changedFolder {
             switch step {
             case .new:
                 back.append(folder)
@@ -258,12 +353,14 @@ final class PaneController: NSViewController {
             }
         }
         // The first folder of a window comes with the window.
-        if path != folder, content.view.window != nil {
+        if changedFolder, content.view.window != nil {
             let heading: Motion.Heading = step == .forward || path.isInside(folder) ? .inward
                 : step == .back || folder.isInside(path) ? .outward : .elsewhere
             Motion.replace(content.movingPart, in: contentHolder, heading: heading)
         }
         folder = path
+        contentVersion += 1
+        if changedFolder { evictInactiveContent() }
         Preferences.lastFolder = path
         measuring = [:]
         cachedSelection = nil
@@ -271,10 +368,11 @@ final class PaneController: NSViewController {
         watcher = FolderWatcher(root: path) { [weak self] in self?.changed($0) }
         if isSearching {
             endSearch()
+            content.select(selecting, reveal: true)
         } else {
-            content.reload(path)
+            content.reload(path, selecting: selecting)
+            if let mode = activeMode { cachedContent[mode] = (content, contentVersion) }
         }
-        content.select(selecting, reveal: true)
         if case .failure(let error) = result {
             message.show(error: error as! Core.Failure)
         } else {
@@ -299,6 +397,7 @@ final class PaneController: NSViewController {
         } else {
             message.show(L("This folder is empty"), detail: L("Drop files here to add them."), symbol: "folder")
         }
+        updateSearchHorizontalScroller()
     }
 
     /// Load a folder below this one, or refresh one already on show using row-level diffs.
@@ -324,6 +423,7 @@ final class PaneController: NSViewController {
             }
             if !self.isSearching {
                 self.cachedSelection = nil
+                if !loaded.diff.isEmpty { self.contentVersion += 1 }
                 if self.isReordering, path == self.folder {
                     self.isReordering = false
                     if loaded.diff.shouldReloadAll { Motion.crossFade(self.contentHolder) }
@@ -332,6 +432,7 @@ final class PaneController: NSViewController {
                     self.content.apply(diff: loaded.diff, in: path, oldCount: loaded.oldCount)
                     if path == self.folder { self.showEmptyMessage() }
                 }
+                if let mode = self.activeMode { self.cachedContent[mode] = (self.content, self.contentVersion) }
             }
             done?()
             if Preferences.showFolderSizes, self.measuring[path] == nil,
@@ -387,57 +488,95 @@ final class PaneController: NSViewController {
         text.isEmpty ? endSearch() : startSearch(text)
     }
 
-    private func startSearch(_ text: String) {
+    private func startSearch(_ text: String, immediate: Bool = false) {
         let wasSearching = isSearching
+        let hadResults = !results.isEmpty
+        pendingSearch?.cancel()
+        pendingSearch = nil
         if let state = searchSignpost {
             Perf.signposter.endInterval("Search", state)
             searchSignpost = nil
         }
         searchText = text
+        contentVersion += 1
+        evictInactiveContent()
         searchGeneration += 1
+        let generation = searchGeneration
         searchFetchInFlight = false
         searchNeedsRefetch = false
+        let oldSearch = search
+        let oldResults = results
+        let oldEntries = searchEntries
+        let oldMap = searchItemsByPath
+        search = nil
         results = []
         searchEntries = []
         searchItemsByPath = [:]
         cachedSelection = nil
+        if oldSearch != nil || !oldResults.isEmpty || !oldEntries.isEmpty || !oldMap.isEmpty {
+            PaneController.searchQueue.async {
+                _ = (oldSearch, oldResults, oldEntries, oldMap)
+            }
+        }
 
         let signpostID = Perf.signposter.makeSignpostID()
         searchSignpost = Perf.signposter.beginInterval("Search", id: signpostID)
 
-        let search = Core.Search(root: folder, query: text, showHidden: Preferences.showHidden)
-        self.search = search
         if !wasSearching {
             Motion.crossFade(contentHolder)
-            showContentView()
-        } else {
+            if content is ListViewController {
+                // Reload while empty first so unhiding the Location column touches zero rows.
+                content.reload(folder)
+                syncSearchColumns()
+            } else {
+                showContentView()
+                syncSearchColumns()
+            }
+        } else if hadResults {
             content.reload(folder)
         }
 
-        var lastSeenCount = -1
-        search.observe { [weak self] in
-            guard let self, self.search === search else { return }
-            let finished = search.isFinished
-            let count = search.count
-            if count != lastSeenCount {
-                lastSeenCount = count
-                self.fetchSearchResults()
-            }
-            if finished {
-                if let state = self.searchSignpost {
-                    Perf.signposter.endInterval("Search", state)
-                    self.searchSignpost = nil
+        let launch = { [weak self] in
+            guard let self, self.searchGeneration == generation, self.isSearching else { return }
+            self.pendingSearch = nil
+            let search = Core.Search(root: self.folder, query: text, showHidden: Preferences.showHidden)
+            self.search = search
+
+            var lastSeenCount = -1
+            search.observe { [weak self] in
+                guard let self, self.search === search else { return }
+                let finished = search.isFinished
+                let count = search.count
+                if count != lastSeenCount {
+                    lastSeenCount = count
+                    self.fetchSearchResults()
                 }
-                self.showEmptyMessage()
-                self.selectionChanged()
+                if finished {
+                    if let state = self.searchSignpost {
+                        Perf.signposter.endInterval("Search", state)
+                        self.searchSignpost = nil
+                    }
+                    self.showEmptyMessage()
+                    self.selectionChanged()
+                }
             }
         }
+
+        if immediate {
+            launch()
+        } else {
+            // Brief coalesce during rapid typing avoids spawning redundant search threads per letter.
+            let work = DispatchWorkItem(block: launch)
+            pendingSearch = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
+        }
+
         showEmptyMessage()
         selectionChanged()
     }
 
     /// Search again after an operation changed what was found.
-    func refreshSearch() { startSearch(searchText) }
+    func refreshSearch() { startSearch(searchText, immediate: true) }
 
     private func fetchSearchResults() {
         guard let search else { return }
@@ -459,12 +598,31 @@ final class PaneController: NSViewController {
                 old: oldEntries, new: newEntries,
                 id: \.path, changed: { $0.differs(from: $1) })
             let inserted: [Int: FileItem]
+            let prebuiltItems: [FileItem]?
+            let prebuiltMap: [String: FileItem]?
             if diff.shouldReloadAll {
                 inserted = [:]
+                if oldEntries.isEmpty {
+                    var items: [FileItem] = []
+                    var map: [String: FileItem] = Dictionary(minimumCapacity: newEntries.count)
+                    items.reserveCapacity(newEntries.count)
+                    for entry in newEntries {
+                        let item = FileItem(entry)
+                        items.append(item)
+                        map[entry.path] = item
+                    }
+                    prebuiltItems = items
+                    prebuiltMap = map
+                } else {
+                    prebuiltItems = nil
+                    prebuiltMap = nil
+                }
             } else {
                 var map: [Int: FileItem] = Dictionary(minimumCapacity: diff.insertions.count)
                 for idx in diff.insertions { map[idx] = FileItem(newEntries[idx]) }
                 inserted = map
+                prebuiltItems = nil
+                prebuiltMap = nil
             }
             Perf.signposter.endInterval("SearchFetch", fetchInterval)
 
@@ -494,15 +652,20 @@ final class PaneController: NSViewController {
                     self.cachedSelection = nil
                     self.content.apply(diff: diff, in: self.folder, oldCount: oldCount)
                 } else {
-                    let known = self.searchItemsByPath
-                    var nextMap: [String: FileItem] = Dictionary(minimumCapacity: newEntries.count)
-                    self.results = newEntries.map { entry in
-                        let item = known[entry.path] ?? FileItem(entry)
-                        item.update(entry)
-                        nextMap[item.path] = item
-                        return item
+                    if let prebuiltItems, let prebuiltMap, self.searchItemsByPath.isEmpty {
+                        self.results = prebuiltItems
+                        self.searchItemsByPath = prebuiltMap
+                    } else {
+                        let known = self.searchItemsByPath
+                        var nextMap: [String: FileItem] = Dictionary(minimumCapacity: newEntries.count)
+                        self.results = newEntries.map { entry in
+                            let item = known[entry.path] ?? FileItem(entry)
+                            item.update(entry)
+                            nextMap[item.path] = item
+                            return item
+                        }
+                        self.searchItemsByPath = nextMap
                     }
-                    self.searchItemsByPath = nextMap
                     self.searchEntries = newEntries
                     self.cachedSelection = nil
                     self.content.reload(self.folder)
@@ -517,6 +680,8 @@ final class PaneController: NSViewController {
     }
 
     private func endSearch() {
+        pendingSearch?.cancel()
+        pendingSearch = nil
         if let state = searchSignpost {
             Perf.signposter.endInterval("Search", state)
             searchSignpost = nil
@@ -524,16 +689,79 @@ final class PaneController: NSViewController {
         searchGeneration += 1
         searchFetchInFlight = false
         searchNeedsRefetch = false
+        let oldSearch = search
+        let oldResults = results
+        let oldEntries = searchEntries
+        let oldMap = searchItemsByPath
         search = nil
         results = []
         searchEntries = []
         searchItemsByPath = [:]
         searchText = ""
+        contentVersion += 1
+        evictInactiveContent()
         cachedSelection = nil
+        if oldSearch != nil || !oldResults.isEmpty || !oldEntries.isEmpty || !oldMap.isEmpty {
+            PaneController.searchQueue.async {
+                _ = (oldSearch, oldResults, oldEntries, oldMap)
+            }
+        }
         Motion.crossFade(contentHolder)
-        showContentView()
+        if viewMode == .list, content is ListViewController {
+            syncSearchColumns()
+            content.reload(folder)
+            if let scroll = content.view as? NSScrollView {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+        } else {
+            // The list still holds what was found: it must not be kept as this
+            // folder's list, or switching to the list later would show that.
+            activeMode = nil
+            cachedContent[.list] = nil
+            showContentView()
+        }
         showEmptyMessage()
         host?.paneChanged(self)
+    }
+
+    /// Hide the list's horizontal scroller when a search has no rows to scroll.
+    private func updateSearchHorizontalScroller() {
+        guard let scroll = content?.view as? NSScrollView, scroll.documentView is NSOutlineView else { return }
+        let hide = isSearching && items.isEmpty
+        if scroll.hasHorizontalScroller == hide {
+            scroll.hasHorizontalScroller = !hide
+        }
+    }
+
+    /// Toggle the Location column and size columns to fit the pane without needless overflow.
+    private func syncSearchColumns() {
+        guard let scroll = content?.view as? NSScrollView,
+              let outline = scroll.documentView as? NSOutlineView,
+              let nameCol = outline.tableColumns.first,
+              let locCol = outline.tableColumns.first(where: { $0.identifier.rawValue == "location" })
+        else { return }
+        let hideLoc = !isSearching
+        if locCol.isHidden != hideLoc { locCol.isHidden = hideLoc }
+        let width = scroll.bounds.width
+        guard width > 0 else { return }
+        let gap = outline.intercellSpacing.width
+        let otherNonLoc = outline.tableColumns.dropFirst()
+            .filter { !$0.isHidden && $0 !== locCol }
+            .map { $0.width + gap }.reduce(0, +)
+        if isSearching {
+            let available = width - otherNonLoc - 60 - gap
+            if available >= 140 + 260 {
+                locCol.width = 260
+                nameCol.width = available - 260
+            } else {
+                let locW = min(260, max(locCol.minWidth, available - 160))
+                locCol.width = locW
+                nameCol.width = max(140, available - locW)
+            }
+        } else {
+            nameCol.width = max(140, width - otherNonLoc - 60)
+        }
     }
 
     // MARK: Selection
@@ -546,7 +774,7 @@ final class PaneController: NSViewController {
         if selCount == 0 {
             selected = []
             cachedSelection = []
-            bar.status = isSearching && search?.isFinished == false
+            bar.status = isSearching && search?.isFinished != true
                 ? L("Searching… %@", Format.count(items.count)) : Format.count(items.count)
         } else {
             selected = selection

@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_uint, c_void, CString, OsStr};
 use std::fs::Metadata;
 use std::io;
@@ -6,6 +5,7 @@ use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 const UF_HIDDEN: u32 = 0x8000;
@@ -22,6 +22,7 @@ const ATTR_CMN_DEVID: u32 = 0x0000_0002;
 const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
 const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
 const ATTR_CMN_MODTIME: u32 = 0x0000_0400;
+const ATTR_CMN_CHGTIME: u32 = 0x0000_0800;
 const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
 const ATTR_CMN_FILEID: u32 = 0x0200_0000;
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
@@ -158,16 +159,16 @@ pub struct BulkItem<'a> {
     pub size: u64,
     pub modified: i64,
     pub created: i64,
+    pub changed: i64,
     pub dev: u64,
     pub ino: u64,
     pub link_count: u64,
     pub is_mountpoint: bool,
 }
 
-// Reused per-thread buffer so repeated listings do not allocate 256 KiB per dir.
-thread_local! {
-    static BULK_BUF: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
+// Single shared listing buffer: avoids retaining 256 KiB per GCD worker thread
+// while keeping the common single-listing path allocation-free.
+static LISTING_BUF: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// 256 KiB, 8-byte aligned (32768 * 8). Fits ~2,000+ entries per syscall.
 const LISTING_BUF_U64S: usize = 32_768;
@@ -197,6 +198,11 @@ fn timespec_to_millis(ts: Timespec) -> i64 {
     }
 }
 
+#[inline]
+fn timespec_to_nanos(ts: Timespec) -> i64 {
+    ts.tv_sec.wrapping_mul(1_000_000_000).wrapping_add(ts.tv_nsec)
+}
+
 pub fn system_time_to_millis(t: io::Result<std::time::SystemTime>) -> i64 {
     match t {
         Ok(t) => match t.duration_since(UNIX_EPOCH) {
@@ -219,6 +225,7 @@ fn bulk_item_from_meta<'a>(name: &'a [u8], meta: &Metadata) -> BulkItem<'a> {
         size: if is_dir { 0 } else { meta.len() },
         modified: system_time_to_millis(meta.modified()),
         created: system_time_to_millis(meta.created()),
+        changed: meta.ctime().wrapping_mul(1_000_000_000).wrapping_add(meta.ctime_nsec()),
         dev: meta.dev(),
         ino: meta.ino(),
         link_count: meta.nlink(),
@@ -278,26 +285,25 @@ pub fn read_dir_bulk_batched(
                     | ATTR_CMN_OBJTYPE
                     | ATTR_CMN_CRTIME
                     | ATTR_CMN_MODTIME
+                    | ATTR_CMN_CHGTIME
                     | ATTR_CMN_FLAGS,
                 volattr: 0,
                 dirattr: 0,
                 fileattr: ATTR_FILE_DATALENGTH,
                 forkattr: 0,
             };
-            BULK_BUF.with(|cell| {
-                let mut borrowed = cell.try_borrow_mut().ok();
-                let mut local = Vec::new();
-                let buf = match borrowed.as_mut() {
-                    Some(b) => &mut **b,
-                    None => &mut local,
-                };
-                if buf.len() < LISTING_BUF_U64S {
-                    buf.resize(LISTING_BUF_U64S, 0);
-                }
-                let buf_ptr = buf.as_mut_ptr() as *mut u8;
-                let buf_size = buf.len() * std::mem::size_of::<u64>();
-                scan_bulk_loop::<false>(dir, fd, &mut attr_list, buf_ptr, buf_size, on_item)
-            })
+            let mut shared = LISTING_BUF.try_lock().ok();
+            let mut local = Vec::new();
+            let buf = match shared.as_mut() {
+                Some(guard) => &mut **guard,
+                None => &mut local,
+            };
+            if buf.len() < LISTING_BUF_U64S {
+                buf.resize(LISTING_BUF_U64S, 0);
+            }
+            let buf_ptr = buf.as_mut_ptr() as *mut u8;
+            let buf_size = buf.len() * std::mem::size_of::<u64>();
+            scan_bulk_loop::<false>(dir, fd, &mut attr_list, buf_ptr, buf_size, on_item)
         }
         ScanMode::Search => {
             let mut attr_list = AttrList {
@@ -309,6 +315,7 @@ pub fn read_dir_bulk_batched(
                     | ATTR_CMN_OBJTYPE
                     | ATTR_CMN_CRTIME
                     | ATTR_CMN_MODTIME
+                    | ATTR_CMN_CHGTIME
                     | ATTR_CMN_FLAGS,
                 volattr: 0,
                 dirattr: 0,
@@ -460,6 +467,14 @@ fn scan_bulk_loop<const IS_SIZE: bool>(
                 modified = timespec_to_millis(ts);
             }
 
+            let mut changed = 0i64;
+            if !IS_SIZE && returned.commonattr & ATTR_CMN_CHGTIME != 0 {
+                let ts =
+                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
+                cursor += std::mem::size_of::<Timespec>();
+                changed = timespec_to_nanos(ts);
+            }
+
             let mut flags = 0u32;
             if returned.commonattr & ATTR_CMN_FLAGS != 0 {
                 flags = unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) };
@@ -524,6 +539,7 @@ fn scan_bulk_loop<const IS_SIZE: bool>(
                 size: if is_dir { 0 } else { size.unwrap_or(0) },
                 modified,
                 created,
+                changed,
                 dev,
                 ino,
                 link_count,

@@ -3,16 +3,20 @@ import AppKit
 /// One column per level, with the path you have followed from left to right.
 final class ColumnsViewController: FileViewController, NSTableViewDataSource, NSTableViewDelegate {
     private final class Column {
-        let folder: String
+        var folder: String
         let table = FileTableView()
         let scroll = NSScrollView()
         let divider = NSBox()
+        var items: [FileItem] = []
         var displayedCount = 0
         init(folder: String) { self.folder = folder }
     }
 
     private static let width: CGFloat = 230
     private var columns: [Column] = []
+    /// One recycled column kept hidden in `strip` so forward/back navigation never
+    /// tears down and recreates an NSScrollView + NSTableView + 25 rows on every step.
+    private var spareColumn: Column?
     private let strip = NSView()
     private let scroller = NSScrollView()
     /// The column whose selection counts.
@@ -35,13 +39,22 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
     /// window and resize it.
     private func arrange() {
         let height = scroller.contentView.bounds.height
+        let topInset = scroller.contentInsets.top
         let width = ColumnsViewController.width
         for (index, column) in columns.enumerated() {
             let x = CGFloat(index) * width
-            column.scroll.frame = NSRect(x: x, y: 0, width: width - 1, height: height)
-            column.divider.frame = NSRect(x: x + width - 1, y: 0, width: 1, height: height)
+            let scrollFrame = NSRect(x: x, y: 0, width: width - 1, height: height)
+            if column.scroll.frame != scrollFrame { column.scroll.frame = scrollFrame }
+            if column.scroll.contentInsets.top != topInset {
+                let atTop = column.scroll.contentView.bounds.origin.y <= -column.scroll.contentInsets.top + 0.5
+                column.scroll.contentInsets = NSEdgeInsets(top: topInset, left: 0, bottom: 0, right: 0)
+                if atTop { column.scroll.scrollToTop(0) }
+            }
+            let divFrame = NSRect(x: x + width - 1, y: 0, width: 1, height: height)
+            if column.divider.frame != divFrame { column.divider.frame = divFrame }
         }
-        strip.frame = NSRect(x: 0, y: 0, width: CGFloat(columns.count) * width, height: height)
+        let stripFrame = NSRect(x: 0, y: 0, width: CGFloat(columns.count) * width, height: height)
+        if strip.frame != stripFrame { strip.frame = stripFrame }
     }
 
     override var focusTarget: NSView { columns.indices.contains(active) ? columns[active].table : view }
@@ -65,11 +78,11 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
         return columns.indices.contains(active) ? columns[active].folder : pane.folder
     }
 
-    private func items(in column: Column) -> [FileItem] { pane.store.items(in: column.folder) ?? [] }
+    private func items(in column: Column) -> [FileItem] { column.items }
 
     override func forEachVisible(_ body: (FileItem, NSView & FileFace) -> Void) {
         for column in columns {
-            let items = self.items(in: column)
+            let items = column.items
             let visible = column.table.rows(in: column.table.visibleRect)
             for row in visible.location..<(visible.location + visible.length) where items.indices.contains(row) {
                 guard let cell = column.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileCell
@@ -80,30 +93,106 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
     }
 
     override func reload(_ folder: String) {
+        reloadInternal(folder, arrivalSelection: nil)
+    }
+
+    override func reload(_ folder: String, selecting: Set<String>) {
+        reloadInternal(folder, arrivalSelection: selecting)
+    }
+
+    private func reloadInternal(_ folder: String, arrivalSelection: Set<String>?) {
+        var switchedRoot = false
+        var preservedChildColumn = false
         if columns.first?.folder != pane.folder {
-            removeColumns(from: 0)
-            addColumn(pane.folder)
-            active = 0
+            switchedRoot = true
+            if let existingIdx = columns.firstIndex(where: { $0.folder == pane.folder }) {
+                // Promote an already-open column (e.g. opening the selected subfolder) without rebuilding its views.
+                let kept = columns[existingIdx]
+                let wasFocused = columns.contains { view.window?.firstResponder === $0.table }
+                let dropped = columns.enumerated().filter { $0.offset != existingIdx }.map(\.element)
+                columns = [kept]
+                active = 0
+                arrange()
+                if kept.scroll.contentView.bounds.origin.y > -kept.scroll.contentInsets.top + 0.5 {
+                    kept.scroll.scrollToTop(0)
+                }
+                strip.scrollToVisible(NSRect(x: 0, y: 0, width: 1, height: 1))
+                if wasFocused { view.window?.makeFirstResponder(kept.table) }
+                for col in dropped { parkOrDiscard(col) }
+            } else if let sel = arrivalSelection, sel.count == 1, let childPath = sel.first,
+                      let first = columns.first, first.folder == childPath {
+                // Going back/up from a subfolder to its parent: shift the already-rendered child
+                // column to slot 1 so its scroll view, table and cells survive untouched.
+                let wasFocused = columns.contains { view.window?.firstResponder === $0.table }
+                removeColumns(from: 1)
+                isRestoring = true
+                if !first.table.selectedRowIndexes.isEmpty { first.table.deselectAll(nil) }
+                isRestoring = false
+                let parentCol = obtainColumn(pane.folder)
+                columns.insert(parentCol, at: 0)
+                active = 0
+                arrange()
+                if scroller.contentInsets.top > 0 { parentCol.scroll.scrollToTop(0) }
+                strip.scrollToVisible(NSRect(x: 0, y: 0, width: 1, height: 1))
+                if wasFocused { view.window?.makeFirstResponder(parentCol.table) }
+                preservedChildColumn = true
+            } else if let first = columns.first {
+                // Reuse column 0 in place so its scroll view, table and visible rows survive navigation.
+                removeColumns(from: 1)
+                first.folder = pane.folder
+                isRestoring = true
+                if !first.table.selectedRowIndexes.isEmpty { first.table.deselectAll(nil) }
+                isRestoring = false
+                active = 0
+            } else {
+                addColumn(pane.folder)
+                active = 0
+            }
         }
         guard let index = columns.firstIndex(where: { $0.folder == folder }) else { return }
         let column = columns[index]
+        let prevItems = column.items
         let selected: Set<String>
-        if let prev = shown[folder], !column.table.selectedRowIndexes.isEmpty {
+        if let arrivalSelection {
+            selected = arrivalSelection
+        } else if !switchedRoot, !column.table.selectedRowIndexes.isEmpty {
             selected = Set(column.table.selectedRowIndexes.compactMap {
-                prev.indices.contains($0) ? prev[$0] : nil
+                prevItems.indices.contains($0) ? prevItems[$0].path : nil
             })
         } else {
             selected = []
         }
-        let currentItems = items(in: column)
+        let currentItems = pane.store.items(in: column.folder) ?? []
         isRestoring = true
+        column.items = currentItems
         column.displayedCount = currentItems.count
-        column.table.reloadData()
-        shown[folder] = currentItems.map(\.path)
+        // Update row count and refresh mounted cells in place so NSTableView never tears down visible rows.
+        column.table.noteNumberOfRowsChanged()
+        if switchedRoot && !preservedChildColumn { column.scroll.scrollToTop(0) }
+        let visible = column.table.rows(in: column.table.visibleRect)
+        if visible.length > 0 {
+            for row in visible.location..<(visible.location + visible.length) where currentItems.indices.contains(row) {
+                if let cell = column.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileCell {
+                    cell.show(currentItems[row])
+                }
+            }
+        }
         select(selected, in: column)
         isRestoring = false
-        trimClosedColumns(after: index)
-        pane.selectionChanged()
+        if arrivalSelection != nil, let row = column.table.selectedRowIndexes.first {
+            column.table.scrollRowToVisible(row)
+        }
+        if arrivalSelection != nil {
+            if preservedChildColumn {
+                Motion.arrive(columns[1].scroll, from: CGVector(dx: -28, dy: 0))
+                pane.selectionChanged()
+            } else {
+                followSelection()
+            }
+        } else {
+            trimClosedColumns(after: index)
+            pane.selectionChanged()
+        }
     }
 
     override func apply(diff: ListDiff, in folder: String, oldCount: Int) {
@@ -113,14 +202,15 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
         }
         guard let index = columns.firstIndex(where: { $0.folder == folder }) else { return }
         let column = columns[index]
+        if diff.isEmpty && column.displayedCount == oldCount { return }
         if diff.shouldReloadAll || column.displayedCount != oldCount
             || column.table.numberOfRows != oldCount {
             reload(folder)
             return
         }
-        if diff.isEmpty { return }
 
-        let currentItems = items(in: column)
+        let currentItems = pane.store.items(in: column.folder) ?? []
+        column.items = currentItems
         column.displayedCount = currentItems.count
 
         if !diff.removals.isEmpty || !diff.tableMoves.isEmpty || !diff.insertions.isEmpty {
@@ -140,20 +230,6 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
                 column.table.endUpdates()
             }
             isRestoring = false
-        }
-
-        if var paths = shown[folder], paths.count == oldCount {
-            for idx in diff.removals.reversed() { paths.remove(at: idx) }
-            for move in diff.tableMoves {
-                let p = paths.remove(at: move.from)
-                paths.insert(p, at: move.to)
-            }
-            for idx in diff.insertions {
-                paths.insert(currentItems[idx].path, at: idx)
-            }
-            shown[folder] = paths
-        } else {
-            shown[folder] = currentItems.map(\.path)
         }
 
         if !diff.updates.isEmpty {
@@ -181,10 +257,21 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
         }
     }
 
-    /// The paths each table is displaying, to find the selection after a full reload.
-    private var shown: [String: [String]] = [:]
-
     override func select(_ paths: Set<String>, reveal: Bool) {
+        if paths.isEmpty {
+            let hadSelection = columns.contains { !$0.table.selectedRowIndexes.isEmpty }
+            if hadSelection || columns.count > 1 {
+                isRestoring = true
+                if let first = columns.first, !first.table.selectedRowIndexes.isEmpty {
+                    first.table.deselectAll(nil)
+                }
+                removeColumns(from: 1)
+                active = 0
+                isRestoring = false
+                pane.selectionChanged()
+            }
+            return
+        }
         guard let folder = paths.first?.parentFolder,
               let index = columns.firstIndex(where: { $0.folder == folder }) else { return }
         isRestoring = true
@@ -224,7 +311,7 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
 
     // MARK: Columns
 
-    private func addColumn(_ folder: String) {
+    private func makeColumn(_ folder: String) -> Column {
         let column = Column(folder: folder)
         let table = column.table
         table.addTableColumn(NSTableColumn(identifier: .init("name")))
@@ -242,22 +329,73 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         table.onSideways = { [weak self] right in self?.moveSideways(right: right) }
 
+        column.items = pane.store.items(in: folder) ?? []
+        column.displayedCount = column.items.count
         column.scroll.documentView = table
         column.scroll.hasVerticalScroller = true
         column.scroll.autohidesScrollers = true
+        column.scroll.automaticallyAdjustsContentInsets = false
+        let topInset = scroller.contentInsets.top
+        column.scroll.contentInsets = NSEdgeInsets(top: topInset, left: 0, bottom: 0, right: 0)
         column.divider.boxType = .separator
-        columns.append(column)
+        return column
+    }
+
+    private func obtainColumn(_ folder: String) -> Column {
+        if let reused = spareColumn {
+            spareColumn = nil
+            reused.folder = folder
+            reused.items = pane.store.items(in: folder) ?? []
+            reused.displayedCount = reused.items.count
+            reused.scroll.isHidden = false
+            reused.divider.isHidden = false
+            return reused
+        }
+        let column = makeColumn(folder)
         strip.addSubview(column.scroll)
         strip.addSubview(column.divider)
+        return column
+    }
+
+    private func parkOrDiscard(_ column: Column) {
+        isRestoring = true
+        if !column.table.selectedRowIndexes.isEmpty { column.table.deselectAll(nil) }
+        isRestoring = false
+        column.items = []
+        column.displayedCount = 0
+        column.folder = ""
+        if spareColumn == nil {
+            column.scroll.isHidden = true
+            column.divider.isHidden = true
+            spareColumn = column
+        } else {
+            column.scroll.removeFromSuperview()
+            column.divider.removeFromSuperview()
+        }
+    }
+
+    private func addColumn(_ folder: String) {
+        let column = obtainColumn(folder)
+        let topInset = scroller.contentInsets.top
+        columns.append(column)
         arrange()
+        column.table.noteNumberOfRowsChanged()
+        if topInset > 0 { column.scroll.scrollToTop(0) }
+        let visible = column.table.rows(in: column.table.visibleRect)
+        if visible.length > 0 {
+            for row in visible.location..<(visible.location + visible.length) where column.items.indices.contains(row) {
+                if let cell = column.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileCell {
+                    cell.show(column.items[row])
+                }
+            }
+        }
     }
 
     private func removeColumns(from index: Int) {
+        guard columns.count > index else { return }
         while columns.count > index {
             let column = columns.removeLast()
-            shown[column.folder] = nil
-            column.scroll.removeFromSuperview()
-            column.divider.removeFromSuperview()
+            parkOrDiscard(column)
         }
         arrange()
     }
@@ -310,15 +448,16 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let column = column(tableView) else { return nil }
+        guard let column = column(tableView), column.items.indices.contains(row) else { return nil }
         let cell = tableView.makeView(withIdentifier: FileCell.identifier, owner: nil) as? FileCell
             ?? FileCell(showsChevron: true)
-        cell.show(items(in: column)[row])
+        cell.show(column.items[row])
         return cell
     }
 
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
-        column(tableView).map { items(in: $0)[row].displayName }
+        guard let column = column(tableView), column.items.indices.contains(row) else { return nil }
+        return column.items[row].displayName
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

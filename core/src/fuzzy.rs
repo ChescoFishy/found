@@ -16,25 +16,86 @@ pub struct FuzzyMatch {
     pub positions: Vec<u32>,
 }
 
+/// Reusable working buffers so ranking thousands of candidates does not
+/// allocate per candidate.
+#[derive(Default)]
+struct Scratch {
+    chars: Vec<char>,
+    offsets: Vec<u32>,
+    is_upper: Vec<bool>,
+    tmp: String,
+    bonus: Vec<i32>,
+    match_dp: Vec<i32>,
+    back: Vec<u16>,
+    best_score: Vec<i32>,
+    best_idx: Vec<u16>,
+    next_best_score: Vec<i32>,
+    next_best_idx: Vec<u16>,
+    pos_idx: Vec<usize>,
+}
+
+/// Pre-parsed query reused across all candidates in a single `rank` call.
+struct PreparedQuery {
+    words: Vec<Vec<char>>,
+    /// ASCII-only byte form of `words` for zero-allocation rejection on ASCII candidates.
+    ascii_words: Option<Vec<Vec<u8>>>,
+    full_query: Option<Vec<char>>,
+}
+
+impl PreparedQuery {
+    fn parse(trimmed: &str) -> Self {
+        let words: Vec<Vec<char>> = trimmed
+            .split_whitespace()
+            .map(|w| name::fold(w).chars().collect::<Vec<_>>())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let all_ascii = words.iter().all(|w| w.iter().all(|c| c.is_ascii()));
+        let ascii_words = if all_ascii {
+            Some(words.iter().map(|w| w.iter().map(|&c| c as u8).collect()).collect())
+        } else {
+            None
+        };
+        let full_query = if words.len() > 1 {
+            Some(name::fold(trimmed).chars().collect())
+        } else {
+            None
+        };
+        Self { words, ascii_words, full_query }
+    }
+}
+
 /// Fold `text` into lowercase accent-stripped characters, remembering the UTF-8
 /// byte offset in `text` of the base character that produced each folded char.
-fn fold_with_offsets(text: &str) -> (Vec<char>, Vec<u32>, Vec<bool>) {
-    let mut chars = Vec::with_capacity(text.len());
-    let mut offsets = Vec::with_capacity(text.len());
-    let mut is_upper = Vec::with_capacity(text.len());
-    let mut tmp = String::with_capacity(4);
+fn fold_with_offsets_into(text: &str, s: &mut Scratch) {
+    s.chars.clear();
+    s.offsets.clear();
+    s.is_upper.clear();
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        s.chars.reserve(bytes.len());
+        s.offsets.reserve(bytes.len());
+        s.is_upper.reserve(bytes.len());
+        for (i, &b) in bytes.iter().enumerate() {
+            s.chars.push(b.to_ascii_lowercase() as char);
+            s.offsets.push(i as u32);
+            s.is_upper.push(b.is_ascii_uppercase());
+        }
+        return;
+    }
 
+    s.chars.reserve(text.len());
+    s.offsets.reserve(text.len());
+    s.is_upper.reserve(text.len());
     for (byte_idx, c) in text.char_indices() {
-        tmp.clear();
-        name::fold_char(c, &mut tmp);
+        s.tmp.clear();
+        name::fold_char(c, &mut s.tmp);
         let upper = c.is_uppercase();
-        for fc in tmp.chars() {
-            chars.push(fc);
-            offsets.push(byte_idx as u32);
-            is_upper.push(upper);
+        for fc in s.tmp.chars() {
+            s.chars.push(fc);
+            s.offsets.push(byte_idx as u32);
+            s.is_upper.push(upper);
         }
     }
-    (chars, offsets, is_upper)
 }
 
 #[inline]
@@ -57,36 +118,49 @@ fn is_subsequence(query: &[char], cand: &[char]) -> bool {
     false
 }
 
+/// Zero-allocation ASCII subsequence filter before folding a candidate.
+#[inline]
+fn is_ascii_subsequence(query_lower: &[u8], cand_ascii: &[u8]) -> bool {
+    if query_lower.len() > cand_ascii.len() {
+        return false;
+    }
+    let mut qi = 0;
+    for &b in cand_ascii {
+        if b.to_ascii_lowercase() == query_lower[qi] {
+            qi += 1;
+            if qi == query_lower.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Score and align a single query token against folded candidate characters.
 /// Uses exact dynamic programming for normal lengths so word-boundary and
 /// consecutive runs always win over scattered earlier matches.
-fn match_token(
-    query: &[char],
-    cand: &[char],
-    offsets: &[u32],
-    is_upper: &[bool],
-) -> Option<(i32, Vec<u32>)> {
+fn match_token(query: &[char], s: &mut Scratch) -> Option<(i32, Vec<u32>)> {
     if query.is_empty() {
         return Some((0, Vec::new()));
     }
-    if query.len() > cand.len() || !is_subsequence(query, cand) {
+    let qn = query.len();
+    let cn = s.chars.len();
+    if qn > cn || !is_subsequence(query, &s.chars) {
         return None;
     }
 
-    let qn = query.len();
-    let cn = cand.len();
-
     // Precompute per-position word-boundary bonus on candidate.
-    let mut bonus = vec![0i32; cn];
+    s.bonus.clear();
+    s.bonus.resize(cn, 0);
     for i in 0..cn {
         if i == 0 {
-            bonus[i] = 24;
-        } else if cand[i - 1] == '/' {
-            bonus[i] = 28;
-        } else if is_separator(cand[i - 1]) {
-            bonus[i] = 20;
-        } else if is_upper[i] && !is_upper[i - 1] {
-            bonus[i] = 14;
+            s.bonus[i] = 24;
+        } else if s.chars[i - 1] == '/' {
+            s.bonus[i] = 28;
+        } else if is_separator(s.chars[i - 1]) {
+            s.bonus[i] = 20;
+        } else if s.is_upper[i] && !s.is_upper[i - 1] {
+            s.bonus[i] = 14;
         }
     }
 
@@ -97,13 +171,13 @@ fn match_token(
         let mut prev: Option<usize> = None;
         let mut matched = Vec::with_capacity(qn);
         for i in 0..cn {
-            if cand[i] == query[qi] {
-                score += 16 + bonus[i];
+            if s.chars[i] == query[qi] {
+                score += 16 + s.bonus[i];
                 if prev == Some(i.wrapping_sub(1)) {
                     score += 18;
                 }
                 prev = Some(i);
-                matched.push(offsets[i]);
+                matched.push(s.offsets[i]);
                 qi += 1;
                 if qi == qn {
                     break;
@@ -115,35 +189,40 @@ fn match_token(
 
     const NEG_INF: i32 = i32::MIN / 4;
     // match_dp[qi * cn + ci]: best score matching query[0..=qi] ending at cand[ci].
-    // best_prev[qi * cn + ci]: best score matching query[0..=qi] ending at <= cand[ci].
-    let mut match_dp = vec![NEG_INF; qn * cn];
-    let mut back = vec![0u16; qn * cn];
-    let mut best_score = vec![NEG_INF; cn];
-    let mut best_idx = vec![0u16; cn];
+    // best_score[ci]: best score matching query[0..=qi-1] ending at <= ci.
+    s.match_dp.clear();
+    s.match_dp.resize(qn * cn, NEG_INF);
+    s.back.clear();
+    s.back.resize(qn * cn, 0);
+    s.best_score.clear();
+    s.best_score.resize(cn, NEG_INF);
+    s.best_idx.clear();
+    s.best_idx.resize(cn, 0);
+    s.next_best_score.resize(cn, NEG_INF);
+    s.next_best_idx.resize(cn, 0);
 
-    for qi in 0..qn {
+    for (qi, &qch) in query.iter().enumerate() {
         let row = qi * cn;
-        let qch = query[qi];
-        let mut next_best_score = vec![NEG_INF; cn];
-        let mut next_best_idx = vec![0u16; cn];
+        s.next_best_score[..cn].fill(NEG_INF);
+        s.next_best_idx[..cn].fill(0);
 
         for ci in qi..cn {
-            if cand[ci] == qch {
-                let char_score = 16 + bonus[ci];
-                let (s, prev_ci) = if qi == 0 {
+            if s.chars[ci] == qch {
+                let char_score = 16 + s.bonus[ci];
+                let (sc, prev_ci) = if qi == 0 {
                     // Prefer earlier start slightly.
                     (char_score - (ci as i32) / 2, 0u16)
                 } else {
                     // Option 1: consecutive match right after ci - 1.
-                    let consec = match_dp[(qi - 1) * cn + (ci - 1)];
+                    let consec = s.match_dp[(qi - 1) * cn + (ci - 1)];
                     let consec_s = if consec > NEG_INF / 2 {
                         consec + char_score + 18
                     } else {
                         NEG_INF
                     };
                     // Option 2: best earlier match up to ci - 1 with a gap penalty.
-                    let prev_s = best_score[ci - 1];
-                    let prev_p = best_idx[ci - 1];
+                    let prev_s = s.best_score[ci - 1];
+                    let prev_p = s.best_idx[ci - 1];
                     let gap_s = if prev_s > NEG_INF / 2 {
                         let gap = (ci - 1) as i32 - prev_p as i32;
                         prev_s + char_score - 3 - gap
@@ -156,88 +235,83 @@ fn match_token(
                         (gap_s, prev_p)
                     }
                 };
-                match_dp[row + ci] = s;
-                back[row + ci] = prev_ci;
+                s.match_dp[row + ci] = sc;
+                s.back[row + ci] = prev_ci;
             }
 
-            let cur = match_dp[row + ci];
-            if ci == qi || cur >= next_best_score[ci - 1] {
-                next_best_score[ci] = cur;
-                next_best_idx[ci] = ci as u16;
+            let cur = s.match_dp[row + ci];
+            if ci == qi || cur >= s.next_best_score[ci - 1] {
+                s.next_best_score[ci] = cur;
+                s.next_best_idx[ci] = ci as u16;
             } else {
-                next_best_score[ci] = next_best_score[ci - 1];
-                next_best_idx[ci] = next_best_idx[ci - 1];
+                s.next_best_score[ci] = s.next_best_score[ci - 1];
+                s.next_best_idx[ci] = s.next_best_idx[ci - 1];
             }
         }
-        best_score = next_best_score;
-        best_idx = next_best_idx;
+        std::mem::swap(&mut s.best_score, &mut s.next_best_score);
+        std::mem::swap(&mut s.best_idx, &mut s.next_best_idx);
     }
 
-    let final_score = best_score[cn - 1];
+    let final_score = s.best_score[cn - 1];
     if final_score <= NEG_INF / 2 {
         return None;
     }
 
     // Reconstruct optimal match positions.
-    let mut pos_idx = Vec::with_capacity(qn);
-    let mut ci = best_idx[cn - 1] as usize;
+    s.pos_idx.clear();
+    let mut ci = s.best_idx[cn - 1] as usize;
     for qi in (0..qn).rev() {
-        pos_idx.push(ci);
+        s.pos_idx.push(ci);
         if qi > 0 {
-            ci = back[qi * cn + ci] as usize;
+            ci = s.back[qi * cn + ci] as usize;
         }
     }
-    pos_idx.reverse();
+    s.pos_idx.reverse();
 
     let mut extra = -(cn as i32) / 4;
-    if qn == cn && pos_idx[0] == 0 {
+    if qn == cn && s.pos_idx[0] == 0 {
         extra += 100; // exact full match
-    } else if pos_idx[0] == 0 && pos_idx.windows(2).all(|w| w[1] == w[0] + 1) {
+    } else if s.pos_idx[0] == 0 && s.pos_idx.windows(2).all(|w| w[1] == w[0] + 1) {
         extra += 30; // contiguous prefix match
     }
 
-    let mut byte_positions: Vec<u32> = pos_idx.into_iter().map(|i| offsets[i]).collect();
+    let mut byte_positions: Vec<u32> = s.pos_idx.iter().map(|&i| s.offsets[i]).collect();
     byte_positions.sort_unstable();
     byte_positions.dedup();
     Some((final_score + extra, byte_positions))
 }
 
-/// Match `query` against a single `candidate`. Supports both single-word fuzzy
-/// queries ("nt" -> "New Tab") and multi-word queries in any order ("tab new"
-/// -> "Open in New Tab"), preferring contiguous in-order matches when both apply.
-pub fn score_one(query: &str, candidate: &str) -> Option<(i32, Vec<u32>)> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
+fn score_prepared(query: &PreparedQuery, candidate: &str, s: &mut Scratch) -> Option<(i32, Vec<u32>)> {
+    if query.words.is_empty() {
         return Some((0, Vec::new()));
     }
-    let (cand_chars, offsets, is_upper) = fold_with_offsets(candidate);
-    if cand_chars.is_empty() {
+    // Reject non-matching ASCII candidates without allocating or filling scratch buffers.
+    if candidate.is_ascii() {
+        if let Some(ref ascii_words) = query.ascii_words {
+            let bytes = candidate.as_bytes();
+            if !ascii_words.iter().all(|w| is_ascii_subsequence(w, bytes)) {
+                return None;
+            }
+        }
+    }
+    fold_with_offsets_into(candidate, s);
+    if s.chars.is_empty() {
         return None;
     }
 
-    let words: Vec<Vec<char>> = trimmed
-        .split_whitespace()
-        .map(|w| name::fold(w).chars().collect::<Vec<_>>())
-        .filter(|w| !w.is_empty())
-        .collect();
-    if words.is_empty() {
-        return Some((0, Vec::new()));
-    }
-
-    if words.len() == 1 {
-        return match_token(&words[0], &cand_chars, &offsets, &is_upper);
+    if query.words.len() == 1 {
+        return match_token(&query.words[0], s);
     }
 
     // First try full folded query (preserving single spaces) for an exact/ordered bonus.
-    let full_query: Vec<char> = name::fold(trimmed).chars().collect();
-    let full_match = match_token(&full_query, &cand_chars, &offsets, &is_upper);
+    let full_match = query.full_query.as_deref().and_then(|fq| match_token(fq, s));
 
     // Also match each word independently so out-of-order words match too.
     let mut total_score = 0i32;
     let mut all_positions = Vec::new();
-    for word in &words {
-        let (s, pos) = match_token(word, &cand_chars, &offsets, &is_upper)?;
-        total_score += s;
+    for word in &query.words {
+        let (sc, pos) = match_token(word, s)?;
+        total_score += sc;
         all_positions.extend(pos);
     }
     all_positions.sort_unstable();
@@ -251,6 +325,19 @@ pub fn score_one(query: &str, candidate: &str) -> Option<(i32, Vec<u32>)> {
         }
     }
     Some((total_score, all_positions))
+}
+
+/// Match `query` against a single `candidate`. Supports both single-word fuzzy
+/// queries ("nt" -> "New Tab") and multi-word queries in any order ("tab new"
+/// -> "Open in New Tab"), preferring contiguous in-order matches when both apply.
+pub fn score_one(query: &str, candidate: &str) -> Option<(i32, Vec<u32>)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let prepared = PreparedQuery::parse(trimmed);
+    let mut scratch = Scratch::default();
+    score_prepared(&prepared, candidate, &mut scratch)
 }
 
 /// Rank `candidates` against `query`, adding `base_scores[i]` (e.g. frecency or
@@ -272,8 +359,10 @@ pub fn rank(
             out.push(FuzzyMatch { index, score: base, positions: Vec::new() });
         }
     } else {
+        let prepared = PreparedQuery::parse(trimmed);
+        let mut scratch = Scratch::default();
         for (index, &cand) in candidates.iter().enumerate() {
-            if let Some((match_score, positions)) = score_one(trimmed, cand) {
+            if let Some((match_score, positions)) = score_prepared(&prepared, cand, &mut scratch) {
                 let base = base_scores.get(index).copied().unwrap_or(0);
                 // Keep base_score as a gentle tie-breaker / boost without overwhelming
                 // a much tighter text match.
@@ -374,5 +463,38 @@ mod tests {
         assert!(recent_many > recent_one);
         assert!(recent_many > old_many);
         assert_eq!(frecency_score(0, 10), 0);
+    }
+
+    #[test]
+    fn rank_matches_score_one_across_mixed_corpus() {
+        let candidates = [
+            "Informe Año 00000.pdf",
+            "archivo_00001.txt",
+            "Open in New Tab",
+            "Música vieja.mp3",
+            "A\u{301}rbol grande",
+            "Copy Path",
+            "Æther notes",
+            "straße.txt",
+            "Show Hidden Files",
+            "Move to Trash",
+        ];
+        let base = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+        for query in ["inf", "ano pdf", "nt", "mus", "ar", "ae", "ss", "tab open", "trash"] {
+            let ranked = rank(query, &candidates, &base, 0);
+            let mut expected: Vec<FuzzyMatch> = candidates
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &cand)| {
+                    score_one(query, cand).map(|(score, positions)| FuzzyMatch {
+                        index,
+                        score: score + base[index] / 4,
+                        positions,
+                    })
+                })
+                .collect();
+            expected.sort_unstable_by(|a, b| b.score.cmp(&a.score).then_with(|| a.index.cmp(&b.index)));
+            assert_eq!(ranked, expected, "mismatch for query {query:?}");
+        }
     }
 }

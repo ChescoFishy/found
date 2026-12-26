@@ -28,8 +28,14 @@ pub fn cached(dir: &Path) -> Option<u64> {
     CACHE.lock().unwrap().get(dir).copied()
 }
 
+const MAX_CACHED_FOLDERS: usize = 16_384;
+
 fn cache_insert(dir: PathBuf, size: u64) {
-    CACHE.lock().unwrap().insert(dir, size);
+    let mut cache = CACHE.lock().unwrap();
+    if cache.len() >= MAX_CACHED_FOLDERS && !cache.contains_key(&dir) {
+        cache.clear();
+    }
+    cache.insert(dir, size);
     HAS_CACHED.store(true, Relaxed);
 }
 

@@ -2,7 +2,7 @@ import AppKit
 
 /// Rows with details. Folders open in place with their triangle.
 final class ListViewController: FileViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
-    private enum Column: String, CaseIterable {
+    fileprivate enum Column: String, CaseIterable {
         case name, modified, size, kind, location
 
         var title: String {
@@ -43,6 +43,10 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
     /// Tracks how many children the outline currently believes exist for each parent path
     /// (empty string for root), so incremental diffs never mismatch AppKit's state.
     private var displayedCounts: [String: Int] = [:]
+    /// Snapshot of root items so NSOutlineView's O(N) child queries avoid repeated store lookups.
+    private var rootItems: [FileItem] = []
+    private var shownFolder = ""
+    private var wasSearching = false
 
     override func loadView() {
         for column in Column.allCases {
@@ -122,19 +126,36 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
     }
 
     override func reload(_ folder: String) {
+        let sameView = shownFolder == pane.folder && wasSearching == pane.isSearching
+        let selected = (sameView && selectionCount > 0) ? Set(selection.map(\.path)) : Set<String>()
+        reloadInternal(folder, selecting: selected, reveal: false)
+    }
+
+    override func reload(_ folder: String, selecting: Set<String>) {
+        reloadInternal(folder, selecting: selecting, reveal: true)
+    }
+
+    private func reloadInternal(_ folder: String, selecting: Set<String>, reveal: Bool) {
         isRestoring = true
         defer { isRestoring = false }
         showOrder()
+        if view.bounds.width > 0 && view.bounds.width != fittedWidth {
+            fittedWidth = view.bounds.width
+            fitColumns()
+        }
 
-        let selected = selectionCount > 0 ? Set(selection.map(\.path)) : Set<String>()
-        if folder == pane.folder || pane.isSearching {
-            displayedCounts = [pane.folder: pane.items.count]
+        let isRoot = folder == pane.folder || pane.isSearching
+        if isRoot {
+            shownFolder = pane.folder
+            wasSearching = pane.isSearching
+            rootItems = pane.items
+            displayedCounts = [pane.folder: rootItems.count]
             outline.reloadData()
         } else if let parent = pane.store.item(atPath: folder), outline.row(forItem: parent) >= 0 {
             displayedCounts[folder] = pane.store.items(in: folder)?.count ?? 0
             outline.reloadItem(parent, reloadChildren: true)
         }
-        select(selected, reveal: false)
+        select(selecting, reveal: reveal)
     }
 
     override func apply(diff: ListDiff, in folder: String, oldCount: Int) {
@@ -167,6 +188,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         }
 
         let newItems = isRoot ? pane.items : (pane.store.items(in: folder) ?? [])
+        if isRoot { rootItems = newItems }
         displayedCounts[key] = newItems.count
 
         // Structural row-level updates preserve selection, scroll position and expanded folders!
@@ -209,23 +231,29 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
 
     /// Updates visible cells in place without tearing down row views or interrupting edits.
     private func refreshVisibleRow(_ row: Int, item: FileItem) {
-        for (colIdx, col) in outline.tableColumns.enumerated() where !col.isHidden {
-            guard let kind = Column(rawValue: col.identifier.rawValue),
-                  let view = outline.view(atColumn: colIdx, row: row, makeIfNecessary: false) else { continue }
-            if kind == .name, let cell = view as? FileCell {
-                cell.show(item)
-            } else if let cell = view as? NSTableCellView {
-                cell.textField?.stringValue = detailText(for: kind, item: item)
-            }
+        if let nameCol = outline.outlineTableColumn.flatMap({ outline.tableColumns.firstIndex(of: $0) }),
+           let cell = outline.view(atColumn: nameCol, row: row, makeIfNecessary: false) as? FileCell {
+            cell.show(item)
+        }
+        if let rowView = outline.rowView(atRow: row, makeIfNecessary: false) as? ListRowView {
+            rowView.showDetails(for: item, owner: self)
         }
     }
 
-    private func detailText(for kind: Column, item: FileItem) -> String {
+    fileprivate func detailText(for kind: Column, item: FileItem) -> String {
         switch kind {
         case .modified: isCompact ? Format.shortDate(item.entry.modified) : Format.date(item.entry.modified)
         case .size: Format.size(item.entry.size)
         case .kind: item.kind
         default: location(of: item.path.parentFolder)
+        }
+    }
+
+    private func markVisibleDetailsNeedDisplay() {
+        let visible = outline.rows(in: outline.visibleRect)
+        guard visible.length > 0 else { return }
+        for row in visible.location..<(visible.location + visible.length) {
+            (outline.rowView(atRow: row, makeIfNecessary: false) as? ListRowView)?.invalidateDetails()
         }
     }
 
@@ -257,6 +285,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
             .map { $0.width + outline.intercellSpacing.width }.reduce(0, +)
         // The inset style keeps a margin on both sides.
         outline.tableColumns[0].width = max(140, width - others - 60)
+        markVisibleDetailsNeedDisplay()
     }
 
     private func setCompact(_ compact: Bool) {
@@ -269,7 +298,15 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         if compact { fullDateWidth = column.width }
         column.minWidth = compact ? 70 : 130
         column.width = compact ? 70 : fullDateWidth
-        outline.reloadData(forRowIndexes: IndexSet(integersIn: 0..<outline.numberOfRows), columnIndexes: [index])
+        let visible = outline.rows(in: outline.visibleRect)
+        if visible.length > 0 {
+            for row in visible.location..<(visible.location + visible.length) {
+                if let item = outline.item(atRow: row) as? FileItem,
+                   let rowView = outline.rowView(atRow: row, makeIfNecessary: false) as? ListRowView {
+                    rowView.showDetails(for: item, owner: self)
+                }
+            }
+        }
     }
 
     private var fittedWidth: CGFloat = 0
@@ -291,13 +328,19 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
             return
         }
 
-        // O(k) lookup via store/item identity instead of scanning all 10k rows.
+        // O(k) lookup via store index when no subfolder is expanded, else item identity.
         var rows = IndexSet()
         if pane.isSearching {
             for path in paths {
                 if let item = pane.searchItem(atPath: path) {
                     let row = outline.row(forItem: item)
                     if row >= 0 { rows.insert(row) }
+                }
+            }
+        } else if outline.numberOfRows == rootItems.count {
+            for path in paths {
+                if let idx = pane.store.index(of: path, in: pane.folder) {
+                    rows.insert(idx)
                 }
             }
         } else {
@@ -315,8 +358,15 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
     }
 
     override func scrollToTop(_ path: String) {
-        guard let item = pane.store.item(atPath: path) else { return }
-        let row = outline.row(forItem: item)
+        let row: Int
+        if !pane.isSearching, outline.numberOfRows == rootItems.count,
+           let idx = pane.store.index(of: path, in: pane.folder) {
+            row = idx
+        } else if let item = pane.store.item(atPath: path) {
+            row = outline.row(forItem: item)
+        } else {
+            return
+        }
         if row >= 0 { (view as? NSScrollView)?.scrollToTop(outline.rect(ofRow: row).minY - (outline.headerView?.frame.height ?? 0)) }
     }
 
@@ -344,20 +394,20 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
 
     // MARK: Contents
 
-    private func children(of item: Any?) -> [FileItem] {
-        guard let item = item as? FileItem else { return pane.items }
-        return pane.store.items(in: item.path) ?? []
-    }
-
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        let list = children(of: item)
-        let key = (item as? FileItem)?.path ?? pane.folder
-        displayedCounts[key] = list.count
-        return list.count
+        guard let parent = item as? FileItem else {
+            rootItems = pane.items
+            displayedCounts[pane.folder] = rootItems.count
+            return rootItems.count
+        }
+        let count = pane.store.items(in: parent.path)?.count ?? 0
+        displayedCounts[parent.path] = count
+        return count
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        children(of: item)[index]
+        guard let parent = item as? FileItem else { return rootItems[index] }
+        return (pane.store.items(in: parent.path) ?? [])[index]
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
@@ -375,42 +425,28 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
     }
 
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        FileRowView.make(in: outlineView)
+        let rowView = ListRowView.makeListRow(in: outlineView)
+        if let file = item as? FileItem {
+            rowView.showDetails(for: file, owner: self)
+        }
+        return rowView
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor column: NSTableColumn?, item: Any) -> NSView? {
-        guard let column, let kind = Column(rawValue: column.identifier.rawValue) else { return nil }
+        guard let column, Column(rawValue: column.identifier.rawValue) == .name else { return nil }
         let item = item as! FileItem
-        if kind == .name {
-            let cell = outlineView.makeView(withIdentifier: FileCell.identifier, owner: nil) as? FileCell
-                ?? FileCell(showsChevron: false)
-            cell.show(item)
-            return cell
-        }
-        let cell = outlineView.makeView(withIdentifier: column.identifier, owner: nil) as? NSTableCellView
-            ?? detailCell(column.identifier, alignment: kind == .size ? .right : .left)
-        cell.textField?.stringValue = detailText(for: kind, item: item)
+        let cell = outlineView.makeView(withIdentifier: FileCell.identifier, owner: nil) as? FileCell
+            ?? FileCell(showsChevron: false)
+        cell.show(item)
         return cell
     }
 
-    private func detailCell(_ identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment) -> NSTableCellView {
-        let cell = NSTableCellView()
-        cell.identifier = identifier
-        let label = NSTextField(labelWithString: "")
-        label.alignment = alignment
-        label.textColor = .secondaryLabelColor
-        label.lineBreakMode = .byTruncatingTail
-        label.allowsExpansionToolTips = true
-        label.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize + 1, weight: .regular)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(label)
-        cell.textField = label
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-        return cell
+    func outlineViewColumnDidResize(_ notification: Notification) {
+        markVisibleDetailsNeedDisplay()
+    }
+
+    func outlineViewColumnDidMove(_ notification: Notification) {
+        markVisibleDetailsNeedDisplay()
     }
 
     func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor column: NSTableColumn?, item: Any) -> String? {
@@ -449,5 +485,153 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         _ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int
     ) -> Bool {
         acceptDrop(info, onto: (item as? FileItem)?.path ?? pane.folder)
+    }
+}
+
+/// Row view for ListViewController that draws all non-editable detail columns
+/// (Date Modified, Size, Kind, Location) in one lightweight overlay subview,
+/// cutting per-row cell views and backing layers from 4 down to 1.
+private final class ListRowView: FileRowView {
+    private static let listRowIdentifier = NSUserInterfaceItemIdentifier("FoundListRow")
+    private let detailOverlay = DetailOverlayView()
+    private weak var outline: NSOutlineView?
+
+    static func makeListRow(in outline: NSOutlineView) -> ListRowView {
+        if let row = outline.makeView(withIdentifier: listRowIdentifier, owner: nil) as? ListRowView {
+            row.outline = outline
+            return row
+        }
+        let row = ListRowView()
+        row.identifier = listRowIdentifier
+        row.outline = outline
+        return row
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(detailOverlay)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isSelected: Bool {
+        didSet { if isSelected != oldValue { detailOverlay.needsDisplay = true } }
+    }
+
+    override var isEmphasized: Bool {
+        didSet { if isEmphasized != oldValue { detailOverlay.needsDisplay = true } }
+    }
+
+    override func layout() {
+        super.layout()
+        if detailOverlay.frame != bounds { detailOverlay.frame = bounds }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        detailOverlay.clear()
+    }
+
+    func showDetails(for item: FileItem, owner: ListViewController) {
+        detailOverlay.outline = outline
+        detailOverlay.rowView = self
+        detailOverlay.set(
+            modified: owner.detailText(for: .modified, item: item),
+            size: owner.detailText(for: .size, item: item),
+            kind: owner.detailText(for: .kind, item: item),
+            location: owner.pane.isSearching ? owner.detailText(for: .location, item: item) : "")
+    }
+
+    func invalidateDetails() {
+        detailOverlay.needsDisplay = true
+    }
+}
+
+private final class DetailOverlayView: NSView {
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize + 1, weight: .regular)
+    private static let textHeight = ceil(font.ascender - font.descender + font.leading)
+    private static let attributesNormal: [NSTextAlignment: [NSAttributedString.Key: Any]] = {
+        var map: [NSTextAlignment: [NSAttributedString.Key: Any]] = [:]
+        for alignment in [NSTextAlignment.left, .right] {
+            let p = NSMutableParagraphStyle()
+            p.alignment = alignment
+            p.lineBreakMode = .byTruncatingTail
+            map[alignment] = [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p]
+        }
+        return map
+    }()
+    private static let attributesEmphasized: [NSTextAlignment: [NSAttributedString.Key: Any]] = {
+        var map: [NSTextAlignment: [NSAttributedString.Key: Any]] = [:]
+        for alignment in [NSTextAlignment.left, .right] {
+            let p = NSMutableParagraphStyle()
+            p.alignment = alignment
+            p.lineBreakMode = .byTruncatingTail
+            map[alignment] = [.font: font, .foregroundColor: NSColor.alternateSelectedControlTextColor, .paragraphStyle: p]
+        }
+        return map
+    }()
+
+    weak var outline: NSOutlineView?
+    weak var rowView: ListRowView?
+    private var modified = ""
+    private var size = ""
+    private var kind = ""
+    private var location = ""
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    func clear() {
+        modified = ""
+        size = ""
+        kind = ""
+        location = ""
+    }
+
+    func set(modified: String, size: String, kind: String, location: String) {
+        if self.modified == modified && self.size == size && self.kind == kind && self.location == location {
+            return
+        }
+        self.modified = modified
+        self.size = size
+        self.kind = kind
+        self.location = location
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let outline, let rowView, outline.numberOfRows > 0 else { return }
+        let emphasized = rowView.isSelected && rowView.isEmphasized
+        let attrsByAlign = emphasized ? DetailOverlayView.attributesEmphasized : DetailOverlayView.attributesNormal
+        let y = ((bounds.height - DetailOverlayView.textHeight) / 2).rounded()
+        let h = DetailOverlayView.textHeight
+        let rowOriginX = rowView.frame.origin.x
+
+        for (colIdx, col) in outline.tableColumns.enumerated() where !col.isHidden {
+            guard let kindCol = ListViewController.Column(rawValue: col.identifier.rawValue),
+                  kindCol != .name else { continue }
+            let text: String = switch kindCol {
+            case .modified: modified
+            case .size: size
+            case .kind: kind
+            case .location: location
+            case .name: ""
+            }
+            guard !text.isEmpty else { continue }
+            let cellRect = outline.frameOfCell(atColumn: colIdx, row: 0)
+            let width = max(0, cellRect.width - 8)
+            guard width > 0 else { continue }
+            let drawRect = NSRect(x: cellRect.minX - rowOriginX + 4, y: y, width: width, height: h)
+            guard drawRect.intersects(dirtyRect) else { continue }
+            let alignment: NSTextAlignment = kindCol == .size ? .right : .left
+            (text as NSString).draw(
+                with: drawRect,
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                attributes: attrsByAlign[alignment]!)
+        }
     }
 }

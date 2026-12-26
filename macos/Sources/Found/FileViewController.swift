@@ -25,6 +25,11 @@ class FileViewController: NSViewController {
 
     /// A folder's contents changed; show them, keeping selection and scroll.
     func reload(_ folder: String) {}
+    /// Navigate to `folder` and apply `selecting` in one step without double selection notifications.
+    func reload(_ folder: String, selecting: Set<String>) {
+        reload(folder)
+        select(selecting, reveal: true)
+    }
     /// Apply a row-level diff for `folder`, falling back to `reload` when needed.
     func apply(diff: ListDiff, in folder: String, oldCount: Int) {
         reload(folder)
@@ -236,7 +241,7 @@ final class RowHover: NSObject {
     }
 }
 
-final class FileRowView: NSTableRowView {
+class FileRowView: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("FileRow")
 
     var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }

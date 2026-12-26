@@ -88,8 +88,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func windowWillClose(_ notification: Notification) { BrowserWindowController.open.remove(self) }
+    func windowWillClose(_ notification: Notification) {
+        palette?.tearDown()
+        palette = nil
+        BrowserWindowController.open.remove(self)
+    }
     func windowDidBecomeKey(_ notification: Notification) { Clipboard.check() }
+    func windowDidResignKey(_ notification: Notification) { palette?.close() }
 
     @objc private func willUndo(_ notification: Notification) {
         guard window?.isKeyWindow == true, let manager = notification.object as? UndoManager else { return }
@@ -123,14 +128,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if let other = otherPane(than: activePane) {
             split.removeSplitViewItem(split.splitViewItem(for: other)!)
             panes.removeAll { $0 === other }
-            split.splitView.layoutSubtreeIfNeeded()
         } else {
+            let half = activePane.view.frame.minX + activePane.view.frame.width / 2
             let pane = PaneController(folder: activePane.folder)
             add(pane)
-            split.splitView.layoutSubtreeIfNeeded()
-            let areas = split.splitView.arrangedSubviews
-            split.splitView.setPosition((areas[1].frame.minX + areas[2].frame.maxX) / 2, ofDividerAt: 1)
-            split.splitView.layoutSubtreeIfNeeded()
+            split.splitView.setPosition(half, ofDividerAt: 1)
             Motion.arrive(pane.view, from: CGVector(dx: 60, dy: 0))
         }
         activePane.showNewWidth()
@@ -188,21 +190,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         // Letting the split view animate would lay out every file again for
         // every frame; this does it once.
         inspectorItem.isCollapsed.toggle()
-        split.splitView.layoutSubtreeIfNeeded()
         panes.forEach { $0.showNewWidth() }
         if !inspectorItem.isCollapsed { Motion.arrive(inspector.view, from: CGVector(dx: 60, dy: 0)) }
     }
 
     @objc func showCommandPalette(_ sender: Any?) {
-        if let palette {
+        if let palette, palette.isShown {
             palette.close()
-            self.palette = nil
             return
         }
-        let next = CommandPaletteController(host: self)
-        next.onClosed = { [weak self] in self?.palette = nil }
-        palette = next
-        next.show()
+        if !activePane.isSearching { searchItem.endSearchInteraction() }
+        let target = palette ?? CommandPaletteController(host: self)
+        palette = target
+        target.show()
     }
     @objc func goToFavorite(_ sender: NSMenuItem) {
         if let path = sender.representedObject as? String { activePane.go(to: path) }

@@ -1,19 +1,16 @@
 import AppKit
 
 /// Compact strip where gathered files sit until copied or moved together into
-/// the current folder. Automatically hidden when empty.
+/// the current folder. Automatically hidden when empty, and builds its controls
+/// lazily on first open so empty panes pay no button/layout startup cost.
 final class ShelfBar: NSView {
     var onCopyHere: (() -> Void)?
     var onMoveHere: (() -> Void)?
     var onClear: (() -> Void)?
 
-    private let countLabel = NSTextField(labelWithString: "")
-    private let chipsStack = NSStackView()
-    private let chipsScroll = NSScrollView()
-    private let copyButton = NSButton(title: L("Copy Here"), target: nil, action: nil)
-    private let moveButton = NSButton(title: L("Move Here"), target: nil, action: nil)
-    private let clearButton = NSButton(title: L("Clear"), target: nil, action: nil)
-    private let row: NSStackView
+    private var countLabel: NSTextField?
+    private var chipsStack: NSStackView?
+    private var row: NSStackView?
     private var heightConstraint: NSLayoutConstraint!
     private var isOpen = false
     private var isTarget = false { didSet { if isTarget != oldValue { needsDisplay = true } } }
@@ -22,28 +19,42 @@ final class ShelfBar: NSView {
     /// Off in a pane that is not where "here" is.
     var isWanted = true { didSet { if isWanted != oldValue { refresh() } } }
     /// Where files that join the shelf fly to.
-    var landing: NSView { chipsStack.arrangedSubviews.last ?? self }
+    var landing: NSView { chipsStack?.arrangedSubviews.last ?? self }
 
     init() {
-        row = NSStackView(views: [countLabel, chipsScroll, copyButton, moveButton, clearButton])
         super.init(frame: .zero)
         registerForDraggedTypes([.fileURL])
         wantsLayer = true
         layer?.masksToBounds = true
+        heightConstraint = heightAnchor.constraint(equalToConstant: 0)
+        heightConstraint.isActive = true
 
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(refresh), name: ShelfStore.changed, object: nil)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func buildUIIfNeeded() {
+        guard row == nil else { return }
         let topLine = NSBox()
         topLine.boxType = .separator
 
+        let countLabel = NSTextField(labelWithString: "")
         countLabel.font = .systemFont(ofSize: 11, weight: .medium)
         countLabel.textColor = .secondaryLabelColor
         countLabel.setContentHuggingPriority(.required, for: .horizontal)
         countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        self.countLabel = countLabel
 
+        let chipsStack = NSStackView()
         chipsStack.orientation = .horizontal
         chipsStack.spacing = 6
         chipsStack.alignment = .centerY
         chipsStack.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
         chipsStack.translatesAutoresizingMaskIntoConstraints = false
+        self.chipsStack = chipsStack
 
         let doc = NSView()
         doc.translatesAutoresizingMaskIntoConstraints = false
@@ -56,6 +67,7 @@ final class ShelfBar: NSView {
             doc.heightAnchor.constraint(equalToConstant: 26),
         ])
 
+        let chipsScroll = NSScrollView()
         chipsScroll.documentView = doc
         chipsScroll.drawsBackground = false
         chipsScroll.hasHorizontalScroller = false
@@ -63,28 +75,27 @@ final class ShelfBar: NSView {
         chipsScroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
         chipsScroll.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        let copyButton = NSButton(title: L("Copy Here"), target: self, action: #selector(copyClicked))
+        let moveButton = NSButton(title: L("Move Here"), target: self, action: #selector(moveClicked))
+        let clearButton = NSButton(title: L("Clear"), target: self, action: #selector(clearClicked))
         for button in [copyButton, moveButton, clearButton] {
             button.controlSize = .small
             button.bezelStyle = .accessoryBarAction
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
-            button.target = self
         }
-        copyButton.action = #selector(copyClicked)
-        moveButton.action = #selector(moveClicked)
-        clearButton.action = #selector(clearClicked)
 
+        let row = NSStackView(views: [countLabel, chipsScroll, copyButton, moveButton, clearButton])
         row.spacing = 8
         row.alignment = .centerY
         row.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        self.row = row
 
         for view in [topLine, row] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
-        heightConstraint = heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
-            heightConstraint,
             topLine.topAnchor.constraint(equalTo: topAnchor),
             topLine.leadingAnchor.constraint(equalTo: leadingAnchor),
             topLine.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -93,18 +104,13 @@ final class ShelfBar: NSView {
             row.centerYAnchor.constraint(equalTo: centerYAnchor),
             chipsScroll.heightAnchor.constraint(equalToConstant: 26),
         ])
-
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(refresh), name: ShelfStore.changed, object: nil)
-        refresh()
     }
-
-    required init?(coder: NSCoder) { fatalError() }
 
     @objc func refresh() {
         let paths = isWanted ? ShelfStore.shared.paths : []
         guard !paths.isEmpty else { return close() }
-        countLabel.stringValue = L("Shelf (%d)", paths.count)
+        buildUIIfNeeded()
+        countLabel?.stringValue = L("Shelf (%d)", paths.count)
         open()
 
         for (path, chip) in chips where !paths.contains(path) {
@@ -114,7 +120,7 @@ final class ShelfBar: NSView {
         for path in paths where chips[path] == nil {
             let chip = ShelfChip(path: path) { ShelfStore.shared.remove(path) }
             chips[path] = chip
-            chipsStack.addArrangedSubview(chip)
+            chipsStack?.addArrangedSubview(chip)
             if window != nil { Motion.arrive(chip, scale: 0.8) }
         }
     }
@@ -127,18 +133,23 @@ final class ShelfBar: NSView {
         heightConstraint.constant = 38
         guard window != nil else { return }
         superview?.layoutSubtreeIfNeeded()
-        Motion.arrive(row, from: CGVector(dx: 0, dy: -38))
+        if let row { Motion.arrive(row, from: CGVector(dx: 0, dy: -38)) }
     }
 
     private func close() {
         guard isOpen else { return isHidden = true }
         isOpen = false
-        Motion.leave(row, to: CGVector(dx: 0, dy: -38)) { [weak self] in
+        let finish = { [weak self] in
             guard let self, !self.isOpen else { return }
             self.isHidden = true
             self.heightConstraint.constant = 0
             self.chips = [:]
-            self.chipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            self.chipsStack?.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        }
+        if let row {
+            Motion.leave(row, to: CGVector(dx: 0, dy: -38), then: finish)
+        } else {
+            finish()
         }
     }
 

@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs::Metadata;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::name::SortKey;
@@ -26,6 +27,8 @@ pub struct Entry {
     /// Milliseconds since 1970.
     pub modified: i64,
     pub created: i64,
+    /// Inode status change time (ctime), nanoseconds since 1970.
+    pub changed: i64,
     key: SortKey,
 }
 
@@ -77,6 +80,7 @@ impl Entry {
             size,
             modified: item.modified,
             created: item.created,
+            changed: item.changed,
             key,
         }
     }
@@ -90,6 +94,7 @@ impl Entry {
             is_hidden: sys::is_hidden(&name, meta),
             modified: sys::system_time_to_millis(meta.modified()),
             created: sys::system_time_to_millis(meta.created()),
+            changed: meta.ctime().wrapping_mul(1_000_000_000).wrapping_add(meta.ctime_nsec()),
             key: name::sort_key(&name),
             is_dir,
             is_symlink,
@@ -152,6 +157,7 @@ pub fn list(dir: &Path, show_hidden: bool, order: Order) -> io::Result<Vec<Entry
             size: if r.size < 0 { None } else { Some(r.size as u64) },
             modified: r.modified,
             created: r.created,
+            changed: r.changed,
             key: r.key,
         });
     }
@@ -166,6 +172,7 @@ pub struct ArenaEntry {
     pub size: i64,
     pub modified: i64,
     pub created: i64,
+    pub changed: i64,
     pub is_dir: bool,
     pub is_symlink: bool,
     pub is_hidden: bool,
@@ -259,6 +266,7 @@ pub fn list_arena(
             size,
             modified: item.modified,
             created: item.created,
+            changed: item.changed,
             is_dir,
             is_symlink,
             is_hidden: item.is_hidden,
@@ -413,6 +421,7 @@ mod tests {
                 assert_eq!(a.size, b.size, "size mismatch for {}", a.name);
                 assert_eq!(a.modified, b.modified, "modified mismatch for {}", a.name);
                 assert_eq!(a.created, b.created, "created mismatch for {}", a.name);
+                assert_eq!(a.changed, b.changed, "changed mismatch for {}", a.name);
             }
 
             // Also check list_arena matches list across every sort mode.
@@ -428,6 +437,7 @@ mod tests {
                         assert_eq!(r.size, e.size.map_or(-1, |s| s as i64));
                         assert_eq!(r.modified, e.modified);
                         assert_eq!(r.created, e.created);
+                        assert_eq!(r.changed, e.changed);
                         assert_eq!(r.is_dir, e.is_dir);
                         assert_eq!(r.is_symlink, e.is_symlink);
                         assert_eq!(r.is_hidden, e.is_hidden);
@@ -436,6 +446,22 @@ mod tests {
                 }
             }
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn xattr_write_bumps_changed_without_changing_modified() {
+        let dir = sys::test_dir("xattr-ctime");
+        let file = dir.join("tagged.txt");
+        fs::write(&file, "hello").unwrap();
+        let before = list(&dir, false, BY_NAME).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        sys::set_xattr(&file, "com.apple.metadata:_kMDItemUserTags", b"dummy").unwrap();
+        let after = list(&dir, false, BY_NAME).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(after.len(), 1);
+        assert_eq!(before[0].modified, after[0].modified);
+        assert_ne!(before[0].changed, after[0].changed);
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -2,8 +2,19 @@ import AppKit
 
 /// Draws one icon: its picture standing on a common line, and under it up to
 /// two lines of name. Laid out by hand, because it is resized while you pinch.
-final class IconView: NSView, FileFace {
+final class IconView: NSView, FileFace, NSCollectionViewElement {
     enum State { case plain, selected, selectedElsewhere, dropTarget }
+
+    private final class FittedName {
+        let text: NSAttributedString
+        let size: NSSize
+        let isSingleLine: Bool
+        init(text: NSAttributedString, size: NSSize, isSingleLine: Bool) {
+            self.text = text
+            self.size = size
+            self.isSingleLine = isSingleLine
+        }
+    }
 
     private static let top: CGFloat = 8
     private static let gap: CGFloat = 7
@@ -11,6 +22,12 @@ final class IconView: NSView, FileFace {
     private static let lineHeight = ceil(font.ascender - font.descender + font.leading)
     /// Everything in a cell that is not the picture.
     static let textHeight = top + gap + lineHeight * 2 + 8
+
+    private static let nameCache: NSCache<NSString, FittedName> = {
+        let cache = NSCache<NSString, FittedName>()
+        cache.countLimit = 800
+        return cache
+    }()
 
     let nameField = NameField()
     private let picture = PictureView()
@@ -28,6 +45,10 @@ final class IconView: NSView, FileFace {
     private var text = NSAttributedString()
     private var textSize = NSSize.zero
     private var textWidth: CGFloat = 0
+    private var isSingleLine = false
+    private var shownSelectedText = false
+    private var shownTextVersion = 0
+    private var appliedTextVersion = -1
 
     var state = State.plain {
         didSet {
@@ -38,6 +59,14 @@ final class IconView: NSView, FileFace {
         }
     }
     var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }
+
+    /// Layout sizes every cell in O(1); skip AppKit's default Auto Layout
+    /// `systemLayoutSizeFittingSize:` probe on every visible item.
+    func preferredLayoutAttributesFitting(
+        _ layoutAttributes: NSCollectionViewLayoutAttributes
+    ) -> NSCollectionViewLayoutAttributes {
+        layoutAttributes
+    }
 
     init() {
         super.init(frame: .zero)
@@ -57,6 +86,8 @@ final class IconView: NSView, FileFace {
         nameField.cell?.wraps = true
         nameField.maximumNumberOfLines = 2
         nameField.lineBreakMode = .byWordWrapping
+        // Avoid re-rasterizing glyph backing stores when only position moves during resize.
+        nameField.layerContentsRedrawPolicy = .onSetNeedsDisplay
         // The cell's own tooltip has the whole name and more.
         nameField.allowsExpansionToolTips = false
         nameField.onEditing = { [weak self] in
@@ -78,13 +109,14 @@ final class IconView: NSView, FileFace {
     // MARK: Contents
 
     var isPage: Bool { picture.isPage }
+    var isPreview: Bool { picture.castsShadow }
     var iconView: NSView { picture }
     var iconImage: NSImage? { picture.image }
 
-    func show(_ image: NSImage, isPage: Bool, isPreview: Bool = false, fades: Bool = false) {
+    func show(_ image: NSImage, cgImage: CGImage? = nil, isPage: Bool, isPreview: Bool = false, fades: Bool = false) {
         picture.castsShadow = isPreview
         picture.isPage = isPage
-        picture.image = image
+        picture.setImage(image, cgImage: cgImage)
         needsLayout = true
         if fades { Motion.crossFade(picture, duration: Motion.quick) }
     }
@@ -94,6 +126,7 @@ final class IconView: NSView, FileFace {
         self.name = name
         self.dimsExtension = dimsExtension
         textWidth = 0
+        isSingleLine = false
         needsLayout = true
     }
 
@@ -102,6 +135,7 @@ final class IconView: NSView, FileFace {
         guard colors != self.tags else { return }
         self.tags = colors
         textWidth = 0
+        isSingleLine = false
         needsLayout = true
     }
 
@@ -128,40 +162,69 @@ final class IconView: NSView, FileFace {
         picture.show(in: box, of: self)
 
         let nameTop = box.maxY + IconView.gap
-        plate.frame = NSRect(x: box.minX - 7, y: box.minY - 6, width: side + 14, height: side + 10)
+        let plateFrame = NSRect(x: box.minX - 7, y: box.minY - 6, width: side + 14, height: side + 10)
+        if plate.frame != plateFrame { plate.frame = plateFrame }
         if nameField.isCurrentlyEditing {
-            nameField.frame = NSRect(x: 2, y: nameTop, width: bounds.width - 4, height: IconView.lineHeight * 2)
-            pill.isHidden = true
+            let editFrame = NSRect(x: 2, y: nameTop, width: bounds.width - 4, height: IconView.lineHeight * 2)
+            if nameField.frame != editFrame { nameField.frame = editFrame }
+            if !pill.isHidden { pill.isHidden = true }
             return
         }
         // Measuring text is the slow part, so small steps in size share a result.
         let width = ((bounds.width - 12) / 8).rounded(.down) * 8
         if width != textWidth {
-            textWidth = width
-            fitName(in: width)
+            if isSingleLine, textWidth > 0, width >= textSize.width {
+                textWidth = width
+            } else {
+                textWidth = width
+                fitName(in: width)
+            }
         }
-        // A label keeps a little room of its own on each side.
-        nameField.frame = NSRect(
-            x: ((bounds.width - width) / 2).rounded() - 4, y: nameTop, width: width + 8, height: textSize.height)
-        pill.isHidden = false
-        pill.frame = NSRect(
+        // A label keeps a little room of its own on each side. Single-line labels
+        // keep their fitted width so resizing only moves origin without redrawing text.
+        let labelWidth = isSingleLine ? textSize.width : width
+        let labelFrame = NSRect(
+            x: ((bounds.width - labelWidth) / 2).rounded() - 4, y: nameTop,
+            width: labelWidth + 8, height: textSize.height)
+        if nameField.frame.size != labelFrame.size {
+            nameField.frame = labelFrame
+        } else if nameField.frame.origin != labelFrame.origin {
+            nameField.setFrameOrigin(labelFrame.origin)
+        }
+        if pill.isHidden { pill.isHidden = false }
+        let pillFrame = NSRect(
             x: ((bounds.width - textSize.width) / 2).rounded() - 5, y: nameTop - 1,
             width: textSize.width + 10, height: textSize.height + 2)
+        if pill.frame != pillFrame { pill.frame = pillFrame }
     }
 
     /// Two lines, and if that is not enough, the start and the end of the name:
     /// the end is where dates, numbers and extensions are.
     private func fitName(in width: CGFloat) {
+        let cacheKey: NSString? = tags.isEmpty ? "\(Int(width))|\(dimsExtension ? 1 : 0)|\(name)" as NSString : nil
+        if let cacheKey, let cached = IconView.nameCache.object(forKey: cacheKey) {
+            text = cached.text
+            textSize = cached.size
+            isSingleLine = cached.isSingleLine
+            shownTextVersion += 1
+            showName()
+            return
+        }
         func measure(_ string: String) -> (NSAttributedString, NSSize, fits: Bool) {
-            let text = NSMutableAttributedString(attributedString: Style.fileName(
-                string, font: IconView.font, alignment: .center, dimsExtension: dimsExtension))
-            if !tags.isEmpty {
+            let styled = Style.fileName(
+                string, font: IconView.font, alignment: .center, dimsExtension: dimsExtension)
+            let text: NSAttributedString
+            if tags.isEmpty {
+                text = styled
+            } else {
+                let mutable = NSMutableAttributedString(attributedString: styled)
                 let dots = NSTextAttachment()
                 dots.image = TagDotsView.image(of: tags)
-                let style = text.attributes(at: 0, effectiveRange: nil)
-                text.insert(NSAttributedString(string: "\u{2009}", attributes: style), at: 0)
-                text.insert(NSAttributedString(attachment: dots), at: 0)
-                text.addAttributes(style, range: NSRange(location: 0, length: 1))
+                let style = mutable.attributes(at: 0, effectiveRange: nil)
+                mutable.insert(NSAttributedString(string: "\u{2009}", attributes: style), at: 0)
+                mutable.insert(NSAttributedString(attachment: dots), at: 0)
+                mutable.addAttributes(style, range: NSRange(location: 0, length: 1))
+                text = mutable
             }
             let size = text.boundingRect(
                 with: NSSize(width: width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).size
@@ -180,17 +243,27 @@ final class IconView: NSView, FileFace {
         }
         text = best.0
         textSize = best.1
+        isSingleLine = best.1.height < IconView.lineHeight * 1.5
+        if let cacheKey {
+            IconView.nameCache.setObject(
+                FittedName(text: text, size: textSize, isSingleLine: isSingleLine), forKey: cacheKey)
+        }
+        shownTextVersion += 1
         showName()
     }
 
     private func showName() {
         guard !nameField.isCurrentlyEditing else { return }
-        guard state == .selected || state == .dropTarget else { return nameField.show(name, as: text) }
-        let bright = NSMutableAttributedString(attributedString: text)
-        bright.addAttribute(
+        let bright = state == .selected || state == .dropTarget
+        guard appliedTextVersion != shownTextVersion || shownSelectedText != bright else { return }
+        appliedTextVersion = shownTextVersion
+        shownSelectedText = bright
+        guard bright else { return nameField.show(name, as: text) }
+        let highlighted = NSMutableAttributedString(attributedString: text)
+        highlighted.addAttribute(
             .foregroundColor, value: NSColor.alternateSelectedControlTextColor,
-            range: NSRange(location: 0, length: bright.length))
-        nameField.show(name, as: bright)
+            range: NSRange(location: 0, length: highlighted.length))
+        nameField.show(name, as: highlighted)
     }
 
     // MARK: Colors
@@ -216,21 +289,44 @@ final class IconView: NSView, FileFace {
 private final class PictureView: NSView {
     private let content = StillLayer()
 
-    var image: NSImage? { didSet { if image !== oldValue { drawnSide = 0 } } }
+    private(set) var image: NSImage?
+    private var cgImage: CGImage?
+    private var shadowBounds = NSRect.zero
     var isPage = false {
         didSet {
             guard isPage != oldValue else { return }
             content.cornerRadius = isPage ? 3 : 0
             content.masksToBounds = isPage
             content.borderWidth = isPage ? 0.5 : 0
+            if !isPage {
+                shadowBounds = .zero
+                layer?.shadowPath = nil
+            }
         }
     }
     /// White paper on a white window needs one to be seen at all.
     var castsShadow = false {
         didSet { if castsShadow != oldValue { layer?.shadowOpacity = castsShadow ? 0.28 : 0 } }
     }
-    /// The size the picture was last made sharp for.
+    /// The size the picture was last made sharp for (used only when no CGImage was supplied).
     private var drawnSide: CGFloat = 0
+
+    func setImage(_ image: NSImage, cgImage: CGImage?) {
+        if let cgImage {
+            self.image = image
+            self.cgImage = cgImage
+            drawnSide = 0
+            if content.contents as AnyObject? !== cgImage {
+                content.contents = cgImage
+            }
+        } else {
+            if self.image !== image || self.cgImage != nil {
+                self.image = image
+                self.cgImage = nil
+                drawnSide = 0
+            }
+        }
+    }
 
     init() {
         super.init(frame: .zero)
@@ -255,11 +351,19 @@ private final class PictureView: NSView {
         guard let image, image.size.width > 0, image.size.height > 0 else { return }
         let ratio = min(box.width / image.size.width, box.height / image.size.height)
         let size = NSSize(width: (image.size.width * ratio).rounded(), height: (image.size.height * ratio).rounded())
-        frame = NSRect(x: (box.midX - size.width / 2).rounded(), y: box.maxY - size.height, width: size.width, height: size.height)
-        content.frame = bounds
+        let target = NSRect(x: (box.midX - size.width / 2).rounded(), y: box.maxY - size.height, width: size.width, height: size.height)
+        if frame != target { frame = target }
+        if content.frame != bounds { content.frame = bounds }
         // Without a path the shadow follows the shape, which costs more; few need it.
-        layer?.shadowPath = isPage ? CGPath(rect: bounds, transform: nil) : nil
-        // Icons hold every size; pick again only once this one looks soft.
+        if isPage {
+            if shadowBounds != bounds {
+                shadowBounds = bounds
+                layer?.shadowPath = CGPath(rect: bounds, transform: nil)
+            }
+        }
+        // When a pre-rasterized CGImage is supplied, CALayer scales it on the GPU
+        // without main-thread _NSImageLayerContents rasterization at CA commit.
+        guard cgImage == nil else { return }
         if box.width > drawnSide {
             drawnSide = box.width * 1.25
             content.contents = Motion.picture(image, side: drawnSide, scale: parent.window?.backingScaleFactor ?? 2)
