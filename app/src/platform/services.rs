@@ -282,11 +282,18 @@ pub fn compress(files: &[PathBuf]) -> Result<PathBuf, String> {
     let mut wanted = base;
     wanted.push(".zip");
     let wanted = parent.join(wanted);
-    let part = parent.join(format!(
-        ".found-{}-{:?}.zip",
+    // Both archivers can overwrite an existing path. Give them a private directory.
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = parent.join(format!(
+        ".found-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&scratch)
+        .map_err(|e| e.to_string())?;
+    let part = scratch.join("archive.zip");
     let mut command = if let [one] = files {
         let mut c = Command::new("/usr/bin/ditto");
         c.args(["-c", "-k", "--sequesterRsrc", "--keepParent"])
@@ -312,10 +319,12 @@ pub fn compress(files: &[PathBuf]) -> Result<PathBuf, String> {
             found_core::ops::rename(&part, &path).ok().map(|()| path)
         })
     });
-    placed.flatten().ok_or_else(|| {
+    let result = placed.flatten().ok_or_else(|| {
         let _ = std::fs::remove_file(&part);
         wrong()
-    })
+    });
+    let _ = std::fs::remove_dir(scratch);
+    result
 }
 /// A disk or server, as the sidebar shows it.
 #[derive(Clone, PartialEq)]

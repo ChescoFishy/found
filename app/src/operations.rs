@@ -571,6 +571,19 @@ mod tests {
         assert!(toggled(all, 6).iter().all(|(_, t)| t.is_empty()));
     }
     #[::core::prelude::v1::test]
+    fn compress_does_not_clobber_an_existing_temporary_file() {
+        let f = Folder::new("zip-temp");
+        let temp = format!(
+            ".found-{}-{:?}.zip",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        f.file(&temp, "mine");
+        let out = run(Work::Compress(vec![f.file("note", "note")]), false);
+        assert_eq!(f.read(&temp), "mine");
+        assert_eq!(out.made.len(), 1);
+    }
+    #[::core::prelude::v1::test]
     fn compressing_leaves_other_archives_alone() {
         let f = Folder::new("zip");
         let a = f.file("a.txt", "a");
