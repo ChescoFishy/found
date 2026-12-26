@@ -27,6 +27,7 @@ struct Theme {
     static let all: [Theme] = [
         .found,
         .greenbar,
+        .contact,
         .cyanotype,
         .herbarium,
         .overprint,
