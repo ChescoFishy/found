@@ -94,7 +94,7 @@ impl Browser {
         let from = if redo { &mut jobs.redo } else { &mut jobs.undo };
         let Some(work) = from.pop() else { return };
         // Moving files back is called after what is being undone.
-        let name = match &work {
+        let name = match work.operation() {
             Work::Transfer(Action::Move, items, _)
                 if items
                     .iter()

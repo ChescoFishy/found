@@ -32,11 +32,37 @@ pub enum Work {
     Compress(Vec<PathBuf>),
     Tags(Vec<PathBuf>, usize),
     Restore(TagList),
+    Guarded(Box<Work>, Vec<Option<FileId>>),
     /// Not files, but undone in the same order as they are.
     Layout(Box<customize::Kept>),
     Views(Box<settings::Views>),
 }
 impl Work {
+    pub fn operation(&self) -> &Self {
+        match self {
+            Self::Guarded(work, _) => work,
+            _ => self,
+        }
+    }
+    fn retain_sources(&mut self, mut keep: impl FnMut(&Path) -> bool) {
+        match self {
+            Self::Transfer(_, pairs, _) | Self::Rename(pairs) => pairs.retain(|(p, _)| keep(p)),
+            Self::Trash(paths) => paths.retain(|p| keep(p)),
+            Self::Restore(tags) => tags.retain(|(p, _)| keep(p)),
+            _ => {}
+        }
+    }
+    /// Remember the actual items for undo and redo. Paths alone may later
+    /// refer to other files, including after a non-undoable Replace.
+    fn guarded(mut self) -> Self {
+        let mut ids = vec![];
+        self.retain_sources(|path| {
+            ids.push(identity(path));
+            true
+        });
+        Self::Guarded(Box::new(self), ids)
+    }
+
     /// What the progress card says while it runs.
     pub fn title(&self) -> String {
         match self {
@@ -47,6 +73,7 @@ impl Work {
                 trf("Copying %@", &[&count(items.len())])
             }
             Self::Delete(paths, _) => trf("Deleting %@", &[&count(paths.len())]),
+            Self::Guarded(work, _) => work.title(),
             Self::Compress(_) => tr("Compress"),
             Self::Trash(_) => tr("Move to Trash"),
             _ => String::new(),
@@ -64,6 +91,7 @@ impl Work {
             Self::Create(..) => "New File",
             Self::Compress(_) => "Compress",
             Self::Tags(..) | Self::Restore(_) => "Tags",
+            Self::Guarded(work, _) => return work.name(),
             Self::Layout(kept) => kept.name(),
             Self::Views(_) => "View Options",
         })
@@ -316,6 +344,30 @@ fn transfer(
 pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -> Outcome {
     let mut out = Outcome::default();
     match work {
+        Work::Guarded(mut work, ids) => {
+            let mut ids = ids.into_iter();
+            let mut kept = 0;
+            work.retain_sources(|path| {
+                if ids
+                    .next()
+                    .flatten()
+                    .is_some_and(|id| identity(path) == Some(id))
+                {
+                    kept += 1;
+                    true
+                } else {
+                    out.fail(path, platform::error(libc::ESTALE));
+                    false
+                }
+            });
+            // A batch rename is one operation: don't apply part of a swap.
+            if kept == 0 || matches!(*work, Work::Rename(_)) && !out.errors.is_empty() {
+                return out;
+            }
+            let mut done = execute(*work, undo, tx);
+            done.errors.append(&mut out.errors);
+            return done;
+        }
         Work::Transfer(Action::Move, mut items, policy) if undo => {
             let mut lost = vec![];
             items.retain(|(from, to)| {
@@ -428,6 +480,7 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
         // Settings live on the main thread and never come here.
         Work::Layout(_) | Work::Views(_) => {}
     }
+    out.inverse = out.inverse.map(Work::guarded);
     out
 }
 /// Take a tag away if everything has it, otherwise add it where it is missing.
@@ -532,7 +585,7 @@ mod tests {
         left.sort();
         assert_eq!(left, ["a", "b"]);
         // Only the one that replaced nothing can be taken back.
-        let Some(Work::Transfer(_, back, _)) = done.inverse else {
+        let Work::Transfer(_, back, _) = done.inverse.as_ref().unwrap().operation() else {
             panic!()
         };
         assert_eq!(back.len(), 1);
@@ -553,6 +606,47 @@ mod tests {
         let again = run(back.inverse.unwrap(), false);
         assert!(again.errors.is_empty());
         assert_eq!(f.read("to/x.txt"), "x");
+    }
+    #[::core::prelude::v1::test]
+    fn undo_and_redo_do_not_move_an_unrelated_replacement() {
+        for redo in [false, true] {
+            let f = Folder::new("undo-replaced");
+            let from = f.file("from", "mine");
+            let to = f.0.join("to");
+            let done = run(
+                Work::Transfer(Action::Move, vec![(from.clone(), to.clone())], None),
+                false,
+            );
+            let (work, target) = if redo {
+                (run(done.inverse.unwrap(), true).inverse.unwrap(), from)
+            } else {
+                (done.inverse.unwrap(), to)
+            };
+            std::fs::rename(&target, f.0.join("elsewhere")).unwrap();
+            std::fs::write(&target, "somebody else's").unwrap();
+            let out = run(work, !redo);
+            assert_eq!(
+                std::fs::read_to_string(target).ok().as_deref(),
+                Some("somebody else's")
+            );
+            assert_eq!(out.errors.len(), 1);
+            assert!(out.inverse.is_none());
+        }
+    }
+    #[::core::prelude::v1::test]
+    fn a_replaced_item_does_not_prevent_other_moves_being_undone() {
+        let f = Folder::new("partial-undo");
+        let items = ["a", "b"].map(|n| (f.file(n, n), f.0.join(format!("{n}-moved"))));
+        let done = run(Work::Transfer(Action::Move, items.into(), None), false);
+        std::fs::rename(f.0.join("b-moved"), f.0.join("saved")).unwrap();
+        f.file("b-moved", "other");
+        let back = run(done.inverse.unwrap(), true);
+        assert_eq!(back.errors.len(), 1);
+        assert_eq!(f.read("b-moved"), "other");
+        assert_eq!(f.read("a"), "a");
+        let again = run(back.inverse.unwrap(), false);
+        assert!(again.errors.is_empty());
+        assert_eq!(f.read("a-moved"), "a");
     }
     #[::core::prelude::v1::test]
     fn failed_undo_reports_and_offers_nothing() {
