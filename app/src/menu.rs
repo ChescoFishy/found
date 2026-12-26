@@ -363,9 +363,10 @@ pub fn install(cx: &mut App) {
     cx.on_action(|run: &Run, cx| match run.0 {
         "Quit Found" => quit(cx),
         "New Window" | "New Tab" => {
-            let start = cx.global::<Settings>().start.clone();
-            launch(Tabs::new(start.unwrap_or_else(home)), cx)
+            let folder = cx.global::<Settings>().first_folder();
+            launch(Tabs::new(folder), cx)
         }
+        "Settings…" => Browser::open_settings("General", cx),
         "Hide Found" => cx.hide(),
         "Hide Others" => cx.hide_other_apps(),
         "Show All" => cx.unhide_other_apps(),

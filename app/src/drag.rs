@@ -78,9 +78,16 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
 }
 impl Browser {
     pub fn receive(&mut self, files: Vec<PathBuf>, into: PathBuf, w: &Window, cx: &mut Cx) {
-        let copy = w.modifiers().alt;
+        let bin = into == customize::trash();
+        let copy = w.modifiers().alt && !bin;
         if !fits(files.iter().map(PathBuf::as_path), &into, copy) {
             return;
+        }
+        if bin {
+            // Wherever the Trash is shown. macOS notes there where things
+            // came from, and other disks have one of their own.
+            let work = operations::Work::Trash(operations::outermost(files));
+            return self.perform(work, Default::default(), cx);
         }
         let task = cx.background_executor().spawn(async move {
             let device = |m: std::fs::Metadata| found_core::sys::file_id(&m).0;

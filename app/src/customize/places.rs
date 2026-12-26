@@ -3,7 +3,10 @@
 use super::*;
 use context::Choices;
 use locale::trf;
-use platform::watch::Watch;
+use platform::{
+    identity::{self, Identity},
+    watch::Watch,
+};
 use theme::{Icons, look};
 use view::tip;
 
@@ -87,11 +90,14 @@ impl Layout {
 struct Found {
     disks: Vec<Disk>,
     missing: HashSet<PathBuf>,
+    /// Folders that another app renamed or moved.
+    moved: operations::Pairs,
+    known: HashMap<PathBuf, Identity>,
     watch: Option<(Watch, platform::Cancellation)>,
 }
 /// Look for everything the sidebar could show. Asks for facts about folders
 /// but opens none, which macOS would ask you about first.
-fn look_for(paths: HashSet<PathBuf>) -> Found {
+fn look_for(paths: HashSet<PathBuf>, before: HashMap<PathBuf, Identity>) -> Found {
     // Watching comes first, so nothing is missed between the two.
     let watch = Watch::new(Path::new("/Volumes"), []).ok();
     let mut disks = platform::volumes();
@@ -107,10 +113,29 @@ fn look_for(paths: HashSet<PathBuf>) -> Found {
         )
     }
     let trash = trash();
-    let gone = |p: &PathBuf| *p != trash && !p.is_dir();
+    let (mut missing, mut moved, mut known) = (HashSet::new(), vec![], HashMap::new());
+    for path in paths {
+        let now = identity::of(&path);
+        // The Trash can be there and still not let anyone look.
+        if now.is_none() && path != trash {
+            let old = before.get(&path);
+            let place = old.and_then(|old| identity::place(*old, &path));
+            if let Some(place) = place {
+                known.extend(old.map(|old| (place.clone(), *old)));
+                moved.push((path, place));
+                continue;
+            }
+            known.extend(old.map(|old| (path.clone(), *old)));
+            missing.insert(path);
+        } else if let Some(now) = now {
+            known.insert(path, now);
+        }
+    }
     Found {
-        missing: paths.into_iter().filter(gone).collect(),
         disks,
+        missing,
+        moved,
+        known,
         watch,
     }
 }
@@ -121,11 +146,14 @@ impl Browser {
         let layout = &self.settings.layout;
         let ranked = layout.ranked(1).into_iter().take(PROBES);
         let placed = layout.sections.iter().flat_map(|s| &s.items);
-        let paths = placed.map(|p| &p.path).chain(ranked).cloned().collect();
+        let tools = layout.toolbar.folders();
+        let paths = placed.map(|p| &p.path).chain(ranked).chain(tools);
+        let paths = paths.chain(self.settings.viewed()).cloned().collect();
+        let known = self.settings.known.clone();
         self.custom.watch = None;
         let task = cx
             .background_executor()
-            .spawn(async move { look_for(paths) });
+            .spawn(async move { look_for(paths, known) });
         cx.spawn(async move |this, cx| {
             let found = task.await;
             let watch = this.update(cx, |app, cx| {
@@ -140,6 +168,15 @@ impl Browser {
                     cx.notify()
                 }
                 app.place_disks(cx);
+                for (from, to) in &found.moved {
+                    app.settings.moved(from, to)
+                }
+                cx.global_mut::<jobs::Jobs>().follow(&found.moved);
+                if app.settings.known != found.known || !found.moved.is_empty() {
+                    app.settings.known = found.known;
+                    app.save(cx);
+                    cx.notify()
+                }
                 watch
             });
             let Ok(Some(watch)) = watch else { return };
@@ -317,27 +354,6 @@ impl Browser {
                     app.go(path.clone(), cx)
                 }
             }));
-        if place.path == trash() {
-            let wash = Rgba {
-                a: 0.28,
-                ..t.accent
-            };
-            let throw = |app: &mut Self, files: Vec<PathBuf>, cx: &mut Cx| {
-                let work = operations::Work::Trash(operations::outermost(files));
-                app.perform(work, Default::default(), cx)
-            };
-            return cell
-                .drag_over::<drag::Drag>(move |s, _, _, _| s.bg(wash))
-                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(wash))
-                .on_drop(cx.listener(move |app, d: &drag::Drag, _, cx| {
-                    cx.stop_propagation();
-                    throw(app, d.paths(), cx)
-                }))
-                .on_drop(cx.listener(move |app, d: &ExternalPaths, _, cx| {
-                    cx.stop_propagation();
-                    throw(app, d.0.to_vec(), cx)
-                }));
-        }
         drag::target(cell, place.path.clone(), cx)
     }
     /// Folders from outside dropped here get a shortcut in this section.

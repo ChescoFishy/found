@@ -194,6 +194,12 @@ impl Default for Toolbar {
     }
 }
 impl Toolbar {
+    pub fn folders(&self) -> impl Iterator<Item = &PathBuf> {
+        self.items.iter().filter_map(|tool| match tool {
+            Folder(path) => Some(path),
+            _ => None,
+        })
+    }
     pub fn normalize(&mut self) {
         let mut seen = vec![];
         self.items.retain(|tool| {

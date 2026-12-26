@@ -215,6 +215,7 @@ fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
 }
 /// Nothing is deleted for good without this question.
 pub fn delete_question(paths: Vec<PathBuf>) -> Box<Question> {
+    let paths = outermost(paths);
     let what = match &paths[..] {
         [one] => format!("“{}”", name(one)),
         _ => count(paths.len()),

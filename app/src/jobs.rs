@@ -55,7 +55,7 @@ impl Jobs {
         }
     }
     /// Something moved. Layouts to go back to have to know where it is now.
-    fn follow(&mut self, moved: &operations::Pairs) {
+    pub fn follow(&mut self, moved: &operations::Pairs) {
         for work in self.undo.iter_mut().chain(&mut self.redo) {
             for (from, to) in moved {
                 match work {

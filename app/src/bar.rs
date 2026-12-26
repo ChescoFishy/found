@@ -334,6 +334,8 @@ impl Browser {
         let strong = self.active == i || self.panes.len() == 1;
         let steps = steps(&target);
         let last = steps.len() - 1;
+        // Houses and disks are wider than letters are high.
+        let sign = b.size + 5.;
         let widths: Vec<_> = steps
             .iter()
             .enumerate()
@@ -350,8 +352,8 @@ impl Browser {
                     0.
                 };
                 let icon = match s.symbol {
-                    Some(_) if named => b.size + 8.,
-                    Some(_) => b.size + 4.,
+                    Some(_) if named => sign + 4.,
+                    Some(_) => sign,
                     None => 0.,
                 };
                 (text + icon + 13.).min(if j == last { 260. } else { 150. })
@@ -446,7 +448,9 @@ impl Browser {
                 .hover(move |s| s.bg(if b.plates { t.pressed } else { t.hover }))
                 .text_color(color)
                 .when(is_last && strong, |d| d.font_weight(FontWeight::MEDIUM))
-                .when_some(step.symbol, |d, s| d.child(symbol(s, b.size, color)))
+                .when_some(step.symbol, |d, s| {
+                    d.child(symbol_in(sign, s, b.size, color))
+                })
                 .when(named, |d| {
                     d.child(
                         div()

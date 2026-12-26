@@ -233,6 +233,12 @@ fn main() {
             .filter_map(|u| url::Url::parse(u).ok()?.to_file_path().ok());
         paths.for_each(|path| drop(asked.try_send(path)))
     });
+    app.on_reopen(|cx| {
+        // The Dock can ask before the settings are read.
+        if let Some(settings) = cx.try_global::<Settings>() {
+            launch(Tabs::new(settings.first_folder()), cx)
+        }
+    });
     app.run(move |cx| {
         input::bind(cx);
         cx.set_global(session::Shelf::default());
@@ -249,10 +255,7 @@ fn main() {
             };
             if windows.is_empty() {
                 windows.push(Tabs::new(
-                    explicit
-                        .or_else(|| settings.start.clone())
-                        .or_else(|| settings.last.clone())
-                        .unwrap_or_else(home),
+                    explicit.unwrap_or_else(|| settings.first_folder()),
                 ))
             }
             (settings, windows)
@@ -276,12 +279,8 @@ fn main() {
             async {}
         })
         .detach();
-        cx.on_window_closed(|cx, id| {
-            session::Windows::close(id, cx);
-            if cx.windows().is_empty() {
-                cx.quit()
-            }
-        })
-        .detach();
+        // Without windows Found stays, so a long copy goes on to its end.
+        cx.on_window_closed(|cx, id| session::Windows::close(id, cx))
+            .detach();
     });
 }

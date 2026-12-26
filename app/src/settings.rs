@@ -97,6 +97,8 @@ pub struct Settings {
     pub last: Option<PathBuf>,
     pub base: Options,
     folders: HashMap<PathBuf, Patch>,
+    /// To find the folders in here again when another app moves them.
+    pub known: HashMap<PathBuf, platform::identity::Identity>,
     pub everywhere: bool,
     pub density: i8,
     pub dates: usize,
@@ -119,6 +121,7 @@ impl Default for Settings {
             last: None,
             base: Default::default(),
             folders: Default::default(),
+            known: Default::default(),
             everywhere: false,
             density: 0,
             dates: 0,
@@ -176,6 +179,11 @@ fn relocate(folders: &mut HashMap<PathBuf, Patch>, from: &Path, to: &Path) {
     }
 }
 impl Settings {
+    /// Where a window begins that no other one leads to.
+    pub fn first_folder(&self) -> PathBuf {
+        let folder = self.start.clone().or_else(|| self.last.clone());
+        folder.unwrap_or_else(home)
+    }
     fn inherited(&self, path: &Path, own: bool) -> Options {
         let mut o = self.base;
         for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -199,6 +207,10 @@ impl Settings {
     pub fn moved(&mut self, from: &Path, to: &Path) {
         self.layout.moved(from, to);
         relocate(&mut self.folders, from, to)
+    }
+    /// The folders that have a view of their own.
+    pub fn viewed(&self) -> impl Iterator<Item = &PathBuf> {
+        self.folders.keys()
     }
     pub fn swap(&mut self, views: Views) -> Views {
         Views {

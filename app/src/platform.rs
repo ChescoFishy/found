@@ -40,6 +40,7 @@ pub fn import_settings() -> Settings {
     s.everywhere = read("viewChanges") != 0;
     s
 }
+pub mod identity;
 mod kinds;
 mod pictures;
 mod popup;

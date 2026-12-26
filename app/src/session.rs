@@ -586,11 +586,12 @@ impl Browser {
             "Show Next Tab" => self.switch_tab((i + 1) % n, cx),
             "Show Previous Tab" => self.switch_tab((i + n - 1) % n, cx),
             "Two Panes" => {
+                let path = p.path().to_owned();
+                self.leave_field(w, cx);
                 if self.panes.len() == 2 {
                     self.panes.remove(1 - self.active);
                     self.active = 0
                 } else {
-                    let path = p.path().to_owned();
                     self.panes.push(Pane::new(path));
                     self.load(1, cx);
                     self.active = 1
@@ -598,7 +599,8 @@ impl Browser {
                 self.persist(cx)
             }
             "Other Pane" if self.panes.len() == 2 => {
-                self.active = 1 - self.active;
+                self.leave_field(w, cx);
+                self.activate(1 - self.active, cx);
                 self.persist(cx)
             }
             "Copy to Other Pane" | "Move to Other Pane" if self.panes.len() == 2 => self.transfer(

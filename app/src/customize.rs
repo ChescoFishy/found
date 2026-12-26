@@ -86,7 +86,7 @@ fn standard_symbol(path: &Path) -> Option<&'static str> {
         _ => None,
     }
 }
-fn trash() -> PathBuf {
+pub fn trash() -> PathBuf {
     home().join(".Trash")
 }
 fn cloud() -> PathBuf {
@@ -422,6 +422,8 @@ impl Layout {
                 *p = next
             }
         }
+        // Two shortcuts can have become one.
+        self.toolbar.normalize()
     }
 }
 /// What becomes of the visits when a layout is put back.
@@ -575,6 +577,10 @@ mod tests {
         assert!(l.item(a).is_none());
         assert!(l.item(b).is_some());
         assert_eq!(l.visits[b].count, 3);
+        let folder = |p: &Path| toolbar::Tool::Folder(p.into());
+        l.toolbar.items = vec![folder(a), folder(b)];
+        l.moved(a, b);
+        assert_eq!(l.toolbar.items, [folder(b)]);
     }
     #[::core::prelude::v1::test]
     fn moving_preserves_color_and_uniqueness() {
