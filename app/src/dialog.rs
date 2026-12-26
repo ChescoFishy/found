@@ -181,6 +181,8 @@ impl Browser {
             }
             "Icon and Color" => self.type_symbol(&text, cx),
             "Batch Rename" => {
+                // Return must not apply the previous text while the new plan is pending.
+                self.edit.preview.clear();
                 let paths = self.edit.paths.clone();
                 let other = self.other.read(cx).content.to_string();
                 let mode = self.batch(text, other);
