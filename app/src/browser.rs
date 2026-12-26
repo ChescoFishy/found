@@ -7,6 +7,21 @@ pub struct History {
     forward: Vec<PathBuf>,
 }
 impl History {
+    pub fn can(&self, forward: bool) -> bool {
+        !if forward { &self.forward } else { &self.back }.is_empty()
+    }
+    /// Where back or forward leads, the nearest first.
+    pub fn along(&self, forward: bool) -> impl Iterator<Item = &PathBuf> {
+        if forward { &self.forward } else { &self.back }
+            .iter()
+            .rev()
+    }
+    pub fn at(path: PathBuf) -> Self {
+        Self {
+            path,
+            ..Default::default()
+        }
+    }
     fn visit(&mut self, to: PathBuf) {
         if to != self.path {
             self.back.push(std::mem::replace(&mut self.path, to));
@@ -24,12 +39,63 @@ impl History {
         true
     }
 }
+/// The selected paths. Every change gives a new revision, so what is worked
+/// out from a selection, such as its size, is worked out once.
+#[derive(Default)]
+pub struct Selection {
+    paths: HashSet<PathBuf>,
+    pub revision: u64,
+}
+impl From<HashSet<PathBuf>> for Selection {
+    fn from(paths: HashSet<PathBuf>) -> Self {
+        Self {
+            paths,
+            revision: revision(),
+        }
+    }
+}
+impl std::ops::Deref for Selection {
+    type Target = HashSet<PathBuf>;
+    fn deref(&self) -> &Self::Target {
+        &self.paths
+    }
+}
+impl std::ops::DerefMut for Selection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = revision();
+        &mut self.paths
+    }
+}
+fn revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Relaxed)
+}
+/// Facts about the selection, valid while neither it nor the rows change.
+#[derive(Default)]
+pub struct Picked {
+    stamp: (u64, u64),
+    pub drag: drag::Drag,
+    pub bytes: u64,
+    /// The number of items of each sort that `bytes` leaves out or includes.
+    pub folders: usize,
+    /// All of them have a size, so `bytes` leaves nothing out.
+    pub sized: bool,
+    /// All of them are in the same folder.
+    pub together: bool,
+}
 #[derive(Default)]
 pub struct Pane {
+    pub query: String,
+    pub search_task: Option<Task<()>>,
     pub history: History,
     pub rows: Arc<Vec<Entry>>,
-    pub drag: Option<drag::Drag>,
-    pub selected: HashSet<PathBuf>,
+    /// Tells one listing from another.
+    pub revision: u64,
+    pub picked: Picked,
+    pub selected: Selection,
+    /// Bring the selection into view once the rows are there.
+    pub reveal: bool,
     pub cursor: Option<usize>,
     pub anchor: Option<usize>,
     pub scroll: UniformListScrollHandle,
@@ -41,8 +107,20 @@ pub struct Pane {
     pub expanded: HashSet<PathBuf>,
     pub sizes: bool,
     pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
-    pub child: Arc<Vec<Entry>>,
-    pub error: String,
+    pub width: f32,
+    pub grid: files::Grid,
+    /// The columns of the list that fit, by field, and how wide they are.
+    pub fields: Vec<(usize, f32)>,
+    /// Goes up with every folder shown, for it to come in from its side.
+    pub arrival: u64,
+    pub heading: theme::Heading,
+    /// The columns before and after the one with the keyboard.
+    pub before: Vec<columns::Level>,
+    pub after: Option<columns::Level>,
+    pub after_watch: Option<platform::Cancellation>,
+    pub across: ScrollHandle,
+    /// Why the folder can't be read, as the engine numbers it.
+    pub error: Option<i32>,
 }
 impl Pane {
     pub fn new(path: PathBuf) -> Self {
@@ -57,6 +135,10 @@ impl Pane {
     }
     pub fn path(&self) -> &Path {
         &self.history.path
+    }
+    /// Other rows are on show, however they came to be.
+    pub fn renew(&mut self) {
+        self.revision = revision()
     }
     pub fn select(&mut self, i: usize, m: Modifiers) {
         let Some(e) = self.rows.get(i) else { return };
@@ -80,6 +162,40 @@ impl Pane {
         self.scroll
             .scroll_to_item(i / self.columns, ScrollStrategy::Nearest);
     }
+    /// Called before drawing. A walk through the rows, but only after a change.
+    pub fn pick(&mut self) {
+        let stamp = (self.selected.revision, self.revision);
+        if self.picked.stamp == stamp {
+            return;
+        }
+        let mut p = Picked {
+            stamp,
+            together: true,
+            sized: true,
+            ..Default::default()
+        };
+        let mut files = Vec::with_capacity(self.selected.len());
+        if !self.selected.is_empty() {
+            for e in self.rows.iter().filter(|e| self.selected.contains(&e.path)) {
+                p.folders += usize::from(e.is_folder());
+                p.bytes += e.size.unwrap_or(0);
+                p.sized &= e.size.is_some() && (!e.is_dir || self.sizes);
+                files.push((e.path.clone(), e.is_dir));
+            }
+        }
+        let parent = files.first().and_then(|(p, _)| p.parent());
+        p.together = files.iter().all(|(p, _)| p.parent() == parent);
+        p.drag = drag::Drag(Arc::new(files));
+        self.picked = p
+    }
+    /// How many lines are on show, which is how far a page goes.
+    fn page(&self) -> usize {
+        let state = self.scroll.0.borrow();
+        let shown = state.base_handle.bounds().size.height;
+        let all = state.last_item_size.map_or(px(0.), |s| s.contents.height);
+        let lines = self.rows.len().div_ceil(self.columns.max(1)) as f32;
+        ((lines * (shown / all.max(px(1.)))) as usize).max(2) - 1
+    }
     pub fn paths(&self) -> Vec<PathBuf> {
         self.rows
             .iter()
@@ -89,6 +205,7 @@ impl Pane {
     }
 }
 pub fn replace_rows(p: &mut Pane, rows: Arc<Vec<Entry>>, cx: &mut Cx) {
+    p.revision = revision();
     let old = std::mem::replace(&mut p.rows, rows);
     cx.background_executor()
         .spawn(async move { drop(old) })
@@ -97,43 +214,84 @@ pub fn replace_rows(p: &mut Pane, rows: Arc<Vec<Entry>>, cx: &mut Cx) {
 impl Browser {
     pub fn go(&mut self, to: PathBuf, cx: &mut Cx) {
         let p = self.current();
-        let prev = p.path().to_owned();
+        let from = p.path().to_owned();
+        p.fold();
+        let heading = if to.starts_with(p.path()) {
+            theme::Heading::Inward
+        } else if p.path().starts_with(&to) {
+            theme::Heading::Outward
+        } else {
+            theme::Heading::Elsewhere
+        };
+        let same = to == *p.path();
         p.history.visit(to);
-        self.arrive(prev, cx);
+        self.arrive(from, heading, !same, cx)
     }
-    fn arrive(&mut self, prev: PathBuf, cx: &mut Cx) {
-        self.message.clear();
+    fn arrive(&mut self, from: PathBuf, heading: theme::Heading, new: bool, cx: &mut Cx) {
+        self.message = None;
+        self.rename_after = None;
+        if matches!(self.panel, "Find" | "Rename" | "Go to Folder") {
+            self.panel = ""
+        }
         let p = self.current();
+        p.query.clear();
+        p.search_task = None;
+        p.heading = heading;
+        p.arrival += 1;
         replace_rows(p, Arc::default(), cx);
-        p.selected = HashSet::from([prev]);
+        // Going out leaves the folder one comes from chosen.
+        let inside = from.strip_prefix(p.path()).ok();
+        let first = inside.and_then(|rest| rest.components().next());
+        p.selected = first
+            .map(|name| p.path().join(name))
+            .into_iter()
+            .collect::<HashSet<_>>()
+            .into();
+        p.reveal = true;
         p.cursor = None;
         p.anchor = None;
         p.scroll = Default::default();
-        p.error.clear();
+        p.across = Default::default();
+        p.error = None;
         p.expanded.clear();
-        p.child = Default::default();
+        let path = p.path().to_owned();
+        if new {
+            self.settings.layout.visit(&path);
+        }
+        self.settings.last = Some(path);
+        self.save(cx);
+        self.persist(cx);
         self.load(self.active, cx);
     }
     fn step(&mut self, forward: bool, cx: &mut Cx) {
-        let prev = self.pane().path().to_owned();
-        if self.current().history.step(forward) {
-            self.arrive(prev, cx)
-        }
+        self.step_by(forward, 1, cx)
     }
-    fn open(&mut self, cx: &mut Cx) {
-        let p = self.pane();
-        let paths = p.paths();
-        if paths.len() == 1 && p.rows.iter().any(|r| r.path == paths[0] && r.is_folder()) {
-            self.go(paths[0].clone(), cx)
-        } else {
-            for path in paths {
-                platform::open(path)
-            }
+    pub fn step_by(&mut self, forward: bool, steps: usize, cx: &mut Cx) {
+        let p = self.current();
+        if !p.history.can(forward) {
+            return;
         }
+        let from = p.path().to_owned();
+        p.fold();
+        for _ in 0..steps {
+            p.history.step(forward);
+        }
+        let heading = if forward {
+            theme::Heading::Inward
+        } else {
+            theme::Heading::Outward
+        };
+        self.arrive(from, heading, true, cx)
     }
     pub fn run(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
-        if matches!(self.panel, "Actions" | "Tags") {
-            self.panel = ""
+        // Menus say when something asks for more; here it is one command.
+        let cmd = match cmd {
+            "View Options for This Folder…" => "View Options",
+            "Open Selection" => "Open",
+            cmd => cmd.strip_suffix('…').unwrap_or(cmd),
+        };
+        if self.page.is_some() {
+            return self.run_in_settings(cmd, w, cx);
         }
         if self.panel == "Confirm"
             && !matches!(
@@ -149,8 +307,26 @@ impl Browser {
         {
             return;
         }
+        if self.customize(cmd, w, cx) || self.workspace_action(cmd, w, cx) {
+            return;
+        }
+        if let Some(theme) = theme::index(cmd) {
+            self.settings.theme = theme;
+            self.save(cx);
+            cx.notify();
+            return;
+        }
         let p = self.pane();
         match cmd {
+            "Home" => self.go(home(), cx),
+            "Applications" => self.go("/Applications".into(), cx),
+            "Desktop" | "Documents" | "Downloads" => self.go(home().join(cmd), cx),
+            "Minimize" => w.minimize_window(),
+            "Zoom" => w.zoom_window(),
+            "Hide Found" => cx.hide(),
+            "Hide Others" => cx.hide_other_apps(),
+            "Show All" => cx.unhide_other_apps(),
+            "About Found" => self.panel = cmd,
             "Back" => self.step(false, cx),
             "Forward" => self.step(true, cx),
             "Enclosing Folder" => {
@@ -158,17 +334,25 @@ impl Browser {
                     self.go(parent.to_owned(), cx)
                 }
             }
-            "Open" => self.open(cx),
+            "Open" => self.open(false, cx),
             "Reload" => self.load(self.active, cx),
+            // Columns of folders have nothing in common to choose from.
             "Select All" => {
-                self.current().selected = p.rows.iter().map(|e| e.path.clone()).collect()
+                self.current().selected = p
+                    .rows
+                    .iter()
+                    .map(|e| e.path.clone())
+                    .collect::<HashSet<_>>()
+                    .into()
             }
-            "Toggle Sidebar" => self.sidebar = !self.sidebar,
-            "New Window" => launch(p.path().to_owned(), cx),
-            "Close" => w.remove_window(),
-            "Quit Found" => cx.quit(),
-            "Settings" => self.panel = "General",
-            "View Options" | "General" | "Views" | "Files" => self.panel = cmd,
+            "Toggle Sidebar" => {
+                self.sidebar = !self.sidebar;
+                self.persist(cx)
+            }
+            "Quit Found" => menu::quit(cx),
+            "Settings" => cx.defer(|cx| Browser::open_settings("General", cx)),
+            "Themes" => cx.defer(|cx| Browser::open_settings("Themes", cx)),
+            "View Options" => self.panel = if self.panel == cmd { "" } else { cmd },
             "Dismiss" => self.dismiss(w, cx),
             _ => self.file_action(cmd, w, cx),
         }
@@ -178,63 +362,31 @@ impl Browser {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
+        if self.page.is_some() {
+            return;
+        }
+        if matches!(self.panel, "Find" | "Command Palette") {
+            return self.search_key(k, w, cx);
+        }
         if !self.panel.is_empty() {
-            self.panel_key(k, w, cx);
-            return;
+            return self.panel_key(k, w, cx);
         }
-        if !m.platform
-            && (key == "enter" || key == "space" && self.typing.0.elapsed().as_secs() > 0)
-        {
-            self.run(
-                if key == "enter" {
-                    "Rename"
-                } else {
-                    "Quick Look"
-                },
-                w,
-                cx,
-            );
-            return;
+        if key == "escape" && !self.pane().query.is_empty() {
+            return self.end_search(cx);
         }
-        if m.platform {
-            let cmd = match key {
-                "n" if m.shift => "New Folder",
-                "n" if m.alt => "New File",
-                "t" if m.alt => "Open in Terminal",
-                "x" => "Cut",
-                "c" if m.alt => "Copy Path",
-                "c" => "Copy",
-                "v" if m.alt => "Move Item Here",
-                "v" => "Paste",
-                "backspace" if m.shift => "Empty Trash",
-                "backspace" if m.alt => "Delete Immediately",
-                "backspace" => "Move to Trash",
-                "z" if m.shift => "Redo",
-                "z" => "Undo",
-                "d" => "Duplicate",
-                "y" => "Quick Look",
-                "g" if m.shift => "Go to Folder",
-                "1" => "as Icons",
-                "2" => "as List",
-                "3" => "as Columns",
-                "+" | "=" => "Larger Icons",
-                "-" => "Smaller Icons",
-                "." if m.shift => "Show Hidden Files",
-                "," => "Settings",
-                "j" => "View Options",
-                "q" => "Quit Found",
-                "w" => "Close",
-                "n" => "New Window",
-                "a" => "Select All",
-                "o" | "down" => "Open",
-                "up" => "Enclosing Folder",
-                "[" | "left" => "Back",
-                "]" | "right" => "Forward",
-                "r" => "Reload",
-                "s" if m.control => "Toggle Sidebar",
-                _ => return,
-            };
-            self.run(cmd, w, cx);
+        // With a command key these are in the menus.
+        let cmd = match key {
+            "tab" if !m.modified() => "Other Pane",
+            "enter" if !m.modified() => "Rename",
+            // In the middle of typing a name a space is part of it.
+            "space" if !m.modified() && self.typing.0.elapsed().as_secs() > 0 => "Quick Look",
+            _ if m.platform || m.control => return,
+            _ => "",
+        };
+        if !cmd.is_empty() {
+            if self.enabled(cmd) {
+                self.run(cmd, w, cx)
+            }
             return;
         }
         let p = self.pane();
@@ -246,31 +398,25 @@ impl Browser {
             "right" if p.opts.mode == 0 => j + 1,
             "left" if p.opts.mode == 0 => j.saturating_sub(1),
             "right" | "left" if p.opts.mode == 1 => {
-                if let Some(e) = p.rows.get(j)
-                    && p.expanded.contains(&e.path) == (key == "left")
-                {
-                    self.expand(self.active, j, cx)
+                let Some(e) = p.rows.get(j) else { return };
+                if p.expanded.contains(&e.path) == (key == "left") {
+                    return self.expand(self.active, j, cx);
                 }
-                return;
+                // From inside a folder that is open, out to the folder.
+                let above = e.path.parent();
+                match p.rows.iter().position(|r| Some(r.path.as_path()) == above) {
+                    Some(i) if key == "left" => i,
+                    _ => return,
+                }
             }
-            "right" | "left" => {
-                self.run(
-                    if key == "left" {
-                        "Enclosing Folder"
-                    } else {
-                        "Open"
-                    },
-                    w,
-                    cx,
-                );
-                return;
-            }
+            "right" | "left" => return self.across(key == "right", cx),
             "home" => 0,
             "end" => last,
-            "pageup" => j.saturating_sub(18 * p.columns),
-            "pagedown" => j + 18 * p.columns,
+            "pageup" => j.saturating_sub(p.page() * p.columns),
+            "pagedown" => j + p.page() * p.columns,
             "escape" => {
                 self.current().selected.clear();
+                self.follow(cx);
                 cx.notify();
                 return;
             }

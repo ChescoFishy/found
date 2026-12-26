@@ -1,18 +1,34 @@
+mod actions;
+mod bar;
+mod browser;
+mod columns;
+mod context;
+mod customize;
 mod dialog;
 mod drag;
 mod files;
+mod icons;
 mod input;
+mod inspector;
+mod jobs;
 mod load;
+mod locale;
+mod menu;
 mod operations;
+mod palette;
 mod paths;
-mod settings;
-use settings::Settings;
-mod browser;
 mod platform;
+mod search;
+mod session;
+mod settings;
+mod theme;
 mod view;
 use browser::Pane;
 use found_core::listing::{self, Entry, Order, SortBy};
 use gpui::{prelude::*, *};
+use locale::tr;
+use session::Tabs;
+use settings::Settings;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -22,58 +38,140 @@ use std::{
 
 type Cx<'a> = Context<'a, Browser>;
 struct Browser {
-    ops: operations::Ops,
+    tabs: Tabs,
+    window_id: WindowId,
+    /// Set in the settings window, which shows this page and no files.
+    page: Option<&'static str>,
+    settings: Settings,
+    panes: Vec<Pane>,
+    active: usize,
+    /// Goes up with every reading; see `load`.
+    serial: u64,
+    /// Which question, sheet or field is open, by name; empty for none.
+    panel: &'static str,
+    focus: FocusHandle,
     input: Entity<input::TextInput>,
+    /// The second field of a sheet that has two.
+    other: Entity<input::TextInput>,
     edit: dialog::Edit,
+    palette: palette::Palette,
+    questions: std::collections::VecDeque<(Box<operations::Question>, jobs::Then)>,
+    trouble: (String, String),
+    inspector: bool,
+    details: inspector::Details,
+    custom: customize::Editor,
+    shelf: usize,
     clip: platform::Clipboard,
     cut: HashSet<PathBuf>,
     rename_after: Option<PathBuf>,
     tags: HashMap<PathBuf, (i64, Vec<usize>)>,
-    settings: Settings,
-    panel: &'static str,
-    focus: FocusHandle,
-    panes: Vec<Pane>,
-    active: usize,
-    serial: u64,
-    icons: HashMap<String, Option<Arc<Image>>>,
+    icons: icons::Icons,
+    /// What Quick Look shows for this window.
+    previewed: Vec<PathBuf>,
     sidebar: bool,
+    /// Where the line between two panes is, as a part of the whole.
+    split: f32,
+    grab: Option<view::Grab>,
+    /// Whether the desktop shines through, as last told to the window.
+    glass: bool,
+    /// How high the window's buttons were last told to stand.
+    lights: f32,
+    /// Writes down where the window is once it stays there.
+    placing: Option<Task<()>>,
+    /// The window has the keyboard.
+    front: bool,
     typing: (Instant, String),
-    message: String,
+    /// What just happened and its symbol; `news` tells it from the next one.
+    message: Option<(String, &'static str)>,
+    news: u64,
+    /// What is left on the disk of the folder on show.
+    free: Option<u64>,
+    /// Whether undo and redo have something to work on.
+    undoable: (bool, bool),
 }
 impl Browser {
-    fn new(path: PathBuf, w: &mut Window, cx: &mut Cx) -> Self {
+    fn new(tabs: Tabs, w: &mut Window, cx: &mut Cx) -> Self {
+        let mut app = Self::with_page(tabs, None, w, cx);
+        app.load_tab(app.tabs.index, cx);
+        app
+    }
+    /// All a window needs, without reading any files yet.
+    fn with_page(tabs: Tabs, page: Option<&'static str>, w: &mut Window, cx: &mut Cx) -> Self {
+        let path = tabs.initial();
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         cx.observe_global::<Settings>(|app, cx| app.sync(cx))
             .detach();
         let input = cx.new(input::TextInput::new);
-        cx.observe(&input, |app, _, cx| app.changed(cx)).detach();
+        let other = cx.new(input::TextInput::new);
+        for field in [&input, &other] {
+            cx.observe(field, |app, _, cx| app.changed(cx)).detach();
+        }
         cx.observe_window_activation(w, |app, w, cx| {
             if w.is_window_active() {
-                app.check_clip(cx)
+                app.check_clip(cx);
+                app.scan_places(cx);
+            }
+            cx.notify()
+        })
+        .detach();
+        cx.observe_global::<session::Shelf>(|app, cx| {
+            app.shelf = cx.global::<session::Shelf>().0.len();
+            cx.notify()
+        })
+        .detach();
+        cx.observe_global::<jobs::Jobs>(|app, cx| {
+            let now = undoable(cx);
+            if std::mem::replace(&mut app.undoable, now) != now {
+                cx.notify()
             }
         })
         .detach();
+        cx.observe_window_bounds(w, |app, w, cx| app.placed(w, cx))
+            .detach();
+        cx.observe_window_appearance(w, |_, _, cx| cx.notify())
+            .detach();
+        let settings = cx.global::<Settings>().clone();
         let mut app = Self {
-            ops: Default::default(),
+            window_id: w.window_handle().window_id(),
+            tabs,
+            page,
+            custom: customize::Editor::new(&settings.layout),
+            settings,
+            panes: vec![Pane::new(path)],
+            active: 0,
+            serial: 0,
+            panel: "",
+            focus,
             input,
+            other,
             edit: Default::default(),
+            palette: Default::default(),
+            questions: Default::default(),
+            trouble: Default::default(),
+            inspector: false,
+            details: Default::default(),
+            shelf: cx.global::<session::Shelf>().0.len(),
             clip: platform::clipboard(),
             cut: Default::default(),
             rename_after: None,
             tags: Default::default(),
-            settings: cx.global::<Settings>().clone(),
-            panel: "",
-            focus,
-            panes: vec![Pane::new(path)],
-            active: 0,
-            serial: 0,
-            icons: HashMap::new(),
+            icons: Default::default(),
+            previewed: vec![],
             sidebar: true,
+            split: 0.5,
+            grab: None,
+            glass: false,
+            lights: 0.,
+            placing: None,
+            front: true,
             typing: (Instant::now(), String::new()),
-            message: String::new(),
+            message: None,
+            news: 0,
+            free: None,
+            undoable: undoable(cx),
         };
-        app.load(0, cx);
+        app.scan_places(cx);
         app
     }
     fn pane(&self) -> &Pane {
@@ -82,6 +180,10 @@ impl Browser {
     fn current(&mut self) -> &mut Pane {
         &mut self.panes[self.active]
     }
+}
+fn undoable(cx: &App) -> (bool, bool) {
+    let jobs = cx.global::<jobs::Jobs>();
+    (jobs.can(false), jobs.can(true))
 }
 fn home() -> PathBuf {
     std::env::var_os("HOME")
@@ -93,12 +195,17 @@ fn name(p: &Path) -> String {
         .map(|s| s.to_string_lossy().replace(':', "/"))
         .unwrap_or_else(|| "Macintosh HD".into())
 }
-fn launch(path: PathBuf, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1080.), px(660.)), cx);
+fn launch(tabs: Tabs, cx: &mut App) {
+    let bounds = match tabs.place {
+        Some([x, y, width, height]) => {
+            Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+        }
+        None => Bounds::centered(None, size(px(1080.), px(660.)), cx),
+    };
     cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("FoundGpui".into()),
+                title: Some(name(&tabs.initial()).into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(18.), px(19.))),
             }),
@@ -106,28 +213,70 @@ fn launch(path: PathBuf, cx: &mut App) {
             window_min_size: Some(size(px(640.), px(380.))),
             ..Default::default()
         },
-        move |w, cx| cx.new(|cx| Browser::new(path, w, cx)),
+        move |w, cx| cx.new(|cx| Browser::new(tabs, w, cx)),
     )
     .detach_and_log_err(cx);
     cx.activate(true);
 }
 fn main() {
-    let path = std::env::args_os()
+    let explicit = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(home);
-    gpui_platform::application().run(move |cx| {
+        .filter(|p| p.is_absolute());
+    let app = gpui_platform::application();
+    // Folders dropped on the icon, or opened with Found from elsewhere.
+    let (asked, asks) = async_channel::unbounded();
+    app.on_open_urls(move |urls| {
+        let paths = urls
+            .iter()
+            .filter_map(|u| url::Url::parse(u).ok()?.to_file_path().ok());
+        paths.for_each(|path| drop(asked.try_send(path)))
+    });
+    app.run(move |cx| {
         input::bind(cx);
-        let data = cx.background_executor().spawn(async { Settings::read() });
+        cx.set_global(session::Shelf::default());
+        cx.set_global(session::Windows::default());
+        cx.set_global(jobs::Jobs::default());
+        let data = cx.background_executor().spawn(async move {
+            locale::init();
+            let mut settings = Settings::read();
+            settings.layout.normalize();
+            let mut windows = if settings.no_restore || explicit.is_some() {
+                vec![]
+            } else {
+                Tabs::read()
+            };
+            if windows.is_empty() {
+                windows.push(Tabs::new(
+                    explicit
+                        .or_else(|| settings.start.clone())
+                        .or_else(|| settings.last.clone())
+                        .unwrap_or_else(home),
+                ))
+            }
+            (settings, windows)
+        });
         cx.spawn(async move |cx| {
-            let settings = data.await;
+            let (settings, windows) = data.await;
             cx.update(|cx| {
                 cx.set_global(settings);
-                launch(path, cx);
+                menu::install(cx);
+                for tabs in windows {
+                    launch(tabs, cx)
+                }
             });
+            while let Ok(path) = asks.recv().await {
+                cx.update(|cx| launch(Tabs::new(path), cx))
+            }
         })
         .detach();
-        cx.on_window_closed(|cx, _| {
+        cx.on_app_quit(|cx| {
+            cx.global_mut::<session::Windows>().quitting = true;
+            async {}
+        })
+        .detach();
+        cx.on_window_closed(|cx, id| {
+            session::Windows::close(id, cx);
             if cx.windows().is_empty() {
                 cx.quit()
             }

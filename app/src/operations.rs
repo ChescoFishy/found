@@ -1,13 +1,16 @@
-//! Work owns its paths. Neither an intervening selection change nor a new
-//! folder listing can retarget a confirmation, progress panel, or undo.
+//! Everything that changes files. Work owns its paths, so neither another
+//! selection nor a new listing can point a confirmation or an undo elsewhere.
+//! This half runs on its own thread and knows nothing about windows.
 use super::*;
 use found_core::{
     batch_rename,
-    job::{Job, State},
+    job::{self, Job, State},
+    name::fold,
     ops::{self, Action, Conflict},
 };
+use locale::{count, trf};
 use platform::tags;
-use std::sync::atomic::Ordering::Relaxed;
+
 pub type Pairs = Vec<(PathBuf, PathBuf)>;
 type TagList = Vec<(PathBuf, Vec<String>)>;
 #[derive(Clone)]
@@ -21,41 +24,81 @@ pub enum Work {
     Compress(Vec<PathBuf>),
     Tags(Vec<PathBuf>, usize),
     Restore(TagList),
-    Preferences(Box<Settings>),
+    /// Not files, but undone in the same order as they are.
+    Layout(Box<customize::Kept>),
+    Views(Box<settings::Views>),
 }
-#[derive(Default)]
-pub struct Ops {
-    pub undo: Vec<Work>,
-    pub redo: Vec<Work>,
-    pub pending: Option<Work>,
-    pub busy: bool,
-    pub progress: Option<Arc<State>>,
-    pub clear_cut: Option<isize>,
+impl Work {
+    /// What the progress card says while it runs.
+    pub fn title(&self) -> String {
+        match self {
+            Self::Transfer(Action::Move, items, _) => trf("Moving %@", &[&count(items.len())]),
+            Self::Transfer(_, items, _) => trf("Copying %@", &[&count(items.len())]),
+            Self::Delete(paths) => trf("Deleting %@", &[&count(paths.len())]),
+            Self::Compress(_) => tr("Compress"),
+            Self::Trash(_) => tr("Move to Trash"),
+            _ => String::new(),
+        }
+    }
+    /// The name undoing it goes by.
+    pub fn name(&self) -> String {
+        tr(match self {
+            Self::Transfer(Action::Move, ..) => "Move",
+            Self::Transfer(..) => "Copy",
+            Self::Trash(_) => "Move to Trash",
+            Self::Delete(_) | Self::Empty => "Delete",
+            Self::Rename(_) => "Rename",
+            Self::Create(_, true) => "New Folder",
+            Self::Create(..) => "New File",
+            Self::Compress(_) => "Compress",
+            Self::Tags(..) | Self::Restore(_) => "Tags",
+            Self::Layout(kept) => kept.name(),
+            Self::Views(_) => "View Options",
+        })
+    }
+}
+
+/// A question that has to be answered before anything is touched.
+pub struct Question {
+    pub work: Work,
+    pub title: String,
     pub detail: String,
-    pub deferred_undo: bool,
+    /// What the button that goes on with it says.
+    pub yes: &'static str,
+    /// The one item in the way and the one arriving, to compare.
+    pub sides: Vec<Side>,
+    pub merge: bool,
+    pub skip: bool,
+}
+pub struct Side {
+    pub title: String,
+    pub facts: Vec<String>,
+    pub icon: Option<platform::Picture>,
 }
 #[derive(Default)]
-struct Outcome {
-    select: Vec<PathBuf>,
-    inverse: Option<Work>,
-    ask: Option<Work>,
-    detail: String,
-    errors: Vec<String>,
-    moved: Pairs,
+pub struct Outcome {
+    /// What is there now that was not there before, or was elsewhere.
+    pub made: Vec<PathBuf>,
+    pub inverse: Option<Work>,
+    pub ask: Option<Box<Question>>,
+    pub errors: Vec<(PathBuf, String)>,
+    /// Old and new places, for the sidebar and folder settings to follow.
+    pub moved: Pairs,
+    pub cancelled: bool,
 }
 impl Outcome {
     fn created(path: PathBuf) -> Self {
         Self {
-            select: vec![path.clone()],
+            made: vec![path.clone()],
             inverse: Some(Work::Trash(vec![path])),
             ..Self::default()
         }
     }
-    fn record(&mut self, path: &Path, e: impl std::fmt::Display) {
-        self.errors.push(format!("{} — {e}", name(path)))
+    fn fail(&mut self, path: &Path, error: impl std::fmt::Display) {
+        self.errors.push((path.to_owned(), error.to_string()))
     }
-    fn run(job: Job, tx: async_channel::Sender<Arc<State>>) -> Self {
-        let mut out = Self::default();
+    /// Follow a job of the engine to its end and take over what it did.
+    fn follow(&mut self, job: Job, tx: &async_channel::Sender<Arc<State>>) {
         let state = &job.0;
         let _ = tx.try_send(state.clone());
         let (notifier, rx) = notifier();
@@ -66,36 +109,34 @@ impl Outcome {
             }
             let _ = tx.try_send(state.clone());
         }
+        self.cancelled |= state.is_cancelled();
         for f in state.failures.lock().unwrap().iter() {
-            out.record(
-                &f.path,
-                match f.code {
-                    -2 => "Cannot put a folder inside itself".into(),
-                    -3 => "Would replace a source folder".into(),
-                    -4 => "Unsupported file".into(),
-                    n => std::io::Error::from_raw_os_error(n).to_string(),
-                },
-            )
+            self.fail(&f.path, explain(f.code))
         }
-        let mut restore = vec![];
-        let mut remove = vec![];
         for r in state.results.lock().unwrap().iter() {
-            out.select.push(r.to.clone());
+            self.made.push(r.to.clone());
+            // Replacing destroyed something, so going back would only half work.
             if !r.replaced {
-                restore.push((r.to.clone(), r.from.clone()));
-                remove.push(r.to.clone())
+                self.moved.push((r.from.clone(), r.to.clone()))
             }
         }
-        if !remove.is_empty() {
-            out.inverse = Some(Work::Trash(remove))
-        }
-        out.moved = restore;
-        out
     }
 }
-// The core retains exactly one owned sender until it releases the notifier.
-// Coalescing is safe because we always consume the latest atomic counters.
-pub fn notifier() -> (found_core::job::Notifier, async_channel::Receiver<()>) {
+fn explain(code: i32) -> String {
+    match code {
+        job::ERROR_INTO_ITSELF => tr("A folder can’t be placed inside itself."),
+        job::ERROR_REPLACES_SOURCE => tr("This would replace the folder that contains the item."),
+        job::ERROR_UNSUPPORTED_FILE => tr("This kind of file can’t be copied."),
+        n if n > 0 => platform::error(n),
+        _ => tr("Something unexpected went wrong."),
+    }
+}
+fn io(error: std::io::Error) -> String {
+    explain(job::error_code(&error))
+}
+/// Events of the engine as a channel. It keeps exactly one sender until it lets
+/// go of the notifier, and only the latest counters matter, so one slot is enough.
+pub fn notifier() -> (job::Notifier, async_channel::Receiver<()>) {
     type Sender = async_channel::Sender<()>;
     extern "C" fn fire(p: *mut std::ffi::c_void) {
         let _ = unsafe { &*p.cast::<Sender>() }.try_send(());
@@ -105,359 +146,372 @@ pub fn notifier() -> (found_core::job::Notifier, async_channel::Receiver<()>) {
     }
     let (tx, rx) = async_channel::bounded(1);
     let ptr = Box::into_raw(Box::new(tx)).cast();
-    (
-        unsafe { found_core::job::Notifier::new(fire, release, ptr) },
-        rx,
+    (unsafe { job::Notifier::new(fire, release, ptr) }, rx)
+}
+
+/// A folder takes along what is inside it. An item listed next to a folder
+/// that contains it, as search results can be, would be handled twice.
+pub fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let all: HashSet<PathBuf> = paths.iter().cloned().collect();
+    let mut seen = HashSet::new();
+    paths
+        .into_iter()
+        .filter(|p| !p.ancestors().skip(1).any(|a| all.contains(a)) && seen.insert(p.clone()))
+        .collect()
+}
+/// Two sources of one name can't both replace the same item: the second would
+/// destroy the first, which just arrived. They are told apart as disks do.
+fn repeated(items: Pairs) -> (Pairs, Pairs) {
+    let mut taken = HashSet::new();
+    items.into_iter().partition(|(_, to)| {
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        taken.insert((to.parent().map(Path::to_owned), fold(&name)))
+    })
+}
+
+fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
+    let taken: Vec<_> = items
+        .iter()
+        .filter(|(a, b)| a != b && b.symlink_metadata().is_ok())
+        .collect();
+    let (from, to) = taken.first()?;
+    let real = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let merge = taken.iter().any(|(a, b)| real(a) && real(b));
+    let side = |title: &str, path: &Path| Side {
+        title: tr(title),
+        icon: platform::icon(path, 48.),
+        facts: Entry::read(path.into())
+            .map(|e| {
+                let size = if e.is_dir {
+                    tr("Folder")
+                } else {
+                    platform::bytes(e.size)
+                };
+                vec![platform::date(e.modified, 2).to_string(), size]
+            })
+            .unwrap_or_default(),
+    };
+    Some(Box::new(Question {
+        title: if taken.len() == 1 {
+            trf("“%@” already exists here.", &[&name(to)])
+        } else {
+            trf("%d items already exist here.", &[&taken.len()])
+        },
+        detail: tr(if merge {
+            "Replacing deletes the existing item and can’t be undone. Merging combines folders and keeps both when files inside clash."
+        } else {
+            "Replacing deletes the existing item and can’t be undone."
+        }),
+        yes: "Replace",
+        sides: if taken.len() == 1 {
+            vec![side("Already here", to), side("Arriving", from)]
+        } else {
+            vec![]
+        },
+        merge,
+        skip: items.len() > 1,
+        work: Work::Transfer(action, items.clone(), None),
+    }))
+}
+/// Nothing is deleted for good without this question.
+pub fn delete_question(paths: Vec<PathBuf>) -> Box<Question> {
+    let what = match &paths[..] {
+        [one] => format!("“{}”", name(one)),
+        _ => count(paths.len()),
+    };
+    sure(
+        trf("Delete %@ permanently?", &[&what]),
+        "Delete",
+        Work::Delete(paths),
     )
 }
+fn sure(title: String, yes: &'static str, work: Work) -> Box<Question> {
+    Box::new(Question {
+        work,
+        title,
+        yes,
+        detail: tr("You can’t undo this action."),
+        sides: vec![],
+        merge: false,
+        skip: false,
+    })
+}
+
 fn transfer(
     action: Action,
     items: Pairs,
     policy: Option<Conflict>,
-    tx: async_channel::Sender<Arc<State>>,
+    tx: &async_channel::Sender<Arc<State>>,
 ) -> Outcome {
-    if policy.is_none() {
-        let conflicts = items
-            .iter()
-            .filter(|(a, b)| a != b && b.symlink_metadata().is_ok())
-            .collect::<Vec<_>>();
-        if let Some((a, b)) = conflicts.first() {
-            let info = |p: &Path| {
-                Entry::read(p.into())
-                    .map(|e| {
-                        format!(
-                            "{}  ·  {}",
-                            view::bytes(e.size),
-                            platform::date(e.modified, 3)
-                        )
-                    })
-                    .unwrap_or_default()
-            };
-            let detail = format!(
-                "{} existing item(s), including “{}”.\nExisting    {}\nIncoming   {}\nReplacing deletes the existing item and can’t be undone. Merge combines folders and keeps both files on conflicts.",
-                conflicts.len(),
-                name(b),
-                info(b),
-                info(a)
-            );
-            return Outcome {
-                ask: Some(Work::Transfer(action, items, None)),
-                detail,
-                ..Default::default()
-            };
-        }
+    if policy.is_none()
+        && let Some(question) = conflict(action, &items)
+    {
+        return Outcome {
+            ask: Some(question),
+            ..Default::default()
+        };
     }
-    let mut out = Outcome::run(
-        ops::transfer(
-            action,
-            items,
-            policy.unwrap_or(Conflict::KeepBoth),
-            "copy".into(),
-        ),
-        tx,
-    );
-    if action == Action::Move {
-        if !out.moved.is_empty() {
-            out.inverse = Some(Work::Transfer(
-                Action::Move,
-                out.moved.clone(),
-                Some(Conflict::KeepBoth),
-            ))
-        }
-        for (a, b) in &mut out.moved {
-            std::mem::swap(a, b)
-        }
+    let policy = policy.unwrap_or(Conflict::KeepBoth);
+    let (first, again) = if policy == Conflict::Replace {
+        repeated(items)
     } else {
-        out.moved.clear()
+        (items, vec![])
+    };
+    let mut out = Outcome::default();
+    out.follow(ops::transfer(action, first, policy, tr("copy")), tx);
+    if !again.is_empty() && !out.cancelled {
+        out.follow(
+            ops::transfer(action, again, Conflict::KeepBoth, tr("copy")),
+            tx,
+        )
     }
+    if out.moved.is_empty() {
+        return out;
+    }
+    out.inverse = Some(if action == Action::Move {
+        let back = out.moved.iter().map(|(a, b)| (b.clone(), a.clone()));
+        Work::Transfer(Action::Move, back.collect(), Some(Conflict::KeepBoth))
+    } else {
+        // Nothing left its place, there is nothing to follow.
+        let copies = std::mem::take(&mut out.moved);
+        Work::Trash(copies.into_iter().map(|(_, to)| to).collect())
+    });
     out
 }
-fn execute(
-    work: Work,
-    tx: async_channel::Sender<Arc<State>>,
-    undo: bool,
-) -> Result<Outcome, String> {
+
+/// `undo` when this takes something back: then folders that went away with
+/// their contents have to be there again first.
+pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -> Outcome {
     let mut out = Outcome::default();
     match work {
-        Work::Transfer(action, items, policy) => {
-            if undo && action == Action::Move {
-                for (_, to) in &items {
-                    if let Some(parent) = to.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?
-                    }
-                }
-            }
-            out = transfer(action, items, policy, tx)
+        Work::Transfer(Action::Move, mut items, policy) if undo => {
+            let mut lost = vec![];
+            items.retain(|(from, to)| {
+                let made = to.parent().map_or(Ok(()), std::fs::create_dir_all);
+                made.map_err(|e| lost.push((from.clone(), io(e)))).is_ok()
+            });
+            out = transfer(Action::Move, items, policy, tx);
+            out.errors.append(&mut lost)
         }
+        Work::Transfer(action, items, policy) => out = transfer(action, items, policy, tx),
         Work::Trash(paths) => {
-            let mut restore = vec![];
             for path in paths {
                 match platform::trash(&path) {
-                    Ok(to) => restore.push((to, path)),
-                    Err(e) => out.record(&path, e),
+                    Ok(Some(to)) => out.moved.push((to, path)),
+                    // Gone, but macOS does not say where to.
+                    Ok(None) => {}
+                    Err(e) => out.fail(&path, e),
                 }
             }
-            if !restore.is_empty() {
+            let moved = std::mem::take(&mut out.moved);
+            if !moved.is_empty() {
                 out.inverse = Some(Work::Transfer(
                     Action::Move,
-                    restore,
+                    moved,
                     Some(Conflict::KeepBoth),
                 ))
             }
         }
         Work::Empty => {
-            let entries = listing::list(
-                &home().join(".Trash"),
-                true,
-                settings::Options::default().order(),
-            )
-            .map_err(|e| e.to_string())?;
-            let files = entries
-                .into_iter()
-                .filter(|e| e.name != ".DS_Store")
-                .map(|e| e.path)
-                .collect::<Vec<_>>();
-            if !files.is_empty() {
-                out.detail = format!(
-                    "Empty the Trash? Delete {} items permanently? You can’t undo this action.",
-                    files.len()
-                );
-                out.ask = Some(Work::Delete(files))
+            let trash = home().join(".Trash");
+            match listing::list(&trash, true, settings::Options::default().order()) {
+                Err(e) => out.fail(&trash, io(e)),
+                Ok(entries) => {
+                    let files: Vec<_> = entries
+                        .into_iter()
+                        .filter(|e| e.name != ".DS_Store")
+                        .map(|e| e.path)
+                        .collect();
+                    if !files.is_empty() {
+                        out.ask = Some(sure(
+                            tr("Empty the Trash?"),
+                            "Empty Trash",
+                            Work::Delete(files),
+                        ))
+                    }
+                }
             }
         }
-        Work::Delete(paths) => out = Outcome::run(ops::delete(paths), tx),
+        Work::Delete(paths) => {
+            out.follow(ops::delete(paths), tx);
+            out.moved.clear()
+        }
         Work::Rename(items) => {
-            if items.len() == 1 {
-                ops::rename(&items[0].0, &items[0].1).map_err(|e| e.to_string())?
-            } else {
-                batch_rename::apply(&items).map_err(|(p, e)| format!("{} — {e}", name(&p)))?;
+            let done = match &items[..] {
+                [(from, to)] => ops::rename(from, to).map_err(|e| (from.clone(), io(e))),
+                _ => batch_rename::apply(&items)
+                    .map(drop)
+                    .map_err(|(p, e)| (p, io(e))),
+            };
+            if let Err(e) = done {
+                out.errors.push(e);
+                return out;
             }
-            out.select = items.iter().map(|(_, b)| b.clone()).collect();
-            out.inverse = Some(Work::Rename(
-                items.iter().map(|(a, b)| (b.clone(), a.clone())).collect(),
-            ));
+            out.made = items.iter().map(|(_, to)| to.clone()).collect();
+            let back = items.iter().map(|(a, b)| (b.clone(), a.clone()));
+            out.inverse = Some(Work::Rename(back.collect()));
             out.moved = items;
         }
-        Work::Create(path, dir) => {
-            out = Outcome::created(ops::create(&path, dir).map_err(|e| e.to_string())?)
-        }
-        Work::Compress(paths) => out = Outcome::created(platform::compress(&paths)?),
+        Work::Create(path, dir) => match ops::create(&path, dir) {
+            Ok(path) => out = Outcome::created(path),
+            Err(e) => out.fail(&path, io(e)),
+        },
+        Work::Compress(paths) => match platform::compress(&paths) {
+            Ok(path) => out = Outcome::created(path),
+            Err(e) => out.fail(&paths[0], e),
+        },
         Work::Tags(paths, id) => {
-            let before = paths
-                .into_iter()
-                .map(|p| tags::read(&p).map(|v| (p, v)))
-                .collect::<Result<Vec<_>, _>>()?;
-            let has = |v: &Vec<String>| v.iter().any(|s| tags::index(s) == id);
-            let remove = before.iter().all(|(_, v)| has(v));
-            let after = before
-                .into_iter()
-                .map(|(path, mut v)| {
-                    if id == 0 {
-                        v.clear()
-                    } else if remove {
-                        v.retain(|s| tags::index(s) != id)
-                    } else if !has(&v) {
-                        v.push(format!("{}\n{id}", tags::NAMES[id]))
-                    }
-                    (path, v)
-                })
-                .collect();
-            return execute(Work::Restore(after), tx, undo);
+            let mut before = vec![];
+            for path in paths {
+                match tags::read(&path) {
+                    Ok(list) => before.push((path, list)),
+                    Err(e) => out.fail(&path, e),
+                }
+            }
+            let mut done = execute(Work::Restore(toggled(before, id)), undo, tx);
+            done.errors.append(&mut out.errors);
+            return done;
         }
         Work::Restore(entries) => {
             let mut inverse = vec![];
             for (path, tags) in entries {
-                match tags::read(&path).and_then(|before| tags::write(&path, &tags).map(|_| before))
-                {
+                let done =
+                    tags::read(&path).and_then(|before| tags::write(&path, &tags).map(|()| before));
+                match done {
                     Ok(before) => inverse.push((path, before)),
-                    Err(e) => out.record(&path, e),
+                    Err(e) => out.fail(&path, e),
                 }
             }
             if !inverse.is_empty() {
                 out.inverse = Some(Work::Restore(inverse))
             }
         }
-        Work::Preferences(_) => unreachable!(),
+        // Settings live on the main thread and never come here.
+        Work::Layout(_) | Work::Views(_) => {}
     }
-    Ok(out)
+    out
 }
-impl Browser {
-    pub fn undo(&mut self, redo: bool, cx: &mut Cx) {
-        if self.ops.busy {
-            self.ops.deferred_undo = !redo;
-            return;
-        }
-        if let Some(work) = if redo {
-            self.ops.redo.pop()
-        } else {
-            self.ops.undo.pop()
-        } {
-            self.perform(work, if redo { 1 } else { -1 }, cx)
-        }
-    }
-    pub fn remember(&mut self, work: Work, step: i8) {
-        if step == 0 {
-            self.ops.redo.clear()
-        }
-        if step < 0 {
-            self.ops.redo.push(work)
-        } else {
-            self.ops.undo.push(work)
+/// Take a tag away if everything has it, otherwise add it where it is missing.
+fn toggled(mut entries: TagList, id: usize) -> TagList {
+    let has = |tags: &[String]| tags.iter().any(|t| tags::index(t) == id);
+    let all = entries.iter().all(|(_, tags)| has(tags));
+    for (_, tags) in &mut entries {
+        if id == 0 {
+            tags.clear()
+        } else if all {
+            tags.retain(|t| tags::index(t) != id)
+        } else if !has(tags) {
+            tags.push(format!("{}\n{id}", tags::NAMES[id]))
         }
     }
-    pub fn perform(&mut self, work: Work, step: i8, cx: &mut Cx) {
-        if self.ops.busy {
-            return;
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A folder of its own for each test, gone when it ends.
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("found-{label}-{}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path.canonicalize().unwrap())
         }
-        if let Work::Preferences(settings) = work {
-            let old = std::mem::replace(&mut self.settings, *settings);
-            self.remember(Work::Preferences(Box::new(old)), step);
-            self.save(cx);
-            return;
+        fn file(&self, path: &str, text: &str) -> PathBuf {
+            let path = self.0.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
         }
-        self.ops.busy = true;
-        self.message = "Working…".into();
-        let create = matches!(work, Work::Create(..));
-        let pasted = if matches!(work, Work::Transfer(..)) {
-            self.ops.clear_cut.take()
-        } else {
-            None
-        };
-        let retry = (step != 0).then(|| work.clone());
-        let (tx, rx) = async_channel::bounded(1);
-        // Waiting on a core job must not occupy gpui's shared executor.
-        let (done, result) = async_channel::bounded(1);
-        std::thread::spawn(move || {
-            let _ = done.try_send(execute(work, tx, step != 0));
-        });
-        cx.spawn(async move |this, cx| {
-            while let Ok(state) = rx.recv().await {
-                this.update(cx, |app, cx| {
-                    app.ops.progress = Some(state);
-                    cx.notify()
-                })
-                .ok();
-            }
-            let answer = result
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Operation interrupted".into()));
-            this.update(cx, |app, cx| {
-                app.ops.progress = None;
-                app.ops.busy = false;
-                app.message.clear();
-                let out = answer.unwrap_or_else(|e| Outcome {
-                    errors: vec![e],
-                    ..Default::default()
-                });
-                if let Some(ask) = out.ask {
-                    app.ops.clear_cut = pasted;
-                    app.confirm(ask, out.detail, cx);
-                    return;
-                }
-                if let Some(inverse) = out.inverse {
-                    app.remember(inverse, step)
-                } else if let Some(retry) = retry {
-                    if step > 0 {
-                        app.ops.redo.push(retry)
-                    } else {
-                        app.ops.undo.push(retry)
-                    }
-                }
-                if let Some(stamp) = pasted
-                    && !out.select.is_empty()
-                {
-                    platform::finish_cut(stamp);
-                    app.check_clip(cx)
-                }
-                for (a, b) in &out.moved {
-                    app.settings.moved(a, b);
-                }
-                if !out.moved.is_empty() {
-                    app.save(cx)
-                }
-                app.tags.clear();
-                for i in 0..app.panes.len() {
-                    let p = &mut app.panes[i];
-                    let made = out
-                        .select
-                        .iter()
-                        .filter(|s| s.parent() == Some(p.path()))
-                        .cloned()
-                        .collect::<HashSet<_>>();
-                    if !made.is_empty() {
-                        p.selected = made;
-                        p.cursor = None;
-                    }
-                    app.load(i, cx)
-                }
-                if !out.errors.is_empty() {
-                    app.fail(
-                        out.errors
-                            .into_iter()
-                            .take(6)
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    )
-                } else if create && let Some(path) = out.select.first() {
-                    app.rename_after = Some(path.clone())
-                }
-                if std::mem::take(&mut app.ops.deferred_undo) {
-                    app.undo(false, cx)
-                }
-                cx.notify()
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-    pub fn confirm(&mut self, work: Work, detail: String, cx: &mut Cx) {
-        self.ops.pending = Some(work);
-        self.ops.detail = detail;
-        self.panel = "Confirm";
-        cx.notify();
-    }
-    pub fn fail(&mut self, detail: String) {
-        self.ops.detail = detail;
-        self.panel = "Error";
-    }
-    pub fn transfer(&mut self, paths: Vec<PathBuf>, dir: PathBuf, moving: bool, cx: &mut Cx) {
-        if paths.is_empty() {
-            return;
+        fn read(&self, path: &str) -> String {
+            std::fs::read_to_string(self.0.join(path)).unwrap_or_default()
         }
-        let items = paths
-            .into_iter()
-            .filter_map(|a| Some((a.clone(), dir.join(a.file_name()?))))
-            .collect();
-        self.perform(
-            Work::Transfer(
-                if moving { Action::Move } else { Action::Copy },
-                items,
-                None,
-            ),
-            0,
-            cx,
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn run(work: Work, undo: bool) -> Outcome {
+        execute(work, undo, &async_channel::bounded(1).0)
+    }
+
+    #[::core::prelude::v1::test]
+    fn contents_go_with_their_folder() {
+        let paths = ["/a/b/c", "/a/b", "/a/bc", "/a/b", "/d"].map(PathBuf::from);
+        let left = outermost(paths.to_vec());
+        assert_eq!(left, ["/a/b", "/a/bc", "/d"].map(PathBuf::from));
+    }
+    #[::core::prelude::v1::test]
+    fn replacing_never_destroys_what_just_arrived() {
+        let f = Folder::new("replace");
+        let (a, b) = (f.file("a/x.txt", "a"), f.file("b/X.txt", "b"));
+        f.file("to/x.txt", "old");
+        let items = vec![(a, f.0.join("to/x.txt")), (b, f.0.join("to/X.txt"))];
+        let ask = run(Work::Transfer(Action::Move, items.clone(), None), false);
+        assert!(ask.ask.is_some());
+        assert_eq!(f.read("to/x.txt"), "old");
+        let done = run(
+            Work::Transfer(Action::Move, items, Some(Conflict::Replace)),
+            false,
         );
+        assert!(done.errors.is_empty());
+        let mut left: Vec<_> = std::fs::read_dir(f.0.join("to"))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["a", "b"]);
+        // Only the one that replaced nothing can be taken back.
+        let Some(Work::Transfer(_, back, _)) = done.inverse else {
+            panic!()
+        };
+        assert_eq!(back.len(), 1);
     }
-    pub fn progress_bar(&self, cx: &mut Cx) -> Div {
-        let mut bar = view::row()
-            .h(px(38.))
-            .px_4()
-            .gap_3()
-            .child(self.message.clone());
-        if let Some(s) = &self.ops.progress {
-            let text = format!(
-                "{} / {}   ·   {} / {}",
-                s.items_done.load(Relaxed),
-                s.items_total.load(Relaxed),
-                view::bytes(Some(s.bytes_done.load(Relaxed))),
-                view::bytes(Some(s.bytes_total.load(Relaxed)))
-            );
-            bar = bar
-                .child(text)
-                .child(view::button("Cancel", "Cancel Job", cx))
-        }
-        bar
+    #[::core::prelude::v1::test]
+    fn undoing_a_move_brings_back_its_folder() {
+        let f = Folder::new("undo");
+        let from = f.file("a/b/x.txt", "x");
+        let to = f.file("to/other.txt", "").with_file_name("x.txt");
+        let done = run(
+            Work::Transfer(Action::Move, vec![(from.clone(), to)], None),
+            false,
+        );
+        std::fs::remove_dir_all(f.0.join("a")).unwrap();
+        let back = run(done.inverse.unwrap(), true);
+        assert!(back.errors.is_empty());
+        assert_eq!(f.read("a/b/x.txt"), "x");
+        let again = run(back.inverse.unwrap(), false);
+        assert!(again.errors.is_empty());
+        assert_eq!(f.read("to/x.txt"), "x");
+    }
+    #[::core::prelude::v1::test]
+    fn failed_undo_reports_and_offers_nothing() {
+        let f = Folder::new("lost");
+        let gone = f.0.join("gone.txt");
+        let out = run(Work::Rename(vec![(gone, f.0.join("x.txt"))]), true);
+        assert_eq!(out.errors.len(), 1);
+        assert!(out.inverse.is_none());
+    }
+    #[::core::prelude::v1::test]
+    fn tags_go_only_when_all_have_them() {
+        let red = || vec!["Red\n6".to_owned()];
+        let some = vec![("/a".into(), red()), ("/b".into(), vec![])];
+        let all = toggled(some, 6);
+        assert!(all.iter().all(|(_, t)| t.len() == 1));
+        assert!(toggled(all, 6).iter().all(|(_, t)| t.is_empty()));
+    }
+    #[::core::prelude::v1::test]
+    fn compressing_leaves_other_archives_alone() {
+        let f = Folder::new("zip");
+        let a = f.file("a.txt", "a");
+        f.file("a.txt.zip", "mine");
+        let out = run(Work::Compress(vec![a]), false);
+        assert_eq!(out.made, [f.0.join("a.txt 2.zip")]);
+        assert_eq!(f.read("a.txt.zip"), "mine");
+        let missing = run(Work::Compress(vec![f.0.join("no")]), false);
+        assert_eq!(missing.errors.len(), 1);
+        assert_eq!(std::fs::read_dir(&f.0).unwrap().count(), 3);
     }
 }

@@ -90,6 +90,50 @@ pub fn complete(text: &str, base: &Path) -> Vec<PathBuf> {
     .map(|e| e.path)
     .collect()
 }
+/// With `~` for the home folder.
+pub fn short(path: &Path) -> String {
+    match path.strip_prefix(home()) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+/// The name of a folder as macOS shows it, in the language of the system.
+pub fn shown(path: &Path) -> String {
+    let title = name(path);
+    let known = path == Path::new("/Applications")
+        || path.parent() == Some(home().as_path())
+            && matches!(
+                title.as_str(),
+                "Desktop" | "Documents" | "Downloads" | "Pictures" | "Movies" | "Music"
+            );
+    if known { tr(&title) } else { title }
+}
+/// What all names start with, whatever the case it is written in.
+pub fn common(names: impl IntoIterator<Item = String>) -> String {
+    let mut names = names.into_iter();
+    let first = names.next().unwrap_or_default();
+    let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
+    let length = names.fold(first.chars().count(), |most, name| {
+        let pairs = first.chars().zip(name.chars());
+        pairs.take(most).take_while(|(a, b)| same(*a, *b)).count()
+    });
+    first.chars().take(length).collect()
+}
+#[::core::prelude::v1::test]
+fn common_beginning_ignores_case() {
+    let all = |names: &[&str]| common(names.iter().map(|s| s.to_string()));
+    assert_eq!(all(&["Photos", "photo booth", "Phone"]), "Pho");
+    assert_eq!(all(&["año 1", "Año 2"]), "año ");
+    assert_eq!(all(&["one"]), "one");
+    assert_eq!(all(&[]), "");
+}
+#[::core::prelude::v1::test]
+fn home_is_a_tilde() {
+    assert_eq!(short(&home()), "~");
+    assert_eq!(short(&home().join("a/b")), "~/a/b");
+    assert_eq!(short(Path::new("/a")), "/a");
+}
 #[::core::prelude::v1::test]
 fn quoted_urls_and_shell() {
     assert_eq!(

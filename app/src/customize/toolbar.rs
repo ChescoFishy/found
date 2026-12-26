@@ -1,0 +1,996 @@
+//! The toolbar: what is in it, how it is drawn, and changing it by dragging.
+use super::*;
+use context::Choices;
+use theme::look;
+use view::tip;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) enum Tool {
+    /// Back and forward, as one.
+    Navigation,
+    /// Icons, list and columns, as one.
+    Modes,
+    Command(String),
+    /// Opens a menu of commands.
+    Menu(String),
+    Share,
+    Folder(PathBuf),
+    Search,
+    Space,
+    Flexible,
+}
+use Tool::*;
+/// Command, symbol, symbol while it is on, and a label if the name is long.
+/// In the order they are offered.
+const COMMANDS: &[(&str, &str, &str, &str)] = &[
+    ("Enclosing Folder", "arrow.up", "", ""),
+    ("Go to Folder", "arrow.right.circle", "", ""),
+    ("Command Palette", "command", "", "Commands"),
+    ("New Tab", "rectangle.stack.badge.plus", "", ""),
+    ("New Window", "macwindow.badge.plus", "", ""),
+    (
+        "Two Panes",
+        "rectangle.split.2x1",
+        "rectangle.split.2x1.fill",
+        "",
+    ),
+    ("Get Info", "sidebar.trailing", "", "Info"),
+    (
+        "Show Hidden Files",
+        "square.dashed",
+        "square.dashed.inset.filled",
+        "Hidden Files",
+    ),
+    (
+        "Show Folder Sizes",
+        "chart.pie",
+        "chart.pie.fill",
+        "Folder Sizes",
+    ),
+    ("Folders First", "folder", "folder.fill", ""),
+    ("View Options", "slider.horizontal.3", "", ""),
+    ("Smaller Icons", "minus.magnifyingglass", "", ""),
+    ("Larger Icons", "plus.magnifyingglass", "", ""),
+    ("New Folder", "folder.badge.plus", "", ""),
+    ("New File", "doc.badge.plus", "", ""),
+    ("Cut", "scissors", "", ""),
+    ("Copy", "doc.on.doc", "", ""),
+    ("Paste", "doc.on.clipboard", "", ""),
+    (
+        "Move Item Here",
+        "arrow.right.doc.on.clipboard",
+        "",
+        "Move Here",
+    ),
+    ("Copy Path", "link", "", ""),
+    ("Open in New Tab", "arrow.up.forward.square", "", ""),
+    ("Quick Look", "eye", "", ""),
+    ("Rename", "pencil", "", ""),
+    ("Duplicate", "plus.square.on.square", "", ""),
+    ("Compress", "archivebox", "", ""),
+    ("Add to Sidebar", "star", "", ""),
+    ("Open in Terminal", "terminal", "", "Terminal"),
+    ("Move to Trash", "trash", "", "Delete"),
+    ("Empty Trash", "trash.slash", "", ""),
+    ("Undo", "arrow.uturn.backward", "", ""),
+    ("Redo", "arrow.uturn.forward", "", ""),
+];
+const MENUS: &[(&str, &str)] = &[
+    ("Sort By", "arrow.up.arrow.down"),
+    ("Tags", "tag"),
+    ("Shelf", "tray"),
+    ("Other Pane", "arrow.left.arrow.right"),
+];
+const MODES: [(&str, &str, &str); 3] = [
+    ("as Icons", "square.grid.2x2", "Icons"),
+    ("as List", "list.bullet", "List"),
+    ("as Columns", "rectangle.split.3x1", "Columns"),
+];
+type Entry = &'static (&'static str, &'static str, &'static str, &'static str);
+fn command(name: &str) -> Option<Entry> {
+    COMMANDS.iter().find(|c| c.0 == name)
+}
+fn menu(name: &str) -> Option<&'static (&'static str, &'static str)> {
+    MENUS.iter().find(|m| m.0 == name)
+}
+impl Tool {
+    /// What it is called where there is room for it.
+    fn title(&self) -> String {
+        match self {
+            Navigation => tr("Back/Forward"),
+            Modes => tr("View"),
+            Command(c) | Menu(c) => tr(c),
+            Share => tr("Share"),
+            Folder(p) => paths::shown(p),
+            Search => tr("Search"),
+            Space => tr("Space"),
+            Flexible => tr("Flexible Space"),
+        }
+    }
+    fn label(&self) -> String {
+        match self {
+            Command(c) => match command(c) {
+                Some((_, _, _, label)) if !label.is_empty() => tr(label),
+                _ => tr(c),
+            },
+            tool => tool.title(),
+        }
+    }
+    fn symbol(&self) -> String {
+        match self {
+            Navigation => "chevron.left".into(),
+            Modes => "square.grid.2x2".into(),
+            Command(c) => command(c).map_or("questionmark", |c| c.1).into(),
+            Menu(c) => menu(c).map_or("questionmark", |m| m.1).into(),
+            Share => "square.and.arrow.up".into(),
+            Folder(p) => folder_symbol(p),
+            Search => "magnifyingglass".into(),
+            Space | Flexible => String::new(),
+        }
+    }
+    /// Neighbors of this sort share one plate, as they do in other apps.
+    fn joins(&self) -> bool {
+        matches!(self, Command(_) | Menu(_) | Share | Folder(_))
+    }
+    fn repeats(&self) -> bool {
+        matches!(self, Space | Flexible)
+    }
+    fn is_known(&self) -> bool {
+        match self {
+            Command(c) => command(c).is_some(),
+            Menu(c) => menu(c).is_some(),
+            Folder(p) => p.is_absolute(),
+            _ => true,
+        }
+    }
+}
+/// Folders macOS makes have a symbol of their own. Any other shows the first
+/// letter of its name, so two shortcuts can be told apart without labels.
+fn folder_symbol(path: &Path) -> String {
+    if let Some(known) = standard_symbol(path) {
+        return known.into();
+    }
+    let letter = name(path).chars().find(|c| c.is_alphanumeric());
+    let letter = letter.map(|c| found_core::name::fold(&c.to_string()));
+    let symbol = format!("{}.square", letter.unwrap_or_default());
+    if platform::symbol(&symbol, 16., look().ink).is_some() {
+        symbol
+    } else {
+        "folder".into()
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub(super) struct Toolbar {
+    #[serde(deserialize_with = "known_only")]
+    pub items: Vec<Tool>,
+    labels: u8,
+    pub hidden: bool,
+}
+/// Items of another version are left out instead of losing the whole layout.
+fn known_only<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Tool>, D::Error> {
+    let all = Vec::<serde_json::Value>::deserialize(d)?;
+    let tools = all
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok());
+    Ok(tools.collect())
+}
+impl Default for Toolbar {
+    fn default() -> Self {
+        let command = |c: &str| Command(c.into());
+        Self {
+            items: vec![
+                Navigation,
+                Flexible,
+                Modes,
+                command("Two Panes"),
+                command("New Folder"),
+                Search,
+                command("Get Info"),
+            ],
+            labels: 0,
+            hidden: false,
+        }
+    }
+}
+impl Toolbar {
+    pub fn normalize(&mut self) {
+        let mut seen = vec![];
+        self.items.retain(|tool| {
+            let keep = tool.is_known() && (tool.repeats() || !seen.contains(tool));
+            seen.push(tool.clone());
+            keep
+        });
+        self.labels = self.labels.min(2)
+    }
+    /// Put something in front of the item at `to`, or take it away with none.
+    fn drop_at(&mut self, tool: Tool, from: Option<usize>, to: Option<usize>) {
+        let from = from.or_else(|| {
+            let known = |t: &Tool| *t == tool && !tool.repeats();
+            self.items.iter().position(known)
+        });
+        let from = from.filter(|i| self.items.get(*i) == Some(&tool));
+        if let Some(from) = from {
+            self.items.remove(from);
+        }
+        if let Some(to) = to {
+            let to = to - usize::from(from.is_some_and(|from| from < to));
+            self.items.insert(to.min(self.items.len()), tool)
+        }
+    }
+}
+/// How many of the items fit, and how wide the search field can be; zero if
+/// there is only room for its button.
+fn fit(widths: &[f32], search: Option<usize>, room: f32) -> (usize, f32) {
+    let all: f32 = widths.iter().sum();
+    if search.is_none() || all + 200. <= room {
+        let field = if search.is_some() {
+            (room - all).clamp(200., 260.)
+        } else {
+            0.
+        };
+        if all <= room {
+            return (widths.len(), field);
+        }
+    }
+    if all + 36. <= room {
+        return (widths.len(), 0.);
+    }
+    // Room for the button that opens a menu of the rest.
+    let mut left = room - 44.;
+    let fits = widths.iter().enumerate().take_while(|(i, width)| {
+        left -= **width + if Some(*i) == search { 36. } else { 0. };
+        left >= 0.
+    });
+    (fits.count(), 0.)
+}
+#[derive(Clone)]
+struct ToolDrag(Tool, Option<usize>);
+impl Render for ToolDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = look();
+        row()
+            .rounded_full()
+            .bg(t.panel)
+            .text_color(t.ink)
+            .shadow_md()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(6.))
+            .child(symbol(&self.0.symbol(), 15., t.ink))
+            .child(self.0.label())
+    }
+}
+
+impl Browser {
+    fn customizing(&self) -> bool {
+        self.panel == "Customize Toolbar"
+    }
+    /// How high the strip at the top of the window is.
+    pub fn top(&self) -> f32 {
+        let bar = &self.settings.layout.toolbar;
+        let usual = look().toolbar();
+        match bar.labels {
+            _ if bar.hidden => 38.,
+            1 => usual + 14.,
+            _ => usual,
+        }
+    }
+    /// Searching has a place of its own when the toolbar has none to give.
+    pub fn needs_strip(&self, w: &Window) -> bool {
+        let wanted = self.panel == "Find" || !self.pane().query.is_empty();
+        wanted && (self.settings.layout.toolbar.hidden || self.layout_tools(w).1 == 0.)
+    }
+    pub fn side_button(&self, cx: &mut Cx) -> Stateful<Div> {
+        let t = look();
+        let side = if t.theme.compact { 28. } else { 36. };
+        row()
+            .id("toggle-sidebar")
+            .role(Role::Button)
+            .aria_label(tr("Toggle Sidebar"))
+            .size(px(side))
+            .flex_shrink_0()
+            .justify_center()
+            .rounded_full()
+            .bg(t.button)
+            .hover(move |s| s.bg(t.pressed))
+            .child(symbol("sidebar.leading", 16., t.ink))
+            .tooltip(tip(tr("Toggle Sidebar")))
+            // A press here is not one on the title bar, which moves the window.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|app, _, w, cx| app.run("Toggle Sidebar", w, cx)))
+    }
+    fn tool_width(&self, tool: &Tool, w: &Window) -> f32 {
+        let labels = self.settings.layout.toolbar.labels;
+        let text = |text: &str, size| bar::text_width(text, size, FontWeight::NORMAL, look(), w);
+        match tool {
+            Space => 16.,
+            Flexible | Search => 0.,
+            Navigation if labels == 2 => text(&tr("Back"), 13.) + text(&tr("Forward"), 13.) + 40.,
+            Navigation => 80.,
+            Modes if labels == 2 => {
+                let all = MODES.iter().map(|m| text(&tr(m.2), 13.) + 20.);
+                all.sum()
+            }
+            Modes => 120.,
+            tool if labels == 2 => text(&tool.label(), 13.) + 22.,
+            tool if labels == 1 => (text(&tool.label(), 10.) + 10.).max(42.),
+            _ => 40.,
+        }
+    }
+    /// How many items there is room for, and the width of the search field.
+    fn layout_tools(&self, w: &Window) -> (usize, f32) {
+        let items = &self.settings.layout.toolbar.items;
+        let mut before: Option<&Tool> = None;
+        let widths: Vec<_> = items
+            .iter()
+            .map(|tool| {
+                let gap = if before.is_some_and(|b| b.joins()) && tool.joins() {
+                    0.
+                } else {
+                    8.
+                };
+                before = Some(tool);
+                self.tool_width(tool, w) + gap
+            })
+            .collect();
+        let search = items.iter().position(|t| *t == Search);
+        let title = paths::shown(self.pane().base());
+        let title = bar::text_width(&title, 15., FontWeight::SEMIBOLD, look(), w);
+        let room = self.toolbar_width(w) - title.min(180.) - 20.;
+        fit(&widths, search, room)
+    }
+    fn toolbar_width(&self, w: &Window) -> f32 {
+        f32::from(w.viewport_size().width) - self.side_width() - self.lead(w) - 12.
+    }
+    /// Where the toolbar can begin: after the sidebar, or the window's buttons.
+    fn lead(&self, w: &Window) -> f32 {
+        match (self.sidebar, w.is_fullscreen()) {
+            (true, _) => 8.,
+            (_, true) => 56.,
+            _ => 140.,
+        }
+    }
+    pub fn toolbar(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+        let t = look();
+        let bar = &self.settings.layout.toolbar;
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .px(px(8.))
+            .truncate()
+            .text_size(px(15.))
+            .font_family(t.theme.family)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(paths::shown(self.pane().base()));
+        let line = row()
+            .id("toolbar")
+            .role(Role::Toolbar)
+            .aria_label(tr("Toolbar"))
+            .h(px(self.top()))
+            .flex_shrink_0()
+            .pl(px(self.lead(w)))
+            .pr(px(12.))
+            .gap(px(8.))
+            .window_control_area(WindowControlArea::Drag)
+            .on_click(|e, w, _| {
+                if e.click_count() == 2 {
+                    w.titlebar_double_click()
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|app, _, w, cx| {
+                    app.leave_field(w, cx);
+                    app.toolbar_menu(w, cx)
+                }),
+            );
+        let line = if self.sidebar {
+            line
+        } else {
+            // In place of the sidebar's own, right of the window's buttons.
+            let left = self.lead(w) - 44.;
+            line.relative().child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(
+                        (self.top() - if t.theme.compact { 28. } else { 36. }) / 2.
+                    ))
+                    .child(self.side_button(cx)),
+            )
+        };
+        if bar.hidden {
+            return line
+                .child(title.text_center().text_size(px(13.)))
+                .into_any_element();
+        }
+        let (count, search) = self.layout_tools(w);
+        let mut items = bar.items[..count].iter().enumerate().peekable();
+        let mut line = line;
+        let mut titled = false;
+        if !matches!(bar.items.first(), Some(Navigation)) {
+            line = line.child(title.flex_initial());
+            titled = true
+        }
+        while let Some((i, tool)) = items.next() {
+            if tool.joins() {
+                let mut group = vec![self.tool(i, tool, search, cx)];
+                while let Some((i, tool)) = items.next_if(|(_, tool)| tool.joins()) {
+                    group.push(self.tool(i, tool, search, cx))
+                }
+                line = line.child(self.plate().children(group))
+            } else {
+                line = line.child(self.tool(i, tool, search, cx))
+            }
+            if !titled {
+                // The name of the folder stands after the way back.
+                let title = paths::shown(self.pane().base());
+                titled = true;
+                line = line.child(
+                    div()
+                        .min_w_0()
+                        .px(px(4.))
+                        .truncate()
+                        .text_size(px(15.))
+                        .font_family(t.theme.family)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+            }
+        }
+        if count < bar.items.len() {
+            line = line.child(div().flex_1()).child(
+                self.plate().child(
+                    self.press("more", tr("More"), "chevron.right.2", true, false, cx)
+                        .on_click(cx.listener(move |app, _, w, cx| app.rest_menu(count, w, cx))),
+                ),
+            )
+        }
+        if self.customizing() {
+            line = line
+                .drag_over::<ToolDrag>(move |s, _, _, _| s.bg(t.hover))
+                .on_drop(cx.listener(|app, d: &ToolDrag, _, cx| {
+                    app.layout_edit(cx, |l| {
+                        l.toolbar.drop_at(d.0.clone(), d.1, Some(usize::MAX))
+                    })
+                }))
+        }
+        line.into_any_element()
+    }
+    /// What the buttons of one group stand on.
+    fn plate(&self) -> Div {
+        let t = look();
+        row()
+            .h(px(if t.theme.compact { 28. } else { 36. }))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(t.button)
+    }
+    /// One button of a group, without what it does.
+    fn press(
+        &self,
+        id: impl Into<ElementId>,
+        label: String,
+        icon: &str,
+        enabled: bool,
+        on: bool,
+        _: &mut Cx,
+    ) -> Stateful<Div> {
+        let t = look();
+        let labels = self.settings.layout.toolbar.labels;
+        let ink = if enabled { t.ink } else { t.faint };
+        row()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .when(!enabled, |d| d.aria_description(tr("Unavailable")))
+            .relative()
+            .h_full()
+            .min_w(px(40.))
+            .justify_center()
+            .rounded_full()
+            .text_color(ink)
+            .when(on, |d| {
+                d.child(div().absolute().inset(px(3.)).rounded_full().bg(t.pressed))
+            })
+            .when(enabled, |d| {
+                d.hover(move |s| s.bg(t.hover)).active(|s| s.opacity(0.6))
+            })
+            .when_else(
+                labels == 2,
+                |d| {
+                    d.px(px(10.))
+                        .text_size(px(13.))
+                        .child(div().relative().child(label.clone()))
+                },
+                |d| d.child(symbol(icon, 16., ink).relative()),
+            )
+            .when(labels == 1, |d| {
+                // Below the plate, as wide as it is or wider.
+                d.child(
+                    div()
+                        .absolute()
+                        .top(relative(1.))
+                        .left_0()
+                        .right_0()
+                        .text_center()
+                        .text_size(px(10.))
+                        .text_color(t.soft)
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+                .mb(px(0.))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+    fn tool(&self, i: usize, tool: &Tool, search: f32, cx: &mut Cx) -> AnyElement {
+        let t = look();
+        let labels = self.settings.layout.toolbar.labels;
+        let editing = self.customizing();
+        let cell = match tool {
+            Flexible => row().id(("space", i)).flex_1().h_full(),
+            Space => row().id(("space", i)).w(px(16.)).flex_shrink_0().h_full(),
+            Navigation => {
+                let sides = [
+                    ("Back", "chevron.left", false),
+                    ("Forward", "chevron.right", true),
+                ];
+                self.plate()
+                    .id("navigation")
+                    .children(sides.map(|(cmd, icon, forward)| {
+                        let way = self.press(cmd, tr(cmd), icon, self.enabled(cmd), false, cx);
+                        way.tooltip(tip(tr(cmd)))
+                            .when(!editing, |d| {
+                                d.on_click(cx.listener(move |app, _, w, cx| {
+                                    if app.enabled(cmd) {
+                                        app.run(cmd, w, cx)
+                                    }
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |app, _, w, cx| {
+                                        cx.stop_propagation();
+                                        app.history_menu(forward, w, cx)
+                                    }),
+                                )
+                            })
+                            .when(forward, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(relative(0.25))
+                                        .bottom(relative(0.25))
+                                        .w(px(1.))
+                                        .bg(t.line),
+                                )
+                            })
+                    }))
+            }
+            Modes => {
+                let shown = self.settings.get(self.pane().base()).mode;
+                self.plate()
+                    .id("modes")
+                    .children(MODES.iter().enumerate().map(|(n, (cmd, icon, label))| {
+                        self.press(*cmd, tr(label), icon, true, shown == n, cx)
+                            .tooltip(tip(tr(cmd)))
+                            .when(!editing, |d| {
+                                d.on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
+                            })
+                    }))
+            }
+            Command(c) => {
+                let Some(&(cmd, icon, lit, _)) = command(c) else {
+                    return div().into_any_element();
+                };
+                let on = self.is_on(cmd);
+                let icon = if on && !lit.is_empty() { lit } else { icon };
+                let enabled = self.enabled(cmd);
+                // The inspector shows by itself whether it is open.
+                let on = on && cmd != "Get Info" && lit.is_empty();
+                self.press(cmd, tool.label(), icon, enabled || editing, on, cx)
+                    .tooltip(tip(tool.title()))
+                    .when(!editing, |d| {
+                        d.on_click(cx.listener(move |app, _, w, cx| {
+                            if app.enabled(cmd) {
+                                app.run(cmd, w, cx)
+                            }
+                        }))
+                    })
+            }
+            Menu(c) => {
+                let Some(&(kind, icon)) = menu(c) else {
+                    return div().into_any_element();
+                };
+                let useful = match kind {
+                    "Tags" => self.enabled("Copy"),
+                    "Shelf" => self.enabled("Copy") || self.shelf > 0,
+                    "Other Pane" => self.enabled("Copy to Other Pane"),
+                    _ => true,
+                };
+                self.press(kind, tool.label(), icon, useful || editing, false, cx)
+                    .tooltip(tip(tool.title()))
+                    .when(useful && !editing, |d| {
+                        d.on_click(cx.listener(move |app, _, w, cx| {
+                            let mut m = Choices::default();
+                            app.tool_lines(&mut m, kind);
+                            m.open(w, cx)
+                        }))
+                    })
+            }
+            Share => {
+                let useful = self.enabled("Copy");
+                self.press(
+                    "Share",
+                    tool.label(),
+                    &tool.symbol(),
+                    useful || editing,
+                    false,
+                    cx,
+                )
+                .tooltip(tip(tool.title()))
+                .when(useful && !editing, |d| {
+                    d.on_click(cx.listener(|app, _, _, _| platform::share(app.pane().paths())))
+                })
+            }
+            Folder(path) => {
+                let [open, tab, options] = [path.clone(), path.clone(), path.clone()];
+                let id = SharedString::from(format!("folder {}", path.display()));
+                let cell = self
+                    .press(id, tool.label(), &tool.symbol(), true, false, cx)
+                    .tooltip(tip(paths::short(path)));
+                if editing {
+                    cell
+                } else {
+                    let cell = cell
+                        .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
+                            if e.modifiers().platform {
+                                app.new_tab(open.clone(), cx)
+                            } else {
+                                app.go(open.clone(), cx)
+                            }
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |app, _, _, cx| app.new_tab_behind(tab.clone(), cx)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |app, _, w, cx| {
+                                cx.stop_propagation();
+                                app.shortcut_menu(options.clone(), w, cx)
+                            }),
+                        );
+                    drag::target(cell, path.clone(), cx)
+                }
+            }
+            Search if search > 0. => div().id("search").child(self.search_field(search, cx)),
+            Search => self.plate().id("search").child(
+                self.press("Find", tool.label(), "magnifyingglass", true, false, cx)
+                    .tooltip(tip(tr("Search this folder")))
+                    .on_click(cx.listener(|app, _, w, cx| app.run("Find", w, cx))),
+            ),
+        };
+        if !editing {
+            return cell.into_any_element();
+        }
+        // While the sheet is open everything can be picked up, spaces too.
+        let empty = tool.repeats();
+        cell.when(empty, |d| {
+            d.my(px(8.))
+                .min_w(px(16.))
+                .rounded(px(6.))
+                .border_1()
+                .border_dashed()
+                .border_color(t.faint)
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_drag(ToolDrag(tool.clone(), Some(i)), |d, _, _, cx| {
+            cx.new(|_| d.clone())
+        })
+        .drag_over::<ToolDrag>(move |s, _, _, _| s.border_l_2().border_color(t.accent))
+        .on_drop(cx.listener(move |app, d: &ToolDrag, _, cx| {
+            cx.stop_propagation();
+            app.layout_edit(cx, |l| l.toolbar.drop_at(d.0.clone(), d.1, Some(i)))
+        }))
+        .when(labels == 1, |d| d.mb(px(0.)))
+        .into_any_element()
+    }
+    fn tool_lines(&self, m: &mut Choices, kind: &str) {
+        match kind {
+            "Sort By" => {
+                m.commands(self, &context::SORT)
+                    .rule()
+                    .command(self, "Folders First");
+            }
+            "Tags" => self.tag_lines(m),
+            "Shelf" => {
+                m.command(self, "Add to Shelf").rule();
+                m.commands(self, &["Copy Shelf Here", "Move Shelf Here"])
+                    .rule();
+                m.command(self, "Clear Shelf");
+            }
+            _ => {
+                m.commands(self, &["Copy to Other Pane", "Move to Other Pane"]);
+            }
+        }
+    }
+    /// Items the window is too narrow for.
+    fn rest_menu(&mut self, from: usize, w: &Window, cx: &mut Cx) {
+        let mut m = Choices::default();
+        for tool in &self.settings.layout.toolbar.items[from..] {
+            match tool {
+                Navigation => {
+                    m.commands(self, &["Back", "Forward"]);
+                }
+                Modes => {
+                    m.commands(self, &settings::MODES);
+                }
+                Command(c) => {
+                    if let Some(c) = command(c) {
+                        m.command(self, c.0);
+                    }
+                }
+                Menu(kind) => {
+                    m.sub(tr(kind), |m| self.tool_lines(m, kind));
+                }
+                Share => {
+                    if self.enabled("Copy") {
+                        m.share(self.pane().paths());
+                    }
+                }
+                Folder(path) => {
+                    let path = path.clone();
+                    m.add(tool.title(), |app, _, cx| app.go(path, cx));
+                }
+                Search => {
+                    m.command(self, "Find");
+                }
+                Space | Flexible => {
+                    m.rule();
+                }
+            }
+        }
+        m.open(w, cx)
+    }
+    /// The folders behind the arrows, the nearest first.
+    fn history_menu(&mut self, forward: bool, w: &Window, cx: &mut Cx) {
+        let mut m = Choices::default();
+        for (n, path) in self.pane().history.along(forward).enumerate().take(15) {
+            m.add(paths::shown(path), move |app, _, cx| {
+                app.step_by(forward, n + 1, cx)
+            });
+        }
+        m.open(w, cx)
+    }
+    fn shortcut_menu(&mut self, path: PathBuf, w: &Window, cx: &mut Cx) {
+        let mut m = Choices::default();
+        let [open, tab, old, gone] = [path.clone(), path.clone(), path.clone(), path];
+        let again = old.clone();
+        let here = self.pane().base().to_owned();
+        m.add(tr("Open"), |app, _, cx| app.go(open, cx));
+        m.add(tr("Open in New Tab"), |app, _, cx| app.new_tab(tab, cx));
+        m.rule();
+        m.add(tr("Use Current Folder"), move |app, _, cx| {
+            app.swap_shortcut(&old, here, cx)
+        });
+        m.add(tr("Choose Folder…"), move |app, w, cx| {
+            app.choose_folders(false, w, cx, move |app, paths, cx| {
+                if let Some(path) = paths.into_iter().next() {
+                    app.swap_shortcut(&again, path, cx)
+                }
+            })
+        });
+        m.rule();
+        m.add(tr("Forget Folder"), move |app, _, cx| {
+            app.layout_edit(cx, |l| l.toolbar.drop_at(Folder(gone), None, None))
+        });
+        m.open(w, cx)
+    }
+    fn swap_shortcut(&mut self, old: &Path, new: PathBuf, cx: &mut Cx) {
+        self.layout_edit(cx, |l| {
+            for tool in &mut l.toolbar.items {
+                if matches!(tool, Folder(p) if p == old) {
+                    *tool = Folder(new.clone())
+                }
+            }
+            l.toolbar.normalize()
+        })
+    }
+    fn toolbar_menu(&mut self, w: &Window, cx: &mut Cx) {
+        let mut m = Choices::default();
+        self.label_lines(&mut m);
+        m.rule();
+        let hidden = self.settings.layout.toolbar.hidden;
+        let title = tr(if hidden {
+            "Show Toolbar"
+        } else {
+            "Hide Toolbar"
+        });
+        m.add(title, |app, w, cx| app.run("Hide Toolbar", w, cx));
+        m.command(self, "Customize Toolbar…");
+        m.open(w, cx)
+    }
+    fn label_lines(&self, m: &mut Choices) {
+        let now = self.settings.layout.toolbar.labels;
+        for (labels, title) in [(1, "Icon and Text"), (0, "Icon Only"), (2, "Text Only")] {
+            m.line(
+                tr(title),
+                true,
+                Some(labels == now),
+                None,
+                move |app, _, cx| app.layout_edit(cx, |l| l.toolbar.labels = labels),
+            );
+        }
+    }
+    pub(super) fn toolbar_action(&mut self, cmd: &str, cx: &mut Cx) -> bool {
+        match cmd {
+            "Customize Toolbar" => {
+                self.panel = "Customize Toolbar";
+                if self.settings.layout.toolbar.hidden {
+                    self.settings.layout.toolbar.hidden = false;
+                    self.save(cx)
+                }
+            }
+            "Reset Toolbar" => self.layout_edit(cx, |l| {
+                l.toolbar = Toolbar {
+                    hidden: l.toolbar.hidden,
+                    ..Toolbar::default()
+                }
+            }),
+            // How it is shown is no edit: undo has nothing to give back.
+            "Hide Toolbar" | "Show Toolbar" => {
+                let bar = &mut self.settings.layout.toolbar;
+                bar.hidden = !bar.hidden;
+                self.save(cx)
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+    /// Everything there is for the toolbar, to be dragged into it.
+    pub(super) fn toolbar_sheet(&self, cx: &mut Cx) -> AnyElement {
+        let t = look();
+        let bar = &self.settings.layout.toolbar;
+        let here = Folder(self.pane().base().to_owned());
+        let tools = [Navigation, Modes, Search, Share, here]
+            .into_iter()
+            .chain(COMMANDS.iter().map(|c| Command(c.0.into())))
+            .chain(MENUS.iter().map(|m| Menu(m.0.into())))
+            .chain([Space, Flexible])
+            .filter(|tool| tool.repeats() || !bar.items.contains(tool));
+        let cells = tools.enumerate().map(|(i, tool)| {
+            let label = match &tool {
+                Folder(_) => tr("Folder Shortcut"),
+                tool => tool.label(),
+            };
+            let add = tool.clone();
+            let face = if tool.repeats() {
+                div()
+                    .w(px(if tool == Space { 22. } else { 44. }))
+                    .h(px(26.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(t.faint)
+            } else {
+                row()
+                    .h(px(30.))
+                    .px(px(11.))
+                    .rounded_full()
+                    .bg(t.button)
+                    .child(symbol(&tool.symbol(), 15., t.ink))
+            };
+            col()
+                .id(("offer", i))
+                .role(Role::Button)
+                .aria_label(tool.title())
+                .w(px(76.))
+                .py(px(5.))
+                .gap(px(4.))
+                .items_center()
+                .rounded(px(8.))
+                .hover(move |s| s.bg(t.hover))
+                .child(face)
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_center()
+                        .text_color(t.soft)
+                        .line_clamp(2)
+                        .child(label),
+                )
+                .on_drag(ToolDrag(tool, None), |d, _, _, cx| cx.new(|_| d.clone()))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.layout_edit(cx, |l| {
+                        l.toolbar.drop_at(add.clone(), None, Some(usize::MAX))
+                    })
+                }))
+        });
+        let words = |app: &Browser| {
+            let now = app.settings.layout.toolbar.labels;
+            [(1, "Icon and Text"), (0, "Icon Only"), (2, "Text Only")]
+                .map(|(labels, title)| {
+                    settings::choice(tr(title), labels == now, move |app, _, cx| {
+                        app.layout_edit(cx, |l| l.toolbar.labels = labels)
+                    })
+                })
+                .into()
+        };
+        dialog::sheet(700.)
+            .id("tool-sheet")
+            // Anything dropped here leaves the toolbar.
+            .on_drop(cx.listener(|app, d: &ToolDrag, _, cx| {
+                if d.1.is_some() {
+                    app.layout_edit(cx, |l| l.toolbar.drop_at(d.0.clone(), d.1, None))
+                }
+            }))
+            .child(dialog::heading(tr(
+                "Drag your favorite items into the toolbar…",
+            )))
+            .child(row().flex_wrap().items_start().children(cells))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(tr("Show"))
+                    .child(settings::menu_button("labels", words, self, cx))
+                    .child(div().flex_1())
+                    .child(view::button(tr("Reset"), "Reset Toolbar", cx))
+                    .child(view::main_button(tr("Done"), "Dismiss", cx)),
+            )
+            .into_any_element()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn items_move_join_and_leave() {
+        let mut bar = Toolbar::default();
+        let first = bar.items[3].clone();
+        bar.drop_at(first.clone(), Some(3), Some(1));
+        assert_eq!(bar.items[1], first);
+        bar.drop_at(first.clone(), Some(1), Some(4));
+        assert_eq!(bar.items[3], first);
+        // Already there: it moves, it does not double.
+        let count = bar.items.len();
+        bar.drop_at(first.clone(), None, Some(usize::MAX));
+        assert_eq!((bar.items.len(), bar.items.last()), (count, Some(&first)));
+        bar.drop_at(Space, None, Some(0));
+        bar.drop_at(Space, None, Some(0));
+        assert_eq!(bar.items.len(), count + 2);
+        bar.drop_at(first.clone(), Some(count + 1), None);
+        assert!(!bar.items.contains(&first));
+    }
+    #[::core::prelude::v1::test]
+    fn unknown_items_are_left_out() {
+        let text = r#"{"items": ["Search", {"Command": "Copy"}, {"Command": "Gone"},
+            {"Command": "Copy"}, "Later", "Space", "Space"], "labels": 9}"#;
+        let mut bar: Toolbar = serde_json::from_str(text).unwrap();
+        bar.normalize();
+        assert_eq!(bar.items, [Search, Command("Copy".into()), Space, Space]);
+        assert_eq!(bar.labels, 2);
+    }
+    #[::core::prelude::v1::test]
+    fn a_narrow_toolbar_shrinks_the_search_first() {
+        let widths = [80., 120., 8., 40.];
+        assert_eq!(fit(&widths, Some(2), 600.), (4, 260.));
+        assert_eq!(fit(&widths, Some(2), 460.), (4, 212.));
+        assert_eq!(fit(&widths, Some(2), 300.), (4, 0.));
+        assert_eq!(fit(&widths, Some(2), 260.), (2, 0.));
+        assert_eq!(fit(&widths, None, 250.), (4, 0.));
+        assert_eq!(fit(&[], None, 0.), (0, 0.));
+    }
+    #[::core::prelude::v1::test]
+    fn every_command_is_one_the_menus_have() {
+        for (name, ..) in COMMANDS {
+            let known = |c: &str| c == *name || c.strip_suffix('…') == Some(name);
+            assert!(
+                menu::commands().any(known) || *name == "View Options",
+                "{name}"
+            );
+        }
+    }
+}

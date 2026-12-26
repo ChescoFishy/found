@@ -1,6 +1,11 @@
+//! Reading folders, off the main thread. A pane takes a reading only if it is
+//! the last one it asked for; its ticket says which that is.
 use super::*;
 use platform::watch::Watch;
 use settings::Options;
+use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+
+/// The rows of a folder, with those of the folders opened inside it.
 fn tree(root: &Path, o: Options, expanded: &HashSet<PathBuf>) -> std::io::Result<Vec<Entry>> {
     let rows = listing::list(root, o.hidden, o.order())?;
     if expanded.is_empty() {
@@ -8,158 +13,270 @@ fn tree(root: &Path, o: Options, expanded: &HashSet<PathBuf>) -> std::io::Result
     }
     let mut flat = Vec::with_capacity(rows.len());
     for r in rows {
-        let children = (r.is_folder() && expanded.contains(&r.path))
+        let inside = (r.is_folder() && expanded.contains(&r.path))
             .then(|| tree(&r.path, o, expanded).unwrap_or_default());
         flat.push(r);
-        if let Some(children) = children {
-            flat.extend(children)
-        }
+        flat.extend(inside.into_iter().flatten())
     }
     Ok(flat)
 }
+pub type Index = HashMap<PathBuf, usize>;
+pub fn index(rows: &[Entry]) -> Index {
+    rows.iter()
+        .enumerate()
+        .map(|(i, e)| (e.path.clone(), i))
+        .collect()
+}
+/// After a folder moved away: where it is now, or the nearest that is left.
+fn nearest(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find(|p| p.is_dir())
+        .unwrap_or(Path::new("/"))
+        .to_owned()
+}
+impl Pane {
+    /// Show other rows and keep to the same files: selection, cursor and the
+    /// other end of a range stay with their paths.
+    pub fn show(&mut self, rows: Arc<Vec<Entry>>, index: &Index, cx: &mut Cx) {
+        let place = |i: usize| index.get(&self.rows.get(i)?.path).copied();
+        self.cursor = self.cursor.and_then(place);
+        self.anchor = self.anchor.and_then(place);
+        if self.selected.iter().any(|p| !index.contains_key(p)) {
+            self.selected.retain(|p| index.contains_key(p))
+        }
+        if self.cursor.is_none() {
+            self.cursor = self
+                .selected
+                .iter()
+                .filter_map(|p| index.get(p))
+                .min()
+                .copied();
+        }
+        self.anchor = self.anchor.or(self.cursor);
+        browser::replace_rows(self, rows, cx);
+        if std::mem::take(&mut self.reveal)
+            && let Some(i) = self.cursor
+        {
+            self.scroll
+                .scroll_to_item(i / self.columns.max(1), ScrollStrategy::Nearest)
+        }
+    }
+    /// Stop following the folder and measuring what is in it.
+    pub fn stop(&mut self) {
+        self.watch = None;
+        self.search_task = None;
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Relaxed)
+        }
+    }
+}
+struct Reading {
+    rows: Result<Arc<Vec<Entry>>, std::io::Error>,
+    index: Index,
+    /// The folders of the columns before this one.
+    above: Vec<(PathBuf, Arc<Vec<Entry>>)>,
+    watch: Option<(Watch, platform::Cancellation)>,
+    /// Folders whose size is still to be added up.
+    dirs: Vec<PathBuf>,
+}
 impl Browser {
     pub fn load(&mut self, i: usize, cx: &mut Cx) {
+        if !self.panes[i].query.is_empty() {
+            return self.refresh_search(i, cx);
+        }
         self.serial += 1;
         let ticket = self.serial;
         let p = &mut self.panes[i];
+        p.stop();
         p.ticket = ticket;
         p.loading = true;
-        p.watch = None;
-        if let Some(cancel) = p.cancel.take() {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed)
-        }
         let path = p.path().to_owned();
-        let o = self.settings.get(&path);
+        let o = self.settings.get(p.base());
+        if o.mode != 2 {
+            p.before.clear();
+            p.after = None
+        }
+        p.after_watch = None;
         p.opts = o;
         p.sizes = self.settings.sizes;
         let sizes = p.sizes;
         let expanded = p.expanded.clone();
-        let root = path.clone();
-        let open_dirs = expanded.clone();
+        let above: Vec<_> = p.before.iter().map(|l| l.path.clone()).collect();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        p.cancel = Some(cancel.clone());
+        let (root, open) = (path.clone(), expanded.clone());
         let task = cx.background_executor().spawn(async move {
-            let watch =
-                Watch::new(std::iter::once(path.clone()).chain(expanded.iter().cloned())).ok();
+            let around = expanded.iter().chain(&above).cloned();
+            let watch = Watch::new(&path, around).ok();
             let rows = tree(&path, o, &expanded);
-            let index: HashMap<_, _> = rows
-                .iter()
-                .flatten()
-                .enumerate()
-                .map(|(i, e)| (e.path.clone(), i))
+            // The columns that led here may have changed too.
+            let above = above
+                .into_iter()
+                .map(|dir| {
+                    let rows = listing::list(&dir, o.hidden, o.order());
+                    (dir, rows.map(Arc::new).unwrap_or_default())
+                })
                 .collect();
-            let dirs = if sizes {
-                rows.iter()
-                    .flatten()
-                    .filter(|e| e.is_dir && !e.is_symlink)
-                    .map(|e| e.path.clone())
-                    .collect()
-            } else {
-                vec![]
-            };
-            (rows, index, watch, dirs)
+            let list = rows.as_deref().unwrap_or_default();
+            let dirs = list
+                .iter()
+                .filter(|e| sizes && e.is_dir && !e.is_symlink)
+                .map(|e| e.path.clone())
+                .collect();
+            Reading {
+                above,
+                index: index(list),
+                // A folder that can't be read is not watched either: each
+                // failed try could look like a change.
+                watch: watch.filter(|_| rows.is_ok()),
+                rows: rows.map(Arc::new),
+                dirs,
+            }
         });
         cx.spawn(async move |this, cx| {
-            let (result, index, watch, dirs) = task.await;
-            let Some((watch, cancel)) = this
-                .update(cx, |app, cx| {
-                    let p = app.panes.iter_mut().find(|p| p.ticket == ticket)?;
-                    p.loading = false;
-                    p.error = result
-                        .as_ref()
-                        .err()
-                        .map(ToString::to_string)
-                        .unwrap_or_default();
-                    let remap = |i: usize| index.get(&p.rows.get(i)?.path).copied();
-                    p.selected.retain(|path| index.contains_key(path));
-                    p.cursor = p.cursor.and_then(remap).or_else(|| {
-                        p.selected
-                            .iter()
-                            .filter_map(|s| index.get(s))
-                            .min()
-                            .copied()
-                    });
-                    p.anchor = p.anchor.and_then(remap).or(p.cursor);
-                    if p.rows.is_empty()
-                        && let Some(j) = p.cursor
-                    {
-                        p.scroll
-                            .scroll_to_item(j / p.columns, ScrollStrategy::Nearest)
+            let Reading {
+                rows,
+                index,
+                above,
+                watch,
+                dirs,
+            } = task.await;
+            let watch = this.update(cx, |app, cx| {
+                let i = app.panes.iter().position(|p| p.ticket == ticket)?;
+                let p = &mut app.panes[i];
+                p.loading = false;
+                for (dir, rows) in above {
+                    if let Some(level) = p.before.iter_mut().find(|l| l.path == dir) {
+                        level.rows = rows
                     }
-                    browser::replace_rows(p, Arc::new(result.unwrap_or_default()), cx);
-                    let watch = watch.map(|(watch, stop)| {
-                        p.watch = Some(stop);
-                        watch
-                    });
-                    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    p.cancel = Some(cancel.clone());
-                    cx.notify();
-                    Some((watch, cancel))
-                })
-                .ok()
-                .flatten()
-            else {
-                return;
-            };
+                }
+                p.error = rows.as_ref().err().map(found_core::job::error_code);
+                p.show(rows.unwrap_or_default(), &index, cx);
+                let watch = watch.map(|(watch, stop)| {
+                    p.watch = Some(stop);
+                    watch
+                });
+                app.follow_in(i, cx);
+                app.free_space(cx);
+                cx.notify();
+                Some(watch)
+            });
+            // Thousands of paths take a while to let go of.
             cx.background_executor()
                 .spawn(async move { drop(index) })
                 .detach();
+            let Ok(Some(watch)) = watch else { return };
             if let Some(watch) = watch {
-                let rx = watch.wait();
-                let weak = this.clone();
-                cx.spawn(async move |cx| {
-                    if let Ok(moved) = rx.recv().await {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(70))
-                            .await;
-                        weak.update(cx, |app, cx| {
-                            if let Some(i) = app.panes.iter().position(|p| p.ticket == ticket) {
-                                if let Some(path) = moved {
-                                    app.panes[i].history.path = path
-                                }
-                                app.load(i, cx)
-                            }
-                        })
-                        .ok();
+                let this = this.clone();
+                cx.spawn(async move |cx| follow(this, watch, ticket, cx).await)
+                    .detach();
+            }
+            if dirs.is_empty() {
+                return;
+            }
+            let task = cx.background_executor().spawn(async move {
+                let job = found_core::size::start(dirs);
+                let (notifier, news) = operations::notifier();
+                job.set_notifier(notifier);
+                while !job.0.is_finished() {
+                    if cancel.load(Relaxed) || news.recv().await.is_err() {
+                        break;
+                    }
+                }
+                let rows = tree(&root, o, &open)
+                    .ok()
+                    .filter(|_| !cancel.load(Relaxed))?;
+                let places = self::index(&rows);
+                Some((Arc::new(rows), places))
+            });
+            if let Some((rows, index)) = task.await {
+                this.update(cx, |app, cx| {
+                    if let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) {
+                        p.show(rows, &index, cx);
+                        cx.notify()
                     }
                 })
-                .detach();
-            }
-            let path = root;
-            let expanded = open_dirs;
-            if !dirs.is_empty() {
-                let task = cx.background_executor().spawn(async move {
-                    let job = found_core::size::start(dirs);
-                    while !job.0.is_finished() {
-                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                            return None;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(80))
-                    }
-                    tree(&path, o, &expanded).ok()
-                });
-                if let Some(rows) = task.await {
-                    this.update(cx, |app, cx| {
-                        if let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) {
-                            let cursor = p.cursor.and_then(|j| p.rows.get(j)).map(|r| &r.path);
-                            p.cursor = rows.iter().position(|r| Some(&r.path) == cursor);
-                            p.anchor = p.cursor;
-                            browser::replace_rows(p, Arc::new(rows), cx);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                }
+                .ok();
             }
         })
         .detach();
         cx.notify();
     }
+    /// Open or close a folder in the list. Closing also closes those inside.
     pub fn expand(&mut self, i: usize, j: usize, cx: &mut Cx) {
         let p = &mut self.panes[i];
-        if let Some(e) = p.rows.get(j).filter(|e| e.is_folder()) {
+        if let Some(e) = p.rows.get(j).filter(|e| e.is_folder())
+            && p.query.is_empty()
+        {
             if !p.expanded.insert(e.path.clone()) {
                 p.expanded.retain(|path| !path.starts_with(&e.path))
             }
             self.load(i, cx)
         }
     }
+    pub fn free_space(&self, cx: &mut Cx) {
+        let path = self.pane().path().to_owned();
+        let task = cx
+            .background_executor()
+            .spawn(async move { platform::free_space(&path) });
+        cx.spawn(async move |this, cx| {
+            let free = task.await;
+            this.update(cx, |app, cx| {
+                if app.free != free {
+                    app.free = free;
+                    cx.notify()
+                }
+            })
+            .ok();
+        })
+        .detach()
+    }
+}
+/// Read again after a change, once what caused it had a moment to finish.
+async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut AsyncApp) {
+    let Ok(moved) = watch.wait().recv().await else {
+        return;
+    };
+    cx.background_executor()
+        .timer(Duration::from_millis(70))
+        .await;
+    let Ok(Some(path)) = this.update(cx, |app, _| {
+        let p = app.panes.iter().find(|p| p.ticket == ticket)?;
+        Some(moved.unwrap_or_else(|| p.path().to_owned()))
+    }) else {
+        return;
+    };
+    // Its disk may be gone, or the folder deleted.
+    let place = cx
+        .background_executor()
+        .spawn(async move { nearest(&path) })
+        .await;
+    this.update(cx, |app, cx| {
+        let Some(i) = app.panes.iter().position(|p| p.ticket == ticket) else {
+            return;
+        };
+        let p = &mut app.panes[i];
+        let old = p.path().to_owned();
+        if place != old {
+            let there = |path: &Path| path.strip_prefix(&old).ok().map(|rest| place.join(rest));
+            p.expanded = p.expanded.iter().filter_map(|p| there(p)).collect();
+            p.selected = p
+                .selected
+                .iter()
+                .filter_map(|p| there(p))
+                .collect::<HashSet<_>>()
+                .into();
+            p.before.clear();
+            p.history.path = place;
+        }
+        app.load(i, cx)
+    })
+    .ok();
+}
+
+#[::core::prelude::v1::test]
+fn a_lost_folder_leads_to_what_is_left_of_it() {
+    let dir = std::env::temp_dir().canonicalize().unwrap();
+    assert_eq!(nearest(&dir.join("not/here")), dir);
+    assert_eq!(nearest(Path::new("/")), Path::new("/"));
 }

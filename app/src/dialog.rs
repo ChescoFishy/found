@@ -1,82 +1,177 @@
+//! Questions, sheets and names typed in place. `panel` says which one is open;
+//! there is never more than one, so Return and Escape are never ambiguous.
 use super::*;
-use found_core::{
-    batch_rename::{self, BatchMode, PlannedRename, RenameConflict},
-    ops::{Action, Conflict},
-};
+use found_core::batch_rename::{self, BatchMode, PlannedRename, RenameConflict};
+use locale::trf;
 use operations::Work;
-use platform::tags;
+use theme::look;
 use view::*;
 
 #[derive(Default)]
 pub struct Edit {
     paths: Vec<(PathBuf, bool)>,
+    /// Goes up with every keystroke, so an answer for old text is dropped.
     pub version: u64,
     mode: usize,
-    after: bool,
+    before: bool,
     case: bool,
+    digits: u32,
     preview: Vec<PlannedRename>,
-    options: Vec<PathBuf>,
+    /// Folders that go on from what is typed, and the one the arrows are on.
+    pub options: Vec<PathBuf>,
+    pub option: Option<usize>,
+    /// There is nothing at the path that was typed.
+    pub missing: bool,
 }
+impl Edit {
+    pub fn is_about(&self, path: &Path) -> bool {
+        self.paths.first().is_some_and(|(p, _)| p == path)
+    }
+    fn conflicts(&self) -> usize {
+        self.preview
+            .iter()
+            .filter(|p| p.conflict != RenameConflict::None)
+            .count()
+    }
+    fn changes(&self) -> usize {
+        self.preview.iter().filter(|p| !p.unchanged).count()
+    }
+}
+/// The frame of everything that asks for something in the middle of a window.
+pub fn sheet(width: f32) -> Div {
+    let t = look();
+    col()
+        .w(px(width))
+        .max_w(relative(0.95))
+        .max_h(relative(0.92))
+        .p(px(20.))
+        .gap(px(14.))
+        .bg(t.panel)
+        .text_color(t.ink)
+        .border_1()
+        .border_color(t.line)
+        .rounded(px(16.))
+        .shadow_lg()
+        .occlude()
+}
+pub fn heading(text: String) -> Div {
+    div()
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+
 impl Browser {
     pub fn dismiss(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.panel = "";
-        self.ops.pending = None;
-        self.ops.clear_cut = None;
+        // A question that is not answered is answered with no.
+        if self.panel == "Confirm" {
+            self.answer("Cancel", cx)
+        } else {
+            self.panel = ""
+        }
         self.edit.version += 1;
         self.edit.preview.clear();
+        self.edit.options.clear();
+        self.edit.missing = false;
+        self.close_palette();
         w.focus(&self.focus, cx);
         cx.notify()
+    }
+    /// A click somewhere else ends typing. A new name counts, a path does not.
+    pub fn leave_field(&mut self, w: &mut Window, cx: &mut Cx) {
+        match self.panel {
+            "Rename" => self.accept(w, cx),
+            "Sidebar Name" => self.accept_name(true, w, cx),
+            "Go to Folder" | "View Options" => self.dismiss(w, cx),
+            "Find" => {
+                self.panel = "";
+                w.focus(&self.focus, cx)
+            }
+            _ => {}
+        }
     }
     pub fn prompt(&mut self, cmd: &'static str, value: String, w: &mut Window, cx: &mut Cx) {
         self.panel = cmd;
         self.edit.options.clear();
+        self.edit.option = None;
+        self.edit.missing = false;
         self.edit.preview.clear();
-        let end = if cmd == "Rename" && !self.edit.paths.first().is_some_and(|(_, dir)| *dir) {
-            value.rfind('.').filter(|i| *i != 0).unwrap_or(value.len())
+        let file = cmd == "Rename" && !self.edit.paths.first().is_some_and(|(_, dir)| *dir);
+        let ext = platform::extension(&value).len();
+        // Typing should replace the name but keep the extension.
+        let end = if file && ext > 0 {
+            value.len() - ext - 1
         } else {
             value.len()
         };
-        self.input
-            .update(cx, |input, cx| input.set(value, end, w, cx));
+        let hint = match cmd {
+            "Command Palette" => tr("Jump to folder, item, or command…"),
+            "Find" => tr("Search this folder"),
+            "Batch Rename" => tr(["Find", "Text to add", "Custom Name"][self.edit.mode]),
+            _ => String::new(),
+        };
+        self.input.update(cx, |input, cx| {
+            input.hint(hint);
+            input.set(value, end, w, cx)
+        });
         self.changed(cx);
         cx.notify()
     }
     pub fn rename(&mut self, paths: Vec<(PathBuf, bool)>, w: &mut Window, cx: &mut Cx) {
+        let inside = |(a, _): &(PathBuf, bool)| {
+            let mut above = a.ancestors().skip(1);
+            above.any(|dir| paths.iter().any(|(b, _)| b == dir))
+        };
         if paths.is_empty() {
             return;
         }
-        if paths
-            .iter()
-            .any(|(a, _)| paths.iter().any(|(b, _)| a != b && a.starts_with(b)))
-        {
-            self.fail("Choose a folder or its contents separately.".into());
-            return;
+        // Results of a search: renaming the folder would move the rest away.
+        if paths.len() < 2000 && paths.iter().any(inside) {
+            let title = tr("Choose a folder or what is inside it, not both.");
+            self.fail(title, String::new());
+            return cx.notify();
         }
         let one = paths.len() == 1;
         let text = if one {
             name(&paths[0].0)
         } else {
-            "Item ".into()
+            String::new()
         };
         self.edit.paths = paths;
+        self.edit.digits = self.edit.digits.max(2);
+        if one {
+            let path = self.edit.paths[0].0.clone();
+            let p = self.current();
+            if let Some(j) = p.rows.iter().position(|e| e.path == path) {
+                p.scroll
+                    .scroll_to_item(j / p.columns.max(1), ScrollStrategy::Nearest)
+            }
+        } else {
+            self.other.update(cx, |other, _| other.fill(String::new()))
+        }
         self.prompt(if one { "Rename" } else { "Batch Rename" }, text, w, cx)
     }
+    /// The text changed, or an option next to it.
     pub fn changed(&mut self, cx: &mut Cx) {
+        if matches!(self.panel, "Command Palette" | "Find") {
+            return self.search_changed(cx);
+        }
         self.edit.version += 1;
         let version = self.edit.version;
         let text = self.input.read(cx).content.to_string();
         match self.panel {
             "Go to Folder" => {
+                self.edit.missing = false;
+                self.edit.option = None;
                 let base = self.pane().path().to_owned();
-                self.edit.options.clear();
                 let task = cx
                     .background_executor()
                     .spawn(async move { paths::complete(&text, &base) });
                 cx.spawn(async move |this, cx| {
-                    let choices = task.await;
+                    let options = task.await;
                     this.update(cx, |app, cx| {
                         if app.edit.version == version {
-                            app.edit.options = choices;
+                            app.edit.options = options;
                             cx.notify()
                         }
                     })
@@ -84,39 +179,11 @@ impl Browser {
                 })
                 .detach();
             }
+            "Icon and Color" => self.type_symbol(&text, cx),
             "Batch Rename" => {
-                self.edit.preview.clear();
                 let paths = self.edit.paths.clone();
-                let after_name = self.edit.after;
-                let text = text.replace('/', ":");
-                let mode = match self.edit.mode {
-                    1 => BatchMode::Add { text, after_name },
-                    2 => {
-                        let (find, replace) = text.split_once("=>").unwrap_or((&text, ""));
-                        BatchMode::Replace {
-                            find: find.into(),
-                            replace: replace.into(),
-                            case_sensitive: self.edit.case,
-                        }
-                    }
-                    _ => {
-                        let mut parts = text.split('|');
-                        BatchMode::Format {
-                            base_name: parts.next().unwrap_or("").into(),
-                            start_number: parts
-                                .next()
-                                .and_then(|s| s.parse().ok())
-                                .unwrap_or(1)
-                                .clamp(0, 1_000_000_000),
-                            padding: parts
-                                .next()
-                                .and_then(|s| s.parse().ok())
-                                .unwrap_or(2u32)
-                                .min(12),
-                            after_name,
-                        }
-                    }
-                };
+                let other = self.other.read(cx).content.to_string();
+                let mode = self.batch(text, other);
                 let task = cx
                     .background_executor()
                     .spawn(async move { batch_rename::plan(&paths, &mode) });
@@ -136,29 +203,55 @@ impl Browser {
         }
         cx.notify()
     }
-    pub fn visit_text(&mut self, text: String, relative: bool, cx: &mut Cx) {
+    fn batch(&self, text: String, other: String) -> BatchMode {
+        // Finder shows a slash where the disk has a colon.
+        let text = text.replace('/', ":");
+        let after_name = !self.edit.before;
+        match self.edit.mode {
+            0 => BatchMode::Replace {
+                find: text,
+                replace: other.replace('/', ":"),
+                case_sensitive: self.edit.case,
+            },
+            1 => BatchMode::Add { text, after_name },
+            _ => BatchMode::Format {
+                base_name: text,
+                start_number: other.trim().parse().unwrap_or(1).clamp(0, 1_000_000_000),
+                padding: self.edit.digits,
+                after_name,
+            },
+        }
+    }
+    /// Go where a text says. In the editor it stays open if that is nowhere.
+    pub fn visit_text(&mut self, text: String, typed: bool, cx: &mut Cx) {
         let base = self.pane().path().to_owned();
         let ticket = self.pane().ticket;
+        let version = self.edit.version;
         let task = cx.background_executor().spawn(async move {
-            paths::candidates(&text, relative.then_some(base.as_path()))
+            paths::candidates(&text, typed.then_some(base.as_path()))
                 .into_iter()
                 .find_map(Entry::read)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |app, cx| {
-                if app.pane().ticket != ticket {
+            let found = task.await;
+            this.update(cx, move |app, cx| {
+                if app.pane().ticket != ticket || typed && app.edit.version != version {
                     return;
                 }
-                if let Some(e) = result {
-                    if e.is_dir {
-                        app.go(e.path, cx)
-                    } else if let Some(parent) = e.path.parent() {
-                        app.go(parent.to_owned(), cx);
-                        app.current().selected = HashSet::from([e.path])
+                match found {
+                    Some(e) => {
+                        if typed {
+                            app.panel = "";
+                            app.edit.options.clear()
+                        }
+                        app.show_file(e.path, e.is_dir && !e.is_package, cx)
                     }
-                } else {
-                    app.fail("No matching path".into())
+                    None if typed => app.edit.missing = true,
+                    None => app.announce(
+                        tr("What was copied is not the path of anything here"),
+                        "questionmark.folder",
+                        cx,
+                    ),
                 }
                 cx.notify()
             })
@@ -166,389 +259,421 @@ impl Browser {
         })
         .detach()
     }
+    /// Open a folder, or the folder of a file with the file chosen.
+    pub fn show_file(&mut self, path: PathBuf, folder: bool, cx: &mut Cx) {
+        if folder {
+            return self.go(path, cx);
+        }
+        let Some(parent) = path.parent() else { return };
+        self.go(parent.to_owned(), cx);
+        let p = self.current();
+        p.selected = HashSet::from([path]).into();
+        p.reveal = true
+    }
     pub fn accept(&mut self, w: &mut Window, cx: &mut Cx) {
         let text = self.input.read(cx).content.to_string();
         let work = match self.panel {
             "Go to Folder" => {
-                self.dismiss(w, cx);
-                self.visit_text(text, true, cx);
-                return;
+                if let Some(path) = self.edit.option.and_then(|n| self.edit.options.get(n)) {
+                    let path = path.clone();
+                    self.dismiss(w, cx);
+                    return self.go(path, cx);
+                }
+                return self.visit_text(text, true, cx);
             }
             "Rename" => {
-                if matches!(text.as_str(), "" | "." | "..") || text.contains('\0') {
-                    return;
-                }
                 let path = self.edit.paths[0].0.clone();
                 let to = path.with_file_name(text.replace('/', ":"));
-                if path == to {
-                    self.dismiss(w, cx);
+                let named = !matches!(text.as_str(), "" | "." | "..") && !text.contains('\0');
+                self.dismiss(w, cx);
+                if !named || path == to {
                     return;
                 }
                 Work::Rename(vec![(path, to)])
             }
             "Batch Rename" => {
-                if self
-                    .edit
-                    .preview
-                    .iter()
-                    .any(|p| p.conflict != RenameConflict::None)
-                {
+                if self.edit.conflicts() > 0 || self.edit.changes() == 0 {
                     return;
                 }
-                let pairs: Vec<_> = self
-                    .edit
-                    .preview
-                    .iter()
-                    .filter(|p| !p.unchanged)
-                    .map(|p| (p.from.clone(), p.to.clone()))
-                    .collect();
-                if pairs.is_empty() {
-                    return;
-                }
+                let pairs = self.edit.preview.iter().filter(|p| !p.unchanged);
+                let pairs = pairs.map(|p| (p.from.clone(), p.to.clone())).collect();
+                self.dismiss(w, cx);
                 Work::Rename(pairs)
             }
             _ => return,
         };
-        self.dismiss(w, cx);
-        self.perform(work, 0, cx)
+        self.perform(work, Default::default(), cx)
     }
     pub fn panel_key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Cx) {
+        let path = self.panel == "Go to Folder";
+        if self.customize_key(k, w, cx) {
+            return;
+        }
         match k.key.as_str() {
-            "escape" => self.dismiss(w, cx),
-            "enter" if !k.modifiers.modified() => self.accept(w, cx),
-            "tab" if self.panel == "Go to Folder" => {
-                if let Some(p) = self.edit.options.first() {
-                    let value = format!("{}/", p.display());
-                    self.input.update(cx, |e, cx| e.set(value, 0, w, cx))
-                }
+            "escape" => self.run("Dismiss", w, cx),
+            "enter" if k.modifiers.modified() => {}
+            "enter" => match self.panel {
+                // Deleting for good takes a click.
+                "Confirm" if self.asks_to_delete() => {}
+                "Confirm" => self.run("Keep Both", w, cx),
+                "Error" | "About Found" => self.dismiss(w, cx),
+                _ => self.accept(w, cx),
+            },
+            "tab" if path => self.complete(w, cx),
+            "tab" if self.panel == "Batch Rename" && self.edit.mode != 1 => {
+                let next = if self.input.focus_handle(cx).is_focused(w) {
+                    &self.other
+                } else {
+                    &self.input
+                };
+                let next = next.focus_handle(cx);
+                w.focus(&next, cx)
             }
-            "q" if k.modifiers.platform => cx.quit(),
+            "up" | "down" if path => {
+                let n = self.edit.options.len().min(8);
+                if n > 0 {
+                    self.edit.option = Some(match (self.edit.option, k.key == "down") {
+                        (None, true) => 0,
+                        (None, false) => n - 1,
+                        (Some(i), true) => (i + 1) % n,
+                        (Some(i), false) => (i + n - 1) % n,
+                    })
+                }
+                cx.notify()
+            }
             _ => {}
         }
     }
-    pub fn dialog(&self, cx: &mut Cx) -> Div {
-        let mut d = settings::sheet(self.panel.into(), cx);
-        match self.panel {
-            "Confirm" => {
-                let choices: &[&str] = if matches!(self.ops.pending, Some(Work::Delete(_))) {
-                    &["Cancel", "Delete Permanently"]
-                } else {
-                    &["Keep Both", "Merge", "Skip", "Cancel", "Replace"]
-                };
-                d.child(self.ops.detail.clone())
-                    .child(row().gap_2().children(choices.iter().map(|&c| {
-                        button(c, c, cx).when(matches!(c, "Replace" | "Delete Permanently"), |d| {
-                            d.bg(rgb(0xbb3131))
-                        })
-                    })))
-            }
-            "Error" => d
-                .child(self.ops.detail.clone())
-                .child(button("OK", "Dismiss", cx)),
-            "Rename" | "Batch Rename" | "Go to Folder" => {
-                if self.panel == "Batch Rename" {
-                    d = d
-                        .child(
-                            row().gap_1().children(
-                                [
-                                    "Format",
-                                    "Add",
-                                    "Replace Text",
-                                    "After Name",
-                                    "Case Sensitive",
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, c)| {
-                                    settings::choice(
-                                        c,
-                                        match i {
-                                            3 => self.edit.after,
-                                            4 => self.edit.case,
-                                            _ => self.edit.mode == i,
-                                        },
-                                        cx,
-                                    )
-                                }),
-                            ),
-                        )
-                        .child(
-                            ["Name|start|digits", "Text to add", "Find=>replacement"]
-                                [self.edit.mode],
-                        )
-                }
-                d = d.child(self.input.clone());
-                if self.panel == "Batch Rename" {
-                    d = d.child(
-                        col()
-                            .id("preview")
-                            .max_h(px(220.))
-                            .overflow_y_scroll()
-                            .children(self.edit.preview.iter().take(100).map(|p| {
-                                div().truncate().child(format!(
-                                    "{}  →  {}  {}",
-                                    name(&p.from),
-                                    p.new_name,
-                                    if p.conflict == RenameConflict::None {
-                                        ""
-                                    } else {
-                                        "⚠ Conflict"
-                                    }
-                                ))
-                            })),
-                    )
-                } else if self.panel == "Go to Folder" {
-                    d = d.children(self.edit.options.iter().take(6).cloned().enumerate().map(
-                        |(i, path)| {
-                            div()
-                                .id(("completion", i))
-                                .truncate()
-                                .child(name(&path))
-                                .on_click(cx.listener(move |app, _, w, cx| {
-                                    app.dismiss(w, cx);
-                                    app.go(path.clone(), cx)
-                                }))
-                        },
-                    ))
-                }
-                d.child(button(
-                    if self.panel == "Go to Folder" {
-                        "Go"
-                    } else {
-                        "Rename"
-                    },
-                    "Accept",
-                    cx,
-                ))
-            }
-            "Actions" => d.child(
-                row().flex_wrap().gap_2().children(
-                    [
-                        "Open",
-                        "Quick Look",
-                        "Rename",
-                        "Duplicate",
-                        "Compress",
-                        "Copy",
-                        "Cut",
-                        "Paste",
-                        "Paste Into",
-                        "Copy Path",
-                        "Go to Copied Path",
-                        "Open in Terminal",
-                        "Tags",
-                        "Move to Trash",
-                        "Delete Immediately",
-                        "New Folder",
-                        "New File",
-                        "Undo",
-                        "Redo",
-                    ]
-                    .map(|c| button(c, c, cx)),
-                ),
-            ),
-            "Tags" => d.child(
-                row()
-                    .flex_wrap()
-                    .gap_2()
-                    .children([6, 7, 5, 2, 4, 3, 1, 0].map(|i| {
-                        button(tags::NAMES[i], tags::NAMES[i], cx)
-                            .border_l_4()
-                            .border_color(rgb(tags::COLORS[i]))
-                    })),
-            ),
-            _ => self.settings_panel(cx),
-        }
-    }
-    pub fn check_clip(&mut self, cx: &mut Cx) {
-        let clip = platform::clipboard();
-        if clip.stamp != self.clip.stamp {
-            self.cut.clear()
-        }
-        self.clip = clip;
-        cx.notify();
-    }
-    pub fn file_action(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
-        let p = self.pane();
-        let files = || {
-            p.rows
-                .iter()
-                .filter(|e| p.selected.contains(&e.path))
-                .map(|e| (e.path.clone(), e.is_dir))
-                .collect::<Vec<_>>()
+    /// As far as all the folders that match agree, or into the only one.
+    fn complete(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(first) = self.edit.options.first() else {
+            return;
         };
-        let paths = || p.paths();
-        let folder = p.path().to_path_buf();
-        let work = match cmd {
-            "Actions" | "Tags" => {
-                self.panel = cmd;
-                return;
-            }
-            "Cancel" => {
-                self.dismiss(w, cx);
-                return;
-            }
-            "Cancel Job" => {
-                if let Some(s) = &self.ops.progress {
-                    s.cancelled
-                        .store(true, std::sync::atomic::Ordering::Relaxed)
-                }
-                return;
-            }
-            "Accept" => {
-                self.accept(w, cx);
-                return;
-            }
-            "Format" | "Add" | "Replace Text" | "After Name" | "Case Sensitive" => {
-                match cmd {
-                    "After Name" => self.edit.after = !self.edit.after,
-                    "Case Sensitive" => self.edit.case = !self.edit.case,
-                    _ => {
-                        self.edit.mode =
-                            usize::from(cmd == "Add") + 2 * usize::from(cmd == "Replace Text")
-                    }
-                }
-                self.changed(cx);
-                return;
-            }
-            "Go to Folder" => {
-                self.prompt(cmd, format!("{}/", folder.display()), w, cx);
-                return;
-            }
-            "Rename" => {
-                self.rename(files(), w, cx);
-                return;
-            }
-            "New Folder" | "New File" => Work::Create(
-                folder.join(if cmd == "New Folder" {
-                    "untitled folder"
-                } else {
-                    "untitled.txt"
-                }),
-                cmd == "New Folder",
-            ),
-            "Empty Trash" => Work::Empty,
-            "Delete Immediately" if !p.selected.is_empty() => {
-                let paths = paths();
-                let detail = format!(
-                    "Delete {} permanently? You can’t undo this action.",
-                    if paths.len() == 1 {
-                        name(&paths[0])
-                    } else {
-                        format!("{} items", paths.len())
-                    }
-                );
-                self.confirm(Work::Delete(paths), detail, cx);
-                return;
-            }
-            "Replace" | "Keep Both" | "Skip" | "Merge" | "Delete Permanently" => {
-                let Some(work) = self.ops.pending.take() else {
-                    return;
-                };
-                self.panel = "";
-                match work {
-                    Work::Delete(_) if cmd == "Delete Permanently" => work,
-                    Work::Transfer(a, pairs, _) => Work::Transfer(
-                        a,
-                        pairs,
-                        Some(match cmd {
-                            "Replace" => Conflict::Replace,
-                            "Merge" => Conflict::Merge,
-                            "Skip" => Conflict::Skip,
-                            _ => Conflict::KeepBoth,
-                        }),
-                    ),
-                    _ => return,
-                }
-            }
-            "Undo" | "Redo" => {
-                self.undo(cmd == "Redo", cx);
-                return;
-            }
-            "Open in Terminal" => {
-                platform::terminal(
-                    p.cursor
-                        .and_then(|i| p.rows.get(i))
-                        .filter(|r| r.is_folder() && p.selected.contains(&r.path))
-                        .map(|r| r.path.clone())
-                        .unwrap_or(folder),
-                );
-                return;
-            }
-            "Copy Path" => {
-                let mut paths = paths();
-                if paths.is_empty() {
-                    paths.push(folder)
-                }
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    paths
-                        .iter()
-                        .map(|p| p.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ));
-                self.check_clip(cx);
-                return;
-            }
-            "Copy" | "Cut" if !p.selected.is_empty() => {
-                let selected = p.selected.clone();
-                platform::put_files(files(), cmd == "Cut");
-                self.check_clip(cx);
-                if cmd == "Cut" {
-                    self.cut = selected
-                }
-                return;
-            }
-            "Paste" | "Move Item Here" | "Paste Into" | "Go to Copied Path" => {
-                let paths = platform::pasted();
-                if paths.is_empty() || cmd == "Go to Copied Path" {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        self.visit_text(text, false, cx)
-                    }
-                    return;
-                }
-                let dest = if cmd == "Paste Into" || p.opts.mode == 2 {
-                    p.rows
-                        .iter()
-                        .find(|e| {
-                            p.selected.contains(&e.path)
-                                && e.is_folder()
-                                && !paths.contains(&e.path)
-                        })
-                        .map(|e| e.path.clone())
-                        .unwrap_or(folder)
-                } else {
-                    folder
-                };
-                self.check_clip(cx);
-                self.ops.clear_cut = self.clip.cut.then_some(self.clip.stamp);
-                self.transfer(paths, dest, cmd == "Move Item Here" || self.clip.cut, cx);
-                return;
-            }
-            _ if p.selected.is_empty() => {
-                self.option(cmd, if cmd == "Smaller Icons" { -12. } else { 12. }, cx);
-                return;
-            }
-            "Quick Look" => {
-                platform::preview(paths());
-                return;
-            }
-            "Move to Trash" => Work::Trash(paths()),
-            "Compress" => Work::Compress(paths()),
-            "Duplicate" => Work::Transfer(
-                Action::Copy,
-                paths().into_iter().map(|p| (p.clone(), p)).collect(),
-                Some(Conflict::KeepBoth),
-            ),
+        let text = self.input.read(cx).content.to_string();
+        let chosen = self.edit.option.and_then(|n| self.edit.options.get(n));
+        let typed = text.rsplit('/').next().unwrap_or_default();
+        let whole = chosen.or((self.edit.options.len() == 1).then_some(first));
+        let end = match whole {
+            Some(path) => format!("{}/", name(path)),
+            None => paths::common(self.edit.options.iter().map(|p| name(p))),
+        };
+        if whole.is_none() && end.chars().count() <= typed.chars().count() {
+            return w.play_system_bell();
+        }
+        let value = format!("{}{end}", &text[..text.len() - typed.len()]);
+        self.input
+            .update(cx, |input, cx| input.set(value, 0, w, cx))
+    }
+    fn asks_to_delete(&self) -> bool {
+        let first = self.questions.front();
+        first.is_some_and(|(q, _)| matches!(q.work, Work::Delete(_)))
+    }
+    pub fn dialog(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+        if customize::is_panel(self.panel) || self.panel == "Sidebar Name" {
+            return self.customize_panel(cx);
+        }
+        let ok = |cx: &mut Cx| {
+            row()
+                .justify_end()
+                .child(main_button(tr("OK"), "Dismiss", cx))
+        };
+        let dialog = match self.panel {
+            "Command Palette" => self.palette(w, cx),
+            "Confirm" => self.question(cx),
+            "Error" => self
+                .message_box(
+                    "exclamationmark.triangle.fill",
+                    self.trouble.0.clone(),
+                    self.trouble.1.clone(),
+                )
+                .child(ok(cx)),
+            "Batch Rename" => self.batch_sheet(w, cx),
+            "View Options" => self.view_options(cx),
             _ => {
-                if let Some(id) = tags::NAMES.iter().position(|s| *s == cmd) {
-                    Work::Tags(paths(), id)
-                } else {
-                    self.option(cmd, if cmd == "Smaller Icons" { -12. } else { 12. }, cx);
-                    return;
-                }
+                let version = env!("CARGO_PKG_VERSION");
+                let words = format!("{version} · gpui\n{}", tr("File manager for macOS"));
+                self.message_box("folder.fill", "Found".into(), words)
+                    .child(ok(cx))
             }
         };
-        self.perform(work, 0, cx);
+        dialog.into_any_element()
     }
+    /// A symbol, what it is about, and why.
+    pub fn message_box(&self, icon: &str, title: String, detail: String) -> Div {
+        let t = look();
+        let color = if icon.starts_with("folder") {
+            t.accent
+        } else {
+            rgb(0xFFB800)
+        };
+        let words = col()
+            .id("message")
+            .role(Role::AlertDialog)
+            .aria_label(title.clone())
+            .flex_1()
+            .min_w_0()
+            .gap(px(5.))
+            .child(heading(title))
+            .when(!detail.is_empty(), |d| {
+                d.child(div().text_size(px(12.)).text_color(t.soft).child(detail))
+            });
+        sheet(430.).child(
+            row()
+                .items_start()
+                .gap(px(14.))
+                .child(symbol(icon, 30., color))
+                .child(words),
+        )
+    }
+    fn question(&self, cx: &mut Cx) -> Div {
+        let Some((q, _)) = self.questions.front() else {
+            return div();
+        };
+        let t = look();
+        let side = |s: &operations::Side| {
+            col()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(2.))
+                .text_size(px(11.))
+                .children(s.icon.as_ref().map(|i| div().mb(px(4.)).child(i.show())))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(s.title.clone()),
+                )
+                .children(
+                    s.facts
+                        .iter()
+                        .map(|f| div().text_color(t.soft).child(f.clone())),
+                )
+        };
+        let mut buttons = vec![];
+        if self.asks_to_delete() {
+            buttons.push(button(tr("Cancel"), "Cancel", cx));
+            buttons.push(risky(button(tr(q.yes), "Delete Permanently", cx)))
+        } else {
+            if q.skip {
+                buttons.push(button(tr("Skip"), "Skip", cx))
+            }
+            buttons.push(risky(button(tr("Replace"), "Replace", cx)));
+            buttons.push(button(tr("Cancel"), "Cancel", cx));
+            if q.merge {
+                buttons.push(button(tr("Merge"), "Merge", cx))
+            }
+            buttons.push(main_button(tr("Keep Both"), "Keep Both", cx))
+        }
+        self.message_box(
+            "exclamationmark.triangle.fill",
+            q.title.clone(),
+            q.detail.clone(),
+        )
+        .when(!q.sides.is_empty(), |d| {
+            d.child(
+                row()
+                    .items_start()
+                    .gap(px(12.))
+                    .children(q.sides.iter().map(side)),
+            )
+        })
+        .child(row().justify_end().gap(px(8.)).children(buttons))
+    }
+    fn batch_sheet(&self, w: &Window, cx: &mut Cx) -> Div {
+        let t = look();
+        let e = &self.edit;
+        let row_of = |label: &str, control: AnyElement| {
+            row()
+                .gap(px(8.))
+                .child(div().w(px(120.)).text_right().child(tr(label)))
+                .child(div().flex_1().min_w_0().child(control))
+        };
+        let tabs = ["Replace Text", "Add Text", "Format"]
+            .into_iter()
+            .enumerate();
+        let tabs = tabs.map(|(i, cmd)| {
+            let on = e.mode == i;
+            row()
+                .id(cmd)
+                .role(Role::Tab)
+                .aria_label(tr(cmd))
+                .aria_selected(on)
+                .h(px(22.))
+                .px(px(14.))
+                .rounded(px(6.))
+                .when(on, |d| d.bg(t.accent).text_color(on_accent(t)))
+                .child(tr(cmd))
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    app.edit.mode = i;
+                    let start = if i == 2 { "1" } else { "" };
+                    app.other
+                        .update(cx, |other, _| other.fill(start.to_owned()));
+                    app.prompt("Batch Rename", String::new(), w, cx)
+                }))
+        });
+        let tabs: Vec<_> = tabs.collect();
+        let places = |app: &Browser| {
+            let now = app.edit.before;
+            [("After Name", false), ("Before Name", true)]
+                .map(|(title, before)| {
+                    settings::choice(tr(title), now == before, move |app, _, cx| {
+                        app.edit.before = before;
+                        app.changed(cx)
+                    })
+                })
+                .into()
+        };
+        let position = |app: &Browser, cx: &mut Cx| {
+            row()
+                .child(settings::menu_button("position", places, app, cx))
+                .into_any_element()
+        };
+        let focused = |input: &Entity<input::TextInput>, cx: &Cx| {
+            let on = input.focus_handle(cx).is_focused(w);
+            div()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if on { t.accent } else { t.line })
+                .child(input.clone())
+                .into_any_element()
+        };
+        let mut form = col().gap(px(8.));
+        let first = focused(&self.input, cx);
+        let second = focused(&self.other, cx);
+        form = match e.mode {
+            0 => form
+                .child(row_of("Find:", first))
+                .child(row_of("Replace with:", second))
+                .child(row_of(
+                    "",
+                    settings::checkbox("case", tr("Match case"), e.case, cx, |app, _, cx| {
+                        app.edit.case = !app.edit.case;
+                        app.changed(cx)
+                    })
+                    .into_any_element(),
+                )),
+            1 => form
+                .child(row_of("Text:", first))
+                .child(row_of("Position:", position(self, cx))),
+            _ => {
+                let digits = |app: &Browser| {
+                    let now = app.edit.digits;
+                    let samples = [
+                        "1 (1, 2, 3)",
+                        "2 (01, 02, 03)",
+                        "3 (001, 002, 003)",
+                        "4 (0001, 0002)",
+                    ];
+                    (1..5)
+                        .zip(samples)
+                        .map(|(n, title)| {
+                            settings::choice(title, now == n, move |app, _, cx| {
+                                app.edit.digits = n;
+                                app.changed(cx)
+                            })
+                        })
+                        .collect()
+                };
+                form.child(row_of("Base Name:", first))
+                    .child(row_of(
+                        "Start numbers at:",
+                        div().w(px(80.)).child(second).into_any_element(),
+                    ))
+                    .child(row_of(
+                        "Digits:",
+                        row()
+                            .child(settings::menu_button("digits", digits, self, cx))
+                            .into_any_element(),
+                    ))
+                    .child(row_of("Position:", position(self, cx)))
+            }
+        };
+        let conflicts = e.conflicts();
+        let changes = e.changes();
+        let status = if conflicts > 0 {
+            trf("%d names are taken or can’t be used", &[&conflicts])
+        } else {
+            trf("%1$d of %2$d will change", &[&changes, &e.paths.len()])
+        };
+        let count = e.preview.len();
+        let list = uniform_list(
+            "preview",
+            count,
+            cx.processor(|app, range: std::ops::Range<usize>, _, _| {
+                let t = look();
+                range
+                    .filter_map(|i| app.edit.preview.get(i))
+                    .map(|p| {
+                        let bad = p.conflict != RenameConflict::None;
+                        let side = || {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle()
+                        };
+                        row()
+                            .h(px(22.))
+                            .w_full()
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .text_size(px(12.))
+                            .child(side().text_color(t.soft).child(name(&p.from)))
+                            .child(symbol("arrow.right", 9., t.faint))
+                            .child(
+                                side()
+                                    .when(bad, |d| d.text_color(rgb(0xE0383E)))
+                                    .when(p.unchanged, |d| d.text_color(t.soft))
+                                    .child(p.new_name.replace(':', "/")),
+                            )
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .size_full();
+        let ready = conflicts == 0 && changes > 0;
+        sheet(560.)
+            .child(heading(trf("Rename %d Items", &[&e.paths.len()])))
+            .child(
+                row().justify_center().child(
+                    row()
+                        .id("modes")
+                        .role(Role::TabList)
+                        .p(px(2.))
+                        .rounded(px(8.))
+                        .bg(t.button)
+                        .children(tabs),
+                ),
+            )
+            .child(form)
+            .child(
+                div()
+                    .h(px(170.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.line)
+                    .bg(t.field)
+                    .py(px(4.))
+                    .child(list),
+            )
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.))
+                            .text_color(if conflicts > 0 { rgb(0xE0383E) } else { t.soft })
+                            .child(status),
+                    )
+                    .child(button(tr("Cancel"), "Dismiss", cx))
+                    .child(
+                        main_button(tr("Rename"), "Accept", cx).when(!ready, |d| d.opacity(0.4)),
+                    ),
+            )
+    }
+}
+pub fn risky(button: Stateful<Div>) -> Stateful<Div> {
+    button.text_color(rgb(0xE0383E))
 }

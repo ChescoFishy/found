@@ -1,316 +1,544 @@
+//! The window: sidebar, toolbar, tabs, panes and whatever floats over them.
 use super::*;
-pub const BG: u32 = 0x222222;
-pub const BAR: u32 = 0x292929;
-pub const TEXT: u32 = 0xeeeeee;
-pub const DIM: u32 = 0xa4a4a4;
-pub const EDGE: u32 = 0x414141;
-pub const ACCENT: u32 = 0x138ff8;
+use theme::{Heading, look};
+
 pub fn row() -> Div {
     div().flex().items_center()
 }
 pub fn col() -> Div {
     div().flex().flex_col()
 }
-pub fn bytes(n: Option<u64>) -> String {
-    let Some(mut b) = n.map(|x| x as f64) else {
-        return "–".into();
-    };
-    for unit in ["bytes", "KB", "MB", "GB", "TB"] {
-        if b < 1000. {
-            return if b < 10. && b.fract() != 0. {
-                format!("{b:.1} {unit}")
-            } else {
-                format!("{b:.0} {unit}")
-            };
-        }
-        b /= 1000.;
-    }
-    format!("{b:.1} PB")
+/// A system symbol, or an empty place of its size if macOS has none by the name.
+pub fn symbol(name: &str, size: f32, color: Rgba) -> Div {
+    let picture = platform::symbol(name, size, color);
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .children(picture.as_ref().map(platform::Picture::show))
 }
+/// The same in a column of its own, so that names next to it line up.
+pub fn symbol_in(width: f32, name: &str, size: f32, color: Rgba) -> Div {
+    symbol(name, size, color).w(px(width))
+}
+/// A push button as in dialogs. It runs a command by name.
 pub fn button(label: impl Into<SharedString>, cmd: &'static str, cx: &mut Cx) -> Stateful<Div> {
     let label = label.into();
+    let t = look();
     row()
         .id(SharedString::from(cmd))
         .role(Role::Button)
-        .aria_label(cmd)
+        .aria_label(label.clone())
         .justify_center()
         .flex_shrink_0()
-        .h(px(31.))
-        .px_3()
+        .h(px(24.))
+        .px(px(12.))
         .rounded_full()
-        .bg(rgb(0x444444))
-        .hover(|s| s.bg(rgb(0x565656)))
-        .active(|s| s.bg(rgb(ACCENT)))
-        .cursor_pointer()
+        .bg(t.button)
+        .text_color(t.ink)
+        .text_size(px(13.))
+        .hover(move |s| s.bg(t.pressed))
+        .active(move |s| s.opacity(0.7))
         .child(label)
         .on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
 }
-fn place_list() -> Vec<(&'static str, &'static str, PathBuf)> {
-    let h = home();
-    vec![
-        ("Favorites", "", PathBuf::new()),
-        ("⌘", "Applications", "/Applications".into()),
-        ("⌂", "Home", h.clone()),
-        ("▤", "Desktop", h.join("Desktop")),
-        ("◫", "Documents", h.join("Documents")),
-        ("⇩", "Downloads", h.join("Downloads")),
-        ("▧", "Pictures", h.join("Pictures")),
-        ("Locations", "", PathBuf::new()),
-        (
-            "☁",
-            "iCloud Drive",
-            h.join("Library/Mobile Documents/com~apple~CloudDocs"),
-        ),
-        ("▱", "Macintosh HD", "/".into()),
-        ("♲", "Trash", h.join(".Trash")),
-    ]
+/// A framed field, for the one that is being typed in.
+pub fn field(input: &Entity<input::TextInput>) -> Div {
+    let t = look();
+    row()
+        .px(px(5.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(t.accent)
+        .bg(t.field)
+        .text_color(t.ink)
+        .child(input.clone())
 }
-impl Browser {
-    fn side(&self, cx: &mut Cx) -> impl IntoElement {
-        col()
-            .id("places")
-            .role(Role::List)
-            .aria_label("Sidebar")
-            .w(px(210.))
-            .flex_shrink_0()
-            .h_full()
-            .bg(rgb(BAR))
-            .border_r_1()
-            .border_color(rgb(EDGE))
-            .px_2()
-            .child(
-                row()
-                    .h(px(49.))
-                    .pl(px(88.))
-                    .child(button("◧", "Toggle Sidebar", cx).text_size(px(19.))),
-            )
-            .children(
-                place_list()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (icon, label, path))| {
-                        if label.is_empty() {
-                            return div()
-                                .mt_3()
-                                .mb_1()
-                                .px_2()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(DIM))
-                                .child(icon)
-                                .into_any_element();
-                        }
-                        let title = if label == "Home" {
-                            name(&path)
-                        } else {
-                            label.into()
-                        };
-                        row()
-                            .id(("place", i))
-                            .role(Role::ListItem)
-                            .aria_label(title.clone())
-                            .h(px(25.))
-                            .px_2()
-                            .rounded_md()
-                            .gap_2()
-                            .hover(|s| s.bg(rgba(0xffffff10)))
-                            .when(path == self.pane().path(), |s| s.bg(rgb(EDGE)))
-                            .child(
-                                div()
-                                    .w(px(17.))
-                                    .text_center()
-                                    .text_color(rgb(ACCENT))
-                                    .text_size(px(17.))
-                                    .child(icon),
-                            )
-                            .child(div().truncate().child(title))
-                            .on_click(cx.listener(move |app, _, _, cx| app.go(path.clone(), cx)))
-                            .into_any_element()
-                    }),
-            )
+/// The one Return presses.
+pub fn main_button(
+    label: impl Into<SharedString>,
+    cmd: &'static str,
+    cx: &mut Cx,
+) -> Stateful<Div> {
+    let t = look();
+    button(label, cmd, cx)
+        .bg(t.accent)
+        .text_color(on_accent(t))
+        .hover(move |s| s.opacity(0.9))
+}
+/// White or black, whichever reads better on the accent.
+pub fn on_accent(t: &theme::Look) -> Rgba {
+    let c = t.accent;
+    if 0.299 * c.r + 0.587 * c.g + 0.114 * c.b > 0.62 {
+        rgb(0x000000)
+    } else {
+        rgb(0xFFFFFF)
     }
-    fn toolbar(&self, cx: &mut Cx) -> impl IntoElement {
-        row()
-            .h(px(52.))
-            .px_2()
-            .gap_1()
-            .flex_shrink_0()
-            .bg(rgb(BAR))
-            .when(!self.sidebar, |s| {
-                s.pl(px(95.)).child(button("◧", "Toggle Sidebar", cx))
-            })
-            .child(button("‹", "Back", cx).text_size(px(23.)))
-            .child(button("›", "Forward", cx).text_size(px(23.)))
-            .child(
-                div()
-                    .flex_1()
-                    .mx_2()
-                    .truncate()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name(self.pane().path())),
-            )
-            .children(
-                ["◫", "☷", "▥"]
-                    .into_iter()
-                    .zip(settings::MODES)
-                    .enumerate()
-                    .map(|(i, (l, c))| {
-                        button(l, c, cx)
-                            .text_size(px(18.))
-                            .when(i == self.pane().opts.mode, |s| s.bg(rgb(0x626262)))
-                    }),
-            )
-            .child(button("＋", "New Folder", cx))
-            .child(button("⋯", "Actions", cx))
-    }
-    pub fn icon(&mut self, e: &Entry, size: f32, cx: &mut Cx) -> Div {
-        let thumb = size > 32.
-            && !e.is_dir
-            && e.size.is_some_and(|n| n < 32_000_000)
-            && matches!(
-                e.path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "jpg" | "jpeg" | "png" | "gif" | "webp"
-            );
-        let key = if thumb {
-            format!("{}:{}", e.path.display(), e.changed)
-        } else if e.is_folder() {
-            "folder/".into()
-        } else if e.is_package {
-            e.name.clone()
-        } else {
-            e.path
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_lowercase()
-        };
-        if !self.icons.contains_key(&key) {
-            if self.icons.len() > 384 {
-                self.icons.clear()
-            }
-            self.icons.insert(key.clone(), None);
-            let path = e.path.clone();
-            let k = key.clone();
-            let task = cx.background_executor().spawn(async move {
-                if thumb && let Some(img) = thumbnail(&path) {
-                    return Some(img);
-                }
-                platform::icon(&path)
-            });
-            cx.spawn(async move |this, cx| {
-                let image = task.await;
-                this.update(cx, |app, cx| {
-                    app.icons.insert(k, image);
-                    cx.notify()
-                })
-                .ok();
-            })
-            .detach();
-        }
+}
+/// The words that show up while the pointer rests on something.
+pub struct Tip(pub SharedString);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = look();
         div()
-            .size(px(size))
-            .flex_shrink_0()
-            .when_some(self.icons[&key].clone(), |d, icon| {
-                d.child(img(icon).size_full().object_fit(ObjectFit::Contain))
-            })
+            .max_w(px(420.))
+            .text_size(px(11.))
+            .bg(t.panel)
+            .text_color(t.ink)
+            .border_1()
+            .border_color(t.line)
+            .shadow_md()
+            .rounded(px(5.))
+            .px(px(7.))
+            .py(px(3.))
+            .child(self.0.clone())
+    }
+}
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+/// What the pointer holds on to between pressing and letting go.
+#[derive(Clone)]
+pub enum Grab {
+    Sidebar,
+    /// The line between two panes.
+    Split,
+    /// The right edge of a column: its place in the list, where it was
+    /// grabbed, and how wide it was then.
+    Column(usize, f32, f32),
+    Marquee(Box<files::Marquee>),
+    IconSize(Bounds<Pixels>),
+    /// The thumb of a scroll bar and how far from its top it was grabbed.
+    Scroll(UniformListScrollHandle, f32),
+}
+
+const SIDEBAR: std::ops::RangeInclusive<f32> = 150.0..=340.;
+pub const INSPECTOR: f32 = 245.;
+
+impl Browser {
+    pub fn side_width(&self) -> f32 {
+        if self.sidebar {
+            self.settings
+                .side_width
+                .clamp(*SIDEBAR.start(), *SIDEBAR.end())
+        } else {
+            0.
+        }
+    }
+    fn inspects(&self, w: &Window) -> bool {
+        self.inspector && f32::from(w.viewport_size().width) > 720.
+    }
+    /// How wide each pane is. Everything in a pane is laid out from this.
+    fn pane_widths(&self, w: &Window) -> [f32; 2] {
+        let room = f32::from(w.viewport_size().width)
+            - self.side_width()
+            - if self.inspects(w) { INSPECTOR } else { 0. };
+        if self.panes.len() < 2 {
+            return [room, 0.];
+        }
+        let first = (room * self.split).clamp(200f32.min(room / 2.), (room - 200.).max(room / 2.));
+        [first.round(), room - first.round()]
+    }
+    fn dragged(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Cx) {
+        let Some(grab) = self.grab.clone() else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            return self.let_go(cx);
+        }
+        let x = f32::from(e.position.x);
+        match grab {
+            Grab::Sidebar => self.settings.side_width = x.clamp(*SIDEBAR.start(), *SIDEBAR.end()),
+            Grab::Split => {
+                let [a, b] = self.pane_widths(w);
+                self.split = ((x - self.side_width()) / (a + b)).clamp(0.2, 0.8);
+                // Snaps to equal halves, which is hard to hit by hand.
+                if (self.split - 0.5).abs() < 0.015 {
+                    self.split = 0.5
+                }
+            }
+            Grab::Column(n, from, width) => {
+                let p = self.current();
+                let c = &mut p.opts.columns[n];
+                c.width = (width + x - from).clamp(settings::narrowest(c.field), 600.)
+            }
+            Grab::Marquee(mut m) => {
+                self.sweep(&mut m, e.position);
+                self.grab = Some(Grab::Marquee(m))
+            }
+            Grab::IconSize(track) => {
+                let part = (e.position.x - track.left()) / track.size.width;
+                self.resize_icons(settings::size_at(part), cx)
+            }
+            Grab::Scroll(list, from) => files::scroll_to(&list, e.position.y, from),
+        }
+        cx.notify()
+    }
+    fn let_go(&mut self, cx: &mut Cx) {
+        match self.grab.take() {
+            Some(Grab::Sidebar) => self.save(cx),
+            Some(Grab::Column(..)) => {
+                let columns = self.pane().opts.columns;
+                self.change_view(cx, |o| o.columns = columns)
+            }
+            Some(Grab::Marquee(_)) => self.follow(cx),
+            _ => {}
+        }
+        cx.notify()
+    }
+    /// A thin place to take hold of, over the line between two parts.
+    fn handle(&self, id: &'static str, left: f32, grab: Grab, cx: &mut Cx) -> Stateful<Div> {
+        div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(left - 3.))
+            .w(px(6.))
+            .cursor_ew_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, _, _, cx| {
+                    cx.stop_propagation();
+                    app.grab = Some(grab.clone())
+                }),
+            )
     }
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        if let Some(path) = self.rename_after.take()
-            && path.parent() == Some(self.pane().path())
-            && self.panel.is_empty()
-        {
-            self.rename(vec![(path, false)], w, cx)
-        }
-        let width = (f32::from(w.viewport_size().width) - if self.sidebar { 210. } else { 0. })
-            / self.panes.len() as f32;
-        for p in &mut self.panes {
-            p.drag = if p.selected.len() > 1 {
-                Some(drag::Drag(Arc::new(
-                    p.rows
-                        .iter()
-                        .filter(|e| p.selected.contains(&e.path))
-                        .map(|e| (e.path.clone(), e.is_dir))
-                        .collect(),
-                )))
-            } else {
-                None
-            };
-            p.columns = if p.opts.mode == 0 {
-                grid(width, p.opts.size)
-            } else {
-                1
-            }
-        }
-        w.set_window_title(&name(self.pane().path()));
-        row()
+        let t = theme::apply(self.settings.theme, w);
+        self.front = w.is_window_active();
+        let base = div()
             .id("browser")
             .role(Role::Application)
             .aria_label("Found")
             .track_focus(&self.focus)
             .size_full()
             .overflow_hidden()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .text_color(t.ink)
             .text_size(px(13.))
-            .on_key_down(cx.listener(Self::key))
+            .font_family(t.theme.details)
+            .on_action(cx.listener(Self::dispatch))
+            .on_key_down(cx.listener(Self::key));
+        if self.panel.is_empty() && !self.focus.is_focused(w) {
+            w.focus(&self.focus, cx)
+        }
+        self.sync_menus(w, cx);
+        if let Some(page) = self.page {
+            return base
+                .child(self.settings_window(page, cx))
+                .children(self.floating(w, cx));
+        }
+        self.dress(w);
+        self.rename_made(w, cx);
+        let widths = self.pane_widths(w);
+        for (p, width) in self.panes.iter_mut().zip(widths) {
+            p.pick();
+            p.fit(width)
+        }
+        if self.inspects(w) {
+            self.inspect(cx)
+        }
+        w.set_window_title(&name(self.pane().base()));
+        w.set_document_path(Some(self.pane().base()));
+        self.sync_preview();
+        let side = self.side_width();
+        let split = side + widths[0];
+        let panes: Vec<_> = (0..self.panes.len())
+            .map(|i| self.pane_view(i, w, cx))
+            .collect();
+        let sidebar = self.sidebar.then(|| self.side(w, cx).into_any_element());
+        base.flex()
+            .bg(theme::background())
+            .on_mouse_move(cx.listener(Self::dragged))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|app, _, _, cx| {
+                    if app.grab.is_some() {
+                        app.let_go(cx)
+                    }
+                }),
+            )
             .on_pinch(cx.listener(|app, e: &PinchEvent, _, cx| {
-                app.option("Zoom Icons", e.delta * app.pane().opts.size, cx)
+                let size = app.pane().opts.size;
+                app.resize_icons(size * (1. + e.delta), cx)
             }))
-            .when(self.sidebar, |s| s.child(self.side(cx)))
+            .children(sidebar)
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.toolbar(cx))
-                    .when(self.ops.busy, |d| d.child(self.progress_bar(cx)))
+                    .child(self.toolbar(w, cx))
+                    .when(self.needs_strip(w), |d| d.child(self.search_strip(cx)))
+                    .when(self.shows_tabs(), |d| d.child(self.tab_bar(cx)))
                     .child(
-                        row()
+                        div()
+                            .relative()
+                            .flex()
                             .flex_1()
                             .min_h_0()
-                            .children((0..self.panes.len()).map(|i| self.body(i, width, cx))),
+                            .overflow_hidden()
+                            .children(panes)
+                            .when(self.panes.len() == 2, |d| {
+                                d.child(self.handle("split", split - side, Grab::Split, cx))
+                            }),
                     ),
             )
-            .when(!self.panel.is_empty(), |s| {
-                s.child(
-                    row()
-                        .absolute()
-                        .inset_0()
-                        .justify_center()
-                        .bg(rgba(0x00000052))
-                        .occlude()
-                        .child(self.dialog(cx)),
-                )
+            .when(self.inspects(w), |d| d.child(self.inspector_panel(cx)))
+            .when(self.sidebar, |d| {
+                d.child(self.handle("side-edge", side, Grab::Sidebar, cx))
             })
+            .children(self.progress(cx))
+            .children(self.floating(w, cx))
     }
 }
-fn grid(width: f32, size: f32) -> usize {
-    (((width - 16.) / (size + 38.)) as usize).max(1)
-}
-#[::core::prelude::v1::test]
-fn grid_never_empty() {
-    assert_eq!(grid(10., 200.), 1);
-    assert_eq!(grid(500., 72.), 4)
-}
-fn thumbnail(path: &Path) -> Option<Arc<Image>> {
-    let reader = ::image::ImageReader::open(path).ok()?;
-    let (w, h) = reader.into_dimensions().ok()?;
-    if u64::from(w) * u64::from(h) > 24_000_000 {
-        return None;
+impl Browser {
+    /// What of a theme belongs to the window itself. Each is told only once: a
+    /// new blur every frame would restart the compositor.
+    fn dress(&mut self, w: &mut Window) {
+        let glass = look().theme.glass;
+        if std::mem::replace(&mut self.glass, glass) != glass {
+            w.set_background_appearance(if glass {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
+        }
+        let top = self.top();
+        if std::mem::replace(&mut self.lights, top) != top {
+            w.set_traffic_light_position(point(px(18.), px(((top - 14.) / 2.).round())))
+        }
     }
-    let img = ::image::open(path).ok()?.thumbnail(320, 320);
-    let mut output = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut output, ::image::ImageFormat::Png).ok()?;
-    Some(Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        output.into_inner(),
-    )))
+    fn shows_tabs(&self) -> bool {
+        self.tabs.open.len() > 1 || !self.settings.hide_tabs
+    }
+    /// Something new gets its name as soon as it is in the list.
+    fn rename_made(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(path) = &self.rename_after else {
+            return;
+        };
+        let row = self.pane().rows.iter().find(|e| e.path == *path);
+        let Some(made) = row.map(|e| (e.path.clone(), e.is_dir)) else {
+            return;
+        };
+        self.rename_after = None;
+        self.rename(vec![made], w, cx)
+    }
+    /// Dialogs, popovers and the palette. What is typed in place has none.
+    fn floating(&self, w: &Window, cx: &mut Cx) -> Vec<AnyElement> {
+        let still = self.settings.still;
+        let quick = look().theme.quick;
+        let layer = |id: &'static str| div().id(id).absolute().inset_0().occlude();
+        let dim = rgba(0x000000_33);
+        let mut all = vec![];
+        match self.panel {
+            "" | "Find" | "Rename" | "Go to Folder" => {}
+            "Sidebar Name" if !self.custom.in_editor() => {}
+            "Command Palette" => {
+                let card = theme::arrive(
+                    div().child(self.dialog(w, cx)),
+                    self.panel,
+                    point(0., -8.),
+                    quick,
+                    still,
+                );
+                // As high as macOS puts Spotlight.
+                let layer = layer("palette").flex().justify_center().items_start();
+                all.push(layer.pt(px(76.)).child(card).into_any_element())
+            }
+            "View Options" => {
+                let card = theme::arrive(
+                    div().child(self.dialog(w, cx)),
+                    self.panel,
+                    point(0., 6.),
+                    quick,
+                    still,
+                );
+                all.push(
+                    layer("popover")
+                        .on_any_mouse_down(cx.listener(|app, _, w, cx| app.dismiss(w, cx)))
+                        .child(self.by_the_bar(card, w))
+                        .into_any_element(),
+                )
+            }
+            "Icon and Color" => {
+                if self.custom.in_editor() {
+                    all.push(
+                        layer("shade")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(dim)
+                            .child(self.editor_sheet(cx))
+                            .into_any_element(),
+                    )
+                }
+                let card = theme::arrive(
+                    div().child(self.dialog(w, cx)),
+                    self.panel,
+                    point(-6., 0.),
+                    quick,
+                    still,
+                );
+                let place = anchored()
+                    .position(self.custom.at() + point(px(12.), px(-20.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div()
+                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                            .child(card),
+                    );
+                all.push(
+                    layer("popover")
+                        .on_any_mouse_down(cx.listener(|app, _, w, cx| app.close_look(w, cx)))
+                        .child(place)
+                        .into_any_element(),
+                )
+            }
+            _ => {
+                let bar = self.panel == "Customize Toolbar";
+                // Naming something in the editor leaves the editor as it is.
+                let key = match self.panel {
+                    "Sidebar Name" => "Edit Sidebar",
+                    panel => panel,
+                };
+                let card = theme::arrive(
+                    div()
+                        .size_full()
+                        .flex()
+                        .justify_center()
+                        // The toolbar itself is what that sheet is about.
+                        .when(!bar, |d| d.items_center())
+                        .when(bar, |d| d.items_start())
+                        .child(self.dialog(w, cx)),
+                    key,
+                    point(0., 6.),
+                    quick,
+                    still,
+                );
+                all.push(
+                    layer("shade")
+                        .flex()
+                        .justify_center()
+                        .bg(dim)
+                        // The toolbar itself is what this sheet is about.
+                        .when_else(
+                            bar,
+                            |d| d.top(px(self.top())).items_start(),
+                            |d| d.items_center(),
+                        )
+                        .child(card)
+                        .into_any_element(),
+                )
+            }
+        }
+        all
+    }
+    /// The view options stand over the button that opens them.
+    fn by_the_bar(&self, card: AnyElement, w: &Window) -> Div {
+        let bar = &look().theme.bar;
+        let widths = self.pane_widths(w);
+        let edge = self.side_width() + widths[..=self.active].iter().sum::<f32>();
+        let slider = self.pane().opts.mode == 0 && self.pane().query.is_empty();
+        let height = bar.height + 2. * bar.margin + 6.;
+        let right = f32::from(w.viewport_size().width) - edge;
+        div()
+            .absolute()
+            .right(px((right + if slider { 60. } else { 8. }).max(8.)))
+            .map(|d| {
+                if bar.top {
+                    let tabs = if self.shows_tabs() { 36. } else { 0. };
+                    d.top(px(self.top() + tabs + height))
+                } else {
+                    d.bottom(px(height))
+                }
+            })
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(card)
+    }
+    /// One pane: its files and, below or above them, its bar.
+    fn pane_view(&mut self, i: usize, w: &Window, cx: &mut Cx) -> AnyElement {
+        // Gathered files wait in the pane they would go to.
+        let shelf = self.shelf > 0 && self.active == i;
+        let shelf = shelf.then(|| self.shelf_bar(cx).into_any_element());
+        let p = &self.panes[i];
+        let t = look();
+        let bar = self.pane_bar(i, w, cx);
+        let files = self.body(i, cx);
+        let from = match p.heading {
+            _ if p.arrival == 0 => 0.,
+            Heading::Inward => t.theme.travel,
+            Heading::Outward => -t.theme.travel,
+            Heading::Elsewhere => 0.,
+        };
+        // Only what is inside the sheet moves; its edges and the bar stay put.
+        let files = div()
+            .flex_1()
+            .min_h_0()
+            .m(px(t.theme.margin))
+            .when(t.theme.bar.top, |d| d.mt_0())
+            .when(!t.theme.bar.top && t.theme.bar.margin == 0., |d| {
+                d.when(t.theme.margin > 0., |d| d.mb(px(t.theme.margin / 2.)))
+            })
+            .rounded(px(t.theme.corner))
+            .overflow_hidden()
+            .bg(t.list)
+            .when(t.theme.outlined, |d| d.border_1().border_color(t.line))
+            .when_some(t.fade, |d, [middle, end]| {
+                d.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(theme::over(t.list, middle), 0.),
+                    linear_color_stop(theme::over(t.list, end), 1.),
+                ))
+            })
+            .child(theme::arrive(
+                files,
+                ("arrival", (p.arrival << 1) + i as u64),
+                point(from, 0.),
+                t.theme.standard,
+                self.settings.still,
+            ));
+        let files = files.into_any_element();
+        let parts: Vec<_> = if t.theme.bar.top {
+            [Some(bar), Some(files), shelf]
+                .into_iter()
+                .flatten()
+                .collect()
+        } else {
+            [Some(files), shelf, Some(bar)]
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        col()
+            .id(("pane", i))
+            .role(Role::Group)
+            .aria_label(name(p.base()))
+            .w(px(p.width))
+            .flex_shrink_0()
+            .min_w_0()
+            .h_full()
+            .when(i == 1, |d| d.border_l_1().border_color(t.line))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, _, _, cx| app.activate(i, cx)),
+            )
+            .children(parts)
+            .into_any_element()
+    }
+    pub fn activate(&mut self, i: usize, cx: &mut Cx) {
+        if self.active != i && i < self.panes.len() {
+            if self.panel == "Find" {
+                self.panel = ""
+            }
+            self.active = i;
+            self.free_space(cx);
+            cx.notify()
+        }
+    }
 }

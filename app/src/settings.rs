@@ -1,9 +1,29 @@
+//! What is remembered: how folders are shown, all of them or one, and how
+//! Found itself behaves. Kept apart from the Swift app's settings.
 use super::*;
 use serde::{Deserialize, Serialize};
-use view::*;
+
+mod form;
+mod pages;
+pub use form::*;
 pub const MODES: [&str; 3] = ["as Icons", "as List", "as Columns"];
 pub const FIELDS: [&str; 5] = ["Name", "Date Modified", "Date Created", "Size", "Kind"];
-pub const TOGGLES: [&str; 4] = ["Show Modified", "Show Created", "Show Size", "Show Kind"];
+/// The sizes the keys and the pinch stop at.
+const STEPS: [f32; 7] = [40., 56., 72., 96., 128., 160., 200.];
+/// From how far along the slider is.
+pub fn size_at(part: f32) -> f32 {
+    (40. + 160. * part.clamp(0., 1.)).round()
+}
+/// A column of the list. Its field is a place in `FIELDS`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    pub field: usize,
+    pub width: f32,
+    pub on: bool,
+}
+pub fn narrowest(field: usize) -> f32 {
+    if matches!(field, 1 | 2) { 130. } else { 60. }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Options {
     pub mode: usize,
@@ -11,7 +31,7 @@ pub struct Options {
     pub first: bool,
     pub hidden: bool,
     pub size: f32,
-    pub fields: [bool; 4],
+    pub columns: [Column; 4],
 }
 impl Default for Options {
     fn default() -> Self {
@@ -21,11 +41,24 @@ impl Default for Options {
             first: true,
             hidden: false,
             size: 72.,
-            fields: [true, false, true, true],
+            columns: [
+                (1, 160., true),
+                (2, 160., false),
+                (3, 80., true),
+                (4, 140., true),
+            ]
+            .map(|(field, width, on)| Column { field, width, on }),
         }
     }
 }
 impl Options {
+    pub fn toggle(&mut self, field: usize) {
+        for c in &mut self.columns {
+            if c.field == field {
+                c.on = !c.on
+            }
+        }
+    }
     pub fn order(self) -> Order {
         Order {
             by: [
@@ -41,19 +74,27 @@ impl Options {
     }
 }
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 struct Patch {
     mode: Option<usize>,
     sort: Option<(usize, bool)>,
     first: Option<bool>,
     hidden: Option<bool>,
     size: Option<f32>,
-    fields: Option<[bool; 4]>,
+    columns: Option<[Column; 4]>,
     inside: bool,
     reset: bool,
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub theme: usize,
+    pub layout: customize::Layout,
+    pub no_restore: bool,
+    pub hide_tabs: bool,
+    pub fresh_tabs: bool,
+    pub start: Option<PathBuf>,
+    pub last: Option<PathBuf>,
     pub base: Options,
     folders: HashMap<PathBuf, Patch>,
     pub everywhere: bool,
@@ -62,8 +103,78 @@ pub struct Settings {
     pub hide_extensions: bool,
     pub sizes: bool,
     pub still: bool,
+    /// How wide the sidebar is.
+    pub side_width: f32,
 }
 impl Global for Settings {}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: 0,
+            layout: Default::default(),
+            no_restore: false,
+            hide_tabs: false,
+            fresh_tabs: false,
+            start: None,
+            last: None,
+            base: Default::default(),
+            folders: Default::default(),
+            everywhere: false,
+            density: 0,
+            dates: 0,
+            hide_extensions: false,
+            sizes: false,
+            still: false,
+            side_width: 210.,
+        }
+    }
+}
+/// Where the view of a folder comes from.
+#[derive(Clone, PartialEq)]
+pub enum Source {
+    Global,
+    Own,
+    Enclosing(PathBuf),
+}
+impl Source {
+    pub fn words(&self) -> String {
+        match self {
+            Self::Global => tr("Follows the global settings"),
+            Self::Own => tr("Has its own settings"),
+            Self::Enclosing(p) => locale::trf("Follows the settings of “%@”", &[&paths::shown(p)]),
+        }
+    }
+}
+/// The part of the settings that undo gives back: how folders are shown.
+#[derive(Clone)]
+pub struct Views {
+    base: Options,
+    folders: HashMap<PathBuf, Patch>,
+}
+impl Views {
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        relocate(&mut self.folders, from, to)
+    }
+}
+fn relocate(folders: &mut HashMap<PathBuf, Patch>, from: &Path, to: &Path) {
+    let inside: Vec<_> = folders
+        .keys()
+        .filter(|p| p.starts_with(from))
+        .cloned()
+        .collect();
+    for old in inside {
+        let rest = old.strip_prefix(from).unwrap();
+        // Joining nothing would add a slash at the end.
+        let new = if rest.as_os_str().is_empty() {
+            to.to_owned()
+        } else {
+            to.join(rest)
+        };
+        if let Some(p) = folders.remove(&old) {
+            folders.entry(new).or_insert(p);
+        }
+    }
+}
 impl Settings {
     fn inherited(&self, path: &Path, own: bool) -> Options {
         let mut o = self.base;
@@ -80,10 +191,57 @@ impl Settings {
                 o.first = p.first.unwrap_or(o.first);
                 o.hidden = p.hidden.unwrap_or(o.hidden);
                 o.size = p.size.unwrap_or(o.size);
-                o.fields = p.fields.unwrap_or(o.fields);
+                o.columns = p.columns.unwrap_or(o.columns);
             }
         }
         o
+    }
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        self.layout.moved(from, to);
+        relocate(&mut self.folders, from, to)
+    }
+    pub fn swap(&mut self, views: Views) -> Views {
+        Views {
+            base: std::mem::replace(&mut self.base, views.base),
+            folders: std::mem::replace(&mut self.folders, views.folders),
+        }
+    }
+    pub fn source(&self, path: &Path) -> Source {
+        for a in path.ancestors() {
+            let Some(p) = self.folders.get(a) else {
+                continue;
+            };
+            if p.reset {
+                return Source::Global;
+            }
+            if a == path
+                && *p
+                    != (Patch {
+                        inside: p.inside,
+                        ..Default::default()
+                    })
+            {
+                return Source::Own;
+            }
+            if p.inside && a != path {
+                return Source::Enclosing(a.to_owned());
+            }
+            if p.inside {
+                return Source::Own;
+            }
+        }
+        Source::Global
+    }
+    /// Folders below this one that keep settings of their own.
+    pub fn exceptions(&self, path: &Path) -> usize {
+        let below = |a: &&PathBuf| *a != path && a.starts_with(path);
+        self.folders.keys().filter(below).count()
+    }
+    pub fn applies_inside(&self, path: &Path) -> bool {
+        self.folders.get(path).is_some_and(|p| p.inside)
+    }
+    pub fn own_views(&self) -> usize {
+        self.folders.len()
     }
     pub fn get(&self, path: &Path) -> Options {
         self.inherited(path, true)
@@ -95,7 +253,7 @@ impl Settings {
         p.sort = (o.sort != b.sort).then_some(o.sort);
         p.first = (o.first != b.first).then_some(o.first);
         p.size = (o.size != b.size).then_some(o.size);
-        p.fields = (o.fields != b.fields).then_some(o.fields);
+        p.columns = (o.columns != b.columns).then_some(o.columns);
         p.hidden = (o.hidden != b.hidden).then_some(o.hidden);
         if *p == Patch::default() {
             self.folders.remove(&path);
@@ -147,246 +305,180 @@ impl Browser {
         for i in 0..self.panes.len() {
             let p = &mut self.panes[i];
             let before = p.opts;
-            let next = self.settings.get(p.path());
+            let mut next = self.settings.get(p.base());
+            if !p.query.is_empty() {
+                next.mode = 1
+            }
             if before.mode != next.mode {
+                p.fold();
                 p.scroll = Default::default();
                 p.expanded.clear();
+                p.reveal = true;
             }
-            if before.mode != next.mode
-                || before.sort != next.sort
-                || before.first != next.first
+            let by = |o: Options| (o.sort, o.first);
+            let reordered = by(before) != by(next);
+            if reordered && !p.query.is_empty() && before.hidden == next.hidden {
+                self.resort(i, next, cx)
+            } else if reordered
+                || before.mode != next.mode
                 || before.hidden != next.hidden
                 || p.sizes != self.settings.sizes
             {
                 self.load(i, cx)
-            } else {
-                p.opts = next;
             }
+            // What needs no reading shows at once.
+            let p = &mut self.panes[i];
+            p.opts = next;
         }
         cx.notify();
     }
-    pub fn option(&mut self, cmd: &str, delta: f32, cx: &mut Cx) {
-        let path = self.pane().path().to_owned();
+    /// Change how the folder on show looks, or all of them, as chosen.
+    pub fn change_view(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Options)) {
+        let path = self.pane().base().to_owned();
+        let s = &mut self.settings;
+        let global = self.page.is_some()
+            || self.panel != "View Options"
+                && s.everywhere
+                && s.source(&path) == Source::Global
+                && !s.folders.contains_key(&path);
+        let mut o = if global { s.base } else { s.get(&path) };
+        change(&mut o);
+        if global {
+            s.base = o
+        } else {
+            s.set(path, o)
+        }
+        self.save(cx)
+    }
+    /// Follows a finger: shown at once, written when it lets go would lose it.
+    pub fn resize_icons(&mut self, size: f32, cx: &mut Cx) {
+        let size = size.clamp(40., 200.);
+        if self.pane().opts.mode == 0 && self.pane().opts.size != size {
+            self.current().opts.size = size;
+            self.change_view(cx, |o| o.size = size);
+            cx.notify()
+        }
+    }
+    /// The commands that change settings. Anything else does nothing.
+    pub fn option(&mut self, cmd: &str, cx: &mut Cx) {
+        let path = self.pane().base().to_owned();
         if matches!(
             cmd,
-            "Forget All" | "Forget Exceptions" | "Use as Default" | "Use Global" | "Inherit"
+            "Forget All" | "Replace Inside" | "Use as Default" | "Use Global"
         ) {
             self.remember(
-                operations::Work::Preferences(Box::new(self.settings.clone())),
-                0,
+                operations::Work::Views(Box::new(Views {
+                    base: self.settings.base,
+                    folders: self.settings.folders.clone(),
+                })),
+                cx,
             )
         }
         let s = &mut self.settings;
-        let global = self.panel == "Views"
-            || (self.panel != "View Options"
-                && (if cmd == "Show Hidden Files" {
-                    !path
-                        .ancestors()
-                        .any(|a| s.folders.get(a).is_some_and(|p| p.hidden.is_some()))
-                } else {
-                    s.everywhere
-                        && !path
-                            .ancestors()
-                            .any(|a| s.folders.get(a).is_some_and(|p| p.inside || a == path))
-                }));
-        let mut o = if global { s.base } else { s.get(&path) };
         match cmd {
             "Apply Inside" => {
-                let p = s.folders.entry(path).or_default();
-                p.inside = !p.inside
+                let o = s.get(&path);
+                let p = s.folders.entry(path.clone()).or_default();
+                p.inside = !p.inside;
+                if !p.inside {
+                    // Without anything of its own there is nothing to keep.
+                    s.set(path, o)
+                }
             }
             "Use as Default" => {
                 s.base = s.get(&path);
                 s.folders.remove(&path);
             }
             "Use Global" => {
-                s.folders.insert(
-                    path,
-                    Patch {
+                s.folders.remove(&path);
+                if s.source(&path) != Source::Global {
+                    let reset = Patch {
                         reset: true,
                         ..Default::default()
-                    },
-                );
-            }
-            "Inherit" => {
-                s.folders.remove(&path);
-            }
-            "Forget Exceptions" => s.folders.retain(|a, _| a == &path || !a.starts_with(&path)),
-            "Forget All" => s.folders.clear(),
-            "Change Everywhere" => s.everywhere = !s.everywhere,
-            "Show Folder Sizes" => s.sizes = !s.sizes,
-            "Show Extensions" => s.hide_extensions = !s.hide_extensions,
-            "Animate Changes" => s.still = !s.still,
-            "Row Height" => s.density = if s.density == 1 { -1 } else { s.density + 1 },
-            "Date Style" => s.dates = (s.dates + 1) % 4,
-            _ => {
-                if let Some(n) = MODES.iter().position(|s| *s == cmd) {
-                    o.mode = n
-                } else if let Some(n) = FIELDS.iter().position(|s| *s == cmd) {
-                    o.sort = (
-                        n,
-                        if o.sort.0 == n {
-                            !o.sort.1
-                        } else {
-                            n == 0 || n == 4
-                        },
-                    )
-                } else if let Some(n) = TOGGLES.iter().position(|s| *s == cmd) {
-                    o.fields[n] = !o.fields[n]
-                } else {
-                    match cmd {
-                        "Folders First" => o.first = !o.first,
-                        "Show Hidden Files" => o.hidden = !o.hidden,
-                        "Larger Icons" | "Smaller Icons" | "Zoom Icons" => {
-                            o.size = (o.size + delta).clamp(40., 200.)
-                        }
-                        _ => return,
-                    }
+                    };
+                    s.folders.insert(path, reset);
                 }
-                if global { s.base = o } else { s.set(path, o) }
+            }
+            "Replace Inside" => s.folders.retain(|a, _| a == &path || !a.starts_with(&path)),
+            "Forget All" => s.folders.clear(),
+            "Show Folder Sizes" => s.sizes = !s.sizes,
+            // One switch for hidden files: a folder says otherwise only in its
+            // own view options.
+            "Show Hidden Files" => {
+                let own = path
+                    .ancestors()
+                    .find(|a| s.folders.get(*a).is_some_and(|p| p.hidden.is_some()))
+                    .map(Path::to_owned);
+                match own {
+                    Some(own) => {
+                        let mut o = s.get(&own);
+                        o.hidden = !o.hidden;
+                        s.set(own, o)
+                    }
+                    None => s.base.hidden = !s.base.hidden,
+                }
+            }
+            _ => {
+                let size = self.pane().opts.size;
+                let change: Box<dyn FnOnce(&mut Options)> =
+                    if let Some(n) = MODES.iter().position(|s| *s == cmd) {
+                        Box::new(move |o| o.mode = n)
+                    } else if let Some(n) = FIELDS.iter().position(|s| *s == cmd) {
+                        // Newest and largest first: that is what one looks for.
+                        Box::new(move |o| {
+                            let up = if o.sort.0 == n {
+                                !o.sort.1
+                            } else {
+                                n == 0 || n == 4
+                            };
+                            o.sort = (n, up)
+                        })
+                    } else {
+                        match cmd {
+                            "Folders First" => Box::new(|o| o.first = !o.first),
+                            "Larger Icons" => {
+                                let next = STEPS.iter().find(|s| **s > size + 1.);
+                                let next = next.copied().unwrap_or(200.);
+                                Box::new(move |o| o.size = next)
+                            }
+                            "Smaller Icons" => {
+                                let next = STEPS.iter().rev().find(|s| **s < size - 1.);
+                                let next = next.copied().unwrap_or(40.);
+                                Box::new(move |o| o.size = next)
+                            }
+                            _ => return,
+                        }
+                    };
+                return self.change_view(cx, change);
             }
         }
         self.save(cx);
     }
-    pub fn settings_panel(&self, cx: &mut Cx) -> Div {
-        let local = self.panel == "View Options";
-        let s = &self.settings;
-        let p = self.pane();
-        let o = if local { p.opts } else { s.base };
-        let mut sheet = sheet(
-            if local {
-                format!("View Options  ·  {}", name(p.path()))
-            } else {
-                "Settings".into()
-            },
-            cx,
-        );
-        if !local {
-            sheet = sheet.child(row().gap_2().children(
-                ["General", "Views", "Files"].map(|page| choice(page, self.panel == page, cx)),
-            ))
-        }
-        let mut form = col().gap_3();
-        match self.panel {
-            "General" => {
-                form = form
-                    .child(choice("Animate Changes", !s.still, cx))
-                    .child(choice("Change Everywhere", s.everywhere, cx))
-                    .child(format!(
-                        "{} folders have their own settings",
-                        s.folders.len()
-                    ))
-                    .child(button("Forget All", "Forget All", cx))
-            }
-            "Files" => {
-                form = form
-                    .child(button(
-                        format!(
-                            "Row Height   {}",
-                            ["Compact", "Standard", "Comfortable"][(s.density + 1) as usize]
-                        ),
-                        "Row Height",
-                        cx,
-                    ))
-                    .child(button(
-                        format!("Date Style   {}", platform::date(1798287000000, s.dates)),
-                        "Date Style",
-                        cx,
-                    ))
-                    .child(choice("Show Extensions", !s.hide_extensions, cx))
-                    .child(choice("Show Folder Sizes", s.sizes, cx))
-                    .child("Measuring sizes reads everything inside each folder.")
-            }
-            _ => {
-                form = form
-                    .child(
-                        row()
-                            .gap_1()
-                            .children(MODES.map(|m| choice(m, m == MODES[o.mode], cx))),
-                    )
-                    .child(
-                        row()
-                            .gap_1()
-                            .flex_wrap()
-                            .children(FIELDS.map(|m| choice(m, m == FIELDS[o.sort.0], cx))),
-                    )
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(choice("Folders First", o.first, cx))
-                            .child(choice("Show Hidden Files", o.hidden, cx)),
-                    )
-                    .child(
-                        row()
-                            .gap_2()
-                            .child("Icon size")
-                            .child(button("−", "Smaller Icons", cx))
-                            .child(format!("{:.0}", o.size))
-                            .child(button("+", "Larger Icons", cx)),
-                    )
-                    .child(
-                        row().gap_1().flex_wrap().children(
-                            TOGGLES
-                                .into_iter()
-                                .zip(o.fields)
-                                .map(|(c, on)| choice(c, on, cx)),
-                        ),
-                    );
-                if local {
-                    form = form
-                        .child(
-                            row()
-                                .gap_2()
-                                .child(choice(
-                                    "Apply Inside",
-                                    s.folders.get(p.path()).is_some_and(|x| x.inside),
-                                    cx,
-                                ))
-                                .child(button("Use as Default", "Use as Default", cx)),
-                        )
-                        .child(
-                            row().gap_2().children(
-                                ["Inherit", "Use Global", "Forget Exceptions"]
-                                    .map(|c| button(c, c, cx)),
-                            ),
-                        )
-                }
-            }
-        }
-        sheet.child(form)
-    }
-}
-pub fn choice(c: &'static str, on: bool, cx: &mut Cx) -> Stateful<Div> {
-    button(if on { format!("✓ {c}") } else { c.into() }, c, cx).when(on, |s| s.bg(rgb(0x1563b4)))
-}
-pub fn sheet(title: String, cx: &mut Cx) -> Div {
-    col()
-        .w(px(570.))
-        .max_w(relative(0.95))
-        .p_5()
-        .gap_4()
-        .bg(rgb(BAR))
-        .border_1()
-        .border_color(rgb(EDGE))
-        .shadow_lg()
-        .rounded_xl()
-        .occlude()
-        .child(
-            row()
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(16.))
-                        .child(title),
-                )
-                .child(button("×", "Dismiss", cx)),
-        )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn a_folder_says_where_its_view_comes_from() {
+        let mut s = Settings::default();
+        let (a, b) = (Path::new("/a"), Path::new("/a/b"));
+        let mut o = s.base;
+        o.mode = 0;
+        s.set(a.into(), o);
+        assert!(s.source(a) == Source::Own && s.source(b) == Source::Global);
+        s.folders.get_mut(a).unwrap().inside = true;
+        assert!(s.source(b) == Source::Enclosing(a.into()));
+        o.mode = 2;
+        s.set(b.into(), o);
+        assert!(s.source(b) == Source::Own && s.exceptions(a) == 1);
+        s.folders.get_mut(b).unwrap().reset = true;
+        assert!(s.source(b) == Source::Global);
+    }
+    #[::core::prelude::v1::test]
+    fn settings_of_another_version_still_open() {
+        let s: Settings = serde_json::from_str(r#"{"theme": 3, "gone": 1}"#).unwrap();
+        assert_eq!((s.theme, s.side_width), (3, 210.));
+    }
     #[::core::prelude::v1::test]
     fn sparse_overrides_follow_ancestors() {
         let mut s = Settings::default();
@@ -405,21 +497,5 @@ mod tests {
         assert_eq!(s.get(child).mode, 1);
         assert_eq!(s.get(child).size, 100.);
         assert_eq!(s.get(Path::new("/ab")).size, 72.);
-    }
-}
-impl Settings {
-    pub fn moved(&mut self, from: &Path, to: &Path) {
-        let keys = self
-            .folders
-            .keys()
-            .filter(|p| p.starts_with(from))
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in keys {
-            let new = to.join(key.strip_prefix(from).unwrap());
-            if let Some(p) = self.folders.remove(&key) {
-                self.folders.entry(new).or_insert(p);
-            }
-        }
     }
 }

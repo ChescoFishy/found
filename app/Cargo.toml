@@ -7,15 +7,29 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 found-core = { path = "../core", default-features = false }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSFileManager", "NSURL", "NSString", "NSUserDefaults", "NSLocale","NSPropertyList","NSError"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std","NSWorkspace","NSImage","NSBitmapImageRep","NSImageRep","NSPasteboard","NSPasteboardItem","NSApplication","NSSharingService","NSView","NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "block2", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDate", "NSDateFormatter", "NSByteCountFormatter", "NSFormatter", "NSDictionary",
+    "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObjCRuntime", "NSObject", "NSPropertyList", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUserDefaults", "NSValue",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "block2", "bitflags", "objc2-core-foundation", "objc2-uniform-type-identifiers", "NSAccessibility", "NSAccessibilityConstants", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSCell", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSFontDescriptor",
+    "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSharingService",
+    "NSView", "NSWindow", "NSWorkspace",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = [
+    "std", "bitflags", "block2", "objc2-app-kit", "objc2-core-foundation", "QLThumbnailGenerator", "QLThumbnailGenerationRequest", "QLThumbnailRepresentation",
+] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
+block2 = "0.6"
 libc = "0.2"
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 unicode-segmentation = "1"
-image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","webp"] }
+image = { version = "0.25", default-features = false }
+smallvec = "1"
 
 [[bin]]
 name = "FoundGpui"
@@ -29,3 +43,7 @@ debug = 0
 [profile.release]
 opt-level = 2
 codegen-units = 64
+
+[lints.clippy]
+# Colors are written 0xRRGGBB_AA.
+unusual_byte_groupings = "allow"

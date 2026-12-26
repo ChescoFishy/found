@@ -18,6 +18,8 @@ pub const NAMES: [&str; 8] = [
 pub const COLORS: [u32; 8] = [
     0x999999, 0x999999, 0x46bb57, 0xba70ee, 0x2989ee, 0xffcc35, 0xfb4941, 0xff8e30,
 ];
+/// As Finder lists them.
+pub const ORDER: [usize; 7] = [6, 7, 5, 2, 4, 3, 1];
 pub fn index(tag: &str) -> usize {
     tag.rsplit_once('\n')
         .and_then(|(_, s)| s.parse().ok())
@@ -30,6 +32,9 @@ pub fn index(tag: &str) -> usize {
         })
 }
 pub fn read(path: &Path) -> Result<Vec<String>, String> {
+    objc2::rc::autoreleasepool(|_| read_list(path))
+}
+fn read_list(path: &Path) -> Result<Vec<String>, String> {
     if let Some(b) = sys::get_xattr(path, TAGS).map_err(|e| e.to_string())? {
         // The plist may have been written by another program. Check both
         // the container and each value before treating them as strings.
@@ -64,6 +69,9 @@ pub fn read(path: &Path) -> Result<Vec<String>, String> {
     Ok(v)
 }
 pub fn write(path: &Path, tags: &[String]) -> Result<(), String> {
+    objc2::rc::autoreleasepool(|_| write_list(path, tags))
+}
+fn write_list(path: &Path, tags: &[String]) -> Result<(), String> {
     if tags.is_empty() {
         sys::remove_xattr(path, TAGS).map_err(|e| e.to_string())?
     } else {

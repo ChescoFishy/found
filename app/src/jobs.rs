@@ -1,0 +1,595 @@
+//! Running work, and taking it back. Shared by all windows: undo follows the
+//! order things happened in, wherever that was, and outlives a closed window.
+use super::*;
+use found_core::{
+    job::State,
+    ops::{Action, Conflict},
+};
+use locale::{count, trf};
+use operations::{Outcome, Question, Work};
+use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+use view::{col, row};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Step {
+    New,
+    Undo,
+    Redo,
+}
+struct Running {
+    id: u64,
+    window: WindowId,
+    title: String,
+    step: Step,
+    since: Instant,
+    state: Option<Arc<State>>,
+    done: bool,
+}
+#[derive(Default)]
+pub struct Jobs {
+    undo: Vec<Work>,
+    redo: Vec<Work>,
+    running: Vec<Running>,
+    /// Undo pressed again while the last one is still at work.
+    waiting: std::collections::VecDeque<bool>,
+    next: u64,
+}
+impl Global for Jobs {}
+impl Jobs {
+    pub fn can(&self, redo: bool) -> bool {
+        self.running.iter().any(|j| j.step != Step::New)
+            || !if redo { &self.redo } else { &self.undo }.is_empty()
+    }
+    fn remember(&mut self, work: Work, step: Step) {
+        match step {
+            Step::Undo => self.redo.push(work),
+            Step::Redo => self.undo.push(work),
+            Step::New => {
+                self.redo.clear();
+                self.undo.push(work)
+            }
+        }
+        // Each holds every path it touched; nobody goes back further than this.
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
+    }
+    /// Something moved. Layouts to go back to have to know where it is now.
+    fn follow(&mut self, moved: &operations::Pairs) {
+        for work in self.undo.iter_mut().chain(&mut self.redo) {
+            for (from, to) in moved {
+                match work {
+                    Work::Layout(kept) => kept.moved(from, to),
+                    Work::Views(views) => views.moved(from, to),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// What to do in the window once the work is done.
+#[derive(Clone, Default)]
+pub struct Then {
+    /// Forget what was cut, if nothing else was copied since.
+    pub cut: Option<isize>,
+    pub rename: bool,
+    /// Take away from the shelf what is no longer there.
+    pub shelf: bool,
+    /// Where files went, to say so if it is not the folder on show.
+    pub place: Option<PathBuf>,
+}
+
+impl Browser {
+    /// Remember something undoable that is already done.
+    pub fn remember(&mut self, work: Work, cx: &mut Cx) {
+        cx.global_mut::<Jobs>().remember(work, Step::New)
+    }
+    pub fn undo(&mut self, redo: bool, cx: &mut Cx) {
+        let jobs = cx.global_mut::<Jobs>();
+        if jobs.running.iter().any(|j| j.step != Step::New) {
+            jobs.waiting.push_back(redo);
+            return;
+        }
+        let from = if redo { &mut jobs.redo } else { &mut jobs.undo };
+        let Some(work) = from.pop() else { return };
+        // Moving files back is called after what is being undone.
+        let name = match &work {
+            Work::Transfer(Action::Move, items, _)
+                if items
+                    .iter()
+                    .any(|(a, _)| a.starts_with(home().join(".Trash"))) =>
+            {
+                tr("Move to Trash")
+            }
+            Work::Trash(_) if !redo => tr("Copy"),
+            work => work.name(),
+        };
+        let step = if redo { Step::Redo } else { Step::Undo };
+        self.start(work, step, Then::default(), cx);
+        self.announce(
+            trf(if redo { "Redone: %@" } else { "Undone: %@" }, &[&name]),
+            if redo {
+                "arrow.uturn.forward"
+            } else {
+                "arrow.uturn.backward"
+            },
+            cx,
+        )
+    }
+    pub fn perform(&mut self, work: Work, then: Then, cx: &mut Cx) {
+        self.start(work, Step::New, then, cx)
+    }
+    /// Say what just happened, for a moment, where the count usually is.
+    pub fn announce(&mut self, text: String, symbol: &'static str, cx: &mut Cx) {
+        platform::say(&text);
+        self.news += 1;
+        let news = self.news;
+        self.message = Some((text, symbol));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2400))
+                .await;
+            this.update(cx, |app, cx| {
+                if app.news == news {
+                    app.message = None;
+                    cx.notify()
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify()
+    }
+    fn start(&mut self, work: Work, step: Step, then: Then, cx: &mut Cx) {
+        let work = match work {
+            Work::Layout(kept) => {
+                let now = kept.restore(&mut self.settings.layout);
+                cx.global_mut::<Jobs>()
+                    .remember(Work::Layout(Box::new(now)), step);
+                self.save(cx);
+                return self.scan_places(cx);
+            }
+            Work::Views(views) => {
+                let now = self.settings.swap(*views);
+                cx.global_mut::<Jobs>()
+                    .remember(Work::Views(Box::new(now)), step);
+                return self.save(cx);
+            }
+            work => work,
+        };
+        let jobs = cx.global_mut::<Jobs>();
+        jobs.next += 1;
+        let id = jobs.next;
+        jobs.running.push(Running {
+            id,
+            window: self.window_id,
+            title: work.title(),
+            step,
+            since: Instant::now(),
+            state: None,
+            done: false,
+        });
+        let (tx, progress) = async_channel::bounded(1);
+        // Waiting for a job of the engine must not hold up gpui's own threads.
+        let (answer, result) = async_channel::bounded(1);
+        let doing = work.clone();
+        std::thread::spawn(move || {
+            let _ = answer.try_send(objc2::rc::autoreleasepool(|_| {
+                operations::execute(doing, step == Step::Undo, &tx)
+            }));
+        });
+        let window = self.window_id;
+        cx.spawn(async move |this, cx| {
+            // Short work shows no card at all.
+            let card = cx.spawn({
+                let this = this.clone();
+                async move |cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(600))
+                        .await;
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }
+            });
+            while let Ok(state) = progress.recv().await {
+                cx.update(|cx| {
+                    if let Some(job) = running(id, cx) {
+                        job.state = Some(state)
+                    }
+                });
+                this.update(cx, |_, cx| cx.notify()).ok();
+            }
+            let Ok(mut out) = result.recv().await else {
+                // The thread died. It said why on its way out.
+                cx.update(|cx| forget(id, cx));
+                this.update(cx, |_, cx| cx.notify()).ok();
+                return;
+            };
+            drop(card);
+            let shown = cx.update(|cx| {
+                let shown = running(id, cx).is_some_and(|j| j.since.elapsed().as_millis() > 600);
+                let jobs = cx.global_mut::<Jobs>();
+                if let Some(inverse) = out.inverse.take() {
+                    jobs.remember(inverse, step)
+                } else if step == Step::New && out.ask.is_none() && out.errors.is_empty() {
+                    // What was deleted or replaced could be what redo works on.
+                    jobs.redo.clear()
+                }
+                if !out.moved.is_empty() {
+                    jobs.follow(&out.moved);
+                    let settings = cx.global_mut::<Settings>();
+                    for (from, to) in &out.moved {
+                        settings.moved(from, to)
+                    }
+                }
+                let ticks = shown && out.errors.is_empty() && !out.cancelled && out.ask.is_none();
+                if let Some(job) = running(id, cx) {
+                    job.done = ticks
+                }
+                if !ticks {
+                    forget(id, cx)
+                }
+                ticks
+            });
+            let next = this.update(cx, |app, cx| {
+                app.finished(&work, step, then, out, cx);
+                let jobs = cx.global_mut::<Jobs>();
+                if step == Step::New {
+                    None
+                } else {
+                    jobs.waiting.pop_front()
+                }
+            });
+            if shown {
+                // A tick for a moment: finishing looks different from giving up.
+                cx.background_executor()
+                    .timer(Duration::from_millis(800))
+                    .await;
+                cx.update(|cx| {
+                    forget(id, cx);
+                    for w in cx.windows() {
+                        if w.window_id() == window {
+                            w.update(cx, |_, w, _| w.refresh()).ok();
+                        }
+                    }
+                });
+            }
+            if let Ok(Some(redo)) = next {
+                this.update(cx, |app, cx| app.undo(redo, cx)).ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+    fn finished(&mut self, work: &Work, step: Step, then: Then, out: Outcome, cx: &mut Cx) {
+        if let Some(ask) = out.ask {
+            return self.ask(ask, then, cx);
+        }
+        self.settings = cx.global::<Settings>().clone();
+        if !out.moved.is_empty() {
+            self.save(cx)
+        }
+        if let Some(stamp) = then.cut
+            && !out.made.is_empty()
+        {
+            platform::finish_cut(stamp);
+            self.check_clip(cx)
+        }
+        if then.shelf {
+            session::prune_shelf(cx)
+        }
+        self.tags.clear();
+        let made = out.made.len();
+        if step == Step::New && made > 0 {
+            let n = count(made);
+            let here = then
+                .place
+                .as_ref()
+                .is_none_or(|p| self.panes.iter().any(|q| q.path() == p));
+            let (text, symbol) = match work {
+                Work::Transfer(_, items, _) if items.iter().all(|(a, b)| a == b) => {
+                    (trf("Duplicated %@", &[&n]), "plus.square.on.square")
+                }
+                Work::Transfer(action, ..) => {
+                    let moved = *action == Action::Move;
+                    let text = match then.place.as_deref().filter(|_| !here) {
+                        None if moved => trf("Moved %@ here", &[&n]),
+                        None => trf("Copied %@ here", &[&n]),
+                        Some(p) if moved => trf("Moved %1$@ to “%2$@”", &[&n, &name(p)]),
+                        Some(p) => trf("Copied %1$@ to “%2$@”", &[&n, &name(p)]),
+                    };
+                    (text, "checkmark.circle")
+                }
+                Work::Compress(_) => (tr("Compressed"), "archivebox"),
+                _ => (String::new(), ""),
+            };
+            if !text.is_empty() {
+                self.announce(text, symbol, cx)
+            }
+        } else if step == Step::New
+            && let Work::Trash(paths) = work
+            && paths.len() > out.errors.len()
+        {
+            self.announce(
+                trf(
+                    "Moved %@ to the Trash",
+                    &[&count(paths.len() - out.errors.len())],
+                ),
+                "trash",
+                cx,
+            )
+        }
+        for i in 0..self.panes.len() {
+            let p = &mut self.panes[i];
+            // An open folder inside this one counts as shown too.
+            let here: HashSet<_> = out
+                .made
+                .iter()
+                .filter(|path| {
+                    path.parent()
+                        .is_some_and(|dir| dir == p.path() || p.expanded.contains(dir))
+                })
+                .cloned()
+                .collect();
+            if !here.is_empty() && p.query.is_empty() {
+                p.selected = here.into();
+                p.cursor = None;
+                p.reveal = true;
+            }
+            self.load(i, cx)
+        }
+        if !out.errors.is_empty() {
+            self.report(out.errors)
+        } else if then.rename
+            && let Some(path) = out.made.into_iter().next()
+        {
+            self.rename_after = Some(path)
+        }
+        self.scan_places(cx);
+        cx.notify()
+    }
+    fn report(&mut self, errors: Vec<(PathBuf, String)>) {
+        let title = if errors.len() == 1 {
+            trf("“%@” couldn’t be processed.", &[&name(&errors[0].0)])
+        } else {
+            trf("%d items couldn’t be processed.", &[&errors.len()])
+        };
+        let detail = if errors.len() == 1 {
+            errors[0].1.clone()
+        } else {
+            let lines = errors
+                .iter()
+                .take(6)
+                .map(|(p, e)| format!("{}: {e}", name(p)));
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        self.fail(title, detail)
+    }
+    pub fn fail(&mut self, title: String, detail: String) {
+        // A question that is open keeps its place, and its answer.
+        if self.panel != "Confirm" {
+            self.trouble = (title, detail);
+            self.panel = "Error"
+        }
+    }
+    /// Questions wait for each other: an answer belongs to exactly one of them.
+    pub fn ask(&mut self, question: Box<Question>, then: Then, cx: &mut Cx) {
+        self.questions.push_back((question, then));
+        self.panel = "Confirm";
+        cx.notify()
+    }
+    pub fn answer(&mut self, cmd: &str, cx: &mut Cx) {
+        let Some((question, then)) = self.questions.pop_front() else {
+            return;
+        };
+        self.panel = if self.questions.is_empty() {
+            ""
+        } else {
+            "Confirm"
+        };
+        let work = match (question.work, cmd) {
+            (work @ Work::Delete(_), "Delete Permanently") => work,
+            (Work::Transfer(action, items, _), cmd) => {
+                let policy = match cmd {
+                    "Keep Both" => Conflict::KeepBoth,
+                    "Merge" if question.merge => Conflict::Merge,
+                    "Replace" => Conflict::Replace,
+                    "Skip" => Conflict::Skip,
+                    _ => return,
+                };
+                Work::Transfer(action, items, Some(policy))
+            }
+            _ => return,
+        };
+        self.perform(work, then, cx)
+    }
+    pub fn transfer(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+        moving: bool,
+        mut then: Then,
+        cx: &mut Cx,
+    ) {
+        let items: operations::Pairs = operations::outermost(paths)
+            .into_iter()
+            .filter_map(|a| {
+                let to = dir.join(a.file_name()?);
+                Some((a, to))
+            })
+            // Where it already is, there is nothing to move.
+            .filter(|(a, b)| !moving || a != b)
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let action = if moving { Action::Move } else { Action::Copy };
+        then.place = Some(dir);
+        self.perform(Work::Transfer(action, items, None), then, cx)
+    }
+    /// A card in the corner for each job that takes a while.
+    pub fn progress(&self, cx: &mut Cx) -> Option<Div> {
+        let t = theme::look();
+        let jobs: Vec<_> = cx
+            .global::<Jobs>()
+            .running
+            .iter()
+            .filter(|j| {
+                j.window == self.window_id && !j.title.is_empty() && {
+                    j.done || j.since.elapsed().as_millis() >= 600
+                }
+            })
+            .map(|j| {
+                let of = |done: &std::sync::atomic::AtomicU64| done.load(Relaxed);
+                let (mut part, mut detail) = (None, String::new());
+                if let Some(s) = &j.state {
+                    detail = name(&s.current.lock().unwrap());
+                    if of(&s.bytes_total) > 0 {
+                        part = Some(of(&s.bytes_done) as f32 / of(&s.bytes_total) as f32);
+                        detail = trf(
+                            "%1$@ of %2$@",
+                            &[
+                                &platform::bytes(Some(of(&s.bytes_done))),
+                                &platform::bytes(Some(of(&s.bytes_total))),
+                            ],
+                        )
+                    } else if of(&s.items_total) > 1 {
+                        part = Some(of(&s.items_done) as f32 / of(&s.items_total) as f32)
+                    }
+                }
+                let part = if j.done {
+                    1.
+                } else {
+                    part.unwrap_or(0.).min(1.)
+                };
+                let left = remaining(j.since.elapsed(), part);
+                (j.id, j.title.clone(), detail, left, part, j.done)
+            })
+            .collect();
+        if jobs.is_empty() {
+            return None;
+        }
+        let small = || div().text_size(px(11.)).text_color(t.soft);
+        let lines = jobs
+            .into_iter()
+            .map(|(id, title, detail, left, part, done)| {
+                let bar = div()
+                    .h(px(4.))
+                    .w_full()
+                    .rounded_full()
+                    .bg(t.button)
+                    .child(div().h_full().w(relative(part)).rounded_full().bg(t.accent));
+                let end = view::symbol(
+                    if done {
+                        "checkmark.circle.fill"
+                    } else {
+                        "xmark.circle.fill"
+                    },
+                    16.,
+                    if done { rgb(0x34c759) } else { t.soft },
+                );
+                row()
+                    .gap_3()
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(bar)
+                            .child(
+                                row()
+                                    .gap_2()
+                                    .child(small().flex_1().truncate().child(detail))
+                                    .child(small().child(left)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("job", id as usize))
+                            .role(Role::Button)
+                            .aria_label(tr(if done { "Done" } else { "Cancel" }))
+                            .child(end)
+                            .when(!done, |d| {
+                                d.on_click(cx.listener(move |_, _, _, cx| {
+                                    if let Some(s) = running(id, cx).and_then(|j| j.state.clone()) {
+                                        s.cancelled.store(true, Relaxed)
+                                    }
+                                }))
+                            }),
+                    )
+            });
+        let card = col()
+            .w(px(300.))
+            .px_4()
+            .py_3()
+            .gap(px(14.))
+            .rounded(px(18.))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.line)
+            .shadow_lg()
+            .occlude()
+            .children(lines.collect::<Vec<_>>());
+        Some(div().absolute().right(px(14.)).bottom(px(42.)).child(card))
+    }
+}
+fn running(id: u64, cx: &mut App) -> Option<&mut Running> {
+    cx.global_mut::<Jobs>()
+        .running
+        .iter_mut()
+        .find(|j| j.id == id)
+}
+fn forget(id: u64, cx: &mut App) {
+    cx.global_mut::<Jobs>().running.retain(|j| j.id != id)
+}
+/// Said only once there is enough behind it to go by.
+fn remaining(elapsed: Duration, part: f32) -> String {
+    let s = elapsed.as_secs_f32();
+    if s < 1.5 || part <= 0.02 || part >= 1. {
+        return String::new();
+    }
+    let left = (s / part - s).max(1.) as u64;
+    let text = match left {
+        0..60 => format!("{left} s"),
+        60..3600 => format!("{} min", left.div_ceil(60)),
+        _ => format!("{} h", left.div_ceil(3600)),
+    };
+    trf("%@ left", &[&text])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn rename(a: &str, b: &str) -> Work {
+        Work::Rename(vec![(a.into(), b.into())])
+    }
+    #[::core::prelude::v1::test]
+    fn new_work_ends_what_could_be_redone() {
+        let mut jobs = Jobs::default();
+        assert!(!jobs.can(false));
+        jobs.remember(rename("/b", "/a"), Step::New);
+        let undone = jobs.undo.pop();
+        assert!(undone.is_some());
+        jobs.remember(rename("/a", "/b"), Step::Undo);
+        assert!(jobs.can(true) && !jobs.can(false));
+        jobs.redo.pop();
+        jobs.remember(rename("/b", "/a"), Step::Redo);
+        assert!(jobs.can(false) && !jobs.can(true));
+        jobs.remember(rename("/a", "/b"), Step::Undo);
+        jobs.remember(rename("/d", "/c"), Step::New);
+        assert!(!jobs.can(true));
+    }
+    #[::core::prelude::v1::test]
+    fn time_left_waits_until_it_means_something() {
+        assert_eq!(remaining(Duration::from_secs(1), 0.5), "");
+        assert!(remaining(Duration::from_secs(10), 0.5).contains("10 s"));
+        assert!(remaining(Duration::from_secs(100), 0.5).contains("2 min"));
+    }
+}

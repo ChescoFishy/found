@@ -271,6 +271,17 @@ impl TextInput {
             is_selecting: false,
         }
     }
+    /// What an empty field asks for.
+    pub fn hint(&mut self, text: String) {
+        self.placeholder = text.into()
+    }
+    /// Change the text of a field nobody is typing in.
+    pub fn fill(&mut self, text: String) {
+        self.selected_range = text.len()..text.len();
+        self.content = text.into();
+        self.marked_range = None;
+        self.selection_reversed = false;
+    }
     pub fn set(&mut self, text: String, select: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.selected_range = if select == 0 {
             text.len()..text.len()
@@ -505,6 +516,7 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let look = crate::theme::look();
         let input = self.input.read(cx);
         let content = input.content.clone();
         let selected_range = input.selected_range.clone();
@@ -512,7 +524,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.2))
+            (input.placeholder.clone(), look.soft.into())
         } else {
             (content, style.color)
         };
@@ -566,7 +578,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    gpui::blue(),
+                    look.accent,
                 )),
             )
         } else {
@@ -582,7 +594,10 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    Rgba {
+                        a: 0.35,
+                        ..look.accent
+                    },
                 )),
                 None,
             )
@@ -663,20 +678,11 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .id("editor")
             .role(Role::TextInput)
-            .aria_label("Edit")
+            .aria_label(self.placeholder.clone())
             .overflow_hidden()
-            .rounded_md()
-            .text_color(black())
-            .line_height(px(30.))
-            .text_size(px(14.))
-            .child(
-                div()
-                    .h(px(30. + 4. * 2.))
-                    .w_full()
-                    .p(px(4.))
-                    .bg(white())
-                    .child(TextElement { input: cx.entity() }),
-            )
+            .w_full()
+            .line_height(relative(1.3))
+            .child(TextElement { input: cx.entity() })
     }
 }
 

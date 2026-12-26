@@ -1,41 +1,54 @@
-//! Arm the watch before reading the folder. The first event ends the watch and
-//! schedules another read. Closing the other socket cancels a blocked kevent.
+//! Tells when folders change. Armed before the folder is read, so nothing falls
+//! in between. The first event ends it and asks for another reading; closing
+//! the other end of the socket ends a wait that nothing came of.
 use super::*;
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io,
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{ffi::OsStringExt, net::UnixStream},
+        unix::{ffi::OsStringExt, fs::OpenOptionsExt, net::UnixStream},
     },
 };
 pub struct Watch {
     queue: File,
-    files: Vec<File>,
+    /// The first folder, which can be followed when it moves.
+    root: Option<File>,
+    _others: Vec<File>,
     _reader: UnixStream,
 }
 impl Watch {
-    pub fn new(paths: impl Iterator<Item = PathBuf>) -> io::Result<(Self, UnixStream)> {
+    pub fn new(
+        root: &Path,
+        others: impl IntoIterator<Item = PathBuf>,
+    ) -> io::Result<(Self, UnixStream)> {
         let (reader, writer) = UnixStream::pair()?;
-        // kqueue returns an owned descriptor. All watched files are kept open
-        // for its entire lifetime, including during cancellation.
+        // kqueue gives a descriptor that is ours. Everything watched stays open
+        // as long as it does.
         let fd = unsafe { libc::kqueue() };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         let queue = unsafe { File::from_raw_fd(fd) };
-        let files = paths
-            .filter_map(|path| File::open(path).ok())
-            .collect::<Vec<_>>();
+        // For events only: a disk can still be ejected while this is open.
+        let open = |path: &Path| {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_EVTONLY)
+                .open(path)
+                .ok()
+        };
+        let root = open(root);
+        let others: Vec<File> = others.into_iter().filter_map(|p| open(&p)).collect();
         let mut changes = vec![event(reader.as_raw_fd(), libc::EVFILT_READ, 0)];
-        for file in &files {
-            changes.push(event(
+        changes.extend(root.iter().chain(&others).map(|file| {
+            event(
                 file.as_raw_fd(),
                 libc::EVFILT_VNODE,
                 libc::NOTE_WRITE | libc::NOTE_RENAME | libc::NOTE_DELETE | libc::NOTE_ATTRIB,
-            ));
-        }
-        if unsafe {
+            )
+        }));
+        let armed = unsafe {
             libc::kevent(
                 fd,
                 changes.as_ptr(),
@@ -44,55 +57,58 @@ impl Watch {
                 0,
                 std::ptr::null(),
             )
-        } < 0
-        {
+        };
+        if armed < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((
-            Self {
-                queue,
-                files,
-                _reader: reader,
-            },
-            writer,
-        ))
+        let watch = Self {
+            queue,
+            root,
+            _others: others,
+            _reader: reader,
+        };
+        Ok((watch, writer))
     }
+    /// One answer: the new path of the first folder if that is what happened.
     pub fn wait(self) -> async_channel::Receiver<Option<PathBuf>> {
         let (tx, rx) = async_channel::bounded(1);
-        std::thread::spawn(move || unsafe {
-            let mut ev = std::mem::zeroed::<libc::kevent>();
+        std::thread::spawn(move || {
+            let mut ev = event(0, 0, 0);
             loop {
-                let n = libc::kevent(
-                    self.queue.as_raw_fd(),
-                    std::ptr::null(),
-                    0,
-                    &mut ev,
-                    1,
-                    std::ptr::null(),
-                );
+                let n = unsafe {
+                    libc::kevent(
+                        self.queue.as_raw_fd(),
+                        std::ptr::null(),
+                        0,
+                        &mut ev,
+                        1,
+                        std::ptr::null(),
+                    )
+                };
                 if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
                 if n == 1 && ev.filter == libc::EVFILT_VNODE {
-                    let moved = self.files.first().and_then(|f| {
-                        if ev.ident != f.as_raw_fd() as usize || ev.fflags & libc::NOTE_RENAME == 0
-                        {
-                            return None;
-                        }
-                        let mut buf = vec![0u8; libc::PATH_MAX as usize];
-                        if libc::fcntl(f.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) < 0 {
-                            return None;
-                        }
-                        buf.truncate(buf.iter().position(|b| *b == 0)?);
-                        Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+                    let moved = self.root.as_ref().filter(|f| {
+                        ev.ident == f.as_raw_fd() as usize && ev.fflags & libc::NOTE_RENAME != 0
                     });
-                    let _ = tx.try_send(moved);
+                    let _ = tx.try_send(moved.and_then(place));
                 }
                 break;
             }
         });
         rx
     }
+}
+/// Where an open file is now.
+fn place(file: &File) -> Option<PathBuf> {
+    let mut path = vec![0u8; libc::PATH_MAX as usize];
+    // F_GETPATH writes at most PATH_MAX bytes.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } < 0 {
+        return None;
+    }
+    path.truncate(path.iter().position(|b| *b == 0)?);
+    Some(std::ffi::OsString::from_vec(path).into())
 }
 fn event(fd: i32, filter: i16, fflags: u32) -> libc::kevent {
     libc::kevent {

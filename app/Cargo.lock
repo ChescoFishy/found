@@ -1252,6 +1252,7 @@ name = "found-gpui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "block2 0.6.2",
  "found-core",
  "gpui",
  "gpui_platform",
@@ -1259,9 +1260,13 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-quick-look-thumbnailing",
+ "objc2-uniform-type-identifiers",
  "serde",
  "serde_json",
+ "smallvec",
  "unicode-segmentation",
  "url",
 ]
@@ -3143,6 +3148,20 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
+]
+
+[[package]]
+name = "objc2-quick-look-thumbnailing"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac8e00da1ca87ffe3ea8d20981026f013df91072a140432f0f88da9a356d9b3c"
+dependencies = [
+ "bitflags",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

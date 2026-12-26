@@ -1,70 +1,8 @@
 //! Keep filesystem services and Cocoa objects on this side of the boundary.
 use super::*;
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
-use objc2_foundation::{NSDictionary, NSString};
-pub fn open(path: PathBuf) {
-    std::thread::spawn(move || {
-        let _ = std::process::Command::new("/usr/bin/open")
-            .arg(path)
-            .status();
-    });
-}
-pub fn icon(path: &Path) -> Option<Arc<Image>> {
-    objc2::rc::autoreleasepool(|_| {
-        let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path.to_str()?));
-        let rep = NSBitmapImageRep::imageRepWithData(icon.TIFFRepresentation()?.as_ref())?;
-        // No untyped options are passed through the NSDictionary.
-        let png = unsafe {
-            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
-        }?;
-        Some(Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())))
-    })
-}
-pub fn date(ms: i64, style: usize) -> String {
-    let seconds = ms / 1000;
-    // localtime_r fills our own storage and has no shared result buffer.
-    unsafe {
-        let mut tm = std::mem::zeroed();
-        if libc::localtime_r(&seconds, &mut tm).is_null() {
-            return String::new();
-        }
-        if style == 1 {
-            return format!(
-                "{:02}/{:02}/{:02}",
-                tm.tm_mday,
-                tm.tm_mon + 1,
-                tm.tm_year % 100
-            );
-        }
-        if style == 2 {
-            return format!(
-                "{} {} {}",
-                tm.tm_mday,
-                [
-                    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
-                    "Dec"
-                ][tm.tm_mon as usize],
-                tm.tm_year + 1900
-            );
-        }
-        if style == 0 {
-            let mut now = std::mem::zeroed();
-            libc::localtime_r(&libc::time(std::ptr::null_mut()), &mut now);
-            if now.tm_year == tm.tm_year && now.tm_yday == tm.tm_yday {
-                return format!("Today at {:02}:{:02}", tm.tm_hour, tm.tm_min);
-            }
-        }
-        format!(
-            "{:04}-{:02}-{:02}  {:02}:{:02}",
-            1900 + tm.tm_year,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min
-        )
-    }
-}
-
+use objc2::rc::Retained;
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{NSArray, NSString};
 pub fn import_settings() -> Settings {
     use objc2::AnyThread;
     use objc2_foundation::NSUserDefaults;
@@ -91,6 +29,10 @@ pub fn import_settings() -> Settings {
     if read("iconSize") > 0 {
         s.base.size = read("iconSize").clamp(40, 200) as f32
     }
+    s.theme = d
+        .stringForKey(&NSString::from_str("theme"))
+        .and_then(|s| theme::index(&s.to_string()))
+        .unwrap_or(0);
     s.density = read("rowDensity").clamp(-1, 1) as i8;
     s.hide_extensions = read("hideExtensions") != 0;
     s.still = read("animationsOff") != 0;
@@ -98,8 +40,18 @@ pub fn import_settings() -> Settings {
     s.everywhere = read("viewChanges") != 0;
     s
 }
-pub mod watch;
-pub type Cancellation = std::os::unix::net::UnixStream;
+mod kinds;
+mod pictures;
+mod popup;
+mod preview;
 mod services;
-pub use services::*;
 pub mod tags;
+pub mod watch;
+mod words;
+pub use kinds::*;
+pub use pictures::*;
+pub use popup::*;
+pub use preview::*;
+pub use services::*;
+pub use words::*;
+pub type Cancellation = std::os::unix::net::UnixStream;

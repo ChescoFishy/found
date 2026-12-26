@@ -1,0 +1,699 @@
+use super::*;
+use browser::History;
+use serde::{Deserialize, Serialize};
+use theme::look;
+use view::*;
+#[derive(Default)]
+pub struct Shelf(pub Vec<PathBuf>);
+impl Global for Shelf {}
+/// Put files on the shelf, each only once.
+pub fn keep(paths: Vec<PathBuf>, cx: &mut App) {
+    let shelf = &mut cx.global_mut::<Shelf>().0;
+    for path in paths {
+        if !shelf.contains(&path) {
+            shelf.push(path)
+        }
+    }
+}
+/// Take away what is no longer there, without waiting for a slow disk.
+pub fn prune_shelf(cx: &mut Cx) {
+    let files = cx.global::<Shelf>().0.clone();
+    let task = cx.background_executor().spawn(async move {
+        files
+            .into_iter()
+            .filter(|p| p.symlink_metadata().is_err())
+            .collect::<HashSet<_>>()
+    });
+    cx.spawn(async move |_, cx| {
+        let gone = task.await;
+        if !gone.is_empty() {
+            cx.update(|cx| cx.global_mut::<Shelf>().0.retain(|p| !gone.contains(p)))
+        }
+    })
+    .detach()
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Tab {
+    panes: Vec<History>,
+    active: usize,
+    inspector: bool,
+    sidebar_hidden: bool,
+}
+impl Tab {
+    fn path(&self) -> &Path {
+        &self.panes[self.active].path
+    }
+    fn new(path: PathBuf) -> Self {
+        Self {
+            panes: vec![History::at(path)],
+            ..Default::default()
+        }
+    }
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Tabs {
+    pub open: Vec<Tab>,
+    pub index: usize,
+    /// Where the window is: left, top, width, height.
+    #[serde(default)]
+    pub place: Option<[f32; 4]>,
+    #[serde(skip)]
+    closed: Vec<Tab>,
+    /// The tab files are being held over.
+    #[serde(skip)]
+    over: Option<usize>,
+}
+impl Tabs {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            open: vec![Tab::new(path)],
+            ..Default::default()
+        }
+    }
+    pub fn can_reopen(&self) -> bool {
+        !self.closed.is_empty()
+    }
+    pub fn initial(&self) -> PathBuf {
+        self.open[self.index].path().to_owned()
+    }
+    pub fn read() -> Vec<Self> {
+        std::fs::read(settings::data_dir().join("windows.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<Self>>(&b).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| {
+                w.index < w.open.len()
+                    && w.open.iter().all(|t| {
+                        t.active < t.panes.len()
+                            && t.panes.len() <= 2
+                            && t.panes.iter().all(|p| p.path.is_absolute())
+                    })
+            })
+            .collect()
+    }
+}
+/// Every open window with what to restore of it, in the order they opened.
+#[derive(Default)]
+pub struct Windows {
+    windows: Vec<(WindowId, Tabs)>,
+    pub settings: Option<AnyWindowHandle>,
+    pub quitting: bool,
+}
+impl Global for Windows {}
+impl Windows {
+    pub fn save_all(cx: &App) {
+        static WRITER: std::sync::LazyLock<std::sync::mpsc::Sender<Vec<Tabs>>> =
+            std::sync::LazyLock::new(|| settings::writer("windows.json"));
+        let kept = if cx.global::<Settings>().no_restore {
+            vec![]
+        } else {
+            let all = &cx.global::<Self>().windows;
+            all.iter().map(|(_, tabs)| tabs.clone()).collect()
+        };
+        let _ = WRITER.send(kept);
+    }
+    fn keep(&mut self, id: WindowId, tabs: Tabs) {
+        match self.windows.iter_mut().find(|(known, _)| *known == id) {
+            Some((_, old)) => *old = tabs,
+            None => self.windows.push((id, tabs)),
+        }
+    }
+    pub fn close(id: WindowId, cx: &mut App) {
+        let all = cx.global_mut::<Self>();
+        if all.settings.is_some_and(|w| w.window_id() == id) {
+            all.settings = None
+        } else if !all.quitting {
+            all.windows.retain(|(known, _)| *known != id);
+            Self::save_all(cx)
+        }
+    }
+}
+impl Browser {
+    fn snapshot(&mut self) {
+        let panes = self.panes.iter().map(|p| {
+            let mut history = p.history.clone();
+            // Columns are not kept, only the folder they start in.
+            history.path = p.base().to_owned();
+            history
+        });
+        self.tabs.open[self.tabs.index] = Tab {
+            panes: panes.collect(),
+            active: self.active,
+            inspector: self.inspector,
+            sidebar_hidden: !self.sidebar,
+        }
+    }
+    /// The window moved or changed its size.
+    pub fn placed(&mut self, w: &Window, cx: &mut Cx) {
+        cx.notify();
+        let WindowBounds::Windowed(b) = w.window_bounds() else {
+            return;
+        };
+        let place = [b.left(), b.top(), b.size.width, b.size.height].map(f32::from);
+        if self.page.is_some() || self.tabs.place == Some(place) {
+            return;
+        }
+        self.tabs.place = Some(place);
+        let still = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(500));
+        self.placing = Some(cx.spawn(async move |this, cx| {
+            still.await;
+            this.update(cx, |app, cx| app.persist(cx)).ok();
+        }))
+    }
+    pub fn persist(&mut self, cx: &mut Cx) {
+        if self.page.is_some() {
+            return;
+        }
+        self.snapshot();
+        let tabs = self.tabs.clone();
+        cx.global_mut::<Windows>().keep(self.window_id, tabs);
+        Windows::save_all(cx)
+    }
+    pub fn load_tab(&mut self, index: usize, cx: &mut Cx) {
+        if index >= self.tabs.open.len() {
+            return;
+        }
+        self.tabs.index = index;
+        let t = self.tabs.open[index].clone();
+        self.active = t.active;
+        self.inspector = t.inspector;
+        self.sidebar = !t.sidebar_hidden;
+        self.panel = "";
+        self.message = None;
+        self.grab = None;
+        let panes = t
+            .panes
+            .into_iter()
+            .map(|h| {
+                let mut p = Pane::new(h.path.clone());
+                p.history = h;
+                p
+            })
+            .collect();
+        let old = std::mem::replace(&mut self.panes, panes);
+        for mut p in old {
+            p.stop();
+            browser::replace_rows(&mut p, Arc::default(), cx)
+        }
+        for i in 0..self.panes.len() {
+            self.load(i, cx)
+        }
+        self.persist(cx)
+    }
+    pub fn switch_tab(&mut self, index: usize, cx: &mut Cx) {
+        self.snapshot();
+        self.load_tab(index, cx)
+    }
+    pub fn new_tab(&mut self, path: PathBuf, cx: &mut Cx) {
+        self.snapshot();
+        self.tabs.open.push(Tab::new(path));
+        self.load_tab(self.tabs.open.len() - 1, cx)
+    }
+    /// A tab that waits beside this one.
+    pub fn new_tab_behind(&mut self, path: PathBuf, cx: &mut Cx) {
+        self.tabs.open.insert(self.tabs.index + 1, Tab::new(path));
+        self.persist(cx);
+        cx.notify()
+    }
+    fn close_tab(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        if self.tabs.open.len() == 1 {
+            w.remove_window();
+            return;
+        }
+        self.snapshot();
+        self.tabs.closed.push(self.tabs.open.remove(i));
+        let next = if i < self.tabs.index {
+            self.tabs.index - 1
+        } else {
+            self.tabs.index.min(self.tabs.open.len() - 1)
+        };
+        self.load_tab(next, cx)
+    }
+    pub fn tab_bar(&self, cx: &mut Cx) -> Stateful<Div> {
+        let t = look();
+        let many = self.tabs.open.len() > 1;
+        let tabs = self.tabs.open.iter().enumerate().map(|(i, tab)| {
+            let on = self.tabs.index == i;
+            let path = if on { self.pane().base() } else { tab.path() };
+            let title = paths::shown(path);
+            let ink = if on { t.ink } else { t.soft };
+            drag::target(row().id(("tab", i)), path.to_owned(), cx)
+                .group("tab")
+                .role(Role::Tab)
+                .aria_label(title.clone())
+                .aria_selected(on)
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px(px(24.))
+                .rounded_full()
+                .text_color(ink)
+                .when(on, |d| d.bg(t.pressed))
+                .when(!on, |d| d.hover(move |s| s.bg(t.hover)))
+                .on_drag(TabDrag(i, title.clone()), |d, _, _, cx| {
+                    cx.new(|_| d.clone())
+                })
+                .drag_over::<TabDrag>(move |s, _, _, _| s.border_1().border_color(t.accent))
+                .on_drop(cx.listener(move |app, from: &TabDrag, _, cx| app.move_tab(from.0, i, cx)))
+                // Files held over a tab for a moment open it, to go on inside.
+                .on_drag_move(
+                    cx.listener(move |app, e: &DragMoveEvent<drag::Drag>, _, cx| {
+                        app.wait_over_tab(i, e.bounds.contains(&e.event.position), cx)
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |app, _, w, cx| app.close_tab(i, w, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |app, _, w, cx| {
+                        cx.stop_propagation();
+                        app.tab_menu(i, w, cx)
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, _, cx| {
+                        if app.tabs.index != i {
+                            app.switch_tab(i, cx)
+                        }
+                    }),
+                )
+                .child(div().flex_1().text_center().truncate().child(title))
+                .when(many, |d| {
+                    d.child(
+                        row()
+                            .id(("close", i))
+                            .role(Role::Button)
+                            .aria_label(tr("Close Tab"))
+                            .absolute()
+                            .left(px(5.))
+                            .top(px(5.))
+                            .size(px(16.))
+                            .justify_center()
+                            .rounded_full()
+                            .invisible()
+                            .group_hover("tab", |s| s.visible())
+                            .hover(move |s| s.bg(t.pressed))
+                            .child(symbol("xmark", 8., ink))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |app, _, w, cx| {
+                                    cx.stop_propagation();
+                                    app.close_tab(i, w, cx)
+                                }),
+                            ),
+                    )
+                })
+        });
+        row()
+            .id("tabs")
+            .h(px(34.))
+            .flex_shrink_0()
+            .px(px(8.))
+            .pb(px(6.))
+            .gap(px(5.))
+            .text_size(px(12.))
+            .child(
+                row()
+                    .id("tab-list")
+                    .role(Role::TabList)
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .p(px(1.))
+                    .gap(px(1.))
+                    .rounded_full()
+                    .bg(t.button)
+                    .children(tabs.collect::<Vec<_>>()),
+            )
+            .child(
+                row()
+                    .id("new-tab")
+                    .role(Role::Button)
+                    .aria_label(tr("New Tab"))
+                    .size(px(28.))
+                    .justify_center()
+                    .rounded_full()
+                    .bg(t.button)
+                    .hover(move |s| s.bg(t.pressed))
+                    .child(symbol("plus", 12., t.ink))
+                    .tooltip(tip(tr("New Tab")))
+                    .on_click(cx.listener(|app, _, w, cx| app.run("New Tab", w, cx))),
+            )
+    }
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Cx) {
+        if from == to || from.max(to) >= self.tabs.open.len() {
+            return;
+        }
+        self.snapshot();
+        let shown = self.tabs.index;
+        let tab = self.tabs.open.remove(from);
+        self.tabs.open.insert(to, tab);
+        self.tabs.index = moved_index(shown, from, to);
+        self.persist(cx);
+        cx.notify()
+    }
+    fn wait_over_tab(&mut self, i: usize, inside: bool, cx: &mut Cx) {
+        if !inside || self.tabs.index == i {
+            if self.tabs.over == Some(i) {
+                self.tabs.over = None
+            }
+            return;
+        }
+        if self.tabs.over.replace(i) == Some(i) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(600))
+                .await;
+            this.update(cx, |app, cx| {
+                if app.tabs.over == Some(i) && cx.has_active_drag() {
+                    app.tabs.over = None;
+                    app.switch_tab(i, cx)
+                }
+            })
+            .ok();
+        })
+        .detach()
+    }
+    fn tab_menu(&mut self, i: usize, w: &Window, cx: &mut Cx) {
+        let many = self.tabs.open.len() > 1;
+        let mut m = context::Choices::default();
+        m.add(tr("Close Tab"), move |app, w, cx| app.close_tab(i, w, cx));
+        for cmd in [
+            "Close Other Tabs",
+            "Duplicate Tab",
+            "Move Tab to New Window",
+        ] {
+            let enabled = many || cmd == "Duplicate Tab";
+            m.line(tr(cmd), enabled, Some(false), None, move |app, w, cx| {
+                if app.tabs.index != i {
+                    app.switch_tab(i, cx)
+                }
+                app.run(cmd, w, cx)
+            });
+        }
+        m.rule();
+        m.add(tr("New Tab"), |app, w, cx| app.run("New Tab", w, cx));
+        m.open(w, cx)
+    }
+    /// The files gathered so far, above the bar of the pane they would go to.
+    pub fn shelf_bar(&mut self, cx: &mut Cx) -> Stateful<Div> {
+        let t = look();
+        let shelf = cx.global::<Shelf>().0.clone();
+        let n = shelf.len();
+        let small = |title: &str, cmd, cx: &mut Cx| {
+            button(tr(title), cmd, cx)
+                .h(px(20.))
+                .px(px(9.))
+                .text_size(px(11.))
+        };
+        let chips = shelf.into_iter().enumerate().map(|(i, path)| {
+            let file = path.clone();
+            let chip = row()
+                .id(("shelf-item", i))
+                .role(Role::ListItem)
+                .aria_label(name(&path))
+                .flex_shrink_0()
+                .h(px(24.))
+                .px(px(6.))
+                .gap(px(5.))
+                .rounded(px(6.))
+                .bg(t.hover)
+                .hover(move |s| s.bg(t.pressed))
+                .child(self.picture_at(&path, 16., cx))
+                .child(
+                    div()
+                        .max_w(px(140.))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis_middle()
+                        .child(name(&path)),
+                )
+                .child(
+                    div()
+                        .id("take-off")
+                        .role(Role::Button)
+                        .aria_label(tr("Remove from Shelf"))
+                        .child(symbol("xmark", 8., t.soft))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.global_mut::<Shelf>().0.retain(|p| p != &file)
+                        })),
+                )
+                .tooltip(tip(paths::short(&path)));
+            drag::source(chip, drag::Drag(Arc::new(vec![(path, false)])))
+        });
+        let chips = chips.collect::<Vec<_>>();
+        let wash = Rgba {
+            a: 0.18,
+            ..t.accent
+        };
+        row()
+            .id("shelf-bar")
+            .role(Role::Group)
+            .aria_label(tr("Shelf"))
+            .h(px(38.))
+            .flex_shrink_0()
+            .px(px(10.))
+            .gap(px(8.))
+            .border_t_1()
+            .border_color(t.line)
+            .bg(t.bar)
+            .text_size(px(11.))
+            .drag_over::<drag::Drag>(move |s, _, _, _| s.bg(wash))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(wash))
+            .on_drop(cx.listener(|_, d: &drag::Drag, _, cx| {
+                cx.stop_propagation();
+                keep(d.paths(), cx)
+            }))
+            .on_drop(cx.listener(|_, d: &ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                keep(d.0.to_vec(), cx)
+            }))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(t.soft)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(locale::trf("Shelf (%d)", &[&n])),
+            )
+            .child(
+                row()
+                    .id("shelf")
+                    .role(Role::List)
+                    .overflow_x_scroll()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .children(chips),
+            )
+            .child(small("Copy Here", "Copy Shelf Here", cx))
+            .child(small("Move Here", "Move Shelf Here", cx))
+            .child(small("Clear", "Clear Shelf", cx))
+    }
+    /// Every tab of the other windows moves into this one.
+    fn merge_windows(&mut self, cx: &mut Cx) {
+        self.snapshot();
+        for handle in cx.windows() {
+            if handle.window_id() == self.window_id {
+                continue;
+            }
+            let Some(other) = handle.downcast::<Browser>() else {
+                continue;
+            };
+            let tabs = other.update(cx, |app, w, _| {
+                if app.page.is_some() {
+                    return vec![];
+                }
+                app.snapshot();
+                w.remove_window();
+                app.tabs.open.clone()
+            });
+            self.tabs.open.extend(tabs.unwrap_or_default())
+        }
+        self.persist(cx)
+    }
+    pub fn workspace_action(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) -> bool {
+        let i = self.tabs.index;
+        let n = self.tabs.open.len();
+        let p = self.pane();
+        match cmd {
+            "Close" => self.close_tab(i, w, cx),
+            "Merge All Windows" => self.merge_windows(cx),
+            "Last Tab" => self.switch_tab(n - 1, cx),
+            _ if let Some(tab) = cmd.strip_prefix("Tab ") => match tab.parse::<usize>() {
+                Ok(tab) if tab <= n => self.switch_tab(tab - 1, cx),
+                _ => return false,
+            },
+            "New Tab" => self.new_tab(
+                if self.settings.fresh_tabs {
+                    self.settings.start.clone().unwrap_or_else(home)
+                } else {
+                    p.path().to_owned()
+                },
+                cx,
+            ),
+            "Open in New Tab" => {
+                let files = p
+                    .rows
+                    .iter()
+                    .filter(|e| p.selected.contains(&e.path) && e.is_folder())
+                    .map(|e| e.path.clone())
+                    .collect::<Vec<_>>();
+                for path in files {
+                    self.new_tab(path, cx)
+                }
+            }
+            "Duplicate Tab" => {
+                self.snapshot();
+                self.tabs.open.push(self.tabs.open[i].clone());
+                self.load_tab(n, cx)
+            }
+            "Reopen Closed Tab" => {
+                if let Some(t) = self.tabs.closed.pop() {
+                    self.snapshot();
+                    self.tabs.open.push(t);
+                    self.load_tab(n, cx)
+                }
+            }
+            "Close Other Tabs" if n > 1 => {
+                self.snapshot();
+                let keep = self.tabs.open.remove(i);
+                self.tabs.closed.append(&mut self.tabs.open);
+                self.tabs.open.push(keep);
+                self.tabs.index = 0;
+                self.persist(cx)
+            }
+            "Move Tab to New Window" if n > 1 => {
+                self.snapshot();
+                let t = self.tabs.open.remove(i);
+                launch(
+                    Tabs {
+                        open: vec![t],
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                self.load_tab(i.min(n - 2), cx)
+            }
+            "Show Next Tab" => self.switch_tab((i + 1) % n, cx),
+            "Show Previous Tab" => self.switch_tab((i + n - 1) % n, cx),
+            "Two Panes" => {
+                if self.panes.len() == 2 {
+                    self.panes.remove(1 - self.active);
+                    self.active = 0
+                } else {
+                    let path = p.path().to_owned();
+                    self.panes.push(Pane::new(path));
+                    self.load(1, cx);
+                    self.active = 1
+                }
+                self.persist(cx)
+            }
+            "Other Pane" if self.panes.len() == 2 => {
+                self.active = 1 - self.active;
+                self.persist(cx)
+            }
+            "Copy to Other Pane" | "Move to Other Pane" if self.panes.len() == 2 => self.transfer(
+                p.paths(),
+                self.panes[1 - self.active].path().to_owned(),
+                cmd.starts_with("Move"),
+                jobs::Then::default(),
+                cx,
+            ),
+            "Get Info" => {
+                self.inspector = !self.inspector;
+                self.persist(cx)
+            }
+            "Add to Shelf" => keep(p.paths(), cx),
+            "Clear Shelf" => cx.global_mut::<Shelf>().0.clear(),
+            "Copy Shelf Here" | "Move Shelf Here" => self.transfer(
+                cx.global::<Shelf>().0.clone(),
+                p.path().to_owned(),
+                cmd.starts_with("Move"),
+                jobs::Then {
+                    shelf: true,
+                    ..Default::default()
+                },
+                cx,
+            ),
+            "Find" => self.prompt(cmd, p.query.clone(), w, cx),
+            // The same key closes it again.
+            "Command Palette" if self.panel == cmd => self.dismiss(w, cx),
+            "Command Palette" => {
+                self.close_palette();
+                self.prompt(cmd, String::new(), w, cx)
+            }
+            "Show in Its Folder" => {
+                if let Some(path) = p.paths().first()
+                    && let Some(parent) = path.parent()
+                {
+                    let (parent, path) = (parent.to_owned(), path.clone());
+                    self.go(parent, cx);
+                    self.current().selected = HashSet::from([path]).into()
+                }
+            }
+            "New Window" => launch(
+                Tabs::new(
+                    self.settings
+                        .start
+                        .clone()
+                        .unwrap_or_else(|| p.path().to_owned()),
+                ),
+                cx,
+            ),
+            "Always Show Tab Bar" => {
+                self.settings.hide_tabs = !self.settings.hide_tabs;
+                self.save(cx)
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+}
+/// Where the tab on show is after one went from here to there.
+fn moved_index(shown: usize, from: usize, to: usize) -> usize {
+    if shown == from {
+        to
+    } else if from < shown && shown <= to {
+        shown - 1
+    } else if to <= shown && shown < from {
+        shown + 1
+    } else {
+        shown
+    }
+}
+#[derive(Clone)]
+struct TabDrag(usize, String);
+impl Render for TabDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = look();
+        div()
+            .px(px(16.))
+            .py(px(5.))
+            .rounded_full()
+            .bg(t.panel)
+            .text_color(t.ink)
+            .text_size(px(12.))
+            .shadow_md()
+            .child(self.1.clone())
+    }
+}
+#[::core::prelude::v1::test]
+fn the_tab_on_show_stays_on_show() {
+    let names = ["a", "b", "c", "d"];
+    for (shown, from, to) in [(1, 1, 3), (1, 0, 2), (2, 3, 0), (0, 2, 3), (3, 0, 3)] {
+        let mut moved = names.to_vec();
+        let tab = moved.remove(from);
+        moved.insert(to, tab);
+        assert_eq!(moved[moved_index(shown, from, to)], names[shown]);
+    }
+}
