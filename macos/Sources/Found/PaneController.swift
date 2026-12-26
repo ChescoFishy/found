@@ -527,10 +527,10 @@ final class PaneController: NSViewController {
             if content is ListViewController {
                 // Reload while empty first so unhiding the Location column touches zero rows.
                 content.reload(folder)
-                syncSearchColumns()
+                (content as? ListViewController)?.fitColumns()
             } else {
                 showContentView()
-                syncSearchColumns()
+                (content as? ListViewController)?.fitColumns()
             }
         } else if hadResults {
             content.reload(folder)
@@ -708,7 +708,7 @@ final class PaneController: NSViewController {
         }
         Motion.crossFade(contentHolder)
         if viewMode == .list, content is ListViewController {
-            syncSearchColumns()
+            (content as? ListViewController)?.fitColumns()
             content.reload(folder)
             if let scroll = content.view as? NSScrollView {
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
@@ -731,36 +731,6 @@ final class PaneController: NSViewController {
         let hide = isSearching && items.isEmpty
         if scroll.hasHorizontalScroller == hide {
             scroll.hasHorizontalScroller = !hide
-        }
-    }
-
-    /// Toggle the Location column and size columns to fit the pane without needless overflow.
-    private func syncSearchColumns() {
-        guard let scroll = content?.view as? NSScrollView,
-              let outline = scroll.documentView as? NSOutlineView,
-              let nameCol = outline.tableColumns.first,
-              let locCol = outline.tableColumns.first(where: { $0.identifier.rawValue == "location" })
-        else { return }
-        let hideLoc = !isSearching
-        if locCol.isHidden != hideLoc { locCol.isHidden = hideLoc }
-        let width = scroll.bounds.width
-        guard width > 0 else { return }
-        let gap = outline.intercellSpacing.width
-        let otherNonLoc = outline.tableColumns.dropFirst()
-            .filter { !$0.isHidden && $0 !== locCol }
-            .map { $0.width + gap }.reduce(0, +)
-        if isSearching {
-            let available = width - otherNonLoc - 60 - gap
-            if available >= 140 + 260 {
-                locCol.width = 260
-                nameCol.width = available - 260
-            } else {
-                let locW = min(260, max(locCol.minWidth, available - 160))
-                locCol.width = locW
-                nameCol.width = max(140, available - locW)
-            }
-        } else {
-            nameCol.width = max(140, width - otherNonLoc - 60)
         }
     }
 
