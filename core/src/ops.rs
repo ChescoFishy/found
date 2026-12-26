@@ -41,21 +41,25 @@ pub fn transfer(
     conflict: Conflict,
     copy_suffix: String,
 ) -> Job {
-    transfer_checked(action, items, conflict, copy_suffix, None)
+    transfer_checked(action, items, conflict, copy_suffix, None, vec![])
 }
 
+#[derive(Default)]
 struct Targets {
+    sources: HashSet<(u64, u64)>,
     brought: HashSet<(u64, u64)>,
     approved: Option<HashMap<PathBuf, (u64, u64)>>,
 }
 
-/// Limit Replace to the destination identities in the confirmation.
+/// Limit Replace to the destination identities in the confirmation. Protect
+/// sources deferred to a subsequent Keep Both pass as well.
 pub fn transfer_checked(
     action: Action,
     items: Vec<(PathBuf, PathBuf)>,
     conflict: Conflict,
     copy_suffix: String,
     approved: Option<HashMap<PathBuf, (u64, u64)>>,
+    deferred: Vec<PathBuf>,
 ) -> Job {
     Job::start(move |job| {
         job.items_total.store(items.len() as u64, Relaxed);
@@ -64,7 +68,27 @@ pub fn transfer_checked(
                 add_to_total(from, job);
             }
         }
-        let mut targets = Targets { brought: HashSet::new(), approved };
+        let mut targets = Targets { approved, ..Targets::default() };
+        if conflict == Conflict::Replace {
+            let mut parents = HashSet::new();
+            for path in items.iter().map(|(from, _)| from).chain(&deferred) {
+                if job.is_cancelled() {
+                    return;
+                }
+                if let Ok(meta) = path.symlink_metadata() {
+                    targets.sources.insert(sys::file_id(&meta));
+                }
+                if let Some(parent) = path.parent().filter(|p| parents.insert(*p)) {
+                    if let Ok(real) = parent.canonicalize() {
+                        for ancestor in real.ancestors() {
+                            if let Ok(meta) = ancestor.symlink_metadata() {
+                                targets.sources.insert(sys::file_id(&meta));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for (from, to) in &items {
             if job.is_cancelled() {
                 break;
@@ -176,10 +200,10 @@ fn transfer_one(
                 to = unique_path(&to, is_dir, None);
             }
             Conflict::Replace => {
-                if from.parent().is_some_and(|p| is_inside(p, sys::file_id(&existing))) {
+                let id = sys::file_id(&existing);
+                if targets.sources.contains(&id) || from.parent().is_some_and(|p| is_inside(p, id)) {
                     return job.fail_with(from, ERROR_REPLACES_SOURCE);
                 }
-                let id = sys::file_id(&existing);
                 if targets.approved.as_ref().is_some_and(|ids| ids.get(&to) != Some(&id)) {
                     return job.fail(&to, &io::ErrorKind::AlreadyExists.into());
                 }
@@ -702,6 +726,29 @@ mod tests {
     }
 
     #[test]
+    fn replace_cannot_destroy_another_source_in_the_batch() {
+        let dir = test_dir("nested-other");
+        fs::create_dir_all(dir.join("in/folder")).unwrap();
+        fs::write(dir.join("folder"), "incoming").unwrap();
+        fs::write(dir.join("in/folder/child"), "keep").unwrap();
+        symlink(dir.join("in/folder"), dir.join("link")).unwrap();
+        let job = transfer(
+            Action::Move,
+            vec![
+                (dir.join("folder"), dir.join("in/folder")),
+                (dir.join("link/child"), dir.join("in/child")),
+            ],
+            Conflict::Replace,
+            "copy".into(),
+        );
+        job.wait();
+        assert_eq!(codes(&job), [ERROR_REPLACES_SOURCE]);
+        assert_eq!(read(&dir.join("in/child")), "keep");
+        assert_eq!(read(&dir.join("folder")), "incoming");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn refuses_to_destroy_the_source() {
         let dir = test_dir("nested");
         fs::create_dir_all(dir.join("a/a")).unwrap();
@@ -891,7 +938,7 @@ mod tests {
         state.set_notifier(unsafe {
             crate::job::Notifier::new(replace, release, std::ptr::from_ref(&from).cast_mut().cast())
         });
-        let mut targets = Targets { brought: HashSet::new(), approved: None };
+        let mut targets = Targets::default();
         transfer_one(Action::Move, &from, &dst, Conflict::KeepBoth, "copy", &mut targets, &state);
         assert!(dir.join("saved").exists());
         assert_eq!(fs::read_to_string(&from).ok().as_deref(), Some("new"));

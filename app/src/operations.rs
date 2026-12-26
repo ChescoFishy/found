@@ -316,7 +316,14 @@ fn transfer(
     };
     let mut out = Outcome::default();
     out.follow(
-        ops::transfer_checked(action, first, policy, tr("copy"), approved),
+        ops::transfer_checked(
+            action,
+            first,
+            policy,
+            tr("copy"),
+            approved,
+            again.iter().map(|(from, _)| from.clone()).collect(),
+        ),
         tx,
     );
     if !again.is_empty() && !out.cancelled {
