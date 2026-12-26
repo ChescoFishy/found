@@ -2,14 +2,20 @@ import AppKit
 
 /// Where you are, from left to right. The folder on show stands out; the ones
 /// above it are quiet, and fold into a menu when there is no room for them.
-/// Every step can be clicked, and files can be dropped on it.
+/// Every step can be clicked, and files can be dropped on it. A click on the
+/// last step or next to them all turns the path into text.
 final class PathTrail: NSView {
     var onGo: ((String) -> Void)?
+    var onOpenTab: ((String) -> Void)?
+    var onEdit: (() -> Void)?
+    var onMenu: ((_ folder: String) -> NSMenu?)?
     var onDrop: ((_ paths: [String], _ folder: String, _ move: Bool) -> Void)?
 
     var path = "" {
         didSet { if path != oldValue { rebuild() } }
     }
+    /// The folder the pane shows; the path can lead further, to what is selected.
+    var folder = ""
     /// In the pane that is not where commands go.
     var isQuiet = false {
         didSet { if isQuiet != oldValue { rebuild() } }
@@ -37,6 +43,7 @@ final class PathTrail: NSView {
         more.target = self
         more.action = #selector(unfold)
         addSubview(more)
+        toolTip = L("Click to type or paste a path")
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -51,6 +58,7 @@ final class PathTrail: NSView {
             crumb.target = self
             crumb.action = #selector(go)
             crumb.onDrop = { [weak self] in self?.onDrop?($0, $1, $2) }
+            crumb.onMiddleClick = { [weak self] in self?.onOpenTab?($0) }
             addSubview(crumb)
             steps.append(crumb)
         }
@@ -117,6 +125,7 @@ final class PathTrail: NSView {
             x += width
         }
         needsDisplay = true
+        window?.invalidateCursorRects(for: self)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -131,7 +140,35 @@ final class PathTrail: NSView {
     // MARK: Clicks
 
     @objc private func go(_ crumb: Crumb) {
-        onGo?(crumb.path.isFolder ? crumb.path : crumb.path.parentFolder)
+        if NSApp.currentEvent?.modifierFlags.contains(.command) == true {
+            onOpenTab?(crumb.path)
+        } else if crumb.path == folder {
+            onEdit?()
+        } else {
+            onGo?(crumb.path.isFolder ? crumb.path : crumb.path.parentFolder)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onEdit?() }
+    }
+
+    override func resetCursorRects() {
+        let end = steps.last?.frame.maxX ?? 0
+        addCursorRect(NSRect(x: end, y: 0, width: max(0, bounds.width - end), height: bounds.height), cursor: .iBeam)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        let crumb = steps.first { !$0.isHidden && $0.frame.contains(point) }
+        return onMenu?(crumb?.path ?? path)
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        [NSAccessibilityCustomAction(name: L("Edit Path")) { [weak self] in
+            self?.onEdit?()
+            return true
+        }]
     }
 
     @objc private func unfold() {
@@ -146,7 +183,8 @@ final class PathTrail: NSView {
     }
 
     @objc private func goToFolded(_ item: NSMenuItem) {
-        if let path = item.representedObject as? String { onGo?(path) }
+        guard let path = item.representedObject as? String else { return }
+        NSEvent.modifierFlags.contains(.command) ? onOpenTab?(path) : onGo?(path)
     }
 }
 
@@ -154,6 +192,7 @@ final class PathTrail: NSView {
 private final class Crumb: NSButton {
     var path = ""
     var onDrop: ((_ paths: [String], _ folder: String, _ move: Bool) -> Void)?
+    var onMiddleClick: ((String) -> Void)?
     private(set) var name = ""
     private(set) var fullWidth: CGFloat = 0
     private var isCurrent = false
@@ -205,6 +244,14 @@ private final class Crumb: NSButton {
     override func mouseEntered(with event: NSEvent) { isHovered = true }
     override func mouseExited(with event: NSEvent) { isHovered = false }
     override var isHighlighted: Bool { didSet { needsDisplay = true } }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2, !path.isEmpty else { return super.otherMouseUp(with: event) }
+        onMiddleClick?(path)
+    }
+
+    /// The trail has the menu, with the folder that was clicked in mind.
+    override func menu(for event: NSEvent) -> NSMenu? { superview?.menu(for: event) }
 
     override var wantsUpdateLayer: Bool { false }
 

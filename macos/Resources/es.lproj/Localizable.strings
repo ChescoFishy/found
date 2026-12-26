@@ -59,7 +59,6 @@
 "Forward" = "Adelante";
 "Back/Forward" = "Atrás/Adelante";
 "Enclosing Folder" = "Carpeta contenedora";
-"Go to Folder" = "Ir a la carpeta";
 "Go to Folder…" = "Ir a la carpeta…";
 "Press Tab to complete the path." = "Presiona Tab para completar la ruta.";
 "Minimize" = "Minimizar";
@@ -227,3 +226,33 @@
 "Clear" = "Vaciar";
 "Remove" = "Quitar";
 "Remove from Shelf" = "Quitar del estante";
+
+/* Tabs */
+"Reopen Closed Tab" = "Reabrir pestaña cerrada";
+"Always Show Tab Bar" = "Mostrar siempre la barra de pestañas";
+"Show Next Tab" = "Mostrar pestaña siguiente";
+"Show Previous Tab" = "Mostrar pestaña anterior";
+"Go to Tab" = "Ir a la pestaña";
+"Last Tab" = "Última pestaña";
+"Show All Tabs" = "Mostrar todas las pestañas";
+"Duplicate Tab" = "Duplicar pestaña";
+"Move Tab to New Window" = "Mover pestaña a una ventana nueva";
+"Close Other Tabs" = "Cerrar las demás pestañas";
+"Merge All Windows" = "Combinar todas las ventanas";
+"Reopen Tabs at Next Launch" = "Reabrir pestañas en el próximo inicio";
+
+/* Pasting files and paths */
+"Paste “%@”" = "Pegar “%@”";
+"Paste %@" = "Pegar %@";
+"Move “%@” Here" = "Mover “%@” aquí";
+"Move %@ Here" = "Mover %@ aquí";
+"Paste into “%@”" = "Pegar en “%@”";
+"Moved %1$@ to “%2$@”" = "Movido a “%2$@”: %1$@";
+"Copied %1$@ to “%2$@”" = "Copiado a “%2$@”: %1$@";
+"Paste and Go" = "Pegar e ir";
+"Go to Copied Path" = "Ir a la ruta copiada";
+"What was copied is not the path of anything here" = "Lo que copiaste no es la ruta de nada que exista";
+"Edit Path" = "Editar ruta";
+"Click to type or paste a path" = "Haz clic para escribir o pegar una ruta";
+"Type or paste a path" = "Escribe o pega una ruta";
+"Not found" = "No existe";

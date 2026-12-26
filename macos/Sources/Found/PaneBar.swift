@@ -6,6 +6,10 @@ final class PaneBar: NSView {
     enum Role { case only, active, waiting }
 
     let trail = PathTrail()
+    /// Pasting without knowing a shortcut. There only when there is something to paste.
+    private let pasteButton = NSButton(title: "", target: nil, action: nil)
+    var onPaste: (() -> Void)?
+    private var editor: PathEditor?
     private let label = NSTextField(labelWithString: "")
     private let stack: NSStackView
     /// Built lazily when icons view is shown so list/columns panes pay zero slider cost.
@@ -17,8 +21,19 @@ final class PaneBar: NSView {
     private var endOfAnnouncement: DispatchWorkItem?
 
     init() {
-        stack = NSStackView(views: [trail, label])
+        stack = NSStackView(views: [trail, pasteButton, label])
         super.init(frame: .zero)
+        pasteButton.bezelStyle = .accessoryBarAction
+        pasteButton.controlSize = .small
+        pasteButton.font = .systemFont(ofSize: 11)
+        pasteButton.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)
+        pasteButton.target = self
+        pasteButton.action = #selector(paste)
+        pasteButton.wantsLayer = true
+        pasteButton.isHidden = true
+        pasteButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(showPaste), name: Clipboard.changed, object: nil)
         registerForDraggedTypes([.fileURL])
         label.font = PaneBar.font
         label.textColor = .secondaryLabelColor
@@ -53,6 +68,7 @@ final class PaneBar: NSView {
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 1),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        showPaste()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -90,7 +106,62 @@ final class PaneBar: NSView {
 
     var path: String {
         get { trail.path }
-        set { trail.path = newValue }
+        set {
+            guard newValue != trail.path else { return }
+            trail.path = newValue
+            showPaste()
+        }
+    }
+
+    /// The folder on show in the pane.
+    var folder = "" { didSet { trail.folder = folder } }
+    /// Results of a search come from all over: there is no “here” to paste into.
+    var isSearching = false { didSet { if isSearching != oldValue { showPaste() } } }
+
+    // MARK: Pasting
+
+    @objc private func paste() { onPaste?() }
+
+    @objc private func showPaste() {
+        let wasHidden = pasteButton.isHidden
+        guard let files = Clipboard.files, !isSearching else { return pasteButton.isHidden = true }
+        pasteButton.isHidden = false
+        pasteButton.title = Clipboard.pasteTitle
+        let place = files.only == path ? path.parentFolder : path
+        pasteButton.toolTip = L("Paste into “%@”", SidebarController.quickName(for: place))
+        pasteButton.setAccessibilityLabel(Clipboard.pasteTitle)
+        fitPaste()
+        if wasHidden { Motion.arrive(pasteButton, duration: Motion.quick) }
+    }
+
+    /// In a narrow pane the path needs the room more than the words do.
+    private func fitPaste() {
+        let position: NSControl.ImagePosition = bounds.width < 460 ? .imageOnly : .imageLeading
+        if pasteButton.imagePosition != position { pasteButton.imagePosition = position }
+    }
+
+    // MARK: The path as text
+
+    /// Calls `go` with where to go to, and `end` once the steps are back.
+    func editPath(go: @escaping (PathText.Place) -> Void, end: @escaping (_ hadFocus: Bool) -> Void) {
+        if let editor { return editor.begin() }
+        let editor = PathEditor(folder: folder)
+        self.editor = editor
+        editor.frame = bounds.insetBy(dx: 8, dy: 0).offsetBy(dx: 0, dy: -0.5)
+        editor.autoresizingMask = [.width, .height]
+        editor.onGo = go
+        editor.onEnd = { [weak self] hadFocus in
+            guard let self else { return }
+            self.stack.isHidden = false
+            self.editor?.removeFromSuperview()
+            self.editor = nil
+            end(hadFocus)
+        }
+        addSubview(editor)
+        stack.isHidden = true
+        editor.wantsLayer = true
+        Motion.arrive(editor, duration: Motion.quick)
+        editor.begin()
     }
 
     func showFreeSpace(of folder: String) {
@@ -138,6 +209,7 @@ final class PaneBar: NSView {
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
         showLabel()
+        fitPaste()
     }
 
     private func showLabel() {

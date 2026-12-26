@@ -389,7 +389,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
     }
 
     @objc private func doubleClick() {
-        if outline.clickedRow >= 0 { pane.openSelection(nil) }
+        if outline.clickedRow >= 0 { pane.open(outline.item(atRow: outline.clickedRow) as? FileItem) }
     }
 
     // MARK: Contents

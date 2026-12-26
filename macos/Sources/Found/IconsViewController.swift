@@ -287,7 +287,8 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
         _ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath
     ) -> NSCollectionViewItem {
         let cell = collectionView.makeItem(withIdentifier: IconItem.identifier, for: indexPath) as! IconItem
-        cell.show(pane.items[indexPath.item]) { [weak pane] in pane?.openSelection(nil) }
+        let item = pane.items[indexPath.item]
+        cell.show(item) { [weak pane] in pane?.open(item) }
         return cell
     }
 
@@ -374,6 +375,13 @@ final class FileCollectionView: NSCollectionView {
         super.mouseMoved(with: event)
         let path = indexPathForItem(at: convert(event.locationInWindow, from: nil))
         light(path.flatMap { item(at: $0) as? IconItem })
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2 else { return super.otherMouseUp(with: event) }
+        guard let pane, let index = indexPathForItem(at: convert(event.locationInWindow, from: nil))?.item,
+              pane.items.indices.contains(index) else { return }
+        pane.openTab(for: pane.items[index])
     }
 
     override func mouseExited(with event: NSEvent) {

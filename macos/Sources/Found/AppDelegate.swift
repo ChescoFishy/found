@@ -12,7 +12,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if !wasAskedToOpen { newWindow(nil) }
+        if wasAskedToOpen {
+            Session.setAsideLastWindows()
+        } else if !Session.restore() {
+            newWindow(nil)
+        }
         NSApp.activate()
         if let launchInterval {
             Perf.signposter.endInterval("AppLaunch", launchInterval)
@@ -32,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) { Session.save() }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows { newWindow(nil) }
         return true
@@ -47,6 +53,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Only reached when no window is open; otherwise the window takes it.
     @objc func newWindowForTab(_ sender: Any?) { newWindow(sender) }
 
+    @objc func reopenClosedTab(_ sender: Any?) { Session.reopenTab() }
+    @objc func toggleRestoresTabs(_ sender: Any?) { Preferences.restoresTabs.toggle() }
+
     @objc func toggleHidden(_ sender: Any?) { Preferences.showHidden.toggle() }
     @objc func toggleFolderSizes(_ sender: Any?) { Preferences.showFolderSizes.toggle() }
     @objc func emptyTrash(_ sender: Any?) { FileOperations.shared.emptyTrash() }
@@ -55,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(toggleHidden): item.state = Preferences.showHidden ? .on : .off
         case #selector(toggleFolderSizes): item.state = Preferences.showFolderSizes ? .on : .off
+        case #selector(reopenClosedTab): return Session.canReopenTab
+        case #selector(toggleRestoresTabs): item.state = Preferences.restoresTabs ? .on : .off
         default: break
         }
         return true

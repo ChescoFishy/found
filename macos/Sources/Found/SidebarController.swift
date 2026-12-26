@@ -53,6 +53,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         let menu = NSMenu()
         menu.delegate = self
         outline.menu = menu
+        addTabClicks()
         let scroll = NSScrollView()
         scroll.documentView = outline
         scroll.hasVerticalScroller = true
@@ -306,5 +307,32 @@ extension SidebarController: NSMenuDelegate {
             guard let error else { return }
             DispatchQueue.main.async { NSAlert(error: error).runModal() }
         }
+    }
+}
+
+// MARK: - Opening in a new tab: ⌘-click, or the middle button
+
+extension SidebarController {
+    private func addTabClicks() {
+        let click = NSClickGestureRecognizer(target: self, action: #selector(middleClick))
+        click.buttonMask = 1 << 2
+        outline.addGestureRecognizer(click)
+    }
+
+    @objc private func middleClick(_ click: NSClickGestureRecognizer) {
+        openPlace(at: click.location(in: outline))
+    }
+
+    /// Asked before a click changes the selection, also on the place that is
+    /// selected already, which ⌘ would otherwise deselect.
+    func selectionShouldChange(in outlineView: NSOutlineView) -> Bool {
+        guard let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp,
+              event.modifierFlags.contains(.command) else { return true }
+        openPlace(at: outline.convert(event.locationInWindow, from: nil))
+        return false
+    }
+
+    private func openPlace(at point: NSPoint) {
+        if let place = outline.item(atRow: outline.row(at: point)) as? Place { onOpenTab?(place.path) }
     }
 }
