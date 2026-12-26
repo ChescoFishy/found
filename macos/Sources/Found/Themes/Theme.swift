@@ -26,6 +26,7 @@ struct Theme {
     /// In the order of the menu.
     static let all: [Theme] = [
         .found,
+        .cyanotype,
     ]
 
     /// Today's look: the system's colors and type, and no color but the files'.
