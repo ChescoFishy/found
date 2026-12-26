@@ -214,11 +214,12 @@ fn transfer_one(
             Err(error) if sys::is_cross_device(&error) => false,
             Err(error) => return job.fail(from, &error),
         };
+    let mut copied = (action == Action::Move && !moved).then(Vec::new);
     if !moved {
         if action == Action::Move {
             add_to_total(from, job);
         }
-        if !copy_tree(from, &target, job, replacing) {
+        if !copy_tree(from, &target, job, replacing, &mut copied) {
             return;
         }
     }
@@ -238,10 +239,8 @@ fn transfer_one(
             }
         }
     }
-    if action == Action::Move && !moved {
-        if let Err(error) = remove(from) {
-            job.fail(from, &error);
-        }
+    if let Some(copied) = copied {
+        remove_copied(copied, job);
     }
     if let Ok(meta) = to.symlink_metadata() {
         targets.brought.insert(sys::file_id(&meta));
@@ -343,13 +342,13 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
             if action == Action::Move {
                 add_to_total(&child_src, job);
             }
-            if !copy_tree(&child_src, &child_dst, job, false) {
+            let mut copied = (action == Action::Move).then(Vec::new);
+            if !copy_tree(&child_src, &child_dst, job, false, &mut copied) {
                 complete = false;
                 continue;
             }
-            if action == Action::Move {
-                if let Err(error) = remove(&child_src) {
-                    job.fail(&child_src, &error);
+            if let Some(copied) = copied {
+                if !remove_copied(copied, job) {
                     complete = false;
                     continue;
                 }
@@ -381,9 +380,48 @@ fn swap_in(new: &Path, old: &Path, expected: (u64, u64)) -> io::Result<Option<io
     Ok(remove(&aside).err())
 }
 
+// A move across disks must never recursively delete whatever happens to be
+// at the source after the copy. Remember only what we copied, children first.
+struct Copied {
+    path: PathBuf,
+    id: (u64, u64),
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    dir: bool,
+}
+
+fn remove_copied(copied: Vec<Copied>, job: &State) -> bool {
+    for item in copied {
+        let result = item.path.symlink_metadata().and_then(|now| {
+            if sys::file_id(&now) != item.id {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            if item.dir {
+                // A new arrival stays in place and keeps its parent alive.
+                fs::remove_dir(&item.path)
+            } else if now.len() == item.len && Some(now.modified()?) == item.modified {
+                fs::remove_file(&item.path)
+            } else {
+                Err(io::ErrorKind::AlreadyExists.into())
+            }
+        });
+        if let Err(error) = result {
+            job.fail(&item.path, &error);
+            return false;
+        }
+    }
+    true
+}
+
 /// Returns true if every part was copied. Failures are recorded and the rest of
 /// the tree is still attempted.
-fn copy_tree(from: &Path, to: &Path, job: &State, replacing: bool) -> bool {
+fn copy_tree(
+    from: &Path,
+    to: &Path,
+    job: &State,
+    replacing: bool,
+    copied: &mut Option<Vec<Copied>>,
+) -> bool {
     if job.is_cancelled() {
         return false;
     }
@@ -395,6 +433,17 @@ fn copy_tree(from: &Path, to: &Path, job: &State, replacing: bool) -> bool {
         }
     };
     let kind = meta.file_type();
+    let remember = |list: &mut Option<Vec<Copied>>| {
+        if let Some(list) = list {
+            list.push(Copied {
+                path: from.to_owned(),
+                id: sys::file_id(&meta),
+                modified: meta.modified().ok(),
+                len: meta.len(),
+                dir: kind.is_dir(),
+            });
+        }
+    };
 
     if kind.is_dir() {
         // Only clean up a directory we actually created. Even a scratch
@@ -414,7 +463,7 @@ fn copy_tree(from: &Path, to: &Path, job: &State, replacing: bool) -> bool {
         let mut complete = true;
         for item in items {
             complete &= match item {
-                Ok(item) => copy_tree(&item.path(), &to.join(item.file_name()), job, false),
+                Ok(item) => copy_tree(&item.path(), &to.join(item.file_name()), job, false, copied),
                 Err(error) => {
                     job.fail(from, &error);
                     false
@@ -427,7 +476,9 @@ fn copy_tree(from: &Path, to: &Path, job: &State, replacing: bool) -> bool {
             job.fail(from, &error);
             complete = false;
         }
-        if !complete && (replacing || job.is_cancelled()) {
+        if complete {
+            remember(copied);
+        } else if replacing || job.is_cancelled() {
             let _ = fs::remove_dir_all(to);
         }
         return complete;
@@ -439,14 +490,15 @@ fn copy_tree(from: &Path, to: &Path, job: &State, replacing: bool) -> bool {
     }
     *job.current.lock().unwrap() = from.to_owned();
     let mut reported = 0;
-    let copied = sys::copy_file(from, to, &mut |bytes| {
+    let result = sys::copy_file(from, to, &mut |bytes| {
         reported += bytes;
         job.bytes_done.fetch_add(bytes, Relaxed);
         job.notify_throttled(std::time::Duration::from_millis(50));
         !job.is_cancelled()
     });
-    match copied {
+    match result {
         Ok(()) => {
+            remember(copied);
             // A clone reports nothing on the way.
             job.bytes_done.fetch_add(meta.len().saturating_sub(reported), Relaxed);
             true
@@ -795,6 +847,56 @@ mod tests {
         assert!(dir.join("New/f").exists());
         assert!(!dir.join("New 2").exists());
         assert!(dir.join("link").symlink_metadata().is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn move_cleanup_keeps_late_additions_and_edits() {
+        let dir = test_dir("late-edits");
+        let src = dir.join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("file"), "old").unwrap();
+        let job = State::default();
+        let mut copied = Some(Vec::new());
+        assert!(copy_tree(&src, &dir.join("dst"), &job, false, &mut copied));
+        fs::write(src.join("file"), "edited").unwrap();
+        assert!(!remove_copied(copied.unwrap(), &job));
+        assert_eq!(read(&src.join("file")), "edited");
+
+        let mut copied = Some(Vec::new());
+        assert!(copy_tree(&src, &dir.join("dst2"), &job, false, &mut copied));
+        fs::write(src.join("extra"), "late").unwrap();
+        assert!(!remove_copied(copied.unwrap(), &job));
+        assert_eq!(read(&src.join("extra")), "late");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs FOUND_TEST_VOLUME on a second disk"]
+    fn moving_between_volumes_preserves_a_new_source() {
+        let dir = test_dir("move-changed");
+        let from = dir.join("original");
+        fs::write(&from, vec![7; 8_000_000]).unwrap();
+        let dst = PathBuf::from(std::env::var("FOUND_TEST_VOLUME").unwrap())
+            .join(dir.file_name().unwrap());
+        let state = State::default();
+        extern "C" fn replace(ctx: *mut std::ffi::c_void) {
+            let path = unsafe { &*ctx.cast::<PathBuf>() };
+            if fs::rename(path, path.with_file_name("saved")).is_ok() {
+                let _ = fs::write(path, "new");
+            }
+        }
+        extern "C" fn release(_: *mut std::ffi::c_void) {}
+        // transfer_one runs synchronously, so from outlives its callback.
+        state.set_notifier(unsafe {
+            crate::job::Notifier::new(replace, release, std::ptr::from_ref(&from).cast_mut().cast())
+        });
+        let mut targets = Targets { brought: HashSet::new(), approved: None };
+        transfer_one(Action::Move, &from, &dst, Conflict::KeepBoth, "copy", &mut targets, &state);
+        assert!(dir.join("saved").exists());
+        assert_eq!(fs::read_to_string(&from).ok().as_deref(), Some("new"));
+        assert!(!state.failures.lock().unwrap().is_empty());
+        fs::remove_file(dst).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
