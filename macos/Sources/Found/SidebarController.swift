@@ -47,7 +47,6 @@ final class SidebarController: NSViewController, NSOutlineViewDelegate {
         scroll.autoresizingMask = [.width, .height]
         view.addSubview(scroll)
         dress()
-        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(update), name: SidebarStore.changed, object: nil)
@@ -92,7 +91,7 @@ final class SidebarController: NSViewController, NSOutlineViewDelegate {
         }
     }
 
-    @objc private func restyle() {
+    func restyle() {
         dress()
         tree.reload()
         highlight(current)

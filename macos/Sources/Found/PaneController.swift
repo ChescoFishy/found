@@ -147,7 +147,6 @@ final class PaneController: NSViewController {
             view.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
         ])
         dress()
-        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
         bar.trail.onGo = { [weak self] in self?.go(to: $0) }
         bar.trail.onOpenTab = { [weak self] in self?.host?.openTab($0) }
         bar.trail.onEdit = { [weak self] in self?.editPath(nil) }
@@ -214,7 +213,11 @@ final class PaneController: NSViewController {
         NSLayoutConstraint.activate(placement)
     }
 
-    @objc private func restyle() {
+    func restyle() {
+        guard isViewLoaded else { return }
+        bar.restyle()
+        shelfBar.restyle()
+        message.restyle()
         Motion.crossFade(view)
         dress()
         // Views kept for later still have the old look; make new ones when asked.

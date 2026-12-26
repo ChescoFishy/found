@@ -76,10 +76,9 @@ final class PaneBar: NSView {
         ])
         showPaste()
         restyle()
-        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
     }
 
-    @objc private func restyle() {
+    func restyle() {
         let (look, strip) = (Style.look, Style.look.theme.bar)
         label.font = look.barFont
         label.textColor = look.inkSoft
@@ -316,7 +315,6 @@ final class MessageView: NSStackView {
         spacing = 6
         symbol.symbolConfiguration = .init(pointSize: 38, weight: .light)
         restyle()
-        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
         for label in [title, detail] {
             label.alignment = .center
             label.isSelectable = false
@@ -330,7 +328,7 @@ final class MessageView: NSStackView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func restyle() {
+    func restyle() {
         let look = Style.look
         symbol.contentTintColor = look.inkFaint
         title.font = look.font(15, .semibold)

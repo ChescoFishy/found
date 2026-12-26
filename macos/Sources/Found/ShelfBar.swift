@@ -32,13 +32,12 @@ final class ShelfBar: NSView {
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(refresh), name: ShelfStore.changed, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
         refresh()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func restyle() {
+    func restyle() {
         topLine.dress()
         countLabel?.font = Style.look.font(11, .medium)
         countLabel?.textColor = Style.look.inkSoft

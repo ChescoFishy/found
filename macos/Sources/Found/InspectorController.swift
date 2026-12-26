@@ -31,7 +31,6 @@ final class InspectorController: NSViewController {
     override func loadView() {
         view = surface
         dress()
-        NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(tagsDidChange(_:)), name: FinderTags.didChange, object: nil)
     }
@@ -41,7 +40,8 @@ final class InspectorController: NSViewController {
     private let surface = Surface()
     private func dress() { surface.fill = Style.look.isSystem ? nil : Style.look.window }
 
-    @objc private func restyle() {
+    func restyle() {
+        guard isViewLoaded else { return }
         dress()
         emptyView?.restyle()
         docView?.restyle()

@@ -90,7 +90,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         window.setFrameAutosaveName("Browser")
         toolbar = ToolbarController(host: self)
         dress()
-        NotificationCenter.default.addObserver(self, selector: #selector(dress), name: Style.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(lookChanged), name: Style.changed, object: nil)
         split.splitView.layoutSubtreeIfNeeded()
         split.splitView.setPosition(210, ofDividerAt: 0)
         splitEvenly()
@@ -111,7 +111,43 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func dress() {
+    // MARK: Look
+
+    /// In the look of before; only tabs behind others ever are.
+    private var isOutdated = false
+    private static var isCatchingUp = false
+
+    /// What is on show changes at once. With many tabs open the ones behind it
+    /// would make that take long, so they follow one at a time.
+    @objc private func lookChanged() {
+        guard let window, window.isVisible, window.tabGroup?.selectedWindow ?? window === window else {
+            isOutdated = true
+            return BrowserWindowController.catchUp()
+        }
+        restyle()
+    }
+
+    private static func catchUp() {
+        guard !isCatchingUp else { return }
+        isCatchingUp = true
+        // Without a pause several would share one turn of the main thread.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            isCatchingUp = false
+            guard let next = open.first(where: \.isOutdated) else { return }
+            next.restyle()
+            catchUp()
+        }
+    }
+
+    private func restyle() {
+        isOutdated = false
+        dress()
+        sidebar.restyle()
+        inspector.restyle()
+        panes.forEach { $0.restyle() }
+    }
+
+    private func dress() {
         let look = Style.look
         window?.toolbarStyle = look.theme.window.hasCompactToolbar ? .unifiedCompact : .unified
         window?.backgroundColor = look.window
@@ -167,7 +203,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The tab is about to be seen for the first time.
-    private func wake() { panes.forEach { $0.wake() } }
+    private func wake() {
+        if isOutdated { restyle() }
+        panes.forEach { $0.wake() }
+    }
 
     // MARK: Panes
 
