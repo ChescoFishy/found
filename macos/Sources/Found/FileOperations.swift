@@ -36,12 +36,15 @@ final class FileOperations {
     ) {
         let title = action == .move
             ? L("Moving %@", Format.count(items.count)) : L("Copying %@", Format.count(items.count))
+        let canUndo = undoStep(action == .move ? L("Move") : L("Copy"))
         watch(Core.transfer(action, items, conflict: conflict), title: title) { job in
             let results = job.results
             // Replacing destroyed something, so going back would only half work.
             let undoable = results.filter { !$0.replaced }
-            if !undoable.isEmpty {
-                self.registerUndo(action == .move ? L("Move") : L("Copy")) {
+            if undoable.isEmpty {
+                canUndo(nil)
+            } else {
+                canUndo {
                     if action == .move {
                         // A merge move may have removed emptied source folders; recreate them before moving back.
                         for pair in undoable {
@@ -281,6 +284,7 @@ final class FileOperations {
 
     private func applyTags(_ target: [String: [FinderTag]], previous: [String: [FinderTag]]) {
         let paths = Array(target.keys)
+        let canUndo = undoStep(L("Tags"))
         DispatchQueue.global(qos: .userInitiated).async {
             var failures: [Core.Failure] = []
             var succeeded: [String: [FinderTag]] = [:]
@@ -305,7 +309,9 @@ final class FileOperations {
                 if !succeeded.isEmpty {
                     FinderTags.shared.invalidate(
                         paths: Array(succeeded.keys), newTags: succeeded, stamps: stamps)
-                    self.registerUndo(L("Tags")) { $0.applyTags(undoPrev, previous: succeeded) }
+                    canUndo { $0.applyTags(undoPrev, previous: succeeded) }
+                } else {
+                    canUndo(nil)
                 }
                 self.report(failures)
             }
@@ -350,6 +356,32 @@ final class FileOperations {
     private func registerUndo(_ name: String, _ undo: @escaping (FileOperations) -> Void) {
         undoManager.registerUndo(withTarget: self, handler: undo)
         if !undoManager.isUndoing, !undoManager.isRedoing { undoManager.setActionName(name) }
+    }
+
+    /// What takes back work that is still going on.
+    private final class LaterStep {
+        var undo: ((FileOperations) -> Void)?
+        var isDone = false
+        var isWanted = false
+    }
+
+    /// Call before work in the background starts, and the result when it is
+    /// done, with what takes it back. If the work is itself undoing something,
+    /// its own step has to be there before the undo manager is done: later it
+    /// would count as a new change, and undoing twice would go back and forth.
+    private func undoStep(_ name: String) -> (((FileOperations) -> Void)?) -> Void {
+        guard undoManager.isUndoing || undoManager.isRedoing else {
+            return { undo in if let undo { self.registerUndo(name, undo) } }
+        }
+        let step = LaterStep()
+        undoManager.registerUndo(withTarget: self) { ops in
+            if step.isDone { step.undo?(ops) } else { step.isWanted = true }
+        }
+        return { undo in
+            step.undo = undo
+            step.isDone = true
+            if step.isWanted { undo?(self) }
+        }
     }
 
     private var activeJobs: [ObjectIdentifier: Core.Job] = [:]

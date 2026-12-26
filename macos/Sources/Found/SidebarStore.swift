@@ -45,6 +45,9 @@ final class SidebarStore {
     /// everything on other disks: a name that appears is calmer than one that goes.
     private var missing: Set<String>
     private var known = KnownFolders()
+    /// Every folder that moved since launch, in order. A layout kept for undo
+    /// is from before some of them, and must not bring back where they were.
+    private var moves: [(from: String, to: String)] = []
     private var generation = 0
     private var pendingLook: DispatchWorkItem?
 
@@ -180,7 +183,7 @@ final class SidebarStore {
         let before = layout
         change(&layout)
         guard layout != before else { return }
-        if let action { registerUndo(action) { $0.restore(before, action) } }
+        if let action { registerRestore(before, action) }
         save()
         lookAgain()
     }
@@ -240,15 +243,21 @@ final class SidebarStore {
         registerUndo(action) { $0.clearHistory() }
     }
 
-    private func restore(_ old: SidebarLayout, _ action: String) {
+    private func registerRestore(_ old: SidebarLayout, _ action: String) {
+        let moved = moves.count
+        registerUndo(action) { $0.restore(old, movedSince: moved, action) }
+    }
+
+    private func restore(_ old: SidebarLayout, movedSince moved: Int, _ action: String) {
         let now = layout
         layout = old
+        for move in moves[moved...] { layout.follow(move.from, to: move.to) }
         // Opening and closing a section is looking around, not editing.
         for section in now.sections {
             layout.change(section: section.id) { $0.isCollapsed = section.isCollapsed }
         }
         layout.include(automatic: disks.map(\.path) + [SidebarLayout.trash])
-        registerUndo(action) { $0.restore(now, action) }
+        registerRestore(now, action)
         save()
         lookAgain()
     }
@@ -327,6 +336,7 @@ final class SidebarStore {
     private func follow(_ moved: [String: String]) {
         // The ones furthest in first: a folder around them may have moved too.
         for (old, new) in moved.sorted(by: { $0.key.count > $1.key.count }) {
+            moves.append((old, new))
             layout.follow(old, to: new)
             FrecencyStore.shared.follow(old, to: new)
             ToolbarFolders.follow(old, to: new)
