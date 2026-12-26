@@ -484,7 +484,7 @@ impl Browser {
             return;
         }
         let state = Shown {
-            off: commands().filter(|c| !self.enabled(c)).collect(),
+            off: commands().filter(|c| !self.allows(c, w, cx)).collect(),
             on: commands().filter(|c| self.is_on(c)).collect(),
             toolbar_hidden: self.settings.layout.toolbar_hidden(),
         };
@@ -495,36 +495,52 @@ impl Browser {
     }
     pub fn dispatch(&mut self, run: &Run, w: &mut Window, cx: &mut Cx) {
         let cmd = run.0;
-        // While text is being edited, the Edit menu belongs to the text and
-        // the commands that change files stay out of the way.
-        if self.typing_text(w, cx) {
-            let edit: Box<dyn gpui::Action> = match cmd {
-                "Cut" => Box::new(input::Cut),
-                "Copy" => Box::new(input::Copy),
-                "Paste" => Box::new(input::Paste),
-                "Select All" => Box::new(input::SelectAll),
-                "Quit Found" | "Hide Found" | "Hide Others" | "Show All" | "Minimize" | "Zoom"
-                | "New Window" | "New Tab" | "Close" | "Find" | "Command Palette…"
-                | "Go to Folder…" => return self.run(cmd, w, cx),
-                // From the search field the results are still at hand.
-                "Enclosing Folder" | "Open Selection" if self.panel == "Find" => {
-                    if self.enabled(cmd) {
-                        self.run(cmd, w, cx)
-                    }
-                    return;
-                }
-                _ => return,
-            };
+        if !self.allows(cmd, w, cx) {
+            return;
+        }
+        if self.typing_in(w, cx).is_some()
+            && let Some(edit) = editing(cmd)
+        {
             return w.dispatch_action(edit, cx);
         }
-        if self.enabled(cmd) {
-            self.run(cmd, w, cx)
+        self.run(cmd, w, cx)
+    }
+    fn typing_in(&self, w: &Window, cx: &App) -> Option<&Entity<input::TextInput>> {
+        [&self.input, &self.other]
+            .into_iter()
+            .find(|f| f.focus_handle(cx).is_focused(w))
+    }
+    /// While text is being edited, the Edit menu belongs to the text and the
+    /// commands that change files stay out of the way.
+    fn allows(&self, cmd: &str, w: &Window, cx: &App) -> bool {
+        let Some(field) = self.typing_in(w, cx) else {
+            return self.enabled(cmd);
+        };
+        if editing(cmd).is_some() {
+            return field.read(cx).can(cmd);
+        }
+        match cmd {
+            "Quit Found" | "Hide Found" | "Hide Others" | "Show All" | "Minimize" | "Zoom"
+            | "New Window" | "New Tab" | "Close" | "Find" | "Command Palette…"
+            | "Go to Folder…" => self.enabled(cmd),
+            // From the search field the results are still at hand.
+            "Enclosing Folder" | "Open Selection" => self.panel == "Find" && self.enabled(cmd),
+            _ => false,
         }
     }
-    fn typing_text(&self, w: &Window, cx: &Cx) -> bool {
-        let fields = [&self.input, &self.other];
-        fields.iter().any(|f| f.focus_handle(cx).is_focused(w))
-    }
+}
+
+/// What a command of the Edit menu does to text.
+fn editing(cmd: &str) -> Option<Box<dyn gpui::Action>> {
+    Some(match cmd {
+        "Undo" => Box::new(input::Undo),
+        "Redo" => Box::new(input::Redo),
+        "Cut" => Box::new(input::Cut),
+        "Copy" => Box::new(input::Copy),
+        "Paste" => Box::new(input::Paste),
+        "Select All" => Box::new(input::SelectAll),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

@@ -95,7 +95,19 @@ pub fn can_hide_extension(name: &str) -> bool {
         return false;
     }
     let stem = &name[..name.len() - ext.len() - 1];
-    if let Some((_, inner)) = stem.rsplit_once('.') {
+    // Characters that turn the text around or can't be seen are no accident.
+    let trick = |c| matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    if name.contains(trick) {
+        return false;
+    }
+    // A dot, or one of those that only look like it.
+    let dot = |c| {
+        matches!(
+            c,
+            '.' | '·' | '․' | '‧' | '。' | '﹒' | '．' | '｡' | '٠' | '۰' | 'ꓸ'
+        )
+    };
+    if let Some((_, inner)) = stem.rsplit_once(dot) {
         // Spaces and characters that can't be seen don't make it another ending.
         let inner: String = inner.chars().filter(|c| c.is_alphanumeric()).collect();
         if !inner.is_empty() && about(&inner).known {
@@ -113,6 +125,11 @@ fn only_harmless_extensions_can_go() {
     assert!(!can_hide_extension("Notes 2.0"));
     assert!(!can_hide_extension("invoice.pdf.app"));
     assert!(!can_hide_extension("invoice.p d f.jpg"));
+    assert!(!can_hide_extension("invoice\u{2024}pdf.app"));
+    assert!(!can_hide_extension("invoice\u{FF0E}pdf.app"));
+    assert!(!can_hide_extension("invoice\u{202E}fdp.app"));
+    assert!(!can_hide_extension("invoice.\u{200B}pdf.app"));
+    assert!(can_hide_extension("Col·lecció.jpg"));
     assert!(!can_hide_extension("run.command"));
     assert!(!can_hide_extension(".zshrc"));
     assert_eq!(extension("a.tar.gz"), "gz");

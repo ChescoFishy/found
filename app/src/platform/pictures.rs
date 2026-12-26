@@ -3,7 +3,7 @@
 use super::*;
 use objc2::{AnyThread, ClassType, rc::autoreleasepool};
 use objc2_app_kit::{
-    NSBitmapFormat, NSBitmapImageRep, NSColor, NSCompositingOperation, NSDeviceRGBColorSpace,
+    NSBitmapFormat, NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace,
     NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage,
     NSImageSymbolConfiguration,
 };
@@ -37,7 +37,8 @@ impl Picture {
 
 /// Draw into memory of our own. gpui wants blue first and colors that are not
 /// multiplied by their transparency, the opposite of what AppKit produces.
-fn pixels(image: &NSImage, width: f32, height: f32, opacity: f32) -> Option<Picture> {
+/// With a tint only the shape of the picture is used, as macOS does with symbols.
+fn pixels(image: &NSImage, width: f32, height: f32, tint: Option<Rgba>) -> Option<Picture> {
     let (wide, high) = (
         (width * SCALE).round().max(1.) as usize,
         (height * SCALE).round().max(1.) as usize,
@@ -74,7 +75,12 @@ fn pixels(image: &NSImage, width: f32, height: f32, opacity: f32) -> Option<Pict
             }
         }
         p.swap(0, 2);
-        p[3] = (a as f32 * opacity).round() as u8;
+    }
+    if let Some(c) = tint {
+        let [b, g, r] = [c.b, c.g, c.r].map(|v| (v * 255.).round() as u8);
+        for p in bytes.as_chunks_mut::<4>().0 {
+            *p = [b, g, r, (f32::from(p[3]) * c.a).round() as u8]
+        }
     }
     let corners = [0, wide - 1, wide * (high - 1), wide * high - 1];
     let is_page = corners.iter().all(|i| bytes[i * 4 + 3] > 250);
@@ -100,7 +106,7 @@ fn fitted(image: &NSImage, side: f32) -> Option<Picture> {
         image,
         (size.width * scale) as f32,
         (size.height * scale) as f32,
-        1.,
+        None,
     )
 }
 
@@ -150,7 +156,7 @@ fn plain() -> Option<Retained<NSImage>> {
     Some(NSWorkspace::sharedWorkspace().iconForContentType(folder))
 }
 fn small(image: &NSImage) -> Option<Vec<u8>> {
-    let picture = pixels(image, 16. / SCALE, 16. / SCALE, 1.)?;
+    let picture = pixels(image, 16. / SCALE, 16. / SCALE, None)?;
     picture.image.as_bytes(0).map(<[u8]>::to_vec)
 }
 /// What every folder looks like until its own icon has been read.
@@ -220,9 +226,6 @@ pub fn symbol(name: &str, size: f32, color: Rgba) -> Option<Picture> {
             &NSString::from_str(name),
             None,
         )?;
-        // AppKit applies the opacity of a palette twice, so that comes after.
-        let [r, g, b] = [color.r, color.g, color.b].map(f64::from);
-        let tint = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.);
         let weight = unsafe {
             // The small arrows are drawn stronger, as in the system's own lists.
             if (8.5..10.).contains(&size) {
@@ -234,15 +237,10 @@ pub fn symbol(name: &str, size: f32, color: Rgba) -> Option<Picture> {
             }
         };
         let look =
-            NSImageSymbolConfiguration::configurationWithPointSize_weight(size.into(), weight)
-                .configurationByApplyingConfiguration(
-                    &NSImageSymbolConfiguration::configurationWithPaletteColors(
-                        &NSArray::from_retained_slice(&[tint]),
-                    ),
-                );
+            NSImageSymbolConfiguration::configurationWithPointSize_weight(size.into(), weight);
         let image = image.imageWithSymbolConfiguration(&look)?;
         let size = image.size();
-        pixels(&image, size.width as f32, size.height as f32, color.a)
+        pixels(&image, size.width as f32, size.height as f32, Some(color))
     });
     DRAWN.with_borrow_mut(|all| all.insert(key, drawn.clone()));
     drawn

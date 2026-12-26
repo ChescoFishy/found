@@ -24,7 +24,13 @@ pub fn symbol_in(width: f32, name: &str, size: f32, color: Rgba) -> Div {
 }
 /// A push button as in dialogs. It runs a command by name.
 pub fn button(label: impl Into<SharedString>, cmd: &'static str, cx: &mut Cx) -> Stateful<Div> {
-    let label = label.into();
+    let t = look();
+    push(label.into(), cmd, cx)
+        .bg(t.button)
+        .hover(move |s| s.bg(t.pressed))
+}
+/// Without its color, which gpui lets change only once under the pointer.
+fn push(label: SharedString, cmd: &'static str, cx: &mut Cx) -> Stateful<Div> {
     let t = look();
     row()
         .id(SharedString::from(cmd))
@@ -35,10 +41,8 @@ pub fn button(label: impl Into<SharedString>, cmd: &'static str, cx: &mut Cx) ->
         .h(px(24.))
         .px(px(12.))
         .rounded_full()
-        .bg(t.button)
         .text_color(t.ink)
         .text_size(px(13.))
-        .hover(move |s| s.bg(t.pressed))
         .active(move |s| s.opacity(0.7))
         .child(label)
         .on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
@@ -62,7 +66,7 @@ pub fn main_button(
     cx: &mut Cx,
 ) -> Stateful<Div> {
     let t = look();
-    button(label, cmd, cx)
+    push(label.into(), cmd, cx)
         .bg(t.accent)
         .text_color(on_accent(t))
         .hover(move |s| s.opacity(0.9))
