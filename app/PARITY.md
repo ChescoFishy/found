@@ -45,7 +45,7 @@ with what the window said, always on throwaway copies.
 29. Spanish in the windows that were opened.
 30. Names and roles of all controls in the accessibility tree.
 
-## Only covered by tests or the code (10)
+## Only covered by tests or the code (11)
 
 1. Spanish for every text: a test looks for texts without a translation.
 2. Contrast of the main text in every theme, light and dark: a test.
@@ -58,11 +58,12 @@ with what the window said, always on throwaway copies.
    tried.
 9. Move Item Here.
 10. View options that reach the folders inside, or all folders.
+11. Files on USB sticks: tests on images with exFAT and FAT32, not in the window.
 
 VoiceOver itself was never used, only the tree it reads. Pinching and scrolling
 were only tried with posted events, not on a trackpad.
 
-## Missing or different (12)
+## Missing or different (13)
 
 1. Files dropped from other apps: gpui does not say which operations the other
    app allows. The rule is Found's own: move on one disk, copy across disks or
@@ -89,3 +90,5 @@ were only tried with posted events, not on a trackpad.
 11. Apps that hide `.app` in a name with letters that look alike are shown with
     the ending. Found does not check this.
 12. Quitting during a job stops it without a question. Found does the same.
+13. Replace, Delete Immediately, undo and redo check that what is there is still
+    what the question or the earlier step was about. Found goes by the path.
