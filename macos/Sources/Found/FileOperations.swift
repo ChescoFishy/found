@@ -4,6 +4,8 @@ import AppKit
 /// undone, shows progress, and reports problems the same way.
 final class FileOperations {
     static let shared = FileOperations()
+    /// Files or folders are no longer where they were.
+    static let moved = Notification.Name("FoundFilesMoved")
 
     let undoManager = UndoManager()
     private let progress = ProgressPanel()
@@ -55,9 +57,12 @@ final class FileOperations {
                     }
                 }
             }
+            if action == .move, !results.isEmpty { self.tellMoved() }
             done?(results.map(\.to))
         }
     }
+
+    private func tellMoved() { NotificationCenter.default.post(name: FileOperations.moved, object: nil) }
 
     private func askAboutConflict(_ taken: [(from: String, to: String)], total: Int) -> Core.Conflict? {
         let canMerge = taken.contains { $0.from.isRealDirectory && $0.to.isRealDirectory }
@@ -113,6 +118,7 @@ final class FileOperations {
                 }
             }
         }
+        if !moved.isEmpty { tellMoved() }
         report(failures)
         done?(moved.map(\.to))
     }
@@ -149,7 +155,10 @@ final class FileOperations {
         let what = paths.count == 1
             ? "“\(FileItem.shown(paths[0].fileName))”" : Format.count(paths.count)
         guard confirm(L("Delete %@ permanently?", what), button: L("Delete")) else { return }
-        watch(Core.delete(paths), title: L("Deleting %@", Format.count(paths.count))) { _ in done?(paths) }
+        watch(Core.delete(paths), title: L("Deleting %@", Format.count(paths.count))) { _ in
+            self.tellMoved()
+            done?(paths)
+        }
     }
 
     static let trashFolder = NSHomeDirectory().appending(name: ".Trash")
@@ -200,6 +209,7 @@ final class FileOperations {
         do {
             try Core.rename(path, to: target)
             registerUndo(L("Rename")) { $0.rename(target, to: FileItem.shown(path.fileName)) }
+            tellMoved()
             return target
         } catch {
             report([error as! Core.Failure])
@@ -216,6 +226,7 @@ final class FileOperations {
             try Core.applyBatchRename(changing)
             let reverse = changing.map { (from: $0.to, to: $0.from) }
             registerUndo(L("Rename")) { $0.batchRename(reverse) }
+            tellMoved()
             return changing.map(\.to)
         } catch let failure as Core.Failure {
             report([failure])

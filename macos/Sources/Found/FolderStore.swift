@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 
 /// The folders one pane has loaded. All views of the pane read from here, so
@@ -8,6 +9,8 @@ final class FolderStore {
         let items: [FileItem]
         let diff: ListDiff
         let oldCount: Int
+        /// Changes in the file system after this one may not be in here.
+        let asOf: FSEventStreamEventId
     }
 
     private struct Request {
@@ -16,6 +19,7 @@ final class FolderStore {
     }
 
     private struct Prepared {
+        let asOf: FSEventStreamEventId
         let newEntries: [Core.Entry]
         /// Non-nil whenever items changed structurally (or on first load); matches `newEntries` 1:1.
         let builtItems: [FileItem]?
@@ -115,8 +119,10 @@ final class FolderStore {
 
         FolderStore.queue.async { [weak self] in
             do {
+                let asOf = FSEventsGetCurrentEventId()
                 let newEntries = try Core.list(folder, showHidden: listing.showsHidden, order: listing.order)
                 let prepared = FolderStore.prepare(
+                    asOf: asOf,
                     newEntries: newEntries,
                     oldEntries: oldEntries,
                     oldItems: oldItems,
@@ -147,6 +153,7 @@ final class FolderStore {
     /// identities, and builds the path index — all off the main thread without
     /// mutating any existing `FileItem`.
     private static func prepare(
+        asOf: FSEventStreamEventId,
         newEntries: [Core.Entry],
         oldEntries: [Core.Entry]?,
         oldItems: [FileItem]?,
@@ -154,6 +161,7 @@ final class FolderStore {
     ) -> Prepared {
         guard let oldEntries, let oldItems, let oldIndex, oldEntries.count == oldItems.count else {
             return Prepared(
+                asOf: asOf,
                 newEntries: newEntries,
                 builtItems: newEntries.map(FileItem.init),
                 updates: [],
@@ -166,7 +174,7 @@ final class FolderStore {
             id: \.path, changed: { $0.differs(from: $1) })
 
         if diff.isEmpty {
-            return Prepared(newEntries: newEntries, builtItems: nil, updates: [], diff: .unchanged, newIndex: nil)
+            return Prepared(asOf: asOf, newEntries: newEntries, builtItems: nil, updates: [], diff: .unchanged, newIndex: nil)
         }
 
         let hasStructure = diff.shouldReloadAll
@@ -183,7 +191,7 @@ final class FolderStore {
                 updates.append((idx, newEntries[idx]))
             }
             if !typeFlipped {
-                return Prepared(newEntries: newEntries, builtItems: nil, updates: updates, diff: diff, newIndex: nil)
+                return Prepared(asOf: asOf, newEntries: newEntries, builtItems: nil, updates: updates, diff: diff, newIndex: nil)
             }
             diff = .reloadAll
         }
@@ -209,6 +217,7 @@ final class FolderStore {
         }
         if typeFlipped { diff = .reloadAll }
         return Prepared(
+            asOf: asOf,
             newEntries: newEntries,
             builtItems: rebuilt,
             updates: updates,
@@ -238,7 +247,7 @@ final class FolderStore {
             return
         }
 
-        if let unchanged = keepIfNewer(than: thisLoad, in: folder) {
+        if let unchanged = keepIfNewer(than: thisLoad, in: folder, asOf: prepared.asOf) {
             FolderStore.dispose(prepared)
             deliver(unchanged, to: active)
             drainPending(folder)
@@ -255,7 +264,7 @@ final class FolderStore {
         let result: LoadResult
         if prepared.diff.isEmpty, let existing = folders[folder] {
             landedLoad[folder] = thisLoad
-            result = LoadResult(items: existing, diff: .unchanged, oldCount: existing.count)
+            result = LoadResult(items: existing, diff: .unchanged, oldCount: existing.count, asOf: prepared.asOf)
             FolderStore.dispose(prepared)
         } else if let built = prepared.builtItems {
             for (idx, entry) in prepared.updates { built[idx].update(entry) }
@@ -267,14 +276,14 @@ final class FolderStore {
             entriesByFolder[folder] = prepared.newEntries
             if let newIndex = prepared.newIndex { indexByFolder[folder] = newIndex }
             landedLoad[folder] = thisLoad
-            result = LoadResult(items: built, diff: prepared.diff, oldCount: oldCount)
+            result = LoadResult(items: built, diff: prepared.diff, oldCount: oldCount, asOf: prepared.asOf)
             FolderStore.dispose((oldItems, oldEntries, oldIndex))
         } else if let existing = folders[folder] {
             for (idx, entry) in prepared.updates { existing[idx].update(entry) }
             let oldEntries = entriesByFolder[folder]
             entriesByFolder[folder] = prepared.newEntries
             landedLoad[folder] = thisLoad
-            result = LoadResult(items: existing, diff: prepared.diff, oldCount: existing.count)
+            result = LoadResult(items: existing, diff: prepared.diff, oldCount: existing.count, asOf: prepared.asOf)
             if let oldEntries { FolderStore.dispose(oldEntries) }
         } else {
             restart(folder, merging: active, disposing: prepared)
@@ -301,7 +310,7 @@ final class FolderStore {
         if requests.count > 1 {
             // The view already applied `result.diff` in the first callback; any
             // coalesced waiters only need the settled state (e.g. to select files).
-            let settled = LoadResult(items: result.items, diff: .unchanged, oldCount: result.items.count)
+            let settled = LoadResult(items: result.items, diff: .unchanged, oldCount: result.items.count, asOf: result.asOf)
             for req in requests.dropFirst() {
                 req.done(.success(settled))
             }
@@ -316,9 +325,9 @@ final class FolderStore {
     }
 
     /// What is there already, if it is from a more recent load than this one.
-    private func keepIfNewer(than load: Int, in folder: String) -> LoadResult? {
+    private func keepIfNewer(than load: Int, in folder: String, asOf: FSEventStreamEventId) -> LoadResult? {
         guard let landed = landedLoad[folder], landed > load, let items = folders[folder] else { return nil }
-        return LoadResult(items: items, diff: .unchanged, oldCount: items.count)
+        return LoadResult(items: items, diff: .unchanged, oldCount: items.count, asOf: asOf)
     }
 
     private static func makeIndex(_ entries: [Core.Entry]) -> [String: Int] {

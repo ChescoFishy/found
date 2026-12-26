@@ -447,7 +447,8 @@ final class PaneController: NSViewController {
 
     // MARK: Going places
 
-    enum HistoryStep { case new, back, forward }
+    /// `stay` is for a folder that has moved: the same one at another path.
+    enum HistoryStep { case new, back, forward, stay }
 
     func go(to path: String, selecting: Set<String> = [], step: HistoryStep = .new) {
         let path = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
@@ -495,6 +496,7 @@ final class PaneController: NSViewController {
             case .forward:
                 forward.removeLast()
                 back.append(folder)
+            case .stay: break
             }
         }
         let heading: Motion.Heading = step == .forward || path.isInside(folder) ? .inward
@@ -515,7 +517,7 @@ final class PaneController: NSViewController {
         measuring = [:]
         cachedSelection = nil
         store.forget(outside: path)
-        watcher = FolderWatcher(root: path) { [weak self] in self?.changed($0) }
+        watcher = FolderWatcher(root: path, since: try? result.get().asOf) { [weak self] in self?.changed($0) }
         if isSearching {
             content.showOptions()
             endSearch()
@@ -612,12 +614,22 @@ final class PaneController: NSViewController {
     }
 
     private func changed(_ folders: Set<String>) {
-        guard folder.isFolder else {
-            var parent = folder
-            while !parent.isFolder, parent != "/" { parent = parent.parentFolder }
-            return go(to: parent)
-        }
+        SidebarStore.shared.filesChanged(in: folders)
+        guard folder.isFolder else { return followFolder() }
         store.loadedFolders.filter(folders.contains).forEach { load($0) }
+    }
+
+    /// The folder is no longer here. If it was renamed or moved, go along with
+    /// it; if it is gone, to what is left of the way to it.
+    private func followFolder() {
+        let (gone, attempt) = (folder, loading)
+        watcher?.findFolder { [weak self] place in
+            guard let self, self.folder == gone, self.loading == attempt, !gone.isFolder else { return }
+            guard let place else { return self.go(to: PaneController.nearest(to: gone)) }
+            self.back = self.back.map { $0.following(gone, to: place) }
+            self.forward = self.forward.map { $0.following(gone, to: place) }
+            self.go(to: place, selecting: Set(self.selection.map { $0.path.following(gone, to: place) }), step: .stay)
+        }
     }
 
     /// Select items that an operation just made, wherever they are on show.

@@ -290,19 +290,3 @@ final class ViewSettings {
         UserDefaults.standard.set(data, forKey: ViewSettings.key)
     }
 }
-
-/// Stays the same when a folder is renamed or moved on its volume, and is not
-/// given to another folder later: a number can be used again, but not with the
-/// same moment of birth.
-struct FolderIdentity: Codable, Hashable {
-    private let number: UInt64
-    private let born: Int64
-
-    /// Reads the disk: not for the main thread.
-    init?(of path: String) {
-        var info = stat()
-        guard stat(path, &info) == 0 else { return nil }
-        number = info.st_ino
-        born = Int64(info.st_birthtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_birthtimespec.tv_nsec)
-    }
-}

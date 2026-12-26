@@ -16,6 +16,10 @@ enum ToolbarFolders {
     }
 
     static func path(for id: NSToolbarItem.Identifier) -> String? { paths[id.rawValue] }
+    static var all: [String] { Array(paths.values) }
+    static func follow(_ old: String, to new: String) {
+        if all.contains(old) { paths = paths.mapValues { $0 == old ? new : $0 } }
+    }
     static func set(_ path: String?, for id: NSToolbarItem.Identifier) { paths[id.rawValue] = path }
 
     /// Folders macOS makes have a symbol of their own. Any other shows the first

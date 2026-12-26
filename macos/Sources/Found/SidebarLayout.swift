@@ -4,7 +4,7 @@ import Foundation
 /// value: every change is made on a copy, so undo only has to keep the last one.
 struct SidebarLayout: Codable, Equatable {
     struct Item: Codable, Equatable {
-        let path: String
+        fileprivate(set) var path: String
         /// A label of the user's own; the folder keeps its name.
         var name: String?
         var symbol: String?
@@ -105,6 +105,13 @@ struct SidebarLayout: Codable, Equatable {
         } else {
             sections[position.section].items.remove(at: position.item)
         }
+    }
+
+    /// A folder was renamed or moved. It keeps its place and its looks.
+    mutating func follow(_ old: String, to new: String) {
+        removedFromMostUsed = removedFromMostUsed.map { $0 == old ? new : $0 }
+        guard position(of: new) == nil else { return }
+        change(old) { $0.path = new }
     }
 
     mutating func addSection(_ name: String, after previous: String? = nil) -> String {

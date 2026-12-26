@@ -81,6 +81,21 @@ final class FrecencyStore {
         save()
     }
 
+    /// A folder was renamed or moved, and what is inside it came along.
+    func follow(_ old: String, to new: String) {
+        let affected = records.filter { $0.key.isInside(old) }
+        guard !affected.isEmpty else { return }
+        for (path, record) in affected {
+            records[path] = nil
+            let place = path.following(old, to: new)
+            let known = records[place]
+            records[place] = Record(
+                visits: record.visits.saturatingAdd(known?.visits ?? 0),
+                lastVisited: max(record.lastVisited, known?.lastVisited ?? 0))
+        }
+        save()
+    }
+
     private func save() {
         FrecencyStore.saving.async { [records] in
             if let data = try? JSONEncoder().encode(records) {

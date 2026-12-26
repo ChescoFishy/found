@@ -44,6 +44,7 @@ final class SidebarStore {
     /// Known to be gone. Until the first look at the disk, that is assumed of
     /// everything on other disks: a name that appears is calmer than one that goes.
     private var missing: Set<String>
+    private var known = KnownFolders()
     private var generation = 0
     private var pendingLook: DispatchWorkItem?
 
@@ -60,6 +61,7 @@ final class SidebarStore {
 
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(lookSoon), name: FrecencyStore.changed, object: nil)
+        center.addObserver(self, selector: #selector(lookAgain), name: FileOperations.moved, object: nil)
         // Folders come and go while other apps are in front.
         center.addObserver(self, selector: #selector(lookAgain), name: NSApplication.didBecomeActiveNotification, object: nil)
         for change in [
@@ -279,6 +281,12 @@ final class SidebarStore {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2 * Motion.standard, execute: look)
     }
 
+    /// Something changed in these folders, not by Found's own hand.
+    func filesChanged(in folders: Set<String>) {
+        let kept = layout.sections.lazy.flatMap(\.items).map(\.path) + ranking.prefix(60)
+        if kept.contains(where: { folders.contains($0.parentFolder) }) { lookSoon() }
+    }
+
     @objc private func lookForDisks() { look(forDisks: true) }
 
     private func look(forDisks: Bool) {
@@ -286,11 +294,12 @@ final class SidebarStore {
         if !forDisks { generation += 1 }
         let attempt = generation
         let records = FrecencyStore.shared.records
-        let places = layout.sections.flatMap(\.items).map(\.path).filter { $0 != SidebarLayout.trash }
+        let places = layout.sections.flatMap(\.items).map(\.path).filter { $0 != SidebarLayout.trash } + ToolbarFolders.all
+        let known = known
         SidebarStore.queue.async { [weak self] in
             let ranking = FrecencyStore.mostUsed(in: records)
             // Far more than Most Used can show, with room for those already elsewhere.
-            let missing = Set((places + ranking.prefix(60)).filter { !$0.itemExists })
+            let news = known.look(at: Set(places + ranking.prefix(60)))
             let disks = forDisks ? SidebarStore.findDisks() : nil
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -300,14 +309,31 @@ final class SidebarStore {
                     self.layout.include(automatic: disks.map(\.path))
                     isNews = true
                 }
-                if attempt == self.generation, ranking != self.ranking || missing != self.missing {
-                    self.ranking = ranking
-                    self.missing = missing
-                    isNews = true
+                if attempt == self.generation {
+                    self.known.learn(news)
+                    if !news.moved.isEmpty { return self.follow(news.moved) }
+                    if ranking != self.ranking || news.missing != self.missing {
+                        self.ranking = ranking
+                        self.missing = news.missing
+                        isNews = true
+                    }
                 }
                 if isNews { self.announce() }
             }
         }
+    }
+
+    /// Folders were renamed or moved. Whatever keeps them by path keeps them.
+    private func follow(_ moved: [String: String]) {
+        // The ones furthest in first: a folder around them may have moved too.
+        for (old, new) in moved.sorted(by: { $0.key.count > $1.key.count }) {
+            layout.follow(old, to: new)
+            FrecencyStore.shared.follow(old, to: new)
+            ToolbarFolders.follow(old, to: new)
+        }
+        ranking = FrecencyStore.mostUsed(in: FrecencyStore.shared.records)
+        save()
+        lookAgain()
     }
 
     private static func findDisks() -> [Disk] {
