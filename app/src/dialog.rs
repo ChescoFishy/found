@@ -17,6 +17,8 @@ pub struct Edit {
     case: bool,
     digits: u32,
     preview: Vec<PlannedRename>,
+    /// The version the preview was made from.
+    planned: u64,
     /// Folders that go on from what is typed, and the one the arrows are on.
     pub options: Vec<PathBuf>,
     pub option: Option<usize>,
@@ -181,8 +183,6 @@ impl Browser {
             }
             "Icon and Color" => self.type_symbol(&text, cx),
             "Batch Rename" => {
-                // Return must not apply the previous text while the new plan is pending.
-                self.edit.preview.clear();
                 let paths = self.edit.paths.clone();
                 let other = self.other.read(cx).content.to_string();
                 let mode = self.batch(text, other);
@@ -194,6 +194,7 @@ impl Browser {
                     this.update(cx, |app, cx| {
                         if app.edit.version == version {
                             app.edit.preview = preview;
+                            app.edit.planned = version;
                             cx.notify()
                         }
                     })
@@ -294,7 +295,9 @@ impl Browser {
                 Work::Rename(vec![(path, to)])
             }
             "Batch Rename" => {
-                if self.edit.conflicts() > 0 || self.edit.changes() == 0 {
+                // Return can come before the plan for what was typed last.
+                let old = self.edit.planned != self.edit.version;
+                if old || self.edit.conflicts() > 0 || self.edit.changes() == 0 {
                     return;
                 }
                 let pairs = self.edit.preview.iter().filter(|p| !p.unchanged);
