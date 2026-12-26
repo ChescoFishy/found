@@ -74,6 +74,7 @@ final class SidebarEditor: NSWindowController, NSWindowDelegate, NSOutlineViewDe
         outline.doubleAction = #selector(renameClicked)
         outline.onDelete = { [weak self] in self?.remove(nil) }
         outline.onSpace = { [weak self] in self?.toggleSelected() }
+        outline.onEscape = { [weak self] in self?.close(nil) }
         outline.onReturn = { [weak self] in self?.renameSelected() }
         outline.setAccessibilityLabel(L("Edit Sidebar"))
         tree.refresh = { [weak self] in self?.refresh($0) }
@@ -276,6 +277,9 @@ final class SidebarEditor: NSWindowController, NSWindowDelegate, NSOutlineViewDe
         window.sheetParent?.endSheet(window)
     }
 
+    /// Escape, wherever the keyboard is. While a name is typed, the field takes it.
+    override func cancelOperation(_ sender: Any?) { close(sender) }
+
     // MARK: Adding
 
     /// New folders go below what is selected, in its section.
@@ -316,17 +320,19 @@ final class SidebarEditor: NSWindowController, NSWindowDelegate, NSOutlineViewDe
     }
 }
 
-/// An outline that knows the keys people try on a list: delete, space and return.
+/// An outline that knows the keys people try on a list: delete, space, return and escape.
 private final class SidebarEditorOutline: NSOutlineView {
     var onDelete: (() -> Void)?
     var onSpace: (() -> Void)?
     var onReturn: (() -> Void)?
+    var onEscape: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
         switch event.charactersIgnoringModifiers {
         case "\u{7f}": onDelete?()
         case " ": onSpace?()
         case "\r": onReturn?()
+        case "\u{1b}": onEscape?()
         default: super.keyDown(with: event)
         }
     }
