@@ -34,6 +34,18 @@ final class BrowserWindow: NSWindow {
         tabs.filter { $0 !== self }.forEach { $0.performClose(sender) }
     }
 
+    /// AppKit's own way can leave a tab behind if it was not on screen yet, as
+    /// after a launch. This also keeps the tabs of each window in order.
+    override func mergeAllWindows(_ sender: Any?) {
+        let mine = tabs
+        let others = NSApp.orderedWindows.compactMap { $0 as? BrowserWindow }
+            .filter { !mine.contains($0) && $0.tabGroup?.selectedWindow === $0 }
+            .flatMap(\.tabs)
+        for window in others { tabs.last?.addTabbedWindow(window, ordered: .above) }
+        makeKeyAndOrderFront(sender)
+        Session.changed()
+    }
+
     /// The item's tag counts from 1; 9 is the last tab however many there are.
     @objc func goToTab(_ sender: NSMenuItem) { tab(numbered: sender.tag)?.makeKeyAndOrderFront(sender) }
 
