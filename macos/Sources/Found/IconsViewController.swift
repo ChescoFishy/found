@@ -40,8 +40,14 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
     override func restyle() {
         dress()
         layout.itemSize = IconItem.size(for: pane.options.iconSize)
+        // A scroll bar takes width, which can be just what makes it necessary:
+        // try without the one the last theme needed.
+        let scroll = view as? NSScrollView
+        scroll?.hasVerticalScroller = false
         layout.invalidateLayout()
         reload(pane.folder)
+        view.layoutSubtreeIfNeeded()
+        scroll?.hasVerticalScroller = true
     }
 
     // MARK: Icon size

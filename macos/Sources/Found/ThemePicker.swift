@@ -128,8 +128,8 @@ private enum ThemePreview {
     private static func draw(_ look: Look, in window: NSRect) {
         let theme = look.theme
         if theme.window.isGlass {
-            // Something for the glass to be in front of.
-            NSGradient(colors: [.systemTeal, .systemIndigo, .systemPink])?.draw(in: window, angle: 30)
+            // Something for the glass to be in front of: a shore, out of focus.
+            NSGradient(colors: [Shade(0x5FA3AE), 0x9DBCC4, 0xD9C3A5].map(\.color))?.draw(in: window, angle: 50)
         }
         if let end = look.windowEnd {
             let stops = [look.window, look.windowMiddle, end].compactMap { $0 }
@@ -199,6 +199,8 @@ private enum ThemePreview {
             let height = list.rowHeight + list.gap
             let row = NSRect(x: sheet.minX, y: sheet.minY + 63 + CGFloat(index) * height, width: sheet.width, height: height)
             let isChosen = index == 0
+            // Half a name says nothing.
+            if row.maxY > sheet.maxY + 3 { break }
             if index == 1, let stripe = look.stripe {
                 stripe.setFill()
                 row.fill(using: .sourceOver)
