@@ -12,27 +12,25 @@ use locale::{count, trf};
 use platform::tags;
 
 pub type Pairs = Vec<(PathBuf, PathBuf)>;
-type FileId = (u64, u64);
-fn identity(path: &Path) -> Option<FileId> {
-    path.symlink_metadata()
-        .ok()
-        .map(|m| found_core::sys::file_id(&m))
+use found_core::sys::Identity;
+fn identity(path: &Path) -> Option<Identity> {
+    Identity::read(path).ok()
 }
 type TagList = Vec<(PathBuf, Vec<String>)>;
 #[derive(Clone)]
 pub enum Work {
     Transfer(Action, Pairs, Option<Conflict>),
-    Replace(Action, Pairs, HashMap<PathBuf, FileId>),
+    Replace(Action, Pairs, HashMap<PathBuf, Identity>),
     Trash(Vec<PathBuf>),
     ConfirmDelete(Vec<PathBuf>),
-    Delete(Vec<PathBuf>, HashMap<PathBuf, FileId>),
+    Delete(Vec<PathBuf>, HashMap<PathBuf, Identity>),
     Empty,
     Rename(Pairs),
     Create(PathBuf, bool),
     Compress(Vec<PathBuf>),
     Tags(Vec<PathBuf>, usize),
     Restore(TagList),
-    Guarded(Box<Work>, Vec<Option<FileId>>),
+    Guarded(Box<Work>, Vec<Option<Identity>>),
     /// Not files, but undone in the same order as they are.
     Layout(Box<customize::Kept>),
     Views(Box<settings::Views>),
@@ -167,6 +165,7 @@ fn explain(code: i32) -> String {
         job::ERROR_INTO_ITSELF => tr("A folder can’t be placed inside itself."),
         job::ERROR_REPLACES_SOURCE => tr("This would replace the folder that contains the item."),
         job::ERROR_UNSUPPORTED_FILE => tr("This kind of file can’t be copied."),
+        job::ERROR_CHANGED => tr("Something else is there now, so it was left alone."),
         n if n > 0 => platform::error(n),
         _ => tr("Something unexpected went wrong."),
     }
@@ -297,7 +296,7 @@ fn transfer(
     action: Action,
     items: Pairs,
     policy: Option<Conflict>,
-    approved: Option<HashMap<PathBuf, FileId>>,
+    approved: Option<HashMap<PathBuf, Identity>>,
     tx: &async_channel::Sender<Arc<State>>,
 ) -> Outcome {
     if policy.is_none()
@@ -355,15 +354,13 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
             let mut ids = ids.into_iter();
             let mut kept = 0;
             work.retain_sources(|path| {
-                if ids
-                    .next()
-                    .flatten()
-                    .is_some_and(|id| identity(path) == Some(id))
-                {
+                let was = ids.next().flatten().zip(identity(path));
+                // Something edited since then is still what was moved here.
+                if was.is_some_and(|(was, now)| was.same_document(&now)) {
                     kept += 1;
                     true
                 } else {
-                    out.fail(path, platform::error(libc::ESTALE));
+                    out.fail(path, explain(job::ERROR_CHANGED));
                     false
                 }
             });
@@ -425,10 +422,11 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
         Work::ConfirmDelete(paths) => out.ask = Some(delete_question(paths)),
         Work::Delete(paths, ids) => {
             let job = ops::delete_if(paths, move |path| {
-                if identity(path).is_some_and(|id| ids.get(path) == Some(&id)) {
+                let was = ids.get(path).zip(identity(path));
+                if was.is_some_and(|(was, now)| was.same_item(&now)) {
                     Ok(())
                 } else {
-                    Err(std::io::Error::from_raw_os_error(libc::ESTALE))
+                    Err(job::ERROR_CHANGED)
                 }
             });
             out.follow(job, tx);
@@ -639,6 +637,31 @@ mod tests {
             assert_eq!(out.errors.len(), 1);
             assert!(out.inverse.is_none());
         }
+    }
+    #[::core::prelude::v1::test]
+    fn undo_takes_along_what_was_saved_again() {
+        use objc2_foundation::{NSFileManager, NSFileManagerItemReplacementOptions};
+        let f = Folder::new("undo-saved");
+        let (from, to) = (f.file("from", "first"), f.0.join("to"));
+        let items = vec![(from.clone(), to.clone())];
+        let done = run(Work::Transfer(Action::Move, items, None), false);
+        // How most apps save: a new file takes the place of the old one.
+        let new = f.file("new", "edited");
+        let url = |p| platform::file_url(p, false).unwrap();
+        let before = found_core::sys::file_id(&to.metadata().unwrap());
+        NSFileManager::defaultManager()
+            .replaceItemAtURL_withItemAtURL_backupItemName_options_resultingItemURL_error(
+                &url(&to),
+                &url(&new),
+                None,
+                NSFileManagerItemReplacementOptions::empty(),
+                None,
+            )
+            .unwrap();
+        assert_ne!(before, found_core::sys::file_id(&to.metadata().unwrap()));
+        let back = run(done.inverse.unwrap(), true);
+        assert!(back.errors.is_empty(), "{:?}", back.errors);
+        assert_eq!(f.read("from"), "edited");
     }
     #[::core::prelude::v1::test]
     fn a_replaced_item_does_not_prevent_other_moves_being_undone() {

@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use crate::job::{
-    Done, Job, State, ERROR_INTO_ITSELF, ERROR_REPLACES_SOURCE, ERROR_UNSUPPORTED_FILE,
+    Done, Job, State, ERROR_CHANGED, ERROR_INTO_ITSELF, ERROR_REPLACES_SOURCE, ERROR_UNSUPPORTED_FILE,
 };
 use crate::name::{fold, unique_path};
-use crate::sys;
+use crate::sys::{self, Identity};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -48,7 +48,7 @@ pub fn transfer(
 struct Targets {
     sources: HashSet<(u64, u64)>,
     brought: HashSet<(u64, u64)>,
-    approved: Option<HashMap<PathBuf, (u64, u64)>>,
+    approved: Option<HashMap<PathBuf, Identity>>,
 }
 
 /// Limit Replace to the destination identities in the confirmation. Protect
@@ -58,7 +58,7 @@ pub fn transfer_checked(
     items: Vec<(PathBuf, PathBuf)>,
     conflict: Conflict,
     copy_suffix: String,
-    approved: Option<HashMap<PathBuf, (u64, u64)>>,
+    approved: Option<HashMap<PathBuf, Identity>>,
     deferred: Vec<PathBuf>,
 ) -> Job {
     Job::start(move |job| {
@@ -107,9 +107,10 @@ pub fn delete(paths: Vec<PathBuf>) -> Job {
 }
 
 /// Recheck each item just before deletion, even after a long wait on earlier items.
+/// The check answers with the number of an error to leave it alone.
 pub fn delete_if(
     paths: Vec<PathBuf>,
-    check: impl Fn(&Path) -> io::Result<()> + Send + 'static,
+    check: impl Fn(&Path) -> Result<(), i32> + Send + 'static,
 ) -> Job {
     Job::start(move |job| {
         job.items_total.store(paths.len() as u64, Relaxed);
@@ -118,7 +119,9 @@ pub fn delete_if(
                 break;
             }
             *job.current.lock().unwrap() = path.clone();
-            if let Err(error) = check(path).and_then(|()| remove(path)) {
+            if let Err(code) = check(path) {
+                job.fail_with(path, code);
+            } else if let Err(error) = remove(path) {
                 job.fail(path, &error);
             }
             job.items_done.fetch_add(1, Relaxed);
@@ -204,10 +207,14 @@ fn transfer_one(
                 if targets.sources.contains(&id) || from.parent().is_some_and(|p| is_inside(p, id)) {
                     return job.fail_with(from, ERROR_REPLACES_SOURCE);
                 }
-                if targets.approved.as_ref().is_some_and(|ids| ids.get(&to) != Some(&id)) {
-                    return job.fail(&to, &io::ErrorKind::AlreadyExists.into());
+                let there = Identity::of(&existing);
+                let approved = |ids: &HashMap<PathBuf, Identity>| {
+                    ids.get(&to).is_some_and(|seen| seen.same_item(&there))
+                };
+                if targets.approved.as_ref().is_some_and(|ids| !approved(ids)) {
+                    return job.fail_with(&to, ERROR_CHANGED);
                 }
-                replacement = Some(id);
+                replacement = Some(there);
             }
             Conflict::Merge => {
                 if is_dir && existing.is_dir() {
@@ -281,6 +288,7 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
             let mut list = Vec::new();
             for item in items {
                 match item {
+                    Ok(entry) if sys::is_companion(&entry.path()) => {}
                     Ok(entry) => list.push((entry.path(), entry.file_name())),
                     Err(error) => {
                         job.fail(src, &error);
@@ -389,11 +397,11 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
 
 /// Put `new` where `old` is, then delete `old`. An error means that nothing
 /// changed; what kept the old item from being deleted comes back as a value.
-fn swap_in(new: &Path, old: &Path, expected: (u64, u64)) -> io::Result<Option<io::Error>> {
+fn swap_in(new: &Path, old: &Path, expected: Identity) -> io::Result<Option<io::Error>> {
     let aside = scratch_path(old);
     sys::rename_exclusive(old, &aside)?;
     // A large copy can take minutes. Check what we actually moved aside.
-    if !aside.symlink_metadata().is_ok_and(|m| sys::file_id(&m) == expected) {
+    if !Identity::read(&aside).is_ok_and(|now| expected.same_item(&now)) {
         sys::rename_exclusive(&aside, old)?;
         return Err(io::ErrorKind::AlreadyExists.into());
     }
@@ -408,28 +416,27 @@ fn swap_in(new: &Path, old: &Path, expected: (u64, u64)) -> io::Result<Option<io
 // at the source after the copy. Remember only what we copied, children first.
 struct Copied {
     path: PathBuf,
-    id: (u64, u64),
-    modified: Option<std::time::SystemTime>,
-    len: u64,
+    was: Identity,
     dir: bool,
 }
 
 fn remove_copied(copied: Vec<Copied>, job: &State) -> bool {
     for item in copied {
-        let result = item.path.symlink_metadata().and_then(|now| {
-            if sys::file_id(&now) != item.id {
-                return Err(io::ErrorKind::AlreadyExists.into());
+        let now = match Identity::read(&item.path) {
+            Ok(now) => now,
+            Err(error) => {
+                job.fail(&item.path, &error);
+                return false;
             }
-            if item.dir {
-                // A new arrival stays in place and keeps its parent alive.
-                fs::remove_dir(&item.path)
-            } else if now.len() == item.len && Some(now.modified()?) == item.modified {
-                fs::remove_file(&item.path)
-            } else {
-                Err(io::ErrorKind::AlreadyExists.into())
-            }
-        });
-        if let Err(error) = result {
+        };
+        if !item.was.same_item(&now) || !item.dir && !item.was.unchanged(&now) {
+            job.fail_with(&item.path, ERROR_CHANGED);
+            return false;
+        }
+        // A new arrival stays in place and keeps its parent alive.
+        let removed =
+            if item.dir { fs::remove_dir(&item.path) } else { fs::remove_file(&item.path) };
+        if let Err(error) = removed {
             job.fail(&item.path, &error);
             return false;
         }
@@ -461,9 +468,7 @@ fn copy_tree(
         if let Some(list) = list {
             list.push(Copied {
                 path: from.to_owned(),
-                id: sys::file_id(&meta),
-                modified: meta.modified().ok(),
-                len: meta.len(),
+                was: Identity::of(&meta),
                 dir: kind.is_dir(),
             });
         }
@@ -487,6 +492,7 @@ fn copy_tree(
         let mut complete = true;
         for item in items {
             complete &= match item {
+                Ok(item) if sys::is_companion(&item.path()) => true,
                 Ok(item) => copy_tree(&item.path(), &to.join(item.file_name()), job, false, copied),
                 Err(error) => {
                     job.fail(from, &error);
@@ -503,7 +509,7 @@ fn copy_tree(
         if complete {
             remember(copied);
         } else if replacing || job.is_cancelled() {
-            let _ = fs::remove_dir_all(to);
+            let _ = remove(to);
         }
         return complete;
     }
@@ -550,16 +556,43 @@ fn add_to_total(path: &Path, job: &State) {
         if job.is_cancelled() {
             return;
         }
-        add_to_total(&item.path(), job);
+        if !sys::is_companion(&item.path()) {
+            add_to_total(&item.path(), job);
+        }
     }
 }
 
 fn remove(path: &Path) -> io::Result<()> {
-    if path.symlink_metadata()?.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
+    if !path.symlink_metadata()?.is_dir() {
+        return fs::remove_file(path);
     }
+    match fs::remove_dir_all(path) {
+        // It stops when a file goes by itself, as companions on USB sticks do
+        // together with the file they belong to.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => remove_what_is_left(path),
+        done => done,
+    }
+}
+
+fn remove_what_is_left(folder: &Path) -> io::Result<()> {
+    let gone_is_fine = |result: io::Result<()>| match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    let items = match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        items => items?,
+    };
+    for item in items {
+        let item = item?;
+        // The kind comes from the entry itself: a link is never followed.
+        gone_is_fine(match item.file_type() {
+            Ok(kind) if kind.is_dir() => remove_what_is_left(&item.path()),
+            Ok(_) => fs::remove_file(item.path()),
+            Err(error) => Err(error),
+        })?;
+    }
+    gone_is_fine(fs::remove_dir(folder))
 }
 
 /// Is `folder` the item identified by `id`, or somewhere below it? Compares
@@ -918,6 +951,85 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Runs in FOUND_TEST_VOLUME too, if there is one: empty files get another
+    /// number with every rename on FAT and exFAT.
+    #[test]
+    fn empty_files_are_recognized_on_every_disk() {
+        let volume = std::env::var_os("FOUND_TEST_VOLUME").map(PathBuf::from);
+        for root in [Some(test_dir("empty")), volume].into_iter().flatten() {
+            let dir = root.join("found-empty");
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("new"), "").unwrap();
+            fs::write(dir.join("old"), "").unwrap();
+            let seen = Identity::read(&dir.join("old")).unwrap();
+            fs::rename(dir.join("old"), dir.join("x")).unwrap();
+            fs::rename(dir.join("x"), dir.join("old")).unwrap();
+            let job = transfer_checked(
+                Action::Move,
+                vec![(dir.join("new"), dir.join("old"))],
+                Conflict::Replace,
+                "copy".into(),
+                Some(HashMap::from([(dir.join("old"), seen)])),
+                vec![],
+            );
+            job.wait();
+            assert_eq!(codes(&job), [], "{}", dir.display());
+            assert!(!dir.join("new").exists());
+            // Another file is another file, even if it is as empty.
+            fs::write(dir.join("other"), "").unwrap();
+            let (a, b) = (dir.join("old"), dir.join("other"));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            fs::write(&b, "x").unwrap();
+            assert!(!Identity::read(&a).unwrap().same_item(&Identity::read(&b).unwrap()));
+            remove(&dir).unwrap();
+        }
+    }
+
+    /// Attributes are kept in files of their own on a USB stick. With one in
+    /// FOUND_TEST_VOLUME this is about them; on other disks it has to work too.
+    #[test]
+    fn attributes_travel_to_a_stick_and_back() {
+        let local = test_dir("companions");
+        let volume = std::env::var_os("FOUND_TEST_VOLUME").map_or(local.join("disk"), PathBuf::from);
+        let stick = volume.join("found-stick");
+        fs::create_dir_all(local.join("src/sub")).unwrap();
+        fs::create_dir_all(&stick).unwrap();
+        let files = ["a.txt", "b.txt", "sub/c.txt"];
+        let mark = |path: &Path, args: &[&str]| {
+            let out = std::process::Command::new("xattr").args(args).arg(path).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        for file in files {
+            fs::write(local.join("src").join(file), file).unwrap();
+            mark(&local.join("src").join(file), &["-w", "test.mark", file]);
+        }
+        let there = |dir: &Path| {
+            for file in files {
+                assert_eq!(read(&dir.join(file)), file);
+                assert_eq!(mark(&dir.join(file), &["-p", "test.mark"]), file);
+            }
+        };
+        let done = |job: Job| assert_eq!(codes(&job), []);
+        done(run(Action::Copy, &local.join("src"), &stick.join("one"), Conflict::KeepBoth));
+        there(&stick.join("one"));
+        done(run(Action::Copy, &stick.join("one"), &stick.join("two"), Conflict::KeepBoth));
+        there(&stick.join("two"));
+        fs::create_dir(stick.join("three")).unwrap();
+        done(run(Action::Move, &stick.join("two"), &stick.join("three"), Conflict::Merge));
+        there(&stick.join("three"));
+        done(run(Action::Copy, &stick.join("one"), &stick.join("three"), Conflict::Replace));
+        there(&stick.join("three"));
+        done(run(Action::Move, &stick.join("one"), &local.join("back"), Conflict::KeepBoth));
+        there(&local.join("back"));
+        assert!(!stick.join("one").exists() && !local.join("back/._a.txt").exists());
+        let job = delete(vec![stick.join("three")]);
+        job.wait();
+        done(job);
+        assert_eq!(fs::read_dir(&stick).unwrap().count(), 0);
+        remove(&stick).unwrap();
+        fs::remove_dir_all(local).unwrap();
+    }
+
     #[test]
     #[ignore = "needs FOUND_TEST_VOLUME on a second disk"]
     fn moving_between_volumes_preserves_a_new_source() {
@@ -975,7 +1087,7 @@ mod tests {
         job.wait();
         assert!(volume.join("src/sub/big").exists());
         assert!(!dir.join("back").exists());
-        fs::remove_dir_all(volume.join("src")).unwrap();
+        remove(&volume.join("src")).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 }
