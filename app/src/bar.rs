@@ -226,10 +226,27 @@ impl Browser {
         let part = (size - 40.) / 160.;
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
         let seen = bounds.clone();
+        let app = cx.entity();
+        let by = |step: f32| {
+            let app = app.clone();
+            move |_: Option<&_>, _: &mut Window, cx: &mut App| {
+                app.update(cx, |app, cx| {
+                    if let Some(i) = pane {
+                        app.activate(i, cx)
+                    }
+                    app.resize_icons(size + step, cx)
+                })
+            }
+        };
         row()
             .id(id)
             .role(Role::Slider)
             .aria_label(tr("Icon size"))
+            .aria_numeric_value(size.into())
+            .aria_min_numeric_value(40.)
+            .aria_max_numeric_value(200.)
+            .on_a11y_action(AccessibleAction::Increment, by(16.))
+            .on_a11y_action(AccessibleAction::Decrement, by(-16.))
             .relative()
             .w(px(width))
             .h(px(20.))
@@ -297,7 +314,7 @@ impl Browser {
         } else {
             parts.push(trf("%1$d of %2$d selected", &[&p.selected.len(), &n]));
             if p.picked.sized {
-                parts.push(platform::bytes(Some(p.picked.bytes)))
+                parts.push(platform::bytes(Some(p.picked.bytes)).to_string())
             }
         }
         if p.width >= 640.

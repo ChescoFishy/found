@@ -124,7 +124,7 @@ impl Browser {
         }
         let one = (paths.len() == 1).then(|| paths[0].clone());
         if dirs.is_empty() {
-            d.size = platform::bytes(Some(files))
+            d.size = platform::bytes(Some(files)).to_string()
         } else {
             d.size = tr("Calculating…");
             let job = found_core::size::start(dirs.clone());
@@ -145,7 +145,7 @@ impl Browser {
                     if app.details.stamp == stamp
                         && let Some(total) = total
                     {
-                        app.details.size = platform::bytes(Some(total));
+                        app.details.size = platform::bytes(Some(total)).to_string();
                         app.details.measuring = None;
                         cx.notify()
                     }

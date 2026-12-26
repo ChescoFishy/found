@@ -291,7 +291,7 @@ impl Browser {
                 1 => platform::date(e.modified, self.settings.dates),
                 2 => platform::date(e.created, self.settings.dates),
                 3 if e.is_dir && !sizes => "–".into(),
-                3 => platform::bytes(e.size).into(),
+                3 => platform::bytes(e.size),
                 4 => SharedString::from(platform::kind(e)),
                 _ => location(e, self.panes[i].path()).into(),
             };

@@ -175,8 +175,18 @@ impl Pane {
             ..Default::default()
         };
         let mut files = Vec::with_capacity(self.selected.len());
-        if !self.selected.is_empty() {
-            for e in self.rows.iter().filter(|e| self.selected.contains(&e.path)) {
+        // Looking up ten thousand paths takes half a frame. Going through a
+        // folder with the arrow keys the one that is chosen is at the cursor.
+        let from = match self.cursor {
+            Some(i) if self.selected.len() == 1 => i,
+            _ => 0,
+        };
+        let (before, after) = self.rows.split_at(from.min(self.rows.len()));
+        for e in after.iter().chain(before) {
+            if files.len() == self.selected.len() {
+                break;
+            }
+            if self.selected.contains(&e.path) {
                 p.folders += usize::from(e.is_folder());
                 p.bytes += e.size.unwrap_or(0);
                 p.sized &= e.size.is_some() && (!e.is_dir || self.sizes);

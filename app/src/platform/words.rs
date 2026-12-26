@@ -17,6 +17,7 @@ struct Dates {
 }
 thread_local! {
     static DATES: RefCell<Option<Dates>> = const { RefCell::new(None) };
+    static SIZES: RefCell<HashMap<u64, SharedString>> = RefCell::default();
 }
 fn formatters() -> [Retained<NSDateFormatter>; STYLES] {
     std::array::from_fn(|style| {
@@ -73,14 +74,23 @@ pub fn date(ms: i64, style: usize) -> SharedString {
         text
     })
 }
-pub fn bytes(n: Option<u64>) -> String {
+/// Asking takes long enough to matter when every icon of a frame does it.
+pub fn bytes(n: Option<u64>) -> SharedString {
     let Some(n) = n else { return "–".into() };
-    autoreleasepool(|_| {
-        NSByteCountFormatter::stringFromByteCount_countStyle(
-            n.min(i64::MAX as u64) as i64,
-            NSByteCountFormatterCountStyle::File,
-        )
-        .to_string()
+    SIZES.with_borrow_mut(|sizes| {
+        if sizes.len() > 20_000 {
+            sizes.clear()
+        }
+        let print = || {
+            autoreleasepool(|_| {
+                NSByteCountFormatter::stringFromByteCount_countStyle(
+                    n.min(i64::MAX as u64) as i64,
+                    NSByteCountFormatterCountStyle::File,
+                )
+                .to_string()
+            })
+        };
+        sizes.entry(n).or_insert_with(|| print().into()).clone()
     })
 }
 pub fn language() -> String {

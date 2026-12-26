@@ -123,11 +123,8 @@ pub fn can_hide_extension(name: &str) -> bool {
     if ext.eq_ignore_ascii_case("app") {
         // Any sign that isn't known here could pass for a dot, so only the
         // plain ones will do, and dots only as in "Python 3.12".
-        let plain = |c: char| {
-            c.is_ascii_digit()
-                || " .-_&+'’(),!".contains(c)
-                || is_clear_letter(c)
-        };
+        let plain =
+            |c: char| c.is_ascii_digit() || " .-_&+'’(),!".contains(c) || is_clear_letter(c);
         return stem.chars().all(plain)
             && after_dots.all(|part| {
                 let number = part.split(' ').next().unwrap_or_default();
@@ -168,10 +165,22 @@ fn only_harmless_extensions_can_go() {
     ] {
         assert!(!can_hide_extension(trick), "{trick:?}");
     }
-    for dot in ['\u{18DF}', '\u{119E}', '\u{11A2}', '\u{4E36}', '\u{5B4}', '\u{1427}', '\u{37A}'] {
-        assert!(!can_hide_extension(&format!("invoice{dot}pdf.app")), "{dot:?}");
+    for dot in [
+        '\u{18DF}', '\u{119E}', '\u{11A2}', '\u{4E36}', '\u{5B4}', '\u{1427}', '\u{37A}',
+    ] {
+        assert!(
+            !can_hide_extension(&format!("invoice{dot}pdf.app")),
+            "{dot:?}"
+        );
     }
-    for fine in ["Café.app", "Почта.app", "写真.app", "메모.app", "メモ.app", "Σημειώσεις.app"] {
+    for fine in [
+        "Café.app",
+        "Почта.app",
+        "写真.app",
+        "메모.app",
+        "メモ.app",
+        "Σημειώσεις.app",
+    ] {
         assert!(can_hide_extension(fine), "{fine}");
     }
     assert!(!can_hide_extension("run.command"));

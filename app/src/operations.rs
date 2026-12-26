@@ -185,7 +185,7 @@ fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
                 let size = if e.is_dir {
                     tr("Folder")
                 } else {
-                    platform::bytes(e.size)
+                    platform::bytes(e.size).to_string()
                 };
                 vec![platform::date(e.modified, 2).to_string(), size]
             })
