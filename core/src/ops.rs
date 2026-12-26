@@ -5,6 +5,7 @@
 //! replacement is complete, and a moved item is only removed from its old place
 //! once every part of it has been copied.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -47,12 +48,13 @@ pub fn transfer(
                 add_to_total(from, job);
             }
         }
+        let mut brought = HashSet::new();
         for (from, to) in &items {
             if job.is_cancelled() {
                 break;
             }
             *job.current.lock().unwrap() = from.clone();
-            transfer_one(action, from, to, conflict, &copy_suffix, job);
+            transfer_one(action, from, to, conflict, &copy_suffix, &mut brought, job);
             job.items_done.fetch_add(1, Relaxed);
             job.notify_throttled(std::time::Duration::from_millis(50));
         }
@@ -116,6 +118,7 @@ fn transfer_one(
     to: &Path,
     conflict: Conflict,
     copy_suffix: &str,
+    brought: &mut HashSet<(u64, u64)>,
     job: &State,
 ) {
     let meta = match from.symlink_metadata() {
@@ -143,6 +146,11 @@ fn transfer_one(
         match conflict {
             Conflict::Skip => return,
             Conflict::KeepBoth => to = unique_path(&to, is_dir, None),
+            // Two items of one name, from different folders: the second must not
+            // destroy the first, which after a move exists nowhere else.
+            Conflict::Replace if brought.contains(&sys::file_id(&existing)) => {
+                to = unique_path(&to, is_dir, None);
+            }
             Conflict::Replace => {
                 if from.parent().is_some_and(|p| is_inside(p, sys::file_id(&existing))) {
                     return job.fail_with(from, ERROR_REPLACES_SOURCE);
@@ -204,6 +212,9 @@ fn transfer_one(
         if let Err(error) = remove(from) {
             job.fail(from, &error);
         }
+    }
+    if let Ok(meta) = to.symlink_metadata() {
+        brought.insert(sys::file_id(&meta));
     }
     job.results.lock().unwrap().push(Done { from: from.to_owned(), to, replaced: replacing });
 }
@@ -522,6 +533,38 @@ mod tests {
         assert!(job.0.results.lock().unwrap()[0].replaced);
         assert_eq!(leftovers(&dir.join("in")), 0);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replacing_never_destroys_what_the_same_job_brought() {
+        for (action, second) in [(Action::Move, "x.txt"), (Action::Copy, "x.txt"), (Action::Move, "X.txt")] {
+            let dir = test_dir("replace-twice");
+            for sub in ["a", "b", "in"] {
+                fs::create_dir(dir.join(sub)).unwrap();
+            }
+            fs::write(dir.join("a/x.txt"), "from a").unwrap();
+            fs::write(dir.join("b").join(second), "from b").unwrap();
+            fs::write(dir.join("in/x.txt"), "old").unwrap();
+            let job = transfer(
+                action,
+                vec![
+                    (dir.join("a/x.txt"), dir.join("in/x.txt")),
+                    (dir.join("b").join(second), dir.join("in").join(second)),
+                ],
+                Conflict::Replace,
+                "copy".into(),
+            );
+            job.wait();
+            assert_eq!(codes(&job), []);
+            let mut found: Vec<String> =
+                fs::read_dir(dir.join("in")).unwrap().flatten().map(|e| read(&e.path())).collect();
+            found.sort();
+            assert_eq!(found, ["from a", "from b"], "{action:?} {second}");
+            let replaced: Vec<bool> =
+                job.0.results.lock().unwrap().iter().map(|r| r.replaced).collect();
+            assert_eq!(replaced, [true, false]);
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
