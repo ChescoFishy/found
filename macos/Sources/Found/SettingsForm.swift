@@ -11,6 +11,7 @@ final class SettingsForm: NSGridView {
 
     private var actions: [Action] = []
     private var refreshers: [() -> Void] = []
+    private var space: CGFloat = 0
     /// After a refresh, for a window or popover that has to fit around this.
     var onRefresh: (() -> Void)?
 
@@ -117,11 +118,11 @@ final class SettingsForm: NSGridView {
         words.textColor = .secondaryLabelColor
         words.isSelectable = false
         words.preferredMaxLayoutWidth = width
-        add("", words).topPadding = -4
+        add("", words).topPadding -= 4
     }
 
-    /// Set what follows apart.
-    func gap() { row(at: numberOfRows - 1).bottomPadding = 12 }
+    /// Set what follows apart. Belongs to the next row, as the last may be hidden.
+    func gap() { space = 12 }
 
     // MARK: Plumbing
 
@@ -139,6 +140,8 @@ final class SettingsForm: NSGridView {
         if !label.isEmpty { control.setAccessibilityTitleUIElement(title) }
         let row = addRow(with: [title, control])
         column(at: 0).xPlacement = .trailing
+        row.topPadding = space
+        space = 0
         refreshers.last?()
         return row
     }

@@ -786,10 +786,7 @@ final class PaneController: NSViewController {
         if viewMode == .list, content is ListViewController {
             (content as? ListViewController)?.fitSearchColumns()
             content.reload(folder)
-            if let scroll = content.view as? NSScrollView {
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
+            if let first = items.first { content.scrollToTop(first.path) }
         } else {
             // The list still holds what was found: it must not be kept as this
             // folder's list, or switching to the list later would show that.

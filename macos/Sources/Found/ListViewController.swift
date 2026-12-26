@@ -327,7 +327,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         isCompact = compact
         let column = outline.tableColumns[index]
         column.title = compact ? L("Modified") : ListColumn.modified.title
-        column.minWidth = compact ? 70 : 130
+        column.minWidth = compact ? 70 : ListColumn.modified.minWidth
         column.width = compact ? 70 : shownColumns.first { $0.column == .modified }?.width ?? ListColumn.modified.width
         let visible = outline.rows(in: outline.visibleRect)
         if visible.length > 0 {

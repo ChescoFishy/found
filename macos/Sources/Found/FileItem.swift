@@ -61,7 +61,11 @@ final class FileItem: NSObject {
         let ext = name.fileExtension
         guard !ext.isEmpty else { return false }
         let stem = name.dropLast(ext.count + 1)
-        if knows(String(stem).fileExtension) { return false }
+        // Spaces and characters that can't be seen don't make it another ending.
+        if let inner = stem.split(separator: ".", omittingEmptySubsequences: false).dropFirst().last,
+           knows(String(String.UnicodeScalarView(inner.unicodeScalars.filter(CharacterSet.alphanumerics.contains)))) {
+            return false
+        }
         return ext.lowercased() == "app" || knows(ext) && !runs(ext)
     }
 
