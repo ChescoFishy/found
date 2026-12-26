@@ -199,13 +199,18 @@ fn transfer_one(
     }
 
     if replacing {
-        if let Err(error) = swap_in(&target, &to) {
-            if moved {
-                let _ = sys::rename_exclusive(&target, from);
-            } else {
-                let _ = remove(&target);
+        match swap_in(&target, &to) {
+            Ok(None) => {}
+            // The new item is in place all the same.
+            Ok(Some(left_over)) => job.fail(&to, &left_over),
+            Err(error) => {
+                if moved {
+                    let _ = sys::rename_exclusive(&target, from);
+                } else {
+                    let _ = remove(&target);
+                }
+                return job.fail(&to, &error);
             }
-            return job.fail(&to, &error);
         }
     }
     if action == Action::Move && !moved {
@@ -337,15 +342,16 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
     complete
 }
 
-/// Put `new` where `old` is, then delete `old`.
-fn swap_in(new: &Path, old: &Path) -> io::Result<()> {
+/// Put `new` where `old` is, then delete `old`. An error means that nothing
+/// changed; what kept the old item from being deleted comes back as a value.
+fn swap_in(new: &Path, old: &Path) -> io::Result<Option<io::Error>> {
     let aside = scratch_path(old);
     sys::rename_exclusive(old, &aside)?;
     if let Err(error) = sys::rename_exclusive(new, old) {
         let _ = sys::rename_exclusive(&aside, old);
         return Err(error);
     }
-    remove(&aside)
+    Ok(remove(&aside).err())
 }
 
 /// Returns true if every part was copied. Failures are recorded and the rest of
@@ -565,6 +571,34 @@ mod tests {
             assert_eq!(replaced, [true, false]);
             fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn what_was_brought_is_safe_even_if_the_old_item_cannot_be_deleted() {
+        let dir = test_dir("replace-stuck");
+        for sub in ["a/x", "b/x", "in/x/stuck"] {
+            fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        fs::write(dir.join("a/x/f"), "from a").unwrap();
+        fs::write(dir.join("b/x/f"), "from b").unwrap();
+        fs::write(dir.join("in/x/stuck/f"), "old").unwrap();
+        fs::set_permissions(dir.join("in/x/stuck"), fs::Permissions::from_mode(0o555)).unwrap();
+        let items = ["a/x", "b/x"].map(|from| (dir.join(from), dir.join("in/x")));
+        let job = transfer(Action::Move, items.into(), Conflict::Replace, "copy".into());
+        job.wait();
+        assert_eq!(read(&dir.join("in/x/f")), "from a");
+        assert_eq!(read(&dir.join("in/x 2/f")), "from b");
+        // The old folder is still somewhere, which has to be said.
+        assert_eq!(codes(&job).len(), 1);
+        assert_eq!(job.0.results.lock().unwrap().len(), 2);
+
+        for entry in fs::read_dir(dir.join("in")).unwrap().flatten() {
+            let stuck = entry.path().join("stuck");
+            if stuck.exists() {
+                fs::set_permissions(stuck, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
