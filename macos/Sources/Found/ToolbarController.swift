@@ -111,7 +111,7 @@ final class ToolbarController: NSObject {
         guard host?.window?.firstResponder is NSText else { return }
         // Left to itself the search field would close later, and take the focus
         // away from a name that the command lets you type.
-        searchInToolbar?.endSearchInteraction()
+        endSearch()
         host?.activePane.focus()
     }
 
