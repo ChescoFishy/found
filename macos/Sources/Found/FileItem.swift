@@ -47,7 +47,26 @@ final class FileItem: NSObject {
         if entry.isPackage, shown.lowercased().hasSuffix(".app") {
             return String(shown.dropLast(4))
         }
-        return shown
+        guard !Preferences.showsExtensions, !isFolder else { return shown }
+        return FileItem.withoutKnownExtension(shown)
+    }
+
+    /// Whether the name ends in an extension to step back.
+    var showsExtension: Bool { !entry.isDirectory && Preferences.showsExtensions }
+
+    private static var knownExtensions: [String: Bool] = [:]
+    /// Leave out what the Mac knows the meaning of. In "Notes 2.0" the end is
+    /// part of the name.
+    private static func withoutKnownExtension(_ name: String) -> String {
+        let ext = name.fileExtension
+        guard !ext.isEmpty else { return name }
+        let key = ext.lowercased()
+        let isKnown = knownExtensions[key] ?? {
+            let known = UTType(filenameExtension: key)?.isDynamic == false
+            knownExtensions[key] = known
+            return known
+        }()
+        return isKnown ? String(name.dropLast(ext.count + 1)) : name
     }
 
     /// Instant cached or type-based icon; never blocks the main thread on disk I/O.
@@ -89,15 +108,29 @@ enum Format {
         return byteFormatter.string(fromByteCount: bytes)
     }
 
-    private static let dates: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        formatter.doesRelativeDateFormatting = true
-        return formatter
+    private static let dates: [Preferences.DateStyle: DateFormatter] = {
+        var all: [Preferences.DateStyle: DateFormatter] = [:]
+        for style in Preferences.DateStyle.allCases {
+            let formatter = DateFormatter()
+            formatter.timeStyle = .short
+            switch style {
+            case .relative:
+                formatter.dateStyle = .medium
+                formatter.doesRelativeDateFormatting = true
+            case .short: formatter.dateStyle = .short
+            case .long: formatter.dateStyle = .medium
+            case .sortable:
+                // Digits in this order are a standard, not a matter of language.
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.dateFormat = "yyyy-MM-dd HH:mm"
+            }
+            all[style] = formatter
+        }
+        return all
     }()
 
-    static func date(_ date: Date) -> String { dates.string(from: date) }
+    static func date(_ date: Date) -> String { self.date(date, as: Preferences.dateStyle) }
+    static func date(_ date: Date, as style: Preferences.DateStyle) -> String { dates[style]!.string(from: date) }
 
     private static func dates(_ template: String) -> DateFormatter {
         let formatter = DateFormatter()

@@ -107,7 +107,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { FileOperations.shared.undoManager }
 
-    override func newWindowForTab(_ sender: Any?) { openTab(activePane.folder) }
+    override func newWindowForTab(_ sender: Any?) {
+        openTab(Preferences.newTabsStartOver ? AppDelegate.startFolder : activePane.folder)
+    }
     func openTab(_ folder: String) { BrowserWindowController.show(folder, asTabOf: window) }
 
     // MARK: Panes

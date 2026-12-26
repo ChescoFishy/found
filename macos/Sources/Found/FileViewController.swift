@@ -34,6 +34,10 @@ class FileViewController: NSViewController {
     func apply(diff: ListDiff, in folder: String, oldCount: Int) {
         reload(folder)
     }
+    /// The folder's icon size or columns changed.
+    func showOptions() {}
+    /// How rows, names or dates look changed for all folders.
+    func showLook() {}
     func select(_ paths: Set<String>, reveal: Bool) {}
     /// Scroll until this file comes first.
     func scrollToTop(_ path: String) {}

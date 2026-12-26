@@ -9,7 +9,7 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
     private let glow = DropGlow()
 
     override func loadView() {
-        layout.itemSize = IconItem.size(for: Preferences.iconSize)
+        layout.itemSize = IconItem.size(for: pane.options.iconSize)
         collection.collectionViewLayout = layout
         collection.isSelectable = true
         collection.allowsMultipleSelection = true
@@ -29,8 +29,6 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
         scroll.addSubview(glow)
         view = scroll
         collection.onMagnify = { [weak self] in self?.magnify($0) }
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(resize), name: Preferences.iconSizeChanged, object: nil)
     }
 
     // MARK: Icon size
@@ -41,26 +39,28 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
     private var pinchPoint: NSPoint?
 
     private func magnify(_ event: NSEvent) {
-        if event.phase == .began { pinchedSize = Preferences.iconSize }
-        let limits = Preferences.iconSizes
+        if event.phase == .began { pinchedSize = pane.options.iconSize }
+        let limits = ViewOptions.iconSizes
         let size = min(max(pinchedSize * (1 + event.magnification), limits.lowerBound), limits.upperBound)
         // One tap in the trackpad on reaching either end, not one per event.
         if size != pinchedSize, size == limits.lowerBound || size == limits.upperBound { Motion.tap(.levelChange) }
         pinchedSize = size
         pinchPoint = collection.convert(event.locationInWindow, from: nil)
-        Preferences.iconSize = size.rounded()
+        pane.changeOptions { $0.iconSize = size.rounded() }
         pinchPoint = nil
     }
 
     /// Follow the icon size, keeping what you are looking at in place. While a
     /// slider or a pinch moves this runs for every step, so it lays out only
     /// the icons on screen; when they change rows, they glide to the new one.
-    @objc private func resize() {
-        let size = IconItem.size(for: Preferences.iconSize)
+    override func showOptions() {
+        let size = IconItem.size(for: pane.options.iconSize)
         guard size != layout.itemSize else { return }
         let isBigStep = abs(size.width - layout.itemSize.width) > 12
         rearrange(glides: isBigStep) { layout.itemSize = size }
     }
+
+    override func showLook() { reload(pane.folder) }
 
     /// Change the grid without losing the place: what you are looking at stays
     /// where it is, and icons that change rows glide to the new one.
@@ -223,7 +223,7 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
             for idx in diff.updates where items.indices.contains(idx) {
                 let ip = IndexPath(item: idx, section: 0)
                 if let cell = collection.item(at: ip) as? IconItem {
-                    cell.show(items[idx]) { [weak pane] in pane?.openSelection(nil) }
+                    cell.show(items[idx], side: pane.options.iconSize) { [weak pane] in pane?.openSelection(nil) }
                 }
             }
         }
@@ -287,7 +287,7 @@ final class IconsViewController: FileViewController, NSCollectionViewDataSource,
         _ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath
     ) -> NSCollectionViewItem {
         let cell = collectionView.makeItem(withIdentifier: IconItem.identifier, for: indexPath) as! IconItem
-        cell.show(pane.items[indexPath.item]) { [weak pane] in pane?.openSelection(nil) }
+        cell.show(pane.items[indexPath.item], side: pane.options.iconSize) { [weak pane] in pane?.openSelection(nil) }
         return cell
     }
 
