@@ -66,11 +66,7 @@ impl Browser {
         }
         let old = std::mem::take(&mut self.details);
         let p = self.pane();
-        let chosen: Vec<_> = p
-            .rows
-            .iter()
-            .filter(|e| p.selected.contains(&e.path))
-            .collect();
+        let chosen: Vec<_> = p.chosen().collect();
         let mut d = Details {
             stamp,
             ..Default::default()

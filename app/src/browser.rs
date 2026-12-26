@@ -186,23 +186,11 @@ impl Pane {
             ..Default::default()
         };
         let mut files = Vec::with_capacity(self.selected.len());
-        // Looking up ten thousand paths takes half a frame. Going through a
-        // folder with the arrow keys the one that is chosen is at the cursor.
-        let from = match self.cursor {
-            Some(i) if self.selected.len() == 1 => i,
-            _ => 0,
-        };
-        let (before, after) = self.rows.split_at(from.min(self.rows.len()));
-        for e in after.iter().chain(before) {
-            if files.len() == self.selected.len() {
-                break;
-            }
-            if self.selected.contains(&e.path) {
-                p.folders += usize::from(e.is_folder());
-                p.bytes += e.size.unwrap_or(0);
-                p.sized &= e.size.is_some() && (!e.is_dir || self.sizes);
-                files.push((e.path.clone(), e.is_dir));
-            }
+        for e in self.chosen() {
+            p.folders += usize::from(e.is_folder());
+            p.bytes += e.size.unwrap_or(0);
+            p.sized &= e.size.is_some() && (!e.is_dir || self.sizes);
+            files.push((e.path.clone(), e.is_dir));
         }
         let parent = files.first().and_then(|(p, _)| p.parent());
         p.together = files.iter().all(|(p, _)| p.parent() == parent);
@@ -217,12 +205,22 @@ impl Pane {
         let lines = self.rows.len().div_ceil(self.columns.max(1)) as f32;
         ((lines * (shown / all.max(px(1.)))) as usize).max(2) - 1
     }
+    /// The selection, in the order of the rows. Looking up ten thousand paths
+    /// takes half a frame. Going through a folder with the arrow keys the one
+    /// that is chosen is at the cursor, and behind the last there is no need
+    /// to look.
+    pub fn chosen(&self) -> impl Iterator<Item = &Entry> {
+        let from = match self.cursor {
+            Some(i) if self.selected.len() == 1 => i,
+            _ => 0,
+        };
+        let (before, after) = self.rows.split_at(from.min(self.rows.len()));
+        let rows = after.iter().chain(before);
+        rows.filter(|e| self.selected.contains(&e.path))
+            .take(self.selected.len())
+    }
     pub fn paths(&self) -> Vec<PathBuf> {
-        self.rows
-            .iter()
-            .filter(|e| self.selected.contains(&e.path))
-            .map(|e| e.path.clone())
-            .collect()
+        self.chosen().map(|e| e.path.clone()).collect()
     }
 }
 pub fn replace_rows(p: &mut Pane, rows: Arc<Vec<Entry>>, cx: &mut Cx) {
