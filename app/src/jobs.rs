@@ -290,7 +290,7 @@ impl Browser {
                 Work::Transfer(_, items, _) if items.iter().all(|(a, b)| a == b) => {
                     (trf("Duplicated %@", &[&n]), "plus.square.on.square")
                 }
-                Work::Transfer(action, ..) => {
+                Work::Transfer(action, ..) | Work::Replace(action, ..) => {
                     let moved = *action == Action::Move;
                     let text = match then.place.as_deref().filter(|_| !here) {
                         None if moved => trf("Moved %@ here", &[&n]),
@@ -389,11 +389,11 @@ impl Browser {
         };
         let work = match (question.work, cmd) {
             (work @ Work::Delete(..), "Delete Permanently") => work,
-            (Work::Transfer(action, items, _), cmd) => {
+            (work @ Work::Replace(..), "Replace") => work,
+            (Work::Replace(action, items, _), cmd) => {
                 let policy = match cmd {
                     "Keep Both" => Conflict::KeepBoth,
                     "Merge" if question.merge => Conflict::Merge,
-                    "Replace" => Conflict::Replace,
                     "Skip" => Conflict::Skip,
                     _ => return,
                 };

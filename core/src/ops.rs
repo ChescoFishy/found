@@ -5,7 +5,7 @@
 //! replacement is complete, and a moved item is only removed from its old place
 //! once every part of it has been copied.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,6 +41,22 @@ pub fn transfer(
     conflict: Conflict,
     copy_suffix: String,
 ) -> Job {
+    transfer_checked(action, items, conflict, copy_suffix, None)
+}
+
+struct Targets {
+    brought: HashSet<(u64, u64)>,
+    approved: Option<HashMap<PathBuf, (u64, u64)>>,
+}
+
+/// Limit Replace to the destination identities in the confirmation.
+pub fn transfer_checked(
+    action: Action,
+    items: Vec<(PathBuf, PathBuf)>,
+    conflict: Conflict,
+    copy_suffix: String,
+    approved: Option<HashMap<PathBuf, (u64, u64)>>,
+) -> Job {
     Job::start(move |job| {
         job.items_total.store(items.len() as u64, Relaxed);
         if action == Action::Copy {
@@ -48,13 +64,13 @@ pub fn transfer(
                 add_to_total(from, job);
             }
         }
-        let mut brought = HashSet::new();
+        let mut targets = Targets { brought: HashSet::new(), approved };
         for (from, to) in &items {
             if job.is_cancelled() {
                 break;
             }
             *job.current.lock().unwrap() = from.clone();
-            transfer_one(action, from, to, conflict, &copy_suffix, &mut brought, job);
+            transfer_one(action, from, to, conflict, &copy_suffix, &mut targets, job);
             job.items_done.fetch_add(1, Relaxed);
             job.notify_throttled(std::time::Duration::from_millis(50));
         }
@@ -126,7 +142,7 @@ fn transfer_one(
     to: &Path,
     conflict: Conflict,
     copy_suffix: &str,
-    brought: &mut HashSet<(u64, u64)>,
+    targets: &mut Targets,
     job: &State,
 ) {
     let meta = match from.symlink_metadata() {
@@ -144,7 +160,7 @@ fn transfer_one(
     });
 
     let mut to = to.to_owned();
-    let mut replacing = false;
+    let mut replacement = None;
     if same_item {
         if action == Action::Move {
             return;
@@ -156,14 +172,18 @@ fn transfer_one(
             Conflict::KeepBoth => to = unique_path(&to, is_dir, None),
             // Two items of one name, from different folders: the second must not
             // destroy the first, which after a move exists nowhere else.
-            Conflict::Replace if brought.contains(&sys::file_id(&existing)) => {
+            Conflict::Replace if targets.brought.contains(&sys::file_id(&existing)) => {
                 to = unique_path(&to, is_dir, None);
             }
             Conflict::Replace => {
                 if from.parent().is_some_and(|p| is_inside(p, sys::file_id(&existing))) {
                     return job.fail_with(from, ERROR_REPLACES_SOURCE);
                 }
-                replacing = true;
+                let id = sys::file_id(&existing);
+                if targets.approved.as_ref().is_some_and(|ids| ids.get(&to) != Some(&id)) {
+                    return job.fail(&to, &io::ErrorKind::AlreadyExists.into());
+                }
+                replacement = Some(id);
             }
             Conflict::Merge => {
                 if is_dir && existing.is_dir() {
@@ -186,6 +206,7 @@ fn transfer_one(
     }
 
     // A replacement is built next to the original and swapped in when complete.
+    let replacing = replacement.is_some();
     let target = if replacing { scratch_path(&to) } else { to.clone() };
     let moved = action == Action::Move
         && match sys::rename_exclusive(from, &target) {
@@ -202,8 +223,8 @@ fn transfer_one(
         }
     }
 
-    if replacing {
-        match swap_in(&target, &to) {
+    if let Some(expected) = replacement {
+        match swap_in(&target, &to, expected) {
             Ok(None) => {}
             // The new item is in place all the same.
             Ok(Some(left_over)) => job.fail(&to, &left_over),
@@ -223,7 +244,7 @@ fn transfer_one(
         }
     }
     if let Ok(meta) = to.symlink_metadata() {
-        brought.insert(sys::file_id(&meta));
+        targets.brought.insert(sys::file_id(&meta));
     }
     job.results.lock().unwrap().push(Done { from: from.to_owned(), to, replaced: replacing });
 }
@@ -345,9 +366,14 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
 
 /// Put `new` where `old` is, then delete `old`. An error means that nothing
 /// changed; what kept the old item from being deleted comes back as a value.
-fn swap_in(new: &Path, old: &Path) -> io::Result<Option<io::Error>> {
+fn swap_in(new: &Path, old: &Path, expected: (u64, u64)) -> io::Result<Option<io::Error>> {
     let aside = scratch_path(old);
     sys::rename_exclusive(old, &aside)?;
+    // A large copy can take minutes. Check what we actually moved aside.
+    if !aside.symlink_metadata().is_ok_and(|m| sys::file_id(&m) == expected) {
+        sys::rename_exclusive(&aside, old)?;
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
     if let Err(error) = sys::rename_exclusive(new, old) {
         let _ = sys::rename_exclusive(&aside, old);
         return Err(error);

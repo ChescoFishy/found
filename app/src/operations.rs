@@ -22,6 +22,7 @@ type TagList = Vec<(PathBuf, Vec<String>)>;
 #[derive(Clone)]
 pub enum Work {
     Transfer(Action, Pairs, Option<Conflict>),
+    Replace(Action, Pairs, HashMap<PathBuf, FileId>),
     Trash(Vec<PathBuf>),
     ConfirmDelete(Vec<PathBuf>),
     Delete(Vec<PathBuf>, HashMap<PathBuf, FileId>),
@@ -39,8 +40,12 @@ impl Work {
     /// What the progress card says while it runs.
     pub fn title(&self) -> String {
         match self {
-            Self::Transfer(Action::Move, items, _) => trf("Moving %@", &[&count(items.len())]),
-            Self::Transfer(_, items, _) => trf("Copying %@", &[&count(items.len())]),
+            Self::Transfer(Action::Move, items, _) | Self::Replace(Action::Move, items, _) => {
+                trf("Moving %@", &[&count(items.len())])
+            }
+            Self::Transfer(_, items, _) | Self::Replace(_, items, _) => {
+                trf("Copying %@", &[&count(items.len())])
+            }
             Self::Delete(paths, _) => trf("Deleting %@", &[&count(paths.len())]),
             Self::Compress(_) => tr("Compress"),
             Self::Trash(_) => tr("Move to Trash"),
@@ -50,8 +55,8 @@ impl Work {
     /// The name undoing it goes by.
     pub fn name(&self) -> String {
         tr(match self {
-            Self::Transfer(Action::Move, ..) => "Move",
-            Self::Transfer(..) => "Copy",
+            Self::Transfer(Action::Move, ..) | Self::Replace(Action::Move, ..) => "Move",
+            Self::Transfer(..) | Self::Replace(..) => "Copy",
             Self::Trash(_) => "Move to Trash",
             Self::ConfirmDelete(_) | Self::Delete(..) | Self::Empty => "Delete",
             Self::Rename(_) => "Rename",
@@ -179,11 +184,12 @@ fn repeated(items: Pairs) -> (Pairs, Pairs) {
 fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
     let taken: Vec<_> = items
         .iter()
-        .filter(|(a, b)| a != b && b.symlink_metadata().is_ok())
+        .filter(|(a, b)| a != b)
+        .filter_map(|(a, b)| Some((a, b, identity(b)?)))
         .collect();
-    let (from, to) = taken.first()?;
+    let &(from, to, _) = taken.first()?;
     let real = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
-    let merge = taken.iter().any(|(a, b)| real(a) && real(b));
+    let merge = taken.iter().any(|(a, b, _)| real(a) && real(b));
     let side = |title: &str, path: &Path| Side {
         title: tr(title),
         icon: platform::icon(path, 48.),
@@ -217,7 +223,14 @@ fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
         },
         merge,
         skip: items.len() > 1,
-        work: Work::Transfer(action, items.clone(), None),
+        work: Work::Replace(
+            action,
+            items.clone(),
+            taken
+                .into_iter()
+                .map(|(_, to, id)| (to.clone(), id))
+                .collect(),
+        ),
     }))
 }
 /// Nothing is deleted for good without this question.
@@ -256,6 +269,7 @@ fn transfer(
     action: Action,
     items: Pairs,
     policy: Option<Conflict>,
+    approved: Option<HashMap<PathBuf, FileId>>,
     tx: &async_channel::Sender<Arc<State>>,
 ) -> Outcome {
     if policy.is_none()
@@ -273,7 +287,10 @@ fn transfer(
         (items, vec![])
     };
     let mut out = Outcome::default();
-    out.follow(ops::transfer(action, first, policy, tr("copy")), tx);
+    out.follow(
+        ops::transfer_checked(action, first, policy, tr("copy"), approved),
+        tx,
+    );
     if !again.is_empty() && !out.cancelled {
         out.follow(
             ops::transfer(action, again, Conflict::KeepBoth, tr("copy")),
@@ -305,10 +322,13 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
                 let made = to.parent().map_or(Ok(()), std::fs::create_dir_all);
                 made.map_err(|e| lost.push((from.clone(), io(e)))).is_ok()
             });
-            out = transfer(Action::Move, items, policy, tx);
+            out = transfer(Action::Move, items, policy, None, tx);
             out.errors.append(&mut lost)
         }
-        Work::Transfer(action, items, policy) => out = transfer(action, items, policy, tx),
+        Work::Transfer(action, items, policy) => out = transfer(action, items, policy, None, tx),
+        Work::Replace(action, items, ids) => {
+            out = transfer(action, items, Some(Conflict::Replace), Some(ids), tx)
+        }
         Work::Trash(paths) => {
             for path in paths {
                 match platform::trash(&path) {
@@ -474,6 +494,27 @@ mod tests {
         assert_eq!(out.errors.len(), 1);
     }
     #[::core::prelude::v1::test]
+    fn replace_only_removes_items_shown_in_the_question() {
+        let f = Folder::new("stale-replace");
+        let items: Pairs = ["one", "two"]
+            .map(|name| {
+                (
+                    f.file(&format!("src/{name}"), "incoming"),
+                    f.0.join("to").join(name),
+                )
+            })
+            .into();
+        let old = f.file("to/one", "old");
+        let question = conflict(Action::Move, &items).unwrap();
+        std::fs::rename(&old, f.0.join("elsewhere")).unwrap();
+        f.file("to/one", "different");
+        f.file("to/two", "also different");
+        let out = run(question.work, false);
+        assert_eq!(f.read("to/one"), "different");
+        assert_eq!(f.read("to/two"), "also different");
+        assert_eq!(out.errors.len(), 2);
+    }
+    #[::core::prelude::v1::test]
     fn replacing_never_destroys_what_just_arrived() {
         let f = Folder::new("replace");
         let (a, b) = (f.file("a/x.txt", "a"), f.file("b/X.txt", "b"));
@@ -482,10 +523,7 @@ mod tests {
         let ask = run(Work::Transfer(Action::Move, items.clone(), None), false);
         assert!(ask.ask.is_some());
         assert_eq!(f.read("to/x.txt"), "old");
-        let done = run(
-            Work::Transfer(Action::Move, items, Some(Conflict::Replace)),
-            false,
-        );
+        let done = run(ask.ask.unwrap().work, false);
         assert!(done.errors.is_empty());
         let mut left: Vec<_> = std::fs::read_dir(f.0.join("to"))
             .unwrap()
