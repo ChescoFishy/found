@@ -30,11 +30,17 @@ pub struct Pane {
     pub rows: Arc<Vec<Entry>>,
     pub selected: HashSet<PathBuf>,
     pub cursor: Option<usize>,
-    anchor: Option<usize>,
+    pub anchor: Option<usize>,
     pub scroll: UniformListScrollHandle,
     pub ticket: u64,
     pub loading: bool,
     pub columns: usize,
+    pub opts: settings::Options,
+    pub watch: Option<platform::Cancellation>,
+    pub expanded: HashSet<PathBuf>,
+    pub sizes: bool,
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub child: Arc<Vec<Entry>>,
     pub error: String,
 }
 impl Pane {
@@ -81,70 +87,13 @@ impl Pane {
             .collect()
     }
 }
-fn replace_rows(p: &mut Pane, rows: Arc<Vec<Entry>>, cx: &mut Cx) {
+pub fn replace_rows(p: &mut Pane, rows: Arc<Vec<Entry>>, cx: &mut Cx) {
     let old = std::mem::replace(&mut p.rows, rows);
     cx.background_executor()
         .spawn(async move { drop(old) })
         .detach();
 }
 impl Browser {
-    pub fn load(&mut self, i: usize, cx: &mut Cx) {
-        self.serial += 1;
-        let ticket = self.serial;
-        let p = &mut self.panes[i];
-        p.ticket = ticket;
-        p.loading = true;
-        let path = p.path().to_owned();
-        let task = cx.background_executor().spawn(async move {
-            let order = Order {
-                by: SortBy::Name,
-                ascending: true,
-                folders_first: true,
-            };
-            let rows = listing::list(&path, false, order);
-            let index: HashMap<_, _> = rows
-                .iter()
-                .flatten()
-                .enumerate()
-                .map(|(i, e)| (e.path.clone(), i))
-                .collect();
-            (rows, index)
-        });
-        cx.spawn(async move |this, cx| {
-            let (result, index) = task.await;
-            this.update(cx, |app, cx| {
-                // A complete immutable snapshot replaces both rows and their selection
-                // indices. Never apply an update prepared for an older navigation.
-                let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) else {
-                    return;
-                };
-                p.loading = false;
-                p.error = result
-                    .as_ref()
-                    .err()
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                let remap = |i: usize| index.get(&p.rows.get(i)?.path).copied();
-                p.selected.retain(|path| index.contains_key(path));
-                p.cursor = p.cursor.and_then(remap).or_else(|| {
-                    p.selected
-                        .iter()
-                        .filter_map(|s| index.get(s))
-                        .min()
-                        .copied()
-                });
-                p.anchor = p.anchor.and_then(remap).or(p.cursor);
-                replace_rows(p, Arc::new(result.unwrap_or_default()), cx);
-                cx.notify();
-            })
-            .ok();
-            cx.background_executor()
-                .spawn(async move { drop(index) })
-                .detach();
-        })
-        .detach();
-        cx.notify();
-    }
     pub fn go(&mut self, to: PathBuf, cx: &mut Cx) {
         let p = self.current();
         let prev = p.path().to_owned();
@@ -160,6 +109,8 @@ impl Browser {
         p.anchor = None;
         p.scroll = Default::default();
         p.error.clear();
+        p.expanded.clear();
+        p.child = Default::default();
         self.load(self.active, cx);
     }
     fn step(&mut self, forward: bool, cx: &mut Cx) {
@@ -179,7 +130,7 @@ impl Browser {
             }
         }
     }
-    pub fn run(&mut self, cmd: &str, w: &mut Window, cx: &mut Cx) {
+    pub fn run(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
         let p = self.pane();
         match cmd {
             "Back" => self.step(false, cx),
@@ -198,7 +149,10 @@ impl Browser {
             "New Window" => launch(p.path().to_owned(), cx),
             "Close" => w.remove_window(),
             "Quit Found" => cx.quit(),
-            _ => {}
+            "Settings" => self.panel = "General",
+            "View Options" | "General" | "Views" | "Files" => self.panel = cmd,
+            "Dismiss" => self.panel = "",
+            _ => self.option(cmd, if cmd == "Smaller Icons" { -12. } else { 12. }, cx),
         }
         cx.notify();
     }
@@ -206,8 +160,21 @@ impl Browser {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
+        if !self.panel.is_empty() && key == "escape" {
+            self.panel = "";
+            cx.notify();
+            return;
+        }
         if m.platform {
             let cmd = match key {
+                "1" => "as Icons",
+                "2" => "as List",
+                "3" => "as Columns",
+                "+" | "=" => "Larger Icons",
+                "-" => "Smaller Icons",
+                "." if m.shift => "Show Hidden Files",
+                "," => "Settings",
+                "j" => "View Options",
                 "q" => "Quit Found",
                 "w" => "Close",
                 "n" => "New Window",
@@ -229,6 +196,28 @@ impl Browser {
         let i = match key {
             "up" => j.saturating_sub(p.columns),
             "down" => p.cursor.map_or(0, |j| j + p.columns),
+            "right" if p.opts.mode == 0 => j + 1,
+            "left" if p.opts.mode == 0 => j.saturating_sub(1),
+            "right" | "left" if p.opts.mode == 1 => {
+                if let Some(e) = p.rows.get(j)
+                    && p.expanded.contains(&e.path) == (key == "left")
+                {
+                    self.expand(self.active, j, cx)
+                }
+                return;
+            }
+            "right" | "left" => {
+                self.run(
+                    if key == "left" {
+                        "Enclosing Folder"
+                    } else {
+                        "Open"
+                    },
+                    w,
+                    cx,
+                );
+                return;
+            }
             "home" => 0,
             "end" => last,
             "pageup" => j.saturating_sub(18 * p.columns),
@@ -259,6 +248,7 @@ impl Browser {
             }
         };
         self.current().select(i.min(last), m);
+        self.follow(cx);
         cx.notify();
     }
 }

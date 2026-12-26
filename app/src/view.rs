@@ -144,17 +144,41 @@ impl Browser {
             .child(
                 div()
                     .flex_1()
-                    .mx_0()
+                    .mx_2()
                     .truncate()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name(self.pane().path())),
             )
-            .child(button("↑", "Enclosing Folder", cx))
+            .children(
+                ["◫", "☷", "▥"]
+                    .into_iter()
+                    .zip(settings::MODES)
+                    .enumerate()
+                    .map(|(i, (l, c))| {
+                        button(l, c, cx)
+                            .text_size(px(18.))
+                            .when(i == self.pane().opts.mode, |s| s.bg(rgb(0x626262)))
+                    }),
+            )
             .child(button("↻", "Reload", cx))
     }
     pub fn icon(&mut self, e: &Entry, size: f32, cx: &mut Cx) -> Div {
-        let key = if e.is_folder() {
+        let thumb = size > 32.
+            && !e.is_dir
+            && e.size.is_some_and(|n| n < 32_000_000)
+            && matches!(
+                e.path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "jpg" | "jpeg" | "png" | "gif" | "webp"
+            );
+        let key = if thumb {
+            format!("{}:{}", e.path.display(), e.changed)
+        } else if e.is_folder() {
             "folder/".into()
         } else if e.is_package {
             e.name.clone()
@@ -166,12 +190,18 @@ impl Browser {
                 .to_lowercase()
         };
         if !self.icons.contains_key(&key) {
+            if self.icons.len() > 384 {
+                self.icons.clear()
+            }
             self.icons.insert(key.clone(), None);
             let path = e.path.clone();
             let k = key.clone();
-            let task = cx
-                .background_executor()
-                .spawn(async move { platform::icon(&path) });
+            let task = cx.background_executor().spawn(async move {
+                if thumb && let Some(img) = thumbnail(&path) {
+                    return Some(img);
+                }
+                platform::icon(&path)
+            });
             cx.spawn(async move |this, cx| {
                 let image = task.await;
                 this.update(cx, |app, cx| {
@@ -189,144 +219,18 @@ impl Browser {
                 d.child(img(icon).size_full().object_fit(ObjectFit::Contain))
             })
     }
-    fn item(&mut self, i: usize, j: usize, cx: &mut Cx) -> Stateful<Div> {
-        let p = &self.panes[i];
-        let rows = p.rows.clone();
-        let e = &rows[j];
-        let selected = p.selected.contains(&e.path);
-        let kind = if e.is_folder() {
-            "Folder".into()
-        } else {
-            e.path
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_uppercase()
-        };
-        let icon = self.icon(e, 19., cx);
-        row()
-            .id(("item", j))
-            .w_full()
-            .role(Role::ListItem)
-            .aria_label(e.name.clone())
-            .h(px(26.))
-            .mx_0()
-            .px_2()
-            .gap_2()
-            .rounded_md()
-            .when(selected, |s| {
-                s.bg(rgb(if self.active == i { 0x1267cd } else { EDGE }))
-                    .text_color(rgb(0xffffff))
-            })
-            .when(e.is_hidden, |s| s.opacity(0.6))
-            .child(
-                div()
-                    .text_color(rgb(DIM))
-                    .w(px(6.))
-                    .child(if e.is_folder() { "›" } else { "" }),
-            )
-            .child(icon)
-            .child(div().flex_1().truncate().child(name(&e.path)))
-            .child(
-                row()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .when(!selected, |d| d.text_color(rgb(DIM)))
-                    .child(div().w(px(160.)).child(platform::date(e.modified)))
-                    .child(div().w(px(84.)).pr_2().text_right().child(bytes(e.size)))
-                    .child(div().w(px(145.)).truncate().child(kind)),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, event: &MouseDownEvent, w, cx| {
-                    app.active = i;
-                    app.current().select(j, event.modifiers);
-                    if event.click_count == 2 {
-                        app.run("Open", w, cx)
-                    }
-                    cx.notify();
-                }),
-            )
-    }
-    fn body(&self, i: usize, cx: &mut Cx) -> impl IntoElement {
-        let p = &self.panes[i];
-        let n = p.rows.len();
-        let status = if !self.message.is_empty() {
-            self.message.clone()
-        } else if p.selected.is_empty() {
-            format!("{n} items")
-        } else {
-            format!("{} of {n} selected", p.selected.len())
-        };
-        col()
-            .id(("pane", i))
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(
-                row()
-                    .h(px(28.))
-                    .bg(rgb(BAR))
-                    .border_b_1()
-                    .border_color(rgb(EDGE))
-                    .px_4()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(div().pl_3().flex_1().child("Name  ⌃"))
-                    .child(div().w(px(160.)).child("Date Modified"))
-                    .child(div().w(px(84.)).text_right().pr_2().child("Size"))
-                    .child(div().w(px(145.)).child("Kind")),
-            )
-            .when_else(
-                n > 0,
-                |s| {
-                    s.child(
-                        uniform_list(
-                            ("files", i),
-                            n,
-                            cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
-                                range.map(|j| app.item(i, j, cx)).collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(&p.scroll)
-                        .flex_1()
-                        .mt_1(),
-                    )
-                },
-                |s| {
-                    s.child(row().flex_1().justify_center().text_color(rgb(DIM)).child(
-                        if p.loading {
-                            "Loading…".into()
-                        } else if p.error.is_empty() {
-                            "This folder is empty".into()
-                        } else {
-                            p.error.clone()
-                        },
-                    ))
-                },
-            )
-            .child(
-                row()
-                    .h(px(31.))
-                    .px_4()
-                    .gap_3()
-                    .text_size(px(12.))
-                    .text_color(rgb(DIM))
-                    .border_t_1()
-                    .border_color(rgb(EDGE))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .child(p.path().display().to_string()),
-                    )
-                    .child(div().max_w(relative(0.5)).truncate().child(status)),
-            )
-    }
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let width = (f32::from(w.viewport_size().width) - if self.sidebar { 210. } else { 0. })
+            / self.panes.len() as f32;
+        for p in &mut self.panes {
+            p.columns = if p.opts.mode == 0 {
+                grid(width, p.opts.size)
+            } else {
+                1
+            }
+        }
         w.set_window_title(&name(self.pane().path()));
         row()
             .id("browser")
@@ -339,6 +243,9 @@ impl Render for Browser {
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .on_key_down(cx.listener(Self::key))
+            .on_pinch(cx.listener(|app, e: &PinchEvent, _, cx| {
+                app.option("Zoom Icons", e.delta * app.pane().opts.size, cx)
+            }))
             .when(self.sidebar, |s| s.child(self.side(cx)))
             .child(
                 col()
@@ -346,7 +253,45 @@ impl Render for Browser {
                     .min_w_0()
                     .h_full()
                     .child(self.toolbar(cx))
-                    .child(row().flex_1().min_h_0().child(self.body(0, cx))),
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_h_0()
+                            .children((0..self.panes.len()).map(|i| self.body(i, width, cx))),
+                    ),
             )
+            .when(!self.panel.is_empty(), |s| {
+                s.child(
+                    row()
+                        .absolute()
+                        .inset_0()
+                        .justify_center()
+                        .bg(rgba(0x00000052))
+                        .occlude()
+                        .child(self.settings_panel(cx)),
+                )
+            })
     }
+}
+fn grid(width: f32, size: f32) -> usize {
+    (((width - 16.) / (size + 38.)) as usize).max(1)
+}
+#[::core::prelude::v1::test]
+fn grid_never_empty() {
+    assert_eq!(grid(10., 200.), 1);
+    assert_eq!(grid(500., 72.), 4)
+}
+fn thumbnail(path: &Path) -> Option<Arc<Image>> {
+    let reader = ::image::ImageReader::open(path).ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if u64::from(w) * u64::from(h) > 24_000_000 {
+        return None;
+    }
+    let img = ::image::open(path).ok()?.thumbnail(320, 320);
+    let mut output = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut output, ::image::ImageFormat::Png).ok()?;
+    Some(Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        output.into_inner(),
+    )))
 }

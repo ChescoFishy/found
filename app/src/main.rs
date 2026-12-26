@@ -1,3 +1,7 @@
+mod files;
+mod load;
+mod settings;
+use settings::Settings;
 mod browser;
 mod platform;
 mod view;
@@ -13,6 +17,8 @@ use std::{
 
 type Cx<'a> = Context<'a, Browser>;
 struct Browser {
+    settings: Settings,
+    panel: &'static str,
     focus: FocusHandle,
     panes: Vec<Pane>,
     active: usize,
@@ -26,7 +32,11 @@ impl Browser {
     fn new(path: PathBuf, w: &mut Window, cx: &mut Cx) -> Self {
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
+        cx.observe_global::<Settings>(|app, cx| app.sync(cx))
+            .detach();
         let mut app = Self {
+            settings: cx.global::<Settings>().clone(),
+            panel: "",
             focus,
             panes: vec![Pane::new(path)],
             active: 0,
@@ -80,12 +90,20 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(home);
     gpui_platform::application().run(move |cx| {
-        cx.on_window_closed(|cx,_| {
+        let data = cx.background_executor().spawn(async { Settings::read() });
+        cx.spawn(async move |cx| {
+            let settings = data.await;
+            cx.update(|cx| {
+                cx.set_global(settings);
+                launch(path, cx);
+            });
+        })
+        .detach();
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
             }
         })
         .detach();
-        launch(path, cx);
     });
 }
