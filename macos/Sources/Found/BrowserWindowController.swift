@@ -103,6 +103,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         setUpToolbar(window)
         split.splitView.layoutSubtreeIfNeeded()
         split.splitView.setPosition(210, ofDividerAt: 0)
+        splitEvenly()
         for change in [Notification.Name.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange] {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(willUndo), name: change, object: FileOperations.shared.undoManager)
@@ -183,16 +184,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             split.removeSplitViewItem(split.splitViewItem(for: other)!)
             panes.removeAll { $0 === other }
         } else {
-            let half = activePane.view.frame.minX + activePane.view.frame.width / 2
             let pane = PaneController(.init(folder: activePane.folder))
             add(pane)
             pane.wake()
-            split.splitView.setPosition(half, ofDividerAt: 1)
+            splitEvenly()
             Motion.arrive(pane.view, from: CGVector(dx: 60, dy: 0))
         }
         activePane.showNewWidth()
         assignRoles()
         Session.changed()
+    }
+
+    /// Two panes share the room between them. AppKit may wrap a pane in a view
+    /// of its own, so its frame alone does not say where it is.
+    private func splitEvenly() {
+        guard panes.count == 2 else { return }
+        let view = split.splitView
+        view.layoutSubtreeIfNeeded()
+        let room = panes.map { $0.view.convert($0.view.bounds, to: view) }
+        view.setPosition((room[0].minX + room[1].maxX) / 2, ofDividerAt: 1)
     }
 
     private func assignRoles() {
