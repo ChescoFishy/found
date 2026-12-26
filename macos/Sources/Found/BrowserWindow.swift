@@ -13,6 +13,15 @@ final class BrowserWindow: NSWindow {
         super.toggleTabBar(nil)
     }
 
+    /// Where it was among its tabs. By the time `windowWillClose` is called,
+    /// AppKit has already taken the window out of its group.
+    private(set) var lastPlace: (group: NSWindowTabGroup?, index: Int) = (nil, 0)
+
+    override func close() {
+        lastPlace = (tabGroup, tabGroup?.windows.firstIndex(of: self) ?? 0)
+        super.close()
+    }
+
     /// Whoever asks to show or hide the bar means it for good.
     override func toggleTabBar(_ sender: Any?) { Preferences.alwaysShowsTabBar.toggle() }
 

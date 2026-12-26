@@ -114,11 +114,11 @@ enum Session {
     static var canReopenTab: Bool { !closed.isEmpty }
 
     static func tabWillClose(_ controller: BrowserWindowController) {
-        guard let window = controller.window else { return }
-        let group = window.tabGroup
+        guard let window = controller.window as? BrowserWindow else { return }
+        let group = window.lastPlace.group
         let home = closed.last { group != nil && $0.home.group === group }?.home ?? Home(group)
         closed.append(ClosedTab(
-            state: controller.state, index: group?.windows.firstIndex(of: window) ?? 0,
+            state: controller.state, index: window.lastPlace.index,
             frame: (group?.selectedWindow ?? window).frameDescriptor, home: home))
         if closed.count > mostClosed { closed.removeFirst() }
         changed()
