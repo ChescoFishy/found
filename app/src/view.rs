@@ -217,6 +217,7 @@ impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let t = theme::apply(self.settings.theme, w);
         self.front = w.is_window_active();
+        self.icons.draw();
         let full = Some(w.is_fullscreen());
         if std::mem::replace(&mut self.full, full) != full {
             platform::pacing::set()

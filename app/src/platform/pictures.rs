@@ -27,6 +27,19 @@ pub struct Picture {
     pub is_page: bool,
 }
 impl Picture {
+    pub fn bytes(&self) -> usize {
+        self.image.as_bytes(0).map_or(0, <[u8]>::len)
+    }
+    #[cfg(test)]
+    pub fn blank(side: u32) -> Self {
+        let frame = ::image::Frame::new(::image::RgbaImage::new(side, side));
+        Self {
+            image: Arc::new(RenderImage::new(smallvec::smallvec![frame])),
+            width: side as f32,
+            height: side as f32,
+            is_page: false,
+        }
+    }
     pub fn show(&self) -> Img {
         img(self.image.clone())
             .w(px(self.width))

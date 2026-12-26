@@ -28,9 +28,54 @@ struct Known {
 pub struct Icons {
     known: HashMap<Key, Known>,
     clock: u64,
+    /// The clock when this drawing began and the one before it.
+    drawing: [u64; 2],
+    /// What all pictures take in memory.
+    bytes: usize,
 }
-/// Small icons are light; this many previews are about 40 MB.
-const MOST: usize = 700;
+/// Room for the pictures. A preview at the largest size takes 640 KB, so what
+/// counts is their size and not how many they are.
+const ROOM: usize = 64 << 20;
+/// Entries without a picture take little, but not nothing.
+const MOST: usize = 4096;
+impl Icons {
+    /// Called before each drawing.
+    pub fn draw(&mut self) {
+        self.drawing = [self.clock, self.drawing[0]]
+    }
+    fn set(&mut self, key: Key, picture: Picture, folder: Folder) -> bool {
+        let Some(known) = self.known.get_mut(&key) else {
+            return false;
+        };
+        self.bytes += picture.bytes();
+        self.bytes -= known.picture.as_ref().map_or(0, Picture::bytes);
+        known.picture = Some(picture);
+        known.folder = folder;
+        true
+    }
+    /// Down to two thirds, so that this isn't done for every new picture. What
+    /// is on screen stays even if it takes more than all the room: it would be
+    /// read again at once, without end.
+    fn forget(&mut self) -> Vec<Picture> {
+        if self.bytes <= ROOM && self.known.len() <= MOST {
+            return vec![];
+        }
+        let unseen = self.known.iter().filter(|(_, k)| k.used <= self.drawing[1]);
+        let mut old: Vec<_> = unseen.map(|(key, k)| (k.used, *key)).collect();
+        old.sort_unstable();
+        let mut gone = vec![];
+        for (_, key) in old {
+            if self.bytes <= ROOM / 3 * 2 && self.known.len() <= MOST / 3 * 2 {
+                break;
+            }
+            if let Some(picture) = self.known.remove(&key).and_then(|k| k.picture) {
+                self.bytes -= picture.bytes();
+                gone.push(picture)
+            }
+        }
+        gone
+    }
+}
 
 /// Previews come in a few sizes and are scaled to fit, so resizing icons asks
 /// for a new one at most twice.
@@ -75,11 +120,9 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let found = task.await;
             this.update(cx, |app, cx| {
-                if let Some(known) = app.icons.known.get_mut(&key)
-                    && let Some((picture, folder)) = found
+                if let Some((picture, folder)) = found
+                    && app.icons.set(key, picture, folder)
                 {
-                    known.picture = Some(picture);
-                    known.folder = folder;
                     cx.notify()
                 }
                 app.forget_icons(cx)
@@ -90,16 +133,8 @@ impl Browser {
     }
     /// Let go of the ones not seen for longest, in memory and on the GPU.
     fn forget_icons(&mut self, cx: &mut Cx) {
-        if self.icons.known.len() < MOST {
-            return;
-        }
-        let mut ages: Vec<_> = self.icons.known.values().map(|k| k.used).collect();
-        ages.sort_unstable();
-        let limit = ages[ages.len() / 3];
-        for (_, known) in self.icons.known.extract_if(|_, k| k.used <= limit) {
-            if let Some(p) = known.picture {
-                cx.drop_image(p.image, None)
-            }
+        for picture in self.icons.forget() {
+            cx.drop_image(picture.image, None)
         }
     }
     /// Theme folders and previews are drawn anew with another look or content.
@@ -240,4 +275,56 @@ fn lock(side: f32) -> Div {
         .items_center()
         .justify_center()
         .child(div().w(relative(0.52)).h(relative(0.14)).bg(rgb(0xFFFFFF)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn add(icons: &mut Icons, key: Key, side: u32) {
+        icons.clock += 1;
+        let used = icons.clock;
+        let known = Known {
+            picture: None,
+            folder: Folder::Own,
+            preview: true,
+            used,
+        };
+        icons.known.insert(key, known);
+        icons.set(key, Picture::blank(side), Folder::Own);
+    }
+    #[::core::prelude::v1::test]
+    fn pictures_stay_within_their_room() {
+        let mut icons = Icons::default();
+        for key in 0..400 {
+            // Four to a screen, each 400 by 400 pixels.
+            if key % 4 == 0 {
+                icons.draw()
+            }
+            add(&mut icons, key, 400);
+            icons.forget();
+            assert!(icons.bytes <= ROOM);
+        }
+        let all: usize = icons
+            .known
+            .values()
+            .flat_map(|k| &k.picture)
+            .map(Picture::bytes)
+            .sum();
+        assert_eq!(icons.bytes, all);
+        assert!(icons.known.contains_key(&399) && !icons.known.contains_key(&0));
+    }
+    #[::core::prelude::v1::test]
+    fn what_is_on_screen_is_never_forgotten() {
+        let mut icons = Icons::default();
+        icons.draw();
+        for key in 0..200 {
+            add(&mut icons, key, 400)
+        }
+        assert!(icons.bytes > ROOM);
+        assert!(icons.forget().is_empty());
+        icons.draw();
+        icons.draw();
+        assert!(!icons.forget().is_empty());
+        assert!(icons.bytes <= ROOM);
+    }
 }
