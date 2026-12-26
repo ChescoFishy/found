@@ -225,7 +225,7 @@ fn fit(widths: &[f32], search: Option<usize>, room: f32) -> (usize, f32) {
     let all: f32 = widths.iter().sum();
     if search.is_none() || all + 200. <= room {
         let field = if search.is_some() {
-            (room - all).clamp(200., 260.)
+            (room - all).clamp(200., 220.)
         } else {
             0.
         };
@@ -976,7 +976,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_narrow_toolbar_shrinks_the_search_first() {
         let widths = [80., 120., 8., 40.];
-        assert_eq!(fit(&widths, Some(2), 600.), (4, 260.));
+        assert_eq!(fit(&widths, Some(2), 600.), (4, 220.));
         assert_eq!(fit(&widths, Some(2), 460.), (4, 212.));
         assert_eq!(fit(&widths, Some(2), 300.), (4, 0.));
         assert_eq!(fit(&widths, Some(2), 260.), (2, 0.));

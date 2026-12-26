@@ -165,7 +165,10 @@ impl Browser {
                 )
             })
             .child(options)
-            .when(slider, |d| d.child(self.size_slider(i, cx)));
+            .when(slider, |d| {
+                let size = self.panes[i].opts.size;
+                d.child(self.size_slider(("size", i), size, 90., Some(i), cx))
+            });
         // What is dropped here is kept at hand, not moved.
         bar.drag_over::<drag::Drag>(move |s, _, _, _| s.bg(theme::over(t.pressed, t.bar)))
             .on_drop(cx.listener(|_, d: &drag::Drag, _, cx| {
@@ -210,17 +213,25 @@ impl Browser {
                 app.run("Paste", w, cx)
             }))
     }
-    fn size_slider(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
+    /// `pane` is the one it belongs to, for a slider that is in one.
+    pub fn size_slider(
+        &self,
+        id: impl Into<ElementId>,
+        size: f32,
+        width: f32,
+        pane: Option<usize>,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let t = look();
-        let part = (self.panes[i].opts.size - 40.) / 160.;
+        let part = (size - 40.) / 160.;
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
         let seen = bounds.clone();
         row()
-            .id(("size", i))
+            .id(id)
             .role(Role::Slider)
             .aria_label(tr("Icon size"))
             .relative()
-            .w(px(90.))
+            .w(px(width))
             .h(px(20.))
             .flex_shrink_0()
             .child(
@@ -242,7 +253,7 @@ impl Browser {
             .child(
                 div()
                     .absolute()
-                    .left(px(part * 78.))
+                    .left(px(part * (width - 12.)))
                     .top(px(4.))
                     .size(px(12.))
                     .rounded_full()
@@ -255,7 +266,9 @@ impl Browser {
                 MouseButton::Left,
                 cx.listener(move |app, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    app.activate(i, cx);
+                    if let Some(i) = pane {
+                        app.activate(i, cx)
+                    }
                     let track = bounds.get();
                     app.grab = Some(Grab::IconSize(track));
                     let part = (e.position.x - track.left()) / track.size.width;
@@ -342,7 +355,7 @@ impl Browser {
                     .text_color(t.faint)
                     .child("/")
             } else {
-                symbol_in(CHEVRON, "chevron.compact.right", 9., t.faint)
+                symbol_in(CHEVRON, "chevron.right", 7.5, t.soft)
             }
         };
         let base = p.path().to_owned();

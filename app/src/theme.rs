@@ -383,9 +383,23 @@ fn resolve(id: usize, dark: bool, contrast: bool) -> Look {
         && let Some([accent, selection]) = platform::accent(dark)
     {
         (look.accent, look.mark, look.side_icon) = (accent, accent, accent);
+        if dark {
+            look.side_icon = vivid(accent)
+        }
         look.selection = selection;
     }
     look
+}
+/// macOS strengthens the accent on the dark material of a sidebar.
+fn vivid(c: Rgba) -> Rgba {
+    let gray = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let more = |v: f32| (v + 0.8 * (v - gray) + 0.09).clamp(0., 1.);
+    Rgba {
+        r: more(c.r),
+        g: more(c.g),
+        b: more(c.b),
+        a: c.a,
+    }
 }
 impl Look {
     /// The name of a file or folder in a list.

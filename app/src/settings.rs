@@ -353,6 +353,11 @@ impl Browser {
     /// Follows a finger: shown at once, written when it lets go would lose it.
     pub fn resize_icons(&mut self, size: f32, cx: &mut Cx) {
         let size = size.clamp(40., 200.);
+        if self.page.is_some() || self.panel == "View Options" {
+            // There the slider is about later, whatever is on show now.
+            self.change_view(cx, |o| o.size = size);
+            return cx.notify();
+        }
         if self.pane().opts.mode == 0 && self.pane().opts.size != size {
             self.current().opts.size = size;
             self.change_view(cx, |o| o.size = size);

@@ -223,7 +223,16 @@ impl Render for Browser {
             .text_size(px(13.))
             .font_family(t.theme.details)
             .on_action(cx.listener(Self::dispatch))
-            .on_key_down(cx.listener(Self::key));
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(Self::dragged))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|app, _, _, cx| {
+                    if app.grab.is_some() {
+                        app.let_go(cx)
+                    }
+                }),
+            );
         if self.panel.is_empty() && !self.focus.is_focused(w) {
             w.focus(&self.focus, cx)
         }
@@ -254,15 +263,6 @@ impl Render for Browser {
         let sidebar = self.sidebar.then(|| self.side(w, cx).into_any_element());
         base.flex()
             .bg(theme::background())
-            .on_mouse_move(cx.listener(Self::dragged))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|app, _, _, cx| {
-                    if app.grab.is_some() {
-                        app.let_go(cx)
-                    }
-                }),
-            )
             .on_pinch(cx.listener(|app, e: &PinchEvent, _, cx| {
                 let size = app.pane().opts.size;
                 app.resize_icons(size * (1. + e.delta), cx)
@@ -286,10 +286,10 @@ impl Render for Browser {
                             .children(panes)
                             .when(self.panes.len() == 2, |d| {
                                 d.child(self.handle("split", split - side, Grab::Split, cx))
-                            }),
+                            })
+                            .when(self.inspects(w), |d| d.child(self.inspector_panel(cx))),
                     ),
             )
-            .when(self.inspects(w), |d| d.child(self.inspector_panel(cx)))
             .when(self.sidebar, |d| {
                 d.child(self.handle("side-edge", side, Grab::Sidebar, cx))
             })

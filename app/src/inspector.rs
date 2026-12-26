@@ -194,7 +194,7 @@ impl Browser {
             .w(px(INSPECTOR))
             .flex_shrink_0()
             .h_full()
-            .bg(t.list)
+            .bg(if t.id == 0 { t.list } else { t.window })
             .border_l_1()
             .border_color(t.line)
             .font_family(t.theme.details)

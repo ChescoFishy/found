@@ -5,76 +5,21 @@ use settings::{Column, FIELDS};
 use theme::{GridMark, Mark, look};
 use view::*;
 
+mod grid;
+mod header;
+mod marquee;
+mod notice;
+mod scroll;
+pub use grid::Grid;
+pub use marquee::Marquee;
+pub use scroll::scroll_to;
+
 /// How something chosen stands out: where the keyboard is, or elsewhere.
 #[derive(Clone, Copy, PartialEq)]
 enum Shade {
     Plain,
     Chosen,
     Idle,
-}
-/// Measures of the icon view, for one width and one icon size.
-#[derive(Clone, Copy, PartialEq, Default)]
-pub struct Grid {
-    pub columns: usize,
-    pub slot: f32,
-    pub width: f32,
-    pub height: f32,
-    pub gap: f32,
-    pub margin: f32,
-}
-/// Above the picture, below it, and below the name.
-const ABOVE: f32 = 8.;
-const BETWEEN: f32 = 7.;
-const BELOW: f32 = 8.;
-impl Grid {
-    pub fn new(side: f32, room: f32) -> Self {
-        let g = &look().theme.grid;
-        let width = (side + g.padding).max(g.narrowest);
-        let inside = (room - g.margin * 2.).max(width);
-        let columns = ((inside / (width + 4.)) as usize).max(1);
-        Self {
-            columns,
-            slot: inside / columns as f32,
-            width,
-            height: side + ABOVE + BETWEEN + 2. * line(g.size) + BELOW,
-            gap: g.gap,
-            margin: g.margin,
-        }
-    }
-    /// The items a rectangle touches, given from the top left of the first.
-    fn inside(&self, [left, top, right, bottom]: [f32; 4], count: usize) -> Vec<usize> {
-        let first = ((top - self.margin) / (self.height + self.gap)).max(0.) as usize;
-        let mut hit = vec![];
-        for row in first.. {
-            let y = self.margin + row as f32 * (self.height + self.gap);
-            if y > bottom || row * self.columns >= count {
-                break;
-            }
-            if y + self.height < top {
-                continue;
-            }
-            for column in 0..self.columns {
-                let i = row * self.columns + column;
-                let x = self.margin + (column as f32 + 0.5) * self.slot - self.width / 2.;
-                if i < count && x < right && x + self.width > left {
-                    hit.push(i)
-                }
-            }
-        }
-        hit
-    }
-}
-fn line(size: f32) -> f32 {
-    (size * 1.25).round()
-}
-/// A rectangle being drawn around files, from where the button went down.
-#[derive(Clone)]
-pub struct Marquee {
-    pane: usize,
-    /// In the contents of the list, so it stays with the files while scrolling.
-    from: Point<Pixels>,
-    to: Point<Pixels>,
-    before: HashSet<PathBuf>,
 }
 /// Room for the sort mark and the chevron.
 pub const COMPACT: f32 = 600.;
@@ -143,26 +88,39 @@ impl Browser {
     }
     /// The name as shown. Extensions carry less weight, or none at all.
     fn title(&self, e: &Entry, shade: Shade) -> StyledText {
-        let t = look();
-        let full = name(&e.path);
-        let ext = if e.is_folder() || !platform::can_hide_extension(&full) {
-            0
-        } else {
-            platform::extension(&full).len() + 1
-        };
-        if ext > 0 && self.settings.hide_extensions {
-            return StyledText::new(full[..full.len() - ext].to_owned());
+        self.styled(self.shown_name(e), e, shade)
+    }
+    fn shown_name(&self, e: &Entry) -> String {
+        let mut full = name(&e.path);
+        // Apps are known by their icon, as everywhere in macOS.
+        let hides = e.is_package && full.to_lowercase().ends_with(".app")
+            || self.settings.hide_extensions && !e.is_folder();
+        if hides && platform::can_hide_extension(&full) {
+            full.truncate(full.len() - platform::extension(&full).len() - 1)
         }
+        full
+    }
+    /// `text` is the name, or as much of it as fits.
+    fn styled(&self, text: String, e: &Entry, shade: Shade) -> StyledText {
+        let t = look();
+        let ext = platform::extension(&text).len();
+        let harmless =
+            self.settings.hide_extensions && platform::can_hide_extension(&name(&e.path));
+        if e.is_dir || harmless || ext == 0 {
+            return StyledText::new(text);
+        }
+        // gpui mixes a translucent color with the one already there.
+        let list = theme::over(t.list, t.window);
         let soft = match shade {
-            Shade::Chosen => t.chosen_soft,
-            _ => t.soft,
+            Shade::Chosen => theme::over(t.chosen_soft, theme::over(t.selection, list)),
+            _ => theme::over(t.soft, list),
         };
-        let range = full.len() - ext..full.len();
         let dim = HighlightStyle {
             color: Some(soft.into()),
             ..Default::default()
         };
-        StyledText::new(full).with_highlights((ext > 0).then_some((range, dim)))
+        let range = text.len() - ext - 1..text.len();
+        StyledText::new(text).with_highlights([(range, dim)])
     }
     fn dots(&mut self, e: &Entry, on: Rgba, cx: &mut Cx) -> Option<Div> {
         let colors = self.tags_of(e, cx);
@@ -295,6 +253,7 @@ impl Browser {
                 .gap(px(6.))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -391,153 +350,17 @@ impl Browser {
             .child(name_part)
             .children(details)
             .when(!list && folder, |d| {
-                d.child(symbol("chevron.right", 9., soft))
+                let ink = if shade == Shade::Chosen {
+                    soft
+                } else {
+                    t.faint
+                };
+                d.child(symbol("chevron.right", 9., ink))
             });
         let cell = cell
             .id(("line", (n << 32) + j))
             .when(nested && folder, |d| d.aria_expanded(open));
         self.behave(cell, i, n, j, e, chosen, cx)
-    }
-    fn icon_cell(&mut self, i: usize, j: usize, cx: &mut Cx) -> Div {
-        let t = look();
-        let p = &self.panes[i];
-        let rows = p.rows.clone();
-        let e = &rows[j];
-        let g = p.grid;
-        let side = p.opts.size;
-        let chosen = p.selected.contains(&e.path);
-        let shade = self.shade(i, chosen);
-        let renaming = self.renaming(i, &e.path);
-        let faint = e.is_hidden || self.cut.contains(&e.path);
-        let soft = |alpha| Rgba {
-            a: alpha,
-            ..t.accent
-        };
-        let bare = t.card.unwrap_or(rgba(0));
-        let (mut back, mut label) = match shade {
-            Shade::Plain => (bare, rgba(0)),
-            Shade::Chosen => (soft(0.18), t.selection),
-            Shade::Idle => (t.pressed, t.idle),
-        };
-        let mut ring = (if t.card.is_some() { 1. } else { 0. }, t.line);
-        match t.theme.grid.mark {
-            GridMark::Plate => {
-                if shade == Shade::Chosen
-                    && let Mark::Outline { width, .. } = t.theme.list.mark
-                {
-                    ring = (width, t.mark)
-                }
-            }
-            GridMark::Cell => {
-                if shade != Shade::Plain {
-                    (back, label) = (label, rgba(0))
-                }
-                if shade == Shade::Chosen {
-                    ring.1 = t.mark
-                }
-            }
-            GridMark::Ring(width) => match shade {
-                Shade::Plain => {}
-                Shade::Chosen => (back, ring) = (bare, (width, t.mark)),
-                Shade::Idle => (back, ring) = (bare, (width, t.idle)),
-            },
-        }
-        let whole = t.theme.grid.mark == GridMark::Cell;
-        let ink = if shade == Shade::Chosen {
-            t.chosen
-        } else {
-            t.ink
-        };
-        let picture = self.picture(e, side, cx);
-        let dots = self.dots(e, t.list, cx);
-        let plate = div()
-            .absolute()
-            .when_else(
-                whole,
-                |d| d.inset_0(),
-                |d| {
-                    d.left(px((g.width - side) / 2. - 7.))
-                        .top(px(ABOVE - 6.))
-                        .w(px(side + 14.))
-                        .h(px(side + 10.))
-                },
-            )
-            .rounded(px(t.theme.grid.corner))
-            .bg(back)
-            .border(px(ring.0))
-            .border_color(ring.1)
-            .when(shade == Shade::Plain, |d| {
-                d.group_hover("cell", |s| s.bg(t.hover))
-            });
-        let size = t.theme.grid.size;
-        let words = if renaming {
-            div().w_full().child(field(&self.input)).into_any_element()
-        } else {
-            row()
-                .max_w_full()
-                .justify_center()
-                .items_start()
-                .gap(px(4.))
-                .children(dots.map(|d| d.pt(px((line(size) - 8.) / 2.))))
-                .child(
-                    div()
-                        .min_w_0()
-                        .px(px(5.))
-                        .py(px(1.))
-                        .rounded(px(t.theme.grid.label_corner))
-                        .bg(label)
-                        .text_center()
-                        .overflow_hidden()
-                        .line_clamp(2)
-                        .text_ellipsis_middle()
-                        .child(self.title(e, shade)),
-                )
-                .into_any_element()
-        };
-        let detail = if e.is_dir {
-            platform::kind(e).to_string()
-        } else {
-            format!("{} · {}", platform::kind(e), platform::bytes(e.size))
-        };
-        let cell = col()
-            .id(("cell", j))
-            .group("cell")
-            .relative()
-            .w(px(g.width))
-            .h(px(g.height))
-            .items_center()
-            .child(plate)
-            .child(
-                div()
-                    .relative()
-                    .mt(px(ABOVE))
-                    .when(faint, |d| d.opacity(0.45))
-                    .child(picture),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .mt(px(BETWEEN - 1.))
-                    .font_family(t.theme.family)
-                    .font_weight(t.weight(e.is_folder()))
-                    .text_size(px(size))
-                    .line_height(px(line(size)))
-                    .text_color(ink)
-                    .when(faint, |d| d.opacity(0.45))
-                    .child(words),
-            )
-            .when(!renaming, |d| {
-                d.tooltip(tip(format!("{}\n{detail}", name(&e.path))))
-            });
-        div()
-            .w(px(g.slot))
-            .flex()
-            .flex_shrink_0()
-            .justify_center()
-            .child(self.behave(cell, i, p_active(&self.panes[i]), j, e, chosen, cx))
     }
     /// Clicks, menus, dragging and dropping: the same however a file is shown.
     #[allow(clippy::too_many_arguments)]
@@ -629,130 +452,6 @@ impl Browser {
             }
         }))
     }
-    fn header(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
-        let p = &self.panes[i];
-        let t = look();
-        let titles = std::iter::once((0, 0.)).chain(p.fields.iter().copied());
-        let compact = p.room() < COMPACT;
-        let cells: Vec<_> = titles
-            .map(|(field, width)| {
-                let sorted = p.opts.sort.0 == field;
-                let up = p.opts.sort.1;
-                let title = tr(match field {
-                    5 => "Location",
-                    1 if compact => "Modified",
-                    field => FIELDS[field],
-                });
-                let at = p.opts.columns.iter().position(|c| c.field == field);
-                row()
-                    .id(("header", field))
-                    .role(Role::ColumnHeader)
-                    .aria_label(title.clone())
-                    .relative()
-                    .h_full()
-                    .gap(px(4.))
-                    .when_else(
-                        field == 0,
-                        |d| d.flex_1().min_w_0().pl(px(4.)),
-                        |d| d.w(px(width)).flex_shrink_0().pr(px(10.)),
-                    )
-                    .when(field == 3 || compact && field != 0, |d| d.justify_end())
-                    .child(div().truncate().child(title))
-                    .when(sorted, |d| {
-                        d.text_color(t.ink).child(symbol(
-                            if up { "chevron.up" } else { "chevron.down" },
-                            8.,
-                            t.soft,
-                        ))
-                    })
-                    .when(field < 5, |d| {
-                        d.on_click(cx.listener(move |app, _, w, cx| {
-                            app.activate(i, cx);
-                            app.run(FIELDS[field], w, cx)
-                        }))
-                    })
-                    .when_some(at.filter(|_| !compact), |d, at| {
-                        d.on_drag(ColumnDrag(at), |d, _, _, cx| cx.new(|_| d.clone()))
-                            .drag_over::<ColumnDrag>(move |s, _, _, _| {
-                                s.border_l_2().border_color(t.accent)
-                            })
-                            .on_drop(cx.listener(move |app, from: &ColumnDrag, _, cx| {
-                                let from = from.0;
-                                app.change_view(cx, |o| {
-                                    let end = if from < at { at } else { from };
-                                    let start = from.min(at);
-                                    if from < at {
-                                        o.columns[start..=end].rotate_left(1)
-                                    } else {
-                                        o.columns[start..=end].rotate_right(1)
-                                    }
-                                })
-                            }))
-                            .child(
-                                div()
-                                    .id("edge")
-                                    .absolute()
-                                    .left(px(-6.))
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(px(9.))
-                                    .cursor_ew_resize()
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left(px(3.))
-                                            .top(px(7.))
-                                            .bottom(px(7.))
-                                            .w(px(1.))
-                                            .bg(t.line),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |app, e: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            app.activate(i, cx);
-                                            app.grab = Some(Grab::Column(
-                                                at,
-                                                f32::from(e.position.x),
-                                                width,
-                                            ))
-                                        }),
-                                    ),
-                            )
-                    })
-            })
-            .collect();
-        row()
-            .id("headers")
-            .h(px(27.))
-            .flex_shrink_0()
-            .pl(px(28.))
-            .pr(px(14.))
-            .border_b_1()
-            .border_color(t.line)
-            .text_size(px(11.))
-            .font_family(t.theme.details)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.soft)
-            .children(cells)
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |app, _, w, cx| {
-                    cx.stop_propagation();
-                    app.activate(i, cx);
-                    let mut m = context::Choices::default();
-                    let mut columns = app.pane().opts.columns;
-                    columns.sort_by_key(|c| c.field);
-                    for c in columns {
-                        let title = tr(FIELDS[c.field]);
-                        m.line(title, true, Some(c.on), None, move |app, _, cx| {
-                            app.change_view(cx, |o| o.toggle(c.field))
-                        });
-                    }
-                    m.open(w, cx)
-                }),
-            )
-    }
     /// What a pane shows, without its bar.
     pub fn body(&self, i: usize, cx: &mut Cx) -> Div {
         let p = &self.panes[i];
@@ -766,7 +465,7 @@ impl Browser {
                 let rows = uniform_list(
                     ("files", i),
                     n.div_ceil(cols),
-                    cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |app, range: std::ops::Range<usize>, w, cx| {
                         // The files can change between laying out and drawing.
                         let n = app.panes.get(i).map_or(0, |p| p.rows.len());
                         range
@@ -785,7 +484,7 @@ impl Browser {
                                     .pb(px(g.gap))
                                     .children(
                                         (r * cols..((r + 1) * cols).min(n))
-                                            .map(|j| app.icon_cell(i, j, cx)),
+                                            .map(|j| app.icon_cell(i, j, w, cx)),
                                     )
                                     .into_any_element()
                             })
@@ -833,203 +532,6 @@ impl Browser {
             })
             .child(place)
     }
-    /// Why there is nothing to see, and what can be done about it.
-    pub fn notice(&self, i: usize, error: Option<i32>, loading: bool, cx: &mut Cx) -> Div {
-        let t = look();
-        let searching = !self.panes[i].query.is_empty();
-        let (icon, title, detail, privacy) = match error {
-            // Reading takes no time worth a word, except for a search.
-            None if loading => (
-                "",
-                tr(if searching { "Searching…" } else { "" }),
-                String::new(),
-                false,
-            ),
-            None if searching => (
-                "magnifyingglass",
-                locale::trf("No results for “%@”", &[&self.panes[i].query]),
-                String::new(),
-                false,
-            ),
-            None => ("folder", tr("This folder is empty"), String::new(), false),
-            Some(libc::EPERM) => (
-                "lock",
-                tr("Found can’t open this folder yet"),
-                tr("Give Found Full Disk Access in Privacy & Security, then try again."),
-                true,
-            ),
-            Some(libc::EACCES) => (
-                "lock",
-                tr("You don’t have permission to open this folder"),
-                tr("Its owner can change that with Get Info in Finder."),
-                false,
-            ),
-            Some(code) => (
-                "exclamationmark.triangle",
-                tr("This folder can’t be opened"),
-                platform::error(code),
-                false,
-            ),
-        };
-        col()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .px(px(24.))
-            .text_center()
-            .when(!icon.is_empty(), |d| d.child(symbol(icon, 38., t.faint)))
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.soft)
-                    .child(title),
-            )
-            .when(!detail.is_empty(), |d| {
-                d.child(
-                    div()
-                        .max_w(px(320.))
-                        .text_size(px(12.))
-                        .text_color(t.soft)
-                        .child(detail),
-                )
-            })
-            .when(privacy, |d| {
-                d.child(button(tr("Open Privacy Settings…"), "Privacy Settings", cx).mt(px(6.)))
-            })
-    }
-    /// A list with a scroll bar that shows while the pointer is over it.
-    pub fn scrolled(
-        &self,
-        id: impl Into<ElementId>,
-        list: impl IntoElement,
-        scroll: &UniformListScrollHandle,
-        cx: &mut Cx,
-    ) -> Div {
-        let t = look();
-        let same = |other: &UniformListScrollHandle| std::rc::Rc::ptr_eq(&other.0, &scroll.0);
-        let held = matches!(&self.grab, Some(Grab::Scroll(other, _)) if same(other));
-        let handle = scroll.clone();
-        let thumb = thumb(scroll).map(|(top, length)| {
-            div()
-                .id(id)
-                .absolute()
-                .right_0()
-                .top(px(top))
-                .h(px(length))
-                .w(px(12.))
-                .child(
-                    div()
-                        .absolute()
-                        .right(px(2.))
-                        .w(px(if held { 9. } else { 7. }))
-                        .h_full()
-                        .rounded_full()
-                        .bg(t.faint)
-                        .when(!held, |d| {
-                            d.invisible().group_hover("scrolled", |s| s.visible())
-                        }),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |app, e: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        let above = handle.0.borrow().base_handle.bounds().top();
-                        let from = f32::from(e.position.y - above) - top;
-                        app.grab = Some(Grab::Scroll(handle.clone(), from));
-                        cx.notify()
-                    }),
-                )
-        });
-        div()
-            .group("scrolled")
-            .relative()
-            .size_full()
-            .child(list)
-            .children(thumb)
-    }
-    fn start_marquee(&mut self, i: usize, e: &MouseDownEvent, cx: &mut Cx) {
-        let p = &mut self.panes[i];
-        let adds = e.modifiers.platform || e.modifiers.shift;
-        if !adds {
-            p.selected.clear()
-        }
-        if p.opts.mode != 2 {
-            let from = p.within(e.position);
-            let before = (*p.selected).clone();
-            self.grab = Some(Grab::Marquee(Box::new(Marquee {
-                pane: i,
-                from,
-                to: from,
-                before,
-            })))
-        }
-        self.follow(cx);
-        cx.notify()
-    }
-    /// The pointer moved: select what the rectangle now touches.
-    pub fn sweep(&mut self, m: &mut Marquee, at: Point<Pixels>) {
-        let density = self.settings.density;
-        let Some(p) = self.panes.get_mut(m.pane) else {
-            return;
-        };
-        let handle = p.scroll.0.borrow().base_handle.clone();
-        let bounds = handle.bounds();
-        // Past an edge the files come along.
-        let over = (at.y - bounds.bottom()).max(px(0.)) + (at.y - bounds.top()).min(px(0.));
-        if over != px(0.) {
-            let mut offset = handle.offset();
-            offset.y = (offset.y - over / 3.).clamp(-handle.max_offset().y, px(0.));
-            handle.set_offset(offset)
-        }
-        m.to = p.within(at);
-        let [left, right] = [m.from.x.min(m.to.x), m.from.x.max(m.to.x)].map(f32::from);
-        let [top, bottom] = [m.from.y.min(m.to.y), m.from.y.max(m.to.y)].map(f32::from);
-        let hit = if p.opts.mode == 0 {
-            p.grid.inside([left, top, right, bottom], p.rows.len())
-        } else {
-            let height = theme::row_height(density);
-            let first = ((top - 4.) / height).max(0.) as usize;
-            let end = ((((bottom - 4.) / height).max(0.)) as usize + 1).min(p.rows.len());
-            (first.min(end)..end).collect()
-        };
-        let mut next = m.before.clone();
-        next.extend(
-            hit.iter()
-                .filter_map(|j| Some(p.rows.get(*j)?.path.clone())),
-        );
-        if next != *p.selected {
-            p.cursor = hit.last().copied();
-            p.anchor = hit.first().copied();
-            p.selected = next.into()
-        }
-    }
-    fn outline(&self, i: usize) -> Option<Div> {
-        let Some(Grab::Marquee(m)) = self.grab.as_ref() else {
-            return None;
-        };
-        if m.pane != i || m.from == m.to {
-            return None;
-        }
-        let t = look();
-        let offset = self.panes[i].scroll.0.borrow().base_handle.offset();
-        let fill = Rgba {
-            a: 0.12,
-            ..t.accent
-        };
-        Some(
-            div()
-                .absolute()
-                .left(m.from.x.min(m.to.x))
-                .top(m.from.y.min(m.to.y) + offset.y)
-                .w((m.from.x - m.to.x).abs())
-                .h((m.from.y - m.to.y).abs())
-                .bg(fill)
-                .border_1()
-                .border_color(Rgba { a: 0.5, ..t.accent }),
-        )
-    }
     pub fn line_at(&mut self, i: usize, n: usize, j: usize, cx: &mut Cx) -> AnyElement {
         if self.panes.get(i).is_some_and(|p| j < p.rows_at(n).len()) {
             self.line(i, n, j, cx).into_any_element()
@@ -1038,40 +540,8 @@ impl Browser {
         }
     }
 }
-/// Where the thumb of a list is and how long, or nothing if all of it shows.
-fn thumb(scroll: &UniformListScrollHandle) -> Option<(f32, f32)> {
-    let state = scroll.0.borrow();
-    let shown = f32::from(state.base_handle.bounds().size.height);
-    let all = f32::from(state.last_item_size?.contents.height);
-    if all <= shown + 1. || shown <= 40. {
-        return None;
-    }
-    let length = (shown * shown / all).max(28.);
-    let part = -f32::from(state.base_handle.offset().y) / (all - shown);
-    Some((part.clamp(0., 1.) * (shown - length - 4.) + 2., length))
-}
-pub fn scroll_to(scroll: &UniformListScrollHandle, y: Pixels, from: f32) {
-    let Some((_, length)) = thumb(scroll) else {
-        return;
-    };
-    let handle = scroll.0.borrow().base_handle.clone();
-    let bounds = handle.bounds();
-    let room = f32::from(bounds.size.height) - length - 4.;
-    let part = (f32::from(y - bounds.top()) - from - 2.) / room;
-    let mut offset = handle.offset();
-    offset.y = -handle.max_offset().y * part.clamp(0., 1.);
-    handle.set_offset(offset)
-}
 fn p_active(p: &Pane) -> usize {
     p.before.len()
-}
-impl Pane {
-    /// A place in the window as one in the contents of the list.
-    fn within(&self, at: Point<Pixels>) -> Point<Pixels> {
-        let state = self.scroll.0.borrow();
-        let handle = &state.base_handle;
-        at - handle.bounds().origin - point(px(0.), handle.offset().y)
-    }
 }
 /// "folder › inside" for what is below the folder searched.
 fn location(e: &Entry, root: &Path) -> String {
@@ -1084,42 +554,5 @@ fn location(e: &Entry, root: &Path) -> String {
             .collect::<Vec<_>>()
             .join(" › "),
         Err(_) => paths::short(parent),
-    }
-}
-#[derive(Clone)]
-struct ColumnDrag(usize);
-impl Render for ColumnDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let t = look();
-        div().size(px(10.)).rounded_full().bg(t.accent)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[::core::prelude::v1::test]
-    fn a_rectangle_finds_the_icons_it_touches() {
-        let g = Grid {
-            columns: 3,
-            slot: 100.,
-            width: 80.,
-            height: 90.,
-            gap: 10.,
-            margin: 10.,
-        };
-        // Between the first two, then into the second row.
-        assert_eq!(g.inside([101., 0., 109., 500.], 8), Vec::<usize>::new());
-        assert_eq!(g.inside([101., 0., 130., 20.], 8), [1]);
-        assert_eq!(g.inside([0., 105., 310., 120.], 5), [3, 4]);
-        assert_eq!(g.inside([0., 0., 310., 1000.], 8).len(), 8);
-        assert!(g.inside([0., 900., 310., 1000.], 8).is_empty());
-    }
-    #[::core::prelude::v1::test]
-    fn icons_share_out_the_width() {
-        let g = Grid::new(72., 600.);
-        assert!(g.columns >= 2);
-        assert!((g.slot * g.columns as f32 + 2. * g.margin - 600.).abs() < 0.1);
-        assert_eq!(Grid::new(200., 50.).columns, 1);
     }
 }

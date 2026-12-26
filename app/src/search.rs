@@ -192,7 +192,7 @@ impl Browser {
                 div().flex_1().min_w_0().child(self.input.clone())
             } else {
                 let (text, ink) = if p.query.is_empty() {
-                    (tr("Search"), t.soft)
+                    (tr("Search this folder"), t.soft)
                 } else {
                     (p.query.clone(), t.ink)
                 };

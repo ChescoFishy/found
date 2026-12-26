@@ -77,7 +77,7 @@ impl Form {
             label,
             row()
                 .gap(px(8.))
-                .child(div().child(text))
+                .when(!text.is_empty(), |d| d.child(div().child(text)))
                 .child(view::button(title, cmd, cx).h(px(21.))),
         )
     }

@@ -13,6 +13,20 @@ pub const PAGES: [(&str, &str); 5] = [
 ];
 const LABEL: f32 = 190.;
 
+/// The window is as high as its page, like every settings window of macOS.
+fn as_high_as_needed() -> impl IntoElement {
+    // The title, the tabs and the space around the page.
+    const REST: f32 = 30. + 57. + 40.;
+    let measure = |b: Bounds<Pixels>, w: &mut Window, cx: &mut App| {
+        let now = w.viewport_size();
+        let height = (b.size.height + px(REST)).clamp(px(200.), px(760.)).ceil();
+        if (now.height - height).abs() > px(1.) {
+            w.defer(cx, move |w, _| w.resize(size(now.width, height)))
+        }
+    };
+    canvas(measure, |_, _, _, _| {}).absolute().size_full()
+}
+
 impl Browser {
     /// Change one of the settings that hold everywhere.
     fn set(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Settings)) {
@@ -94,7 +108,7 @@ impl Browser {
                     .overflow_y_scroll()
                     .px(px(26.))
                     .py(px(20.))
-                    .child(body),
+                    .child(div().relative().child(body).child(as_high_as_needed())),
             )
             .into_any_element()
     }
@@ -361,16 +375,7 @@ impl Browser {
             .gap()
             .row(
                 tr("Icon size:"),
-                row()
-                    .gap(px(8.))
-                    .child(self.step_button("minus", -1., cx))
-                    .child(
-                        div()
-                            .w(px(28.))
-                            .text_center()
-                            .child(format!("{:.0}", o.size)),
-                    )
-                    .child(self.step_button("plus", 1., cx)),
+                self.size_slider("icon-size", o.size, 130., None, cx),
             );
         for field in 1..5 {
             let on = o.columns.iter().any(|c| c.field == field && c.on);
@@ -388,27 +393,6 @@ impl Browser {
             )
         }
         form
-    }
-    fn step_button(&self, icon: &'static str, way: f32, cx: &mut Cx) -> Stateful<Div> {
-        let t = theme::look();
-        row()
-            .id(icon)
-            .role(Role::Button)
-            .aria_label(tr(if way > 0. {
-                "Larger Icons"
-            } else {
-                "Smaller Icons"
-            }))
-            .justify_center()
-            .size(px(22.))
-            .rounded(px(6.))
-            .bg(t.button)
-            .hover(move |s| s.bg(t.pressed))
-            .child(symbol(icon, 11., t.ink))
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.change_view(cx, |o| o.size = (o.size + way * 8.).clamp(40., 200.));
-                cx.notify()
-            }))
     }
     /// How one folder is shown. What is changed here holds for this folder,
     /// also when changing the view elsewhere means all folders.
@@ -567,7 +551,8 @@ impl Browser {
                 traffic_light_position: Some(point(px(12.), px(10.))),
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(540.), px(380.))),
+            is_resizable: false,
+            is_minimizable: false,
             ..Default::default()
         };
         let opened = cx.open_window(options, |w, cx| {

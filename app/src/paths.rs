@@ -107,7 +107,13 @@ pub fn shown(path: &Path) -> String {
                 title.as_str(),
                 "Desktop" | "Documents" | "Downloads" | "Pictures" | "Movies" | "Music"
             );
-    if known { tr(&title) } else { title }
+    if path == home().join(".Trash") {
+        tr("Trash")
+    } else if known {
+        tr(&title)
+    } else {
+        title
+    }
 }
 /// What all names start with, whatever the case it is written in.
 pub fn common(names: impl IntoIterator<Item = String>) -> String {

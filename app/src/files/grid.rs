@@ -1,0 +1,277 @@
+//! Files as icons: where each goes and how it looks.
+use super::*;
+
+/// Measures of the icon view, for one width and one icon size.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Grid {
+    pub columns: usize,
+    pub slot: f32,
+    pub width: f32,
+    pub height: f32,
+    pub gap: f32,
+    pub margin: f32,
+}
+/// Above the picture, below it, and below the name.
+const ABOVE: f32 = 8.;
+const BETWEEN: f32 = 7.;
+const BELOW: f32 = 8.;
+impl Grid {
+    pub fn new(side: f32, room: f32) -> Self {
+        let g = &look().theme.grid;
+        let width = (side + g.padding).max(g.narrowest);
+        let inside = (room - g.margin * 2.).max(width);
+        let columns = ((inside / (width + 4.)) as usize).max(1);
+        Self {
+            columns,
+            slot: inside / columns as f32,
+            width,
+            height: side + ABOVE + BETWEEN + 2. * line_of(g.size) + BELOW,
+            gap: g.gap,
+            margin: g.margin,
+        }
+    }
+    /// The items a rectangle touches, given from the top left of the first.
+    pub(super) fn inside(&self, [left, top, right, bottom]: [f32; 4], count: usize) -> Vec<usize> {
+        let first = ((top - self.margin) / (self.height + self.gap)).max(0.) as usize;
+        let mut hit = vec![];
+        for row in first.. {
+            let y = self.margin + row as f32 * (self.height + self.gap);
+            if y > bottom || row * self.columns >= count {
+                break;
+            }
+            if y + self.height < top {
+                continue;
+            }
+            for column in 0..self.columns {
+                let i = row * self.columns + column;
+                let x = self.margin + (column as f32 + 0.5) * self.slot - self.width / 2.;
+                if i < count && x < right && x + self.width > left {
+                    hit.push(i)
+                }
+            }
+        }
+        hit
+    }
+}
+fn line_of(size: f32) -> f32 {
+    (size * 1.25).round()
+}
+/// The name if two lines are enough for it, and otherwise its start and its
+/// end: that is where dates, numbers and extensions are. Also how wide it is.
+fn two_lines(text: String, width: f32, size: f32, weight: FontWeight, w: &Window) -> (String, f32) {
+    let measure = |text: &str| {
+        let run = TextRun {
+            len: text.len(),
+            font: Font {
+                weight,
+                ..font(look().theme.family)
+            },
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = SharedString::from(text.replace('\n', " "));
+        let system = w.text_system();
+        let lines = system.shape_text(text, px(size), &[run], Some(px(width)), None);
+        let line = lines.ok()?.into_iter().next()?;
+        (line.wrap_boundaries().len() < 2)
+            .then(|| f32::from(line.size(px(size)).width).ceil().min(width))
+    };
+    if let Some(wide) = measure(&text) {
+        return (text, wide);
+    }
+    let chars: Vec<_> = text.chars().collect();
+    let end: String = chars[chars.len().saturating_sub(12)..].iter().collect();
+    let shorter = |n: usize| {
+        let start: String = chars[..n].iter().collect();
+        format!("{}…{end}", start.trim_end())
+    };
+    let mut best = (shorter(1), width);
+    let (mut low, mut high) = (2, chars.len().saturating_sub(12));
+    while low <= high {
+        let middle = (low + high) / 2;
+        let attempt = shorter(middle);
+        if let Some(wide) = measure(&attempt) {
+            best = (attempt, wide);
+            low = middle + 1
+        } else {
+            high = middle - 1
+        }
+    }
+    best
+}
+impl Browser {
+    pub(super) fn icon_cell(&mut self, i: usize, j: usize, w: &Window, cx: &mut Cx) -> Div {
+        let t = look();
+        let p = &self.panes[i];
+        let rows = p.rows.clone();
+        let e = &rows[j];
+        let g = p.grid;
+        let side = p.opts.size;
+        let chosen = p.selected.contains(&e.path);
+        let shade = self.shade(i, chosen);
+        let renaming = self.renaming(i, &e.path);
+        let faint = e.is_hidden || self.cut.contains(&e.path);
+        let soft = |alpha| Rgba {
+            a: alpha,
+            ..t.accent
+        };
+        let bare = t.card.unwrap_or(rgba(0));
+        let (mut back, mut label) = match shade {
+            Shade::Plain => (bare, rgba(0)),
+            Shade::Chosen => (soft(0.18), t.selection),
+            Shade::Idle => (t.pressed, t.idle),
+        };
+        let mut ring = (if t.card.is_some() { 1. } else { 0. }, t.line);
+        match t.theme.grid.mark {
+            GridMark::Plate => {
+                if shade == Shade::Chosen
+                    && let Mark::Outline { width, .. } = t.theme.list.mark
+                {
+                    ring = (width, t.mark)
+                }
+            }
+            GridMark::Cell => {
+                if shade != Shade::Plain {
+                    (back, label) = (label, rgba(0))
+                }
+                if shade == Shade::Chosen {
+                    ring.1 = t.mark
+                }
+            }
+            GridMark::Ring(width) => match shade {
+                Shade::Plain => {}
+                Shade::Chosen => (back, ring) = (bare, (width, t.mark)),
+                Shade::Idle => (back, ring) = (bare, (width, t.idle)),
+            },
+        }
+        let whole = t.theme.grid.mark == GridMark::Cell;
+        let ink = if shade == Shade::Chosen {
+            t.chosen
+        } else {
+            t.ink
+        };
+        let picture = self.picture(e, side, cx);
+        let dots = self.dots(e, t.list, cx);
+        let plate = div()
+            .absolute()
+            .when_else(
+                whole,
+                |d| d.inset_0(),
+                |d| {
+                    d.left(px((g.width - side) / 2. - 7.))
+                        .top(px(ABOVE - 6.))
+                        .w(px(side + 14.))
+                        .h(px(side + 10.))
+                },
+            )
+            .rounded(px(t.theme.grid.corner))
+            .bg(back)
+            .border(px(ring.0))
+            .border_color(ring.1)
+            .when(shade == Shade::Plain, |d| {
+                d.group_hover("cell", |s| s.bg(t.hover))
+            });
+        let size = t.theme.grid.size;
+        let words = if renaming {
+            div().w_full().child(field(&self.input)).into_any_element()
+        } else {
+            let text = self.shown_name(e);
+            let room = g.width - 12. - dots.as_ref().map_or(0., |_| 24.);
+            let (text, wide) = two_lines(text, room, size, t.weight(e.is_folder()), w);
+            row()
+                .max_w_full()
+                .justify_center()
+                .items_start()
+                .gap(px(4.))
+                .children(dots.map(|d| d.pt(px((line_of(size) - 8.) / 2.))))
+                .child(
+                    div()
+                        // A little more, or rounding would break the line again.
+                        .w(px(wide + 12.))
+                        .flex_shrink_0()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(t.theme.grid.label_corner))
+                        .bg(label)
+                        .text_center()
+                        .child(self.styled(text, e, shade)),
+                )
+                .into_any_element()
+        };
+        let detail = if e.is_dir {
+            platform::kind(e).to_string()
+        } else {
+            format!("{} · {}", platform::kind(e), platform::bytes(e.size))
+        };
+        let cell = col()
+            .id(("cell", j))
+            .group("cell")
+            .relative()
+            .w(px(g.width))
+            .h(px(g.height))
+            .items_center()
+            .child(plate)
+            .child(
+                div()
+                    .relative()
+                    .mt(px(ABOVE))
+                    .when(faint, |d| d.opacity(0.45))
+                    .child(picture),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .mt(px(BETWEEN - 1.))
+                    .font_family(t.theme.family)
+                    .font_weight(t.weight(e.is_folder()))
+                    .text_size(px(size))
+                    .line_height(px(line_of(size)))
+                    .text_color(ink)
+                    .when(faint, |d| d.opacity(0.45))
+                    .child(words),
+            )
+            .when(!renaming, |d| {
+                d.tooltip(tip(format!("{}\n{detail}", name(&e.path))))
+            });
+        div()
+            .w(px(g.slot))
+            .flex()
+            .flex_shrink_0()
+            .justify_center()
+            .child(self.behave(cell, i, p_active(&self.panes[i]), j, e, chosen, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn a_rectangle_finds_the_icons_it_touches() {
+        let g = Grid {
+            columns: 3,
+            slot: 100.,
+            width: 80.,
+            height: 90.,
+            gap: 10.,
+            margin: 10.,
+        };
+        // Between the first two, then into the second row.
+        assert_eq!(g.inside([101., 0., 109., 500.], 8), Vec::<usize>::new());
+        assert_eq!(g.inside([101., 0., 130., 20.], 8), [1]);
+        assert_eq!(g.inside([0., 105., 310., 120.], 5), [3, 4]);
+        assert_eq!(g.inside([0., 0., 310., 1000.], 8).len(), 8);
+        assert!(g.inside([0., 900., 310., 1000.], 8).is_empty());
+    }
+    #[::core::prelude::v1::test]
+    fn icons_share_out_the_width() {
+        let g = Grid::new(72., 600.);
+        assert!(g.columns >= 2);
+        assert!((g.slot * g.columns as f32 + 2. * g.margin - 600.).abs() < 0.1);
+        assert_eq!(Grid::new(200., 50.).columns, 1);
+    }
+}

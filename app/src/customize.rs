@@ -167,7 +167,7 @@ impl Default for Layout {
             sections: vec![
                 Section::new(FAVORITES, places),
                 Section::new(MOST_USED, vec![]),
-                Section::new(LOCATIONS, vec!["/".into(), trash()]),
+                Section::new(LOCATIONS, vec![trash()]),
             ],
             excluded: Default::default(),
             visits: Default::default(),
