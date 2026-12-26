@@ -581,7 +581,7 @@ mod tests {
         f.file(&temp, "mine");
         let out = run(Work::Compress(vec![f.file("note", "note")]), false);
         assert_eq!(f.read(&temp), "mine");
-        assert_eq!(out.made.len(), 1);
+        assert_eq!(out.made, [f.0.join("note.zip")]);
     }
     #[::core::prelude::v1::test]
     fn compressing_leaves_other_archives_alone() {

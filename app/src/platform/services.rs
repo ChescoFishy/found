@@ -314,8 +314,12 @@ pub fn compress(files: &[PathBuf]) -> Result<PathBuf, String> {
     let made = command.status().is_ok_and(|s| s.success());
     let placed = made.then(|| {
         // Another file can take the name between looking and renaming.
-        (0..20).find_map(|_| {
-            let path = found_core::name::unique_path(&wanted, false, None);
+        (0..20).find_map(|attempt| {
+            let path = if attempt == 0 {
+                wanted.clone()
+            } else {
+                found_core::name::unique_path(&wanted, false, None)
+            };
             found_core::ops::rename(&part, &path).ok().map(|()| path)
         })
     });
