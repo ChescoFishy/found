@@ -531,7 +531,10 @@ impl Browser {
         let focused = |input: &Entity<input::TextInput>, cx: &Cx| {
             let on = input.focus_handle(cx).is_focused(w);
             div()
+                .px(px(5.))
+                .py(px(1.))
                 .rounded(px(6.))
+                .bg(t.field)
                 .border_1()
                 .border_color(if on { t.accent } else { t.line })
                 .child(input.clone())
@@ -590,10 +593,12 @@ impl Browser {
         };
         let conflicts = e.conflicts();
         let changes = e.changes();
-        let status = if conflicts > 0 {
-            trf("%d names are taken or can’t be used", &[&conflicts])
-        } else {
-            trf("%1$d of %2$d will change", &[&changes, &e.paths.len()])
+        let status = match (conflicts, changes) {
+            (1, _) => tr("1 name conflict must be resolved before renaming."),
+            (0, 0) => tr("No items will change."),
+            (0, 1) => tr("1 item will be renamed."),
+            (0, n) => trf("%d items will be renamed.", &[&n]),
+            (n, _) => trf("%d name conflicts must be resolved before renaming.", &[&n]),
         };
         let count = e.preview.len();
         let list = uniform_list(
@@ -619,8 +624,7 @@ impl Browser {
                             .px(px(8.))
                             .gap(px(8.))
                             .text_size(px(12.))
-                            .child(side().text_color(t.soft).child(name(&p.from)))
-                            .child(symbol("arrow.right", 9., t.faint))
+                            .child(side().child(name(&p.from)))
                             .child(
                                 side()
                                     .when(bad, |d| d.text_color(rgb(0xE0383E)))
@@ -633,6 +637,22 @@ impl Browser {
         )
         .size_full();
         let ready = conflicts == 0 && changes > 0;
+        let title = |text| {
+            div()
+                .flex_1()
+                .font_weight(FontWeight::MEDIUM)
+                .child(tr(text))
+        };
+        let titles = row()
+            .h(px(24.))
+            .flex_shrink_0()
+            .px(px(8.))
+            .gap(px(8.))
+            .text_size(px(11.))
+            .border_b_1()
+            .border_color(t.line)
+            .child(title("Current Name"))
+            .child(title("New Name"));
         sheet(560.)
             .child(heading(trf("Rename %d Items", &[&e.paths.len()])))
             .child(
@@ -648,14 +668,14 @@ impl Browser {
             )
             .child(form)
             .child(
-                div()
-                    .h(px(170.))
+                col()
+                    .h(px(196.))
                     .rounded(px(8.))
                     .border_1()
                     .border_color(t.line)
                     .bg(t.field)
-                    .py(px(4.))
-                    .child(list),
+                    .child(titles)
+                    .child(div().flex_1().min_h_0().child(list)),
             )
             .child(
                 row()

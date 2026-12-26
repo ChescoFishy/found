@@ -107,24 +107,23 @@ pub fn can_hide_extension(name: &str) -> bool {
         return false;
     }
     let stem = &name[..name.len() - ext.len() - 1];
-    // A dot, or one of those that only look like it.
-    let dot = |c| {
-        matches!(
-            c,
-            '.' | '·' | '․' | '‧' | '。' | '﹒' | '．' | '｡' | '٠' | '۰' | 'ꓸ'
-        )
-    };
-    let seems_an_ending = |part: &str| {
-        // Spaces and signs don't make it anything else.
-        let part: String = part.chars().filter(|c| c.is_alphanumeric()).collect();
-        let odd = !part.is_ascii() && part.chars().count() <= 5;
-        !part.is_empty() && (odd || about(&part).known)
-    };
-    if stem.split(dot).skip(1).any(seems_an_ending) {
+    let mut after_dots = stem.split('.').skip(1);
+    if ext.eq_ignore_ascii_case("app") {
+        // Any sign that isn't known here could pass for a dot, so only the
+        // plain ones will do, and dots only as in "Python 3.12".
+        let plain = |c: char| c.is_alphanumeric() || " .-_&+'’(),!".contains(c);
+        return stem.chars().all(plain)
+            && after_dots.all(|part| {
+                let number = part.split(' ').next().unwrap_or_default();
+                !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+            });
+    }
+    // Nothing else that is hidden runs, so another ending is only confusing.
+    if after_dots.any(|part| part.split(' ').any(|word| about(word).known)) {
         return false;
     }
     let about = about(ext);
-    ext.eq_ignore_ascii_case("app") || about.known && !about.runs
+    about.known && !about.runs
 }
 
 #[::core::prelude::v1::test]
@@ -133,17 +132,23 @@ fn only_harmless_extensions_can_go() {
     assert!(can_hide_extension("Safari.app"));
     assert!(!can_hide_extension("Notes 2.0"));
     assert!(!can_hide_extension("invoice.pdf.app"));
-    assert!(!can_hide_extension("invoice.p d f.jpg"));
-    assert!(!can_hide_extension("invoice\u{2024}pdf.app"));
-    assert!(!can_hide_extension("invoice\u{FF0E}pdf.app"));
-    assert!(!can_hide_extension("invoice\u{202E}fdp.app"));
-    assert!(!can_hide_extension("invoice.\u{200B}pdf.app"));
-    assert!(!can_hide_extension("invoice.pdf·.app"));
-    assert!(!can_hide_extension("invoice.pdf\u{2024}.app"));
-    assert!(!can_hide_extension("invoice.pdf . .app"));
-    assert!(!can_hide_extension("invoice.p\u{AD}df.app"));
-    assert!(!can_hide_extension("invoice.\u{440}df.app"));
-    assert!(can_hide_extension("Col·lecció.jpg"));
+    assert!(can_hide_extension("Python 3.12.app"));
+    assert!(can_hide_extension("Xcode 26.1 beta.app"));
+    assert!(!can_hide_extension("invoice.pdf copy.jpg"));
+    for trick in [
+        "invoice\u{2024}pdf.app",
+        "invoice\u{22C5}pdf.app",
+        "invoice\u{2E33}pdf.app",
+        "invoice.pdf (1).app",
+        "invoice.p d f.app",
+        "invoice.pdf .app",
+        "invoice.7z.app",
+        "invoice\u{202E}fdp.app",
+        "invoice.p\u{AD}df.app",
+        "invoice.\u{440}df.app",
+    ] {
+        assert!(!can_hide_extension(trick), "{trick:?}");
+    }
     assert!(!can_hide_extension("run.command"));
     assert!(!can_hide_extension(".zshrc"));
     assert_eq!(extension("a.tar.gz"), "gz");
