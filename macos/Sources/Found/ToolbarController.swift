@@ -17,7 +17,7 @@ final class ToolbarController: NSObject {
 
     static let defaultItems: [NSToolbarItem.Identifier] = [
         .toggleSidebar, .sidebarTrackingSeparator, navigation, .flexibleSpace,
-        viewModes, .init("secondPane"), .init("newFolder"), .init("paste"), search,
+        viewModes, .init("secondPane"), .init("newFolder"), search,
         .inspectorTrackingSeparator, .flexibleSpace, .init("inspector"),
     ]
 
@@ -30,7 +30,7 @@ final class ToolbarController: NSObject {
         toolbar.autosavesConfiguration = true
         host.window?.toolbarStyle = .unified
         host.window?.toolbar = toolbar
-        for change in [Preferences.changed, ViewSettings.changed, ShelfStore.changed] {
+        for change in [Preferences.changed, ViewSettings.changed, ShelfStore.changed, Clipboard.changed] {
             NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: change, object: nil)
         }
         NotificationCenter.default.addObserver(

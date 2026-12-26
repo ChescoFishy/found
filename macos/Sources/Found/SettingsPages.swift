@@ -12,6 +12,7 @@ struct SettingsPage {
             SettingsPage(title: L("General"), symbol: "gearshape", build: general),
             SettingsPage(title: L("Views"), symbol: "square.grid.2x2", build: views),
             SettingsPage(title: L("Files"), symbol: "doc", build: files),
+            SettingsPage(title: L("Sidebar"), symbol: "sidebar.leading", build: sidebar),
             SettingsPage(title: L("Themes"), symbol: "paintpalette", build: { $0.wide(ThemePicker()) }),
         ]
     }
@@ -23,6 +24,12 @@ struct SettingsPage {
         form.popUp(
             L("New tabs open:"), { [(L("The folder on show"), false), (L("The same as new windows"), true)] },
             get: { Preferences.newTabsStartOver }, set: { Preferences.newTabsStartOver = $0 })
+        form.checkbox(
+            L("Reopen windows and tabs from last time"), label: L("At launch:"),
+            get: { Preferences.restoresTabs }, set: { Preferences.restoresTabs = $0 })
+        form.checkbox(
+            L("Always show the tab bar"), label: L("Tabs:"),
+            get: { Preferences.alwaysShowsTabBar }, set: { Preferences.alwaysShowsTabBar = $0 })
         form.gap()
 
         let settings = ViewSettings.shared
@@ -69,6 +76,19 @@ struct SettingsPage {
             L("Show folder sizes"), label: L("Sizes:"),
             get: { Preferences.showFolderSizes }, set: { Preferences.showFolderSizes = $0 })
         form.note(L("Adding up a folder reads everything in it. macOS may ask for access to some of your folders."))
+    }
+
+    private static func sidebar(_ form: SettingsForm) {
+        let store = SidebarStore.shared
+        form.popUp(
+            L("Icon size:"), { Style.SidebarSize.allCases.map { ($0.title, $0) } },
+            get: { store.layout.iconSize }, set: { size in store.edit(L("Icon Size")) { $0.iconSize = size } })
+        form.popUp(
+            L("Most Used") + ":", { SidebarLayout.mostUsedCounts.map { (L("%d folders", $0), $0) } },
+            get: { store.layout.mostUsedCount }, set: { count in store.edit(L("Number of Folders")) { $0.mostUsedCount = count } })
+        form.gap()
+        form.button(L("Edit Sidebar…"), label: L("Sections and folders:")) { SidebarEditor.show(on: $0) }
+        form.note(L("You can also right-click anything in the sidebar, or drag it to another place."))
     }
 
     // MARK: Where windows start

@@ -161,6 +161,32 @@ final class Look {
         return (Look.isDark(view.effectiveAppearance) ? dark : light).selectionInk.brightness > 0.6
     }
 
+    /// Someone else's color on a surface of the theme: as it is where it can be
+    /// seen, and otherwise as little nearer to the ink as it takes.
+    func legible(_ color: NSColor, on surface: NSColor, toward ink: NSColor, ratio: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            var result = color
+            appearance.performAsCurrentDrawingAppearance {
+                guard let start = color.usingColorSpace(.sRGB), let end = ink.usingColorSpace(.sRGB),
+                      let under = surface.usingColorSpace(.sRGB) else { return }
+                result = start
+                for step in 1...10 where Look.contrast(result, under) < ratio {
+                    result = start.blended(withFraction: CGFloat(step) / 10, of: end) ?? end
+                }
+            }
+            return result
+        }
+    }
+
+    private static func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        func light(_ color: NSColor) -> CGFloat {
+            func linear(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
+        }
+        let (x, y) = (light(a), light(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
     // MARK: Symbols
 
     /// What stands between two steps of the path.
@@ -183,30 +209,36 @@ final class Look {
 
     /// The picture of a place in the sidebar. Tiles carry their own colors, the
     /// others are tinted by the view that shows them.
-    func placeImage(_ name: String) -> NSImage? {
-        if let ready = placeImages[name] { return ready }
+    func placeImage(_ name: String, _ size: Style.SidebarSize, _ color: NSColor?) -> NSImage? {
         let style = theme.sidebar
-        let size = style.iconSize > 0 ? style.iconSize : style.size
+        var key = name + size.rawValue
+        if case .tile = style.icons { key += color?.description ?? "" }
+        if let ready = placeImages[key] { return ready }
+        let points = max(9, (style.iconSize > 0 ? style.iconSize : style.size) + size.step * 1.5)
         func symbol(_ name: String, _ size: CGFloat) -> NSImage? {
             NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: size, weight: style.iconWeight))
         }
-        let filled = symbol(name + ".fill", size) ?? symbol(name, size)
+        // A symbol picked on a newer macOS may not exist here.
+        func filled(_ size: CGFloat) -> NSImage? {
+            symbol(name + ".fill", size) ?? symbol(name, size) ?? symbol("folder.fill", size)
+        }
         let image: NSImage?
         switch style.icons {
-        case .outline: image = symbol(name, size)
-        case .filled: image = filled
+        case .outline: image = symbol(name, points) ?? symbol("folder", points)
+        case .filled: image = filled(points)
         case .tile(let corner):
-            guard let glyph = symbol(name + ".fill", size * 0.62) ?? symbol(name, size * 0.62) else { return nil }
-            let side = size + 5
+            guard let glyph = filled(points * 0.62) else { return nil }
+            let side = points + 5
             let cut = NSImage(size: glyph.size, flipped: false) { [sidebar] rect in
                 glyph.draw(in: rect)
                 sidebar?.withAlphaComponent(1).setFill()
                 rect.fill(using: .sourceAtop)
                 return true
             }
-            image = NSImage(size: NSSize(width: side, height: side), flipped: false) { [sidebarIcon] rect in
-                sidebarIcon?.setFill()
+            let tile = color.map { legible($0, on: sidebar ?? window, toward: sidebarInk, ratio: 2.5) } ?? sidebarIcon
+            image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+                tile?.setFill()
                 NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner).fill()
                 cut.draw(in: NSRect(
                     x: rect.midX - glyph.size.width / 2, y: rect.midY - glyph.size.height / 2,
@@ -214,7 +246,7 @@ final class Look {
                 return true
             }
         }
-        placeImages[name] = image
+        placeImages[key] = image
         return image
     }
     private var placeImages: [String: NSImage] = [:]
@@ -232,6 +264,20 @@ final class Look {
         return font
     }
     private var fonts: [String: NSFont] = [:]
+
+    // MARK: Sidebar
+
+    /// The theme's own at medium, and a step down or up from there.
+    func sidebarFont(_ size: Style.SidebarSize) -> NSFont {
+        size == .medium ? sidebarFont : font(max(10, theme.sidebar.size + size.step), theme.sidebar.weight)
+    }
+
+    func sidebarRowHeight(_ size: Style.SidebarSize) -> CGFloat {
+        let own = theme.sidebar.rowHeight
+        guard !isSystem, own > 0 else { return size.rowHeight }
+        let font = sidebarFont(size)
+        return max(own + size.rowHeight - Style.SidebarSize.medium.rowHeight, ceil(font.ascender - font.descender) + 3)
+    }
     private(set) lazy var rowType = RowType(self)
 
     /// Any less, and icons or letters of two rows would touch.

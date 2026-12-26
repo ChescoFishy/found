@@ -59,7 +59,9 @@ enum MainMenu {
             .separator(),
             item(L("Open"), #selector(PaneController.openSelection), "o"),
             item(L("Open in New Tab"), #selector(PaneController.openInNewTab), "o", [.command, .control]),
+            // With tabs, macOS turns this into Close Tab and adds Close Window.
             item(L("Close"), #selector(NSWindow.performClose(_:)), "w"),
+            item(L("Reopen Closed Tab"), #selector(AppDelegate.reopenClosedTab), "t", [.command, .shift]),
             .separator(),
             item(L("Get Info"), #selector(BrowserWindowController.getInfo), "i"),
             item(L("Rename"), #selector(PaneController.renameSelection)),
@@ -165,6 +167,8 @@ enum MainMenu {
             .separator(),
             item(L("Two Panes"), #selector(BrowserWindowController.toggleSecondPane), "2", [.command, .shift]),
             item(L("Toggle Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
+            item(L("Always Show Tab Bar"), #selector(NSWindow.toggleTabBar(_:))),
+            item(L("Edit Sidebar…"), #selector(BrowserWindowController.editSidebar(_:))),
             .separator(),
             item(L("Show Hidden Files"), #selector(PaneController.toggleHidden), ".", [.command, .shift]),
             item(L("Show Folder Sizes"), #selector(AppDelegate.toggleFolderSizes)),
@@ -199,15 +203,43 @@ enum MainMenu {
         } + [
             .separator(),
             item(L("Go to Folder…"), #selector(BrowserWindowController.goToFolder), "g", [.command, .shift]),
+            item(L("Go to Copied Path"), #selector(PaneController.goToCopiedPath)),
             item(L("Command Palette…"), #selector(BrowserWindowController.showCommandPalette(_:)), "k"),
         ])
+    }
+
+    private static func tabItems() -> [NSMenuItem] {
+        // Safari's shortcuts work too, without a second line for each.
+        let more = [
+            item(L("Show Next Tab"), #selector(NSWindow.selectNextTab(_:)), "}"),
+            item(L("Show Previous Tab"), #selector(NSWindow.selectPreviousTab(_:)), "{"),
+        ]
+        let numbered = NSMenuItem(title: L("Go to Tab"), action: nil, keyEquivalent: "")
+        numbered.submenu = menu(L("Go to Tab"), (1...9).map { number in
+            item(number == 9 ? L("Last Tab") : "", #selector(BrowserWindow.goToTab), "\(number)", [.command, .control], tag: number)
+        })
+        for item in more + numbered.submenu!.items { item.allowsKeyEquivalentWhenHidden = true }
+        for item in more { item.isHidden = true }
+        return [
+            .separator(),
+            item(L("Show Next Tab"), #selector(NSWindow.selectNextTab(_:)), "\t", .control),
+            item(L("Show Previous Tab"), #selector(NSWindow.selectPreviousTab(_:)), "\u{19}", [.control, .shift]),
+        ] + more + [
+            numbered,
+            item(L("Show All Tabs"), #selector(NSWindow.toggleTabOverview(_:)), "\\", [.command, .shift]),
+            .separator(),
+            item(L("Duplicate Tab"), #selector(BrowserWindow.duplicateTab)),
+            item(L("Move Tab to New Window"), #selector(NSWindow.moveTabToNewWindow(_:))),
+            item(L("Close Other Tabs"), #selector(BrowserWindow.closeOtherTabs)),
+            item(L("Merge All Windows"), #selector(NSWindow.mergeAllWindows(_:))),
+        ]
     }
 
     private static func window() -> NSMenu {
         let menu = menu(L("Window"), [
             item(L("Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
             item(L("Zoom"), #selector(NSWindow.performZoom(_:))),
-        ])
+        ] + tabItems())
         NSApp.windowsMenu = menu
         return menu
     }

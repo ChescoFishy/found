@@ -356,6 +356,7 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
         table.setDraggingSourceOperationMask([.copy, .move, .link], forLocal: false)
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         table.onSideways = { [weak self] right in self?.moveSideways(right: right) }
+        table.onMiddleClick = { [weak self, unowned table] row in self?.pane.openTab(for: self?.item(in: table, at: row)) }
 
         column.items = pane.store.items(in: folder) ?? []
         column.displayedCount = column.items.count
@@ -458,7 +459,12 @@ final class ColumnsViewController: FileViewController, NSTableViewDataSource, NS
     }
 
     @objc private func doubleClick(_ table: NSTableView) {
-        if table.clickedRow >= 0 { pane.openSelection(nil) }
+        if table.clickedRow >= 0 { pane.open(item(in: table, at: table.clickedRow)) }
+    }
+
+    private func item(in table: NSTableView, at row: Int) -> FileItem? {
+        guard let items = column(table)?.items, items.indices.contains(row) else { return nil }
+        return items[row]
     }
 
     private func column(_ table: NSTableView) -> Column? { columns.first { $0.table === table } }

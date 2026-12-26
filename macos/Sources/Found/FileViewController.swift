@@ -117,7 +117,9 @@ class FileViewController: NSViewController {
     static func paths(on pasteboard: NSPasteboard) -> [String] {
         let urls = pasteboard.readObjects(
             forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
-        return (urls ?? []).map { $0.standardizedFileURL.path }
+        // Not standardized: that turns /private/tmp into /tmp, and then a file
+        // would no longer be recognized as the one it is.
+        return (urls ?? []).map { ($0 as NSURL).filePathURL?.path ?? $0.path }
     }
 
     private static func volume(of path: String) -> Int? {
@@ -154,17 +156,28 @@ class FileOutlineView: NSOutlineView {
     override func menu(for event: NSEvent) -> NSMenu? {
         contextMenu(for: event, pane: pane)
     }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2 else { return super.otherMouseUp(with: event) }
+        pane?.openTab(for: item(atRow: row(at: convert(event.locationInWindow, from: nil))) as? FileItem)
+    }
 }
 
 final class FileTableView: NSTableView {
     weak var pane: PaneController?
     /// Left and right arrows move between columns.
     var onSideways: ((_ right: Bool) -> Void)?
+    var onMiddleClick: ((_ row: Int) -> Void)?
     private lazy var hover = RowHover(self)
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { hover.start() }
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2 else { return super.otherMouseUp(with: event) }
+        onMiddleClick?(row(at: convert(event.locationInWindow, from: nil)))
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {

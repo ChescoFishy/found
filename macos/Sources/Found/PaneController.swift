@@ -58,11 +58,43 @@ final class PaneController: NSViewController {
     /// Cached selection snapshot, invalidated whenever the view's selection changes.
     private var cachedSelection: [FileItem]?
 
-    init(folder: String) {
-        self.folder = folder
+    /// Set until the tab this is in has been looked at. Nothing is read before.
+    private(set) var isAsleep = true
+
+    init(_ state: TabState.Pane) {
+        folder = state.folder
+        back = state.back
+        forward = state.forward
         options = ViewSettings.shared.options(for: folder)
         store = FolderStore(listing: options.listing)
         super.init(nibName: nil, bundle: nil)
+    }
+
+    var state: TabState.Pane {
+        .init(folder: folder, back: back.suffix(PaneController.mostHistory), forward: forward.suffix(PaneController.mostHistory))
+    }
+    private static let mostHistory = 50
+
+    func wake() {
+        guard isAsleep else { return }
+        isAsleep = false
+        // It may have been closed for days, and the folder is gone since.
+        let last = folder
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let place = PaneController.nearest(to: last)
+            DispatchQueue.main.async {
+                guard let self, self.loading == 0 else { return }
+                self.folder = place
+                self.go(to: place)
+            }
+        }
+    }
+
+    /// `folder`, or what is left of the way to it.
+    private static func nearest(to folder: String) -> String {
+        var place = folder
+        while !place.isFolder, place != "/" { place = place.parentFolder }
+        return place != folder && ["/", "/Volumes"].contains(place) ? NSHomeDirectory() : place
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -117,6 +149,10 @@ final class PaneController: NSViewController {
         dress()
         NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
         bar.trail.onGo = { [weak self] in self?.go(to: $0) }
+        bar.trail.onOpenTab = { [weak self] in self?.host?.openTab($0) }
+        bar.trail.onEdit = { [weak self] in self?.editPath(nil) }
+        bar.trail.onMenu = { [weak self] in self?.pathMenu(for: $0) }
+        bar.onPaste = { [weak self] in self?.paste(nil) }
         bar.trail.onDrop = { [weak self] paths, folder, move in
             FileOperations.shared.transfer(paths, to: folder, move: move) { self?.show($0, in: folder) }
         }
@@ -133,7 +169,6 @@ final class PaneController: NSViewController {
             self, selector: #selector(viewSettingsChanged), name: ViewSettings.changed, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(cutChanged), name: Clipboard.cutChanged, object: nil)
-        go(to: folder)
     }
 
     /// Surfaces of the theme, and where it wants the files and the bar.
@@ -511,6 +546,7 @@ final class PaneController: NSViewController {
             showEmptyMessage()
         }
         if Preferences.showFolderSizes { measure(path) }
+        bar.folder = path
         bar.showFreeSpace(of: path)
         host?.paneChanged(self)
     }
@@ -891,6 +927,7 @@ final class PaneController: NSViewController {
             bar.status = L("%1$d of %2$d selected", selected.count, content.count)
                 + (allSized ? " · " + Format.size(totalBytes) : "")
         }
+        bar.isSearching = isSearching
         // Search results come from all over, so say where the chosen one is.
         bar.path = isSearching && selected.count == 1 ? selected[0].path : content.targetFolder
         host?.selectionChanged(in: self, selection: selected)

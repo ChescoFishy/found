@@ -12,7 +12,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if !wasAskedToOpen { newWindow(nil) }
+        if wasAskedToOpen {
+            Session.setAsideLastWindows()
+        } else if !Session.restore() {
+            newWindow(nil)
+        }
         NSApp.activate()
         if let launchInterval {
             Perf.signposter.endInterval("AppLaunch", launchInterval)
@@ -31,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
         }
     }
+
+    func applicationWillTerminate(_ notification: Notification) { Session.save() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows { newWindow(nil) }
@@ -52,6 +58,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Only reached when no window is open; otherwise the window takes it.
     @objc func newWindowForTab(_ sender: Any?) { newWindow(sender) }
 
+    @objc func reopenClosedTab(_ sender: Any?) { Session.reopenTab() }
+
     @objc func showSettings(_ sender: Any?) { SettingsWindowController.shared.show() }
     /// Only reached when no window is open, like `newWindowForTab`.
     @objc func toggleHidden(_ sender: Any?) { ViewSettings.shared.setDefaults { $0.showsHidden.toggle() } }
@@ -65,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleHidden): item.state = ViewSettings.shared.defaults.showsHidden ? .on : .off
         case #selector(toggleFolderSizes): item.state = Preferences.showFolderSizes ? .on : .off
         case #selector(changeTheme): item.state = Theme.all[item.tag].id == Style.look.theme.id ? .on : .off
+        case #selector(reopenClosedTab): return Session.canReopenTab
         default: break
         }
         return true

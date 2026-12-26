@@ -21,7 +21,7 @@ final class SettingsForm: NSGridView {
         columnSpacing = 8
         rowAlignment = .firstBaseline
         translatesAutoresizingMaskIntoConstraints = false
-        for change in [Preferences.changed, ViewSettings.changed] {
+        for change in [Preferences.changed, ViewSettings.changed, SidebarStore.changed] {
             NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: change, object: nil)
         }
     }
@@ -109,6 +109,13 @@ final class SettingsForm: NSGridView {
             row.isHidden = text == nil
         }
         refreshers.last?()
+    }
+
+    /// A button for what has a window of its own.
+    func button(_ title: String, label: String = "", action: @escaping (NSWindow) -> Void) {
+        let button = NSButton(title: title, target: nil, action: nil)
+        connect(button) { [unowned button] in button.window.map(action) } refresh: {}
+        add(label, button)
     }
 
     /// An explanation of the row above.

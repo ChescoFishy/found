@@ -17,7 +17,24 @@ extension PaneController: NSMenuItemValidation {
         files.forEach { NSWorkspace.shared.open($0) }
         guard let first = folders.first else { return }
         go(to: first)
-        folders.dropFirst().forEach { host?.openTab($0) }
+        folders.dropFirst().forEach { host?.openTab($0, inBackground: true) }
+    }
+
+    /// A double click. With ⌘ a folder opens in a new tab, as in Finder; a
+    /// single ⌘-click is taken, it adds to the selection.
+    func open(_ clicked: FileItem?) {
+        let wantsTab = NSApp.currentEvent?.modifierFlags.contains(.command) == true
+        if !(wantsTab && openTab(for: clicked)) { openSelection(nil) }
+    }
+
+    /// Returns false if this is not a folder.
+    @discardableResult
+    func openTab(for item: FileItem?) -> Bool {
+        guard let item, !item.isPackage else { return false }
+        let real = PaneController.resolve(item)
+        guard real.isFolder else { return false }
+        host?.openTab(real)
+        return true
     }
 
     /// Follow links and Finder aliases to what they stand for.
@@ -29,7 +46,9 @@ extension PaneController: NSMenuItemValidation {
     }
 
     @objc func openInNewTab(_ sender: Any?) {
-        selection.filter(\.isFolder).forEach { host?.openTab($0.path) }
+        for (index, item) in selection.filter(\.isFolder).enumerated() {
+            host?.openTab(item.path, inBackground: index > 0)
+        }
     }
 
     @objc func openWith(_ sender: NSMenuItem) {
@@ -53,6 +72,29 @@ extension PaneController: NSMenuItemValidation {
     @objc func goForward(_ sender: Any?) { goForward() }
     @objc func goUp(_ sender: Any?) {
         if folder != "/" { go(to: folder.parentFolder, selecting: [folder]) }
+    }
+
+    private func visit(_ place: PathText.Place) {
+        place.isFolder ? go(to: place.path) : go(to: place.path.parentFolder, selecting: [place.path])
+    }
+
+    @objc func editPath(_ sender: Any?) {
+        bar.editPath(go: { [weak self] in self?.visit($0) }, end: { [weak self] hadFocus in
+            if hadFocus { self?.focus() }
+        })
+    }
+
+    @objc func goToCopiedPath(_ sender: Any?) {
+        guard let text = Clipboard.text else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let place = PathText.place(in: text)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let place { return self.visit(place) }
+                NSSound.beep()
+                self.announce(L("What was copied is not the path of anything here"), symbol: "questionmark.folder")
+            }
+        }
     }
 
     // MARK: Changing files
@@ -130,16 +172,41 @@ extension PaneController: NSMenuItemValidation {
         announce(L(cut ? "%@ ready to move" : "Copied %@", Format.count(chosen.count)), symbol: cut ? "scissors" : "doc.on.doc")
     }
 
+    /// Into the folder the menu was opened on, instead of the one on show.
+    @objc func pasteInto(_ sender: NSMenuItem) {
+        if let folder = sender.representedObject as? String { paste(into: folder, move: false) }
+    }
+
     private func paste(move: Bool) {
-        let wasCut = Clipboard.isMove
-        let sources = Clipboard.paths
-        guard !sources.isEmpty else { return }
+        // In columns the selected folder is where things go, but if that is
+        // the one that was copied, the copy belongs next to it.
         let place = target
-        let moves = move || wasCut
-        FileOperations.shared.transfer(sources, to: place, move: moves) { [weak self] made in
+        paste(into: Clipboard.paths.contains(place) ? place.parentFolder : place, move: move)
+    }
+
+    private func paste(into place: String, move: Bool) {
+        Clipboard.check()
+        let wasCut = Clipboard.isMove
+        receive(Clipboard.paths, in: place, move: move || wasCut) {
             if wasCut { Clipboard.finishMove() }
+        }
+    }
+
+    /// Bring files here and say so.
+    func receive(_ sources: [String], in place: String, move: Bool, then done: (() -> Void)? = nil) {
+        guard !sources.isEmpty else { return }
+        FileOperations.shared.transfer(sources, to: place, move: move) { [weak self] made in
+            done?()
             self?.show(made, in: place)
-            if !made.isEmpty { self?.announceArrival(of: made.count, moved: moves) }
+            guard !made.isEmpty else { return }
+            if place == self?.target || place == self?.folder {
+                self?.announceArrival(of: made.count, moved: move)
+            } else {
+                self?.announce(
+                    L(move ? "Moved %1$@ to “%2$@”" : "Copied %1$@ to “%2$@”",
+                      Format.count(made.count), SidebarController.quickName(for: place)),
+                    symbol: "checkmark.circle")
+            }
         }
     }
 
@@ -166,8 +233,7 @@ extension PaneController: NSMenuItemValidation {
     }
 
     @objc func addToFavorites(_ sender: Any?) {
-        let folders = selection.filter(\.isFolder).map(\.path)
-        Preferences.favorites += folders.filter { !Preferences.favorites.contains($0) }
+        SidebarStore.shared.pin(selection.filter(\.isFolder).map(\.path), action: L("Add to Sidebar"))
     }
 
     // MARK: Finder tags
@@ -276,7 +342,16 @@ extension PaneController: NSMenuItemValidation {
         case #selector(goUp): return folder != "/"
         case #selector(newFolder), #selector(newFile): return !isSearching
         case #selector(paste(_:)), #selector(pasteMoving):
-            return !isSearching && Clipboard.hasFiles
+            Clipboard.check()
+            return !isSearching && Clipboard.files != nil
+        case #selector(pasteInto): return Clipboard.files != nil
+        case #selector(editPath), #selector(openFolderInTab), #selector(copyFolderPath): return true
+        case #selector(goToCopiedPath):
+            switch Clipboard.copiedPath {
+            case .none: item.toolTip = nil; return false
+            case .perhaps: item.toolTip = nil; return true
+            case .known(let place): item.toolTip = place.path; return true
+            }
         case #selector(copyPath), #selector(openInTerminal): return true
         case #selector(renameSelection): return count >= 1
         case #selector(toggleTag(_:)):
@@ -310,6 +385,50 @@ extension PaneController: NSMenuItemValidation {
         }
     }
 
+    // MARK: Paths and pasting in menus
+
+    /// For a step of the path bar.
+    func pathMenu(for folder: String) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = folder
+        }
+        add(L("Edit Path"), #selector(editPath))
+        addGoToCopiedPath(to: menu)
+        menu.addItem(.separator())
+        add(L("Open in New Tab"), #selector(openFolderInTab))
+        add(L("Copy Path"), #selector(copyFolderPath))
+        addPasteInto(folder, to: menu)
+        return menu
+    }
+
+    @objc func openFolderInTab(_ sender: NSMenuItem) {
+        if let folder = sender.representedObject as? String { host?.openTab(folder) }
+    }
+
+    @objc func copyFolderPath(_ sender: NSMenuItem) {
+        guard let folder = sender.representedObject as? String else { return }
+        Clipboard.put(folder)
+        announce(L("Path copied"), symbol: "doc.on.doc")
+    }
+
+    private func addPasteInto(_ folder: String, to menu: NSMenu) {
+        Clipboard.check()
+        guard Clipboard.files != nil else { return }
+        let name = Clipboard.shortened(SidebarController.quickName(for: folder))
+        let item = menu.addItem(withTitle: L("Paste into “%@”", name), action: #selector(pasteInto), keyEquivalent: "")
+        item.target = self
+        item.representedObject = folder
+    }
+
+    /// Only when that is what was copied: most of the time it is not.
+    private func addGoToCopiedPath(to menu: NSMenu) {
+        if case .none = Clipboard.copiedPath { return }
+        menu.addItem(withTitle: L("Go to Copied Path"), action: #selector(goToCopiedPath), keyEquivalent: "").target = self
+    }
+
     func contextMenu() -> NSMenu {
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector) {
@@ -320,8 +439,10 @@ extension PaneController: NSMenuItemValidation {
             add(L("New Folder"), #selector(newFolder))
             add(L("New File"), #selector(newFile))
             menu.addItem(.separator())
-            add(L("Paste"), #selector(paste(_:)))
+            Clipboard.check()
+            add(Clipboard.pasteTitle, #selector(paste(_:)))
             menu.addItem(.separator())
+            addGoToCopiedPath(to: menu)
             add(L("Copy Path"), #selector(copyPath))
             add(L("Open in Terminal"), #selector(openInTerminal))
             menu.addItem(.separator())
@@ -348,6 +469,7 @@ extension PaneController: NSMenuItemValidation {
         menu.addItem(.separator())
         add(L("Cut"), #selector(cut(_:)))
         add(L("Copy"), #selector(copy(_:)))
+        if chosen.count == 1, chosen[0].isFolder { addPasteInto(chosen[0].path, to: menu) }
         add(L("Copy Path"), #selector(copyPath))
         add(L("Add to Shelf"), #selector(addToShelf(_:)))
         if host?.otherPane(than: self) != nil {

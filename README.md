@@ -31,16 +31,25 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 - Search as you type that ignores accents and word order
 - Folder sizes in the list (View menu)
 - New file (⌥⌘N), copy path (⌥⌘C), open in Terminal (⌥⌘T)
-- Go to Folder (⇧⌘G) with Tab completion
+- Go to Folder (⇧⌘G, or click the path) with Tab completion; paste a copied path to go there
+- Paste copied files with the button that appears next to the path, or by right-clicking a folder
+- Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T); windows and tabs come back at the next launch
 - Undo for moves, copies, renames and trash
 - View, order, icon size and list columns for all folders in Settings (⌘,) or for one folder and those inside it (⌘J)
 - A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
 - Icons that resize with a pinch, ⌘+ and ⌘−, or the slider
+- A sidebar of your own: sections, order, names, icons and colors (right-click it, or View > Edit Sidebar…), and a Most Used section that fills itself
 - A command palette (⌘K) for folders, files and every menu command
 
 ## Settings
 
 `ViewSettings.swift` holds how folders are shown: the global settings, and by path only what single folders do differently, in the app's own preferences and never in your folders. Panes ask it and follow its changes. Everything else is in `Preferences.swift`. The Settings window is built from the list in `SettingsPages.swift`: one entry per page, one line per option.
+
+## Tabs
+
+Tabs are the ones macOS gives every window; `BrowserWindow.swift` and `TabDrop.swift` add what those lack. `Session.swift` saves the open folders and their history in the app's preferences and keeps closed tabs until you quit. A tab in the background reads nothing until it is first shown.
+
+The clipboard is only looked at when a window comes to the front, when a menu opens or after copying in Found, never on a timer. If macOS would ask first, Found reads only what kind of content there is.
 
 ## Look and motion
 

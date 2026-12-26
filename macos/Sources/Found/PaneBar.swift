@@ -6,6 +6,10 @@ final class PaneBar: NSView {
     enum Role { case only, active, waiting }
 
     let trail = PathTrail()
+    /// Pasting without knowing a shortcut. There only when there is something to paste.
+    private let pasteButton = NSButton(title: "", target: nil, action: nil)
+    var onPaste: (() -> Void)?
+    private var editor: PathEditor?
     let viewOptions = ViewOptionsButton()
     private let label = NSTextField(labelWithString: "")
     private let stack: NSStackView
@@ -22,19 +26,26 @@ final class PaneBar: NSView {
     private var endOfAnnouncement: DispatchWorkItem?
 
     init() {
-        stack = NSStackView(views: [trail, label, viewOptions])
+        stack = NSStackView(views: [trail, pasteButton, label, viewOptions])
         super.init(frame: .zero)
+        pasteButton.bezelStyle = .accessoryBarAction
+        pasteButton.controlSize = .small
+        pasteButton.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)
+        pasteButton.target = self
+        pasteButton.action = #selector(paste)
+        pasteButton.wantsLayer = true
+        pasteButton.isHidden = true
+        pasteButton.setContentCompressionResistancePriority(PaneBar.yielding, for: .horizontal)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(showPaste), name: Clipboard.changed, object: nil)
         registerForDraggedTypes([.fileURL])
         label.lineBreakMode = .byTruncatingTail
         label.wantsLayer = true
-        // The path gives way first: it can fold, the count cannot. Neither may
-        // push the divider between two panes.
-        label.setContentCompressionResistancePriority(.dragThatCannotResizeWindow - 2, for: .horizontal)
-        // Only the folder's own name stays, whatever the width.
-        let name = trail.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
-        name.priority = .dragThatCannotResizeWindow - 1
-        name.isActive = true
-
+        // The path gives way first, as it can fold, but not to nothing.
+        label.setContentCompressionResistancePriority(PaneBar.yielding - 2, for: .horizontal)
+        let pathWidth = trail.widthAnchor.constraint(greaterThanOrEqualToConstant: 84)
+        pathWidth.priority = PaneBar.yielding - 1
+        pathWidth.isActive = true
         activeLine.boxType = .custom
         activeLine.borderWidth = 0
         activeLine.isHidden = true
@@ -63,6 +74,7 @@ final class PaneBar: NSView {
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 1),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        showPaste()
         restyle()
         NotificationCenter.default.addObserver(self, selector: #selector(restyle), name: Style.changed, object: nil)
     }
@@ -85,6 +97,9 @@ final class PaneBar: NSView {
         showRole()
         trail.restyle()
         viewOptions.dress()
+        pasteButton.font = look.isSystem ? .systemFont(ofSize: 11) : look.font(11, .medium)
+        dressPaste()
+        editor?.dress()
     }
 
     /// A line along the bar of the active pane, or around it if it has round ends.
@@ -96,6 +111,10 @@ final class PaneBar: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Weaker than what holds the divider between two panes in place, or words
+    /// that come and go down here would move it.
+    private static let yielding = NSLayoutConstraint.Priority.defaultLow - 1
 
     var role = Role.only {
         didSet {
@@ -109,35 +128,103 @@ final class PaneBar: NSView {
             if let slider, slider.doubleValue.rounded() != iconSize { slider.doubleValue = iconSize }
         }
     }
-    var showsSlider = false { didSet { placeSlider() } }
-    /// In a narrow pane the path needs the slider's place; pinching still works.
-    private var hasRoomForSlider = true { didSet { if hasRoomForSlider != oldValue { placeSlider() } } }
-
-    private func placeSlider() {
-        if showsSlider, hasRoomForSlider {
-            if slider == nil {
-                let s = NSSlider(
-                    value: iconSize, minValue: ViewOptions.iconSizes.lowerBound,
-                    maxValue: ViewOptions.iconSizes.upperBound, target: self, action: #selector(resized))
-                s.controlSize = .small
-                s.toolTip = L("Icon size")
-                s.setAccessibilityLabel(L("Icon size"))
-                s.widthAnchor.constraint(equalToConstant: 90).isActive = true
-                stack.addArrangedSubview(s)
-                s.trackFillColor = Style.look.isSystem ? nil : Style.look.accent
-                slider = s
+    var showsSlider = false {
+        didSet {
+            if showsSlider {
+                if slider == nil {
+                    let s = NSSlider(
+                        value: iconSize, minValue: ViewOptions.iconSizes.lowerBound,
+                        maxValue: ViewOptions.iconSizes.upperBound, target: self, action: #selector(resized))
+                    s.controlSize = .small
+                    s.toolTip = L("Icon size")
+                    s.setAccessibilityLabel(L("Icon size"))
+                    s.widthAnchor.constraint(equalToConstant: 90).isActive = true
+                    stack.addArrangedSubview(s)
+                    s.trackFillColor = Style.look.isSystem ? nil : Style.look.accent
+                    slider = s
+                }
+                slider?.doubleValue = iconSize
             }
-            slider?.doubleValue = iconSize
-            slider?.isHidden = false
-        } else {
-            slider?.isHidden = true
+            fitSlider()
         }
     }
     var status = "" { didSet { showLabel() } }
 
     var path: String {
         get { trail.path }
-        set { trail.path = newValue }
+        set {
+            guard newValue != trail.path else { return }
+            trail.path = newValue
+            showPaste()
+        }
+    }
+
+    /// The folder on show in the pane.
+    var folder = "" { didSet { trail.folder = folder } }
+    /// Results of a search come from all over: there is no “here” to paste into.
+    var isSearching = false { didSet { if isSearching != oldValue { showPaste() } } }
+
+    // MARK: Pasting
+
+    @objc private func paste() { onPaste?() }
+
+    @objc private func showPaste() {
+        let wasHidden = pasteButton.isHidden
+        guard let files = Clipboard.files, !isSearching else { return pasteButton.isHidden = true }
+        pasteButton.isHidden = false
+        pasteButton.title = Clipboard.pasteTitle
+        dressPaste()
+        let place = files.only == path ? path.parentFolder : path
+        pasteButton.toolTip = L("Paste into “%@”", SidebarController.quickName(for: place))
+        pasteButton.setAccessibilityLabel(Clipboard.pasteTitle)
+        fitPaste()
+        if wasHidden { Motion.arrive(pasteButton, duration: Motion.quick) }
+    }
+
+    /// The words and the picture in the theme's ink; the system does its own.
+    private func dressPaste() {
+        let look = Style.look
+        pasteButton.contentTintColor = look.isSystem ? nil : look.accent
+        guard !look.isSystem else { return pasteButton.title = pasteButton.title }
+        pasteButton.attributedTitle = NSAttributedString(
+            string: pasteButton.title, attributes: [.font: look.font(11, .medium), .foregroundColor: look.ink])
+    }
+
+    /// In a narrow pane the path needs the room more than the words do.
+    private func fitPaste() {
+        let position: NSControl.ImagePosition = bounds.width < 460 ? .imageOnly : .imageLeading
+        if pasteButton.imagePosition != position { pasteButton.imagePosition = position }
+    }
+
+    /// The view options next to it have the same slider.
+    private func fitSlider() {
+        guard let slider else { return }
+        let isHidden = !showsSlider || bounds.width < 400
+        if slider.isHidden != isHidden { slider.isHidden = isHidden }
+    }
+
+    // MARK: The path as text
+
+    /// Calls `go` with where to go to, and `end` once the steps are back.
+    func editPath(go: @escaping (PathText.Place) -> Void, end: @escaping (_ hadFocus: Bool) -> Void) {
+        if let editor { return editor.begin() }
+        let editor = PathEditor(folder: folder)
+        self.editor = editor
+        editor.frame = bounds.insetBy(dx: 8, dy: 0).offsetBy(dx: 0, dy: -0.5)
+        editor.autoresizingMask = [.width, .height]
+        editor.onGo = go
+        editor.onEnd = { [weak self] hadFocus in
+            guard let self else { return }
+            self.stack.isHidden = false
+            self.editor?.removeFromSuperview()
+            self.editor = nil
+            end(hadFocus)
+        }
+        addSubview(editor)
+        stack.isHidden = true
+        editor.wantsLayer = true
+        Motion.arrive(editor, duration: Motion.quick)
+        editor.begin()
     }
 
     func showFreeSpace(of folder: String) {
@@ -161,8 +248,11 @@ final class PaneBar: NSView {
             .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
         let message = NSMutableAttributedString(attachment: attachment)
         message.append(NSAttributedString(string: "  " + text))
+        let oneLine = NSMutableParagraphStyle()
+        oneLine.lineBreakMode = .byTruncatingTail
         message.addAttributes(
-            [.font: Style.look.font(Style.look.theme.bar.size, .medium), .foregroundColor: Style.look.ink],
+            [.font: Style.look.font(Style.look.theme.bar.size, .medium), .foregroundColor: Style.look.ink,
+             .paragraphStyle: oneLine],
             range: NSRange(location: 0, length: message.length))
         announcement = message
         Motion.crossFade(label, duration: Motion.quick)
@@ -184,8 +274,9 @@ final class PaneBar: NSView {
 
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
-        if size.width > 0 { hasRoomForSlider = size.width >= 345 }
         showLabel()
+        fitPaste()
+        fitSlider()
     }
 
     private func showLabel() {

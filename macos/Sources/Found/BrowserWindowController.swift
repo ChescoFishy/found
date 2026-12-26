@@ -2,7 +2,7 @@ import AppKit
 
 /// A window (or tab): sidebar, one or two panes, and the inspector.
 final class BrowserWindowController: NSWindowController, NSWindowDelegate {
-    private static var open: Set<BrowserWindowController> = []
+    private(set) static var open: Set<BrowserWindowController> = []
 
     private let split = NSSplitViewController()
     private let sidebar = SidebarController()
@@ -17,21 +17,50 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Open a window on `folder`, as a tab of `sibling` if given.
     @discardableResult
-    static func show(_ folder: String, asTabOf sibling: NSWindow? = nil) -> BrowserWindowController {
-        let controller = BrowserWindowController(folder: folder)
+    static func show(_ folder: String, asTabOf sibling: NSWindow? = nil, inBackground: Bool = false) -> BrowserWindowController {
+        show(TabState(folder: folder), asTabOf: sibling, inBackground: inBackground)
+    }
+
+    /// A tab goes right after `sibling` unless it has a place of its own. In
+    /// the background it reads nothing from the disk until it is looked at.
+    @discardableResult
+    static func show(
+        _ state: TabState, asTabOf sibling: NSWindow? = nil, at index: Int? = nil,
+        inBackground: Bool = false, frame: String? = nil
+    ) -> BrowserWindowController {
+        let controller = BrowserWindowController(state)
+        guard let window = controller.window as? BrowserWindow else { return controller }
         open.insert(controller)
-        if let sibling, let window = controller.window {
-            sibling.addTabbedWindow(window, ordered: .above)
+        if let sibling {
+            if let index, let group = sibling.tabGroup {
+                group.insertWindow(window, at: min(index, group.windows.count))
+            } else {
+                sibling.addTabbedWindow(window, ordered: .above)
+            }
+        } else {
+            if let frame {
+                window.setFrame(from: frame)
+            } else if let front = NSApp.mainWindow as? BrowserWindow {
+                // On top of the other it would look as if nothing had happened.
+                window.setFrame(front.frame, display: false)
+                window.cascadeTopLeft(from: window.cascadeTopLeft(from: .zero))
+            }
+            window.showTabBarIfWanted()
         }
-        controller.window?.makeKeyAndOrderFront(nil)
-        controller.activePane.focus()
+        if !inBackground {
+            controller.wake()
+            window.makeKeyAndOrderFront(nil)
+            controller.activePane.focus()
+        }
+        Session.changed()
         return controller
     }
 
-    private init(folder: String) {
-        activePane = PaneController(folder: folder)
+    private init(_ state: TabState) {
+        let panes = state.panes.map(PaneController.init)
+        activePane = panes[state.panes.indices.contains(state.active) ? state.active : 0]
         inspectorItem = NSSplitViewItem(inspectorWithViewController: inspector)
-        let window = NSWindow(
+        let window = BrowserWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1080, height: 660),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: true)
@@ -45,16 +74,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         inspectorItem.isCollapsed = true
         split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(inspectorItem)
-        add(activePane)
+        panes.forEach(add)
+        assignRoles()
         sidebar.onGo = { [weak self] in self?.activePane.go(to: $0) }
         sidebar.onOpenTab = { [weak self] in self?.openTab($0) }
 
         window.contentViewController = split
         window.setContentSize(NSSize(width: 1080, height: 660))
         window.minSize = NSSize(width: 560, height: 320)
-        window.tabbingMode = .preferred
         window.tabbingIdentifier = "browser"
         window.isReleasedWhenClosed = false
+        window.isRestorable = false // Session does that, tab by tab
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("Browser")
@@ -63,6 +93,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(dress), name: Style.changed, object: nil)
         split.splitView.layoutSubtreeIfNeeded()
         split.splitView.setPosition(210, ofDividerAt: 0)
+        splitEvenly()
         for change in [Notification.Name.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange] {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(willUndo), name: change, object: FileOperations.shared.undoManager)
@@ -74,6 +105,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         inspectorObservation = inspectorItem.observe(\.isCollapsed, options: [.initial]) { [weak self] item, _ in
             self?.inspector.isOpen = !item.isCollapsed
         }
+        TabDrop.attach(to: self)
+        paneChanged(activePane)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -92,11 +125,21 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         palette?.tearDown()
         palette = nil
+        Session.tabWillClose(self)
         BrowserWindowController.open.remove(self)
     }
     func windowDidBecomeKey(_ notification: Notification) {
-        Clipboard.check()
-        toolbar?.refresh()
+        wake()
+        // Also when Found comes back from another app. At launch the window goes first.
+        DispatchQueue.main.async { [weak self] in
+            Clipboard.check()
+            self?.toolbar?.refresh()
+        }
+        Session.changed()
+    }
+    /// Closing the tab in front can bring up another without giving it the keyboard.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if window?.occlusionState.contains(.visible) == true { wake() }
     }
     func windowDidResignKey(_ notification: Notification) { palette?.close() }
 
@@ -114,7 +157,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     override func newWindowForTab(_ sender: Any?) {
         openTab(Preferences.newTabsStartOver ? AppDelegate.startFolder : activePane.folder)
     }
-    func openTab(_ folder: String) { BrowserWindowController.show(folder, asTabOf: window) }
+    func openTab(_ folder: String, inBackground: Bool = false) {
+        BrowserWindowController.show(folder, asTabOf: window, inBackground: inBackground)
+    }
+
+    /// Everything needed to open this tab again.
+    var state: TabState {
+        TabState(panes: panes.map(\.state), active: panes.firstIndex { $0 === activePane } ?? 0)
+    }
+
+    /// The tab is about to be seen for the first time.
+    private func wake() { panes.forEach { $0.wake() } }
 
     // MARK: Panes
 
@@ -135,14 +188,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             split.removeSplitViewItem(split.splitViewItem(for: other)!)
             panes.removeAll { $0 === other }
         } else {
-            let half = activePane.view.frame.minX + activePane.view.frame.width / 2
-            let pane = PaneController(folder: activePane.folder)
+            let pane = PaneController(.init(folder: activePane.folder))
             add(pane)
-            split.splitView.setPosition(half, ofDividerAt: 1)
+            pane.wake()
+            splitEvenly()
             Motion.arrive(pane.view, from: CGVector(dx: 60, dy: 0))
         }
         activePane.showNewWidth()
         assignRoles()
+        Session.changed()
+    }
+
+    /// Two panes share the room between them. AppKit may wrap a pane in a view
+    /// of its own, so its frame alone does not say where it is.
+    private func splitEvenly() {
+        guard panes.count == 2 else { return }
+        let view = split.splitView
+        view.layoutSubtreeIfNeeded()
+        let room = panes.map { $0.view.convert($0.view.bounds, to: view) }
+        view.setPosition((room[0].minX + room[1].maxX) / 2, ofDividerAt: 1)
     }
 
     private func assignRoles() {
@@ -166,14 +230,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func paneChanged(_ pane: PaneController) {
         guard pane === activePane, let window else { return }
         let path = pane.folder
-        window.title = path == "/" ? "/" : FileItem.shown(path.fileName)
+        window.title = SidebarController.quickName(for: path)
+        window.tab.toolTip = path
         window.representedURL = path.fileURL
+        Session.changed()
         // Resolve localized title (e.g. Desktop -> Escritorio) off the main thread.
-        DispatchQueue.global(qos: .utility).async { [weak self, weak window] in
-            let localized = FileManager.default.displayName(atPath: path)
-            DispatchQueue.main.async {
-                guard let self, self.activePane.folder == path, let window, window.title != localized else { return }
-                window.title = localized
+        // A tab nobody has looked at yet leaves the disk alone.
+        if !pane.isAsleep {
+            DispatchQueue.global(qos: .utility).async { [weak self, weak window] in
+                let localized = FileManager.default.displayName(atPath: path)
+                DispatchQueue.main.async {
+                    guard let self, self.activePane.folder == path, let window, window.title != localized else { return }
+                    window.title = localized
+                }
             }
         }
         sidebar.highlight(path)
@@ -208,62 +277,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         palette = target
         target.show()
     }
+    @objc func editSidebar(_ sender: Any?) { sidebar.edit(sender) }
     @objc func goToFavorite(_ sender: NSMenuItem) {
         if let path = sender.representedObject as? String { activePane.go(to: path) }
     }
 
-    @objc func goToFolder(_ sender: Any?) {
-        guard let window else { return }
-        let alert = NSAlert()
-        alert.messageText = L("Go to Folder")
-        alert.informativeText = L("Press Tab to complete the path.")
-        let field = PathField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
-        field.stringValue = (activePane.folder as NSString).abbreviatingWithTildeInPath + "/"
-        alert.accessoryView = field
-        alert.addButton(withTitle: L("Go"))
-        alert.addButton(withTitle: L("Cancel"))
-        alert.window.initialFirstResponder = field
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self else { return }
-            let path = (field.stringValue as NSString).expandingTildeInPath
-            if path.isFolder {
-                self.activePane.go(to: path)
-            } else if path.itemExists {
-                self.activePane.go(to: path.parentFolder, selecting: [path])
-            } else {
-                NSSound.beep()
-            }
-        }
-    }
-}
-
-/// A text field where Tab completes folder names, as in a shell.
-private final class PathField: NSTextField, NSTextFieldDelegate {
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        delegate = self
-        cell?.usesSingleLineMode = true
-        cell?.isScrollable = true
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(insertTab(_:)) else { return false }
-        let typed = (stringValue as NSString).expandingTildeInPath
-        let isWhole = stringValue.hasSuffix("/")
-        let parent = isWhole ? typed : typed.parentFolder
-        let start = isWhole ? "" : typed.fileName
-        let options = ((try? Core.list(parent, showHidden: start.hasPrefix("."), order: .init())) ?? [])
-            .filter { $0.isDirectory && $0.name.lowercased().hasPrefix(start.lowercased()) }.map(\.name)
-        guard var match = options.first else { NSSound.beep(); return true }
-        for option in options.dropFirst() {
-            match = match.commonPrefix(with: option, options: .caseInsensitive)
-        }
-        guard !match.isEmpty else { return true }
-        let path = (parent.appending(name: match) as NSString).abbreviatingWithTildeInPath
-        stringValue = path + (options.count == 1 ? "/" : "")
-        textView.selectedRange = NSRange(location: (stringValue as NSString).length, length: 0)
-        return true
-    }
+    @objc func goToFolder(_ sender: Any?) { activePane.editPath(sender) }
 }
