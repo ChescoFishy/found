@@ -55,9 +55,10 @@ enum Core {
 
         var key = Key.name
         var ascending = true
+        var foldersFirst = true
 
         fileprivate var raw: FdOrder {
-            FdOrder(by: key.rawValue, ascending: ascending, folders_first: true)
+            FdOrder(by: key.rawValue, ascending: ascending, folders_first: foldersFirst)
         }
     }
 

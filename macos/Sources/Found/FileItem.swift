@@ -44,10 +44,55 @@ final class FileItem: NSObject {
     var displayName: String {
         if let resolvedDisplayName { return resolvedDisplayName }
         let shown = FileItem.shown(entry.name)
-        if entry.isPackage, shown.lowercased().hasSuffix(".app") {
-            return String(shown.dropLast(4))
+        let hides = entry.isPackage && shown.lowercased().hasSuffix(".app") || !Preferences.showsExtensions && !isFolder
+        guard hides, FileItem.canHideExtension(of: shown) else { return shown }
+        return String(shown.dropLast(shown.fileExtension.count + 1))
+    }
+
+    /// Whether the name ends in an extension to step back.
+    var showsExtension: Bool {
+        !entry.isDirectory && (Preferences.showsExtensions || !FileItem.canHideExtension(of: entry.name))
+    }
+
+    /// Only an extension that adds nothing to the icon can go. In "Notes 2.0"
+    /// the end is part of the name, "invoice.pdf.app" must not pass for a PDF,
+    /// and what runs something when opened should say so.
+    private static func canHideExtension(of name: String) -> Bool {
+        let ext = name.fileExtension
+        guard !ext.isEmpty else { return false }
+        let stem = name.dropLast(ext.count + 1)
+        // Spaces and characters that can't be seen don't make it another ending.
+        if let inner = stem.split(separator: ".", omittingEmptySubsequences: false).dropFirst().last,
+           knows(String(String.UnicodeScalarView(inner.unicodeScalars.filter(CharacterSet.alphanumerics.contains)))) {
+            return false
         }
-        return shown
+        return ext.lowercased() == "app" || knows(ext) && !runs(ext)
+    }
+
+    private static var known: [String: Bool] = [:]
+    private static func knows(_ ext: String) -> Bool {
+        guard !ext.isEmpty else { return false }
+        return remember(ext, in: &known) { UTType(filenameExtension: $0)?.isDynamic == false }
+    }
+
+    private static var running: [String: Bool] = [:]
+    private static func runs(_ ext: String) -> Bool {
+        remember(ext, in: &running) { ext in
+            // These have types that don't say it.
+            if ["command", "tool", "terminal", "workflow", "action", "pkg", "mpkg", "jar", "scpt", "scptd",
+                "webloc", "inetloc", "fileloc", "url"].contains(ext) { return true }
+            guard let type = UTType(filenameExtension: ext) else { return false }
+            return [.executable, .script, .application, .internetLocation].contains(where: type.conforms)
+        }
+    }
+
+    /// Asked for every row, and the answer never changes.
+    private static func remember(_ ext: String, in answers: inout [String: Bool], _ ask: (String) -> Bool) -> Bool {
+        let key = ext.lowercased()
+        if let answer = answers[key] { return answer }
+        let answer = ask(key)
+        answers[key] = answer
+        return answer
     }
 
     /// Instant cached or type-based icon; never blocks the main thread on disk I/O.
@@ -89,15 +134,29 @@ enum Format {
         return byteFormatter.string(fromByteCount: bytes)
     }
 
-    private static let dates: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        formatter.doesRelativeDateFormatting = true
-        return formatter
+    private static let dates: [Preferences.DateStyle: DateFormatter] = {
+        var all: [Preferences.DateStyle: DateFormatter] = [:]
+        for style in Preferences.DateStyle.allCases {
+            let formatter = DateFormatter()
+            formatter.timeStyle = .short
+            switch style {
+            case .relative:
+                formatter.dateStyle = .medium
+                formatter.doesRelativeDateFormatting = true
+            case .short: formatter.dateStyle = .short
+            case .long: formatter.dateStyle = .medium
+            case .sortable:
+                // Digits in this order are a standard, not a matter of language.
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.dateFormat = "yyyy-MM-dd HH:mm"
+            }
+            all[style] = formatter
+        }
+        return all
     }()
 
-    static func date(_ date: Date) -> String { dates.string(from: date) }
+    static func date(_ date: Date) -> String { self.date(date, as: Preferences.dateStyle) }
+    static func date(_ date: Date, as style: Preferences.DateStyle) -> String { dates[style]!.string(from: date) }
 
     private static func dates(_ template: String) -> DateFormatter {
         let formatter = DateFormatter()
