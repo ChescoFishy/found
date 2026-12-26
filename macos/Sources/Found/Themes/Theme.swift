@@ -28,6 +28,7 @@ struct Theme {
         .found,
         .greenbar,
         .contact,
+        .platform,
         .celadon,
         .cyanotype,
         .herbarium,

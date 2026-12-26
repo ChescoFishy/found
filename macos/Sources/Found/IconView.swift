@@ -307,7 +307,11 @@ final class IconView: NSView, FileFace, NSCollectionViewElement {
         }
         var ring: (width: CGFloat, color: NSColor) = (look.card == nil ? 0 : 1, look.line)
         switch look.theme.grid.mark {
-        case .plateAndLabel: break
+        case .plateAndLabel:
+            // Outlined rows in the list, outlined plates here.
+            if state == .selected || state == .dropTarget, case .outline(_, _, let width) = look.theme.list.mark {
+                ring = (width, look.selectionMark)
+            }
         case .cell:
             if state != .plain { (back, label) = (label, .clear) }
             if state == .selected || state == .dropTarget { ring = (ring.width, look.selectionMark) }
