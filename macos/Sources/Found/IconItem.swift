@@ -67,6 +67,8 @@ final class IconItem: NSCollectionViewItem {
     private var request: QLThumbnailGenerator.Request?
     /// Monotonic token checked off-main so reused cells skip stale raster work.
     private let generation = OSAllocatedUnfairLock(initialState: 0)
+    /// How large the icon is meant to be.
+    private var side: CGFloat = 72
     /// The size of preview on show or on its way.
     private var loadedSide: CGFloat = 0
 
@@ -109,12 +111,13 @@ final class IconItem: NSCollectionViewItem {
         item.map(toolTip(for:))
     }
 
-    func show(_ item: FileItem, onOpen: @escaping () -> Void) {
+    func show(_ item: FileItem, side: CGFloat, onOpen: @escaping () -> Void) {
         let path = item.path
         self.item = item
+        self.side = side
         currentPath = path
         self.onOpen = onOpen
-        face.show(item.displayName, dimsExtension: !item.entry.isDirectory)
+        face.show(item.displayName, dimsExtension: item.showsExtension)
         face.showFading(of: item)
         if let readyTags = FinderTags.shared.cached(for: item) {
             face.show(readyTags)
@@ -166,7 +169,8 @@ final class IconItem: NSCollectionViewItem {
     private static func previewSide(for side: CGFloat) -> CGFloat { side <= 64 ? 64 : side <= 128 ? 128 : 200 }
 
     private func resized() {
-        if IconItem.previewSide(for: Preferences.iconSize) != loadedSide { loadThumbnail() }
+        side = (collectionView as? FileCollectionView)?.pane?.options.iconSize ?? side
+        if IconItem.previewSide(for: side) != loadedSide { loadThumbnail() }
     }
 
     private func loadThumbnail() {
@@ -178,7 +182,7 @@ final class IconItem: NSCollectionViewItem {
             return state
         }
         let path = item.path
-        let side = IconItem.previewSide(for: Preferences.iconSize)
+        let side = IconItem.previewSide(for: side)
         loadedSide = side
         let scale = max(1, (view.window?.backingScaleFactor ?? 2).rounded())
         let colorSpace = view.window?.colorSpace?.cgColorSpace ?? IconItem.fallbackColorSpace

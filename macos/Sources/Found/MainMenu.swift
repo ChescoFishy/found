@@ -36,6 +36,8 @@ enum MainMenu {
         return menu("Found", [
             item(L("About Found"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
+            item(L("Settings…"), #selector(AppDelegate.showSettings), ","),
+            .separator(),
             item(L("Empty Trash…"), #selector(AppDelegate.emptyTrash), "\u{8}", [.command, .shift]),
             .separator(),
             services,
@@ -132,7 +134,7 @@ enum MainMenu {
         let sort = NSMenuItem(title: L("Sort By"), action: nil, keyEquivalent: "")
         sort.submenu = menu(L("Sort By"), names.map { key, name in
             item(name, #selector(PaneController.changeOrder), tag: Int(key.rawValue))
-        })
+        } + [.separator(), item(L("Folders First"), #selector(PaneController.toggleFoldersFirst))])
         return sort
     }
 
@@ -152,8 +154,9 @@ enum MainMenu {
             item(L("Toggle Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             item(L("Always Show Tab Bar"), #selector(NSWindow.toggleTabBar(_:))),
             .separator(),
-            item(L("Show Hidden Files"), #selector(AppDelegate.toggleHidden), ".", [.command, .shift]),
+            item(L("Show Hidden Files"), #selector(PaneController.toggleHidden), ".", [.command, .shift]),
             item(L("Show Folder Sizes"), #selector(AppDelegate.toggleFolderSizes)),
+            item(L("View Options for This Folder…"), #selector(PaneController.showViewOptions), "j"),
         ])
     }
 
@@ -209,8 +212,6 @@ enum MainMenu {
             item(L("Move Tab to New Window"), #selector(NSWindow.moveTabToNewWindow(_:))),
             item(L("Close Other Tabs"), #selector(BrowserWindow.closeOtherTabs)),
             item(L("Merge All Windows"), #selector(NSWindow.mergeAllWindows(_:))),
-            .separator(),
-            item(L("Reopen Tabs at Next Launch"), #selector(AppDelegate.toggleRestoresTabs)),
         ]
     }
 

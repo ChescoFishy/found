@@ -8,6 +8,7 @@ extension Preferences {
         set {
             UserDefaults.standard.set(newValue, forKey: "alwaysShowTabBar")
             BrowserWindowController.open.forEach { ($0.window as? BrowserWindow)?.showTabBarIfWanted() }
+            NotificationCenter.default.post(name: changed, object: nil)
         }
     }
 
@@ -17,6 +18,7 @@ extension Preferences {
         set {
             UserDefaults.standard.set(newValue, forKey: "restoreTabs")
             newValue ? Session.changed() : Session.forget()
+            NotificationCenter.default.post(name: changed, object: nil)
         }
     }
 }

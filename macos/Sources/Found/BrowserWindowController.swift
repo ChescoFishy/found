@@ -149,7 +149,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { FileOperations.shared.undoManager }
 
-    override func newWindowForTab(_ sender: Any?) { openTab(activePane.folder) }
+    override func newWindowForTab(_ sender: Any?) {
+        openTab(Preferences.newTabsStartOver ? AppDelegate.startFolder : activePane.folder)
+    }
     func openTab(_ folder: String, inBackground: Bool = false) {
         BrowserWindowController.show(folder, asTabOf: window, inBackground: inBackground)
     }
@@ -348,7 +350,14 @@ extension BrowserWindowController: NSToolbarDelegate, NSSearchFieldDelegate {
     }
 
     /// Return and the down arrow move from the search box into the results.
+    /// Escape ends the search and gives the keyboard back to the files.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(cancelOperation(_:)) {
+            searchItem.searchField.stringValue = ""
+            activePane.setSearch("")
+            activePane.focus()
+            return true
+        }
         guard selector == #selector(insertNewline(_:)) || selector == #selector(moveDown(_:)),
               let first = activePane.items.first else { return false }
         activePane.focus()

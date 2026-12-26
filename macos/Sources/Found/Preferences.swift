@@ -1,30 +1,86 @@
 import Foundation
 
-enum ViewMode: Int {
-    case icons, list, columns
-}
-
-/// Settings shared by every window, saved between launches.
+/// Settings shared by every window, saved between launches. The ones read for
+/// every row are kept in memory. How folders are shown is in `ViewSettings`.
 enum Preferences {
     static let changed = Notification.Name("FoundPreferencesChanged")
     private static let store = UserDefaults.standard
 
-    /// The view and order that new windows and tabs start with.
-    static var viewMode: ViewMode {
-        get { ViewMode(rawValue: store.object(forKey: "viewMode") as? Int ?? 1) ?? .list }
-        set { store.set(newValue.rawValue, forKey: "viewMode") }
+    // MARK: Folders
+
+    /// What changing the view means for a folder without settings of its own.
+    enum ViewChanges: Int { case thisFolder, everywhere }
+
+    static var viewChanges: ViewChanges {
+        get { ViewChanges(rawValue: store.integer(forKey: "viewChanges")) ?? .thisFolder }
+        set { set(newValue.rawValue, "viewChanges") }
     }
 
-    static var order: Core.Order {
+    /// Storage for `ViewSettings.defaults`, which is what everyone reads.
+    static var viewDefaults: ViewOptions {
         get {
-            Core.Order(
+            var options = ViewOptions()
+            if let mode = (store.object(forKey: "viewMode") as? Int).flatMap(ViewMode.init) { options.mode = mode }
+            options.order = Core.Order(
                 key: .init(rawValue: UInt32(store.integer(forKey: "sortKey"))) ?? .name,
-                ascending: !store.bool(forKey: "sortDescending"))
+                ascending: !store.bool(forKey: "sortDescending"),
+                foldersFirst: !store.bool(forKey: "foldersMixed"))
+            if let size = store.object(forKey: "iconSize") as? CGFloat { options.iconSize = size }
+            options.showsHidden = store.bool(forKey: "showHidden")
+            if let data = store.data(forKey: "listColumns"),
+               let columns = try? JSONDecoder().decode([ListColumn.Setup].self, from: data) {
+                options.columns = ListColumn.complete(columns)
+            }
+            return options
         }
         set {
-            store.set(Int(newValue.key.rawValue), forKey: "sortKey")
-            store.set(!newValue.ascending, forKey: "sortDescending")
+            store.set(newValue.mode.rawValue, forKey: "viewMode")
+            store.set(Int(newValue.order.key.rawValue), forKey: "sortKey")
+            store.set(!newValue.order.ascending, forKey: "sortDescending")
+            store.set(!newValue.order.foldersFirst, forKey: "foldersMixed")
+            store.set(newValue.iconSize, forKey: "iconSize")
+            store.set(newValue.showsHidden, forKey: "showHidden")
+            store.set(try? JSONEncoder().encode(newValue.columns), forKey: "listColumns")
         }
+    }
+
+    // MARK: Files
+
+    enum RowDensity: Int { case compact = -1, standard, comfortable }
+
+    static var rowDensity = RowDensity(rawValue: store.integer(forKey: "rowDensity")) ?? .standard {
+        didSet { set(rowDensity.rawValue, "rowDensity") }
+    }
+
+    static var rowHeight: CGFloat {
+        switch rowDensity {
+        case .compact: Style.rowHeight - 4
+        case .standard: Style.rowHeight
+        case .comfortable: Style.rowHeight + 8
+        }
+    }
+
+    enum DateStyle: Int, CaseIterable { case relative, short, long, sortable }
+
+    static var dateStyle = DateStyle(rawValue: store.integer(forKey: "dateStyle")) ?? .relative {
+        didSet { set(dateStyle.rawValue, "dateStyle") }
+    }
+
+    static var showsExtensions = !store.bool(forKey: "hideExtensions") {
+        didSet { set(!showsExtensions, "hideExtensions") }
+    }
+
+    /// Off by default: measuring your home folder reads all of it, which makes
+    /// macOS ask for access to Photos, Contacts and so on.
+    static var showFolderSizes = store.bool(forKey: "showFolderSizes") {
+        didSet { set(showFolderSizes, "showFolderSizes") }
+    }
+
+    // MARK: Windows
+
+    /// Reduce Motion in System Settings is respected either way.
+    static var animates = !store.bool(forKey: "animationsOff") {
+        didSet { set(!animates, "animationsOff") }
     }
 
     static var lastFolder: String {
@@ -32,28 +88,16 @@ enum Preferences {
         set { store.set(newValue, forKey: "lastFolder") }
     }
 
-    static let iconSizes: ClosedRange<CGFloat> = 40...200
-    static let iconSizeChanged = Notification.Name("FoundIconSizeChanged")
-    static var iconSize: CGFloat {
-        get { store.object(forKey: "iconSize") as? CGFloat ?? 72 }
-        set {
-            let size = min(max(newValue, iconSizes.lowerBound), iconSizes.upperBound)
-            guard size != iconSize else { return }
-            store.set(size, forKey: "iconSize")
-            NotificationCenter.default.post(name: iconSizeChanged, object: nil)
-        }
+    /// Where new windows start; nil means where you last were.
+    static var newWindowFolder: String? {
+        get { store.string(forKey: "newWindowFolder") }
+        set { set(newValue, "newWindowFolder") }
     }
 
-    static var showHidden: Bool {
-        get { store.bool(forKey: "showHidden") }
-        set { set(newValue, "showHidden") }
-    }
-
-    /// Off by default: measuring your home folder reads all of it, which makes
-    /// macOS ask for access to Photos, Contacts and so on.
-    static var showFolderSizes: Bool {
-        get { store.bool(forKey: "showFolderSizes") }
-        set { set(newValue, "showFolderSizes") }
+    /// Whether new tabs start like new windows instead of in the folder on show.
+    static var newTabsStartOver: Bool {
+        get { store.bool(forKey: "newTabsStartOver") }
+        set { set(newValue, "newTabsStartOver") }
     }
 
     static var favorites: [String] {
@@ -66,7 +110,7 @@ enum Preferences {
         set { set(newValue, "favorites") }
     }
 
-    private static func set(_ value: Any, _ key: String) {
+    private static func set(_ value: Any?, _ key: String) {
         store.set(value, forKey: key)
         NotificationCenter.default.post(name: changed, object: nil)
     }
