@@ -332,7 +332,14 @@ final class FileCell: NSTableCellView, FileFace, InkFollower {
         }
     }
 
-    override func accessibilityLabel() -> String? { displayName }
+    /// The other columns of the list are painted, so VoiceOver finds nothing in
+    /// them. It reads them after the name instead. Made only when it asks.
+    var details: ((FileItem) -> [String])?
+
+    override func accessibilityLabel() -> String? {
+        guard let item = currentItem, let details else { return displayName }
+        return ([displayName] + details(item)).joined(separator: ", ")
+    }
 
     override func accessibilityValue() -> Any? {
         editor?.isCurrentlyEditing == true ? nil : displayName

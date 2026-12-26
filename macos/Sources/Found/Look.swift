@@ -280,6 +280,15 @@ final class Look {
     }
     private(set) lazy var rowType = RowType(self)
 
+    /// How much more room a name takes than in the system's own type, for a
+    /// name of common length. Columns make way for it a little earlier.
+    private(set) lazy var extraNameWidth: CGFloat = {
+        func width(_ font: NSFont) -> CGFloat {
+            ("Holiday photos 2024.jpg" as NSString).size(withAttributes: [.font: font]).width
+        }
+        return max(0, width(nameFont) - width(.systemFont(ofSize: 13))).rounded()
+    }()
+
     /// Any less, and icons or letters of two rows would touch.
     private(set) lazy var lowestRow = ceil(max(
         theme.list.iconSize, nameFont.ascender - nameFont.descender, folderFont.ascender - folderFont.descender)) + 2

@@ -393,6 +393,7 @@
 "Show folder sizes" = "Mostrar el tamaño de las carpetas";
 "Adding up a folder reads everything in it. macOS may ask for access to some of your folders." = "Para sumar una carpeta hay que leer todo su contenido. macOS puede pedir acceso a algunas de tus carpetas.";
 "View options" = "Opciones de visualización";
+"Options for This Folder" = "Opciones de esta carpeta";
 "View Options for This Folder…" = "Opciones de visualización de esta carpeta…";
 "Follows the global settings" = "Usa los ajustes generales";
 "Has its own settings" = "Tiene ajustes propios";

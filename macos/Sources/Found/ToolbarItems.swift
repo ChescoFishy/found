@@ -92,8 +92,23 @@ final class ToolbarFolderItem: NSMenuToolbarItem {
         menu.title = label
     }
 
+    private weak var button: NSSegmentedControl?
+
     /// Always of use: without a folder it asks for one.
-    override func validate() {}
+    override func validate() { nameArrow() }
+
+    /// The arrow that opens the menu comes without a name for VoiceOver. AppKit
+    /// draws both halves in one control, which only its target tells apart.
+    private func nameArrow() {
+        guard button == nil, let controller = target as? ToolbarController else { return }
+        func find(in view: NSView) -> NSSegmentedControl? {
+            if let control = view as? NSSegmentedControl { return control.target === self ? control : nil }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        guard let control = controller.host?.window?.contentView?.superview.flatMap(find), control.segmentCount == 2 else { return }
+        button = control
+        control.setToolTip(L("Options for This Folder"), forSegment: 1)
+    }
 }
 
 final class ToolbarShareItem: NSSharingServicePickerToolbarItem {

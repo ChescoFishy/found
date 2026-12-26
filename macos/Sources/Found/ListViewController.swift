@@ -64,6 +64,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
 
     override func restyle() {
         dress()
+        fitColumns()
         reload(pane.folder)
     }
 
@@ -231,6 +232,17 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         }
     }
 
+    /// What the columns next to the name say, in the order they are in.
+    private func details(of item: FileItem) -> [String] {
+        outline.tableColumns.compactMap { column in
+            guard !column.isHidden, let kind = ListColumn(rawValue: column.identifier.rawValue), kind != .name else { return nil }
+            let text = detailText(for: kind, item: item)
+            if text.isEmpty { return nil }
+            // Two dates in a row would not tell which is which.
+            return kind == .created ? "\(kind.title) \(text)" : text
+        }
+    }
+
     /// Write the details of every row that exists again, also of those just
     /// outside the visible part.
     private func refreshDetails() {
@@ -316,7 +328,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         var hasNewColumns = false
         for column in ListColumn.allCases where column != .name {
             // While searching, where a result is says more than its kind.
-            let needed = column.neededWidth + (pane.isSearching && column.neededWidth >= 600 ? 160 : 0)
+            let needed = column.neededWidth + Style.look.extraNameWidth + (pane.isSearching && column.neededWidth >= 600 ? 160 : 0)
             let isHidden = column == .location ? !pane.isSearching : width < needed || !shownColumns.isOn(column)
             let tableColumn = tableColumn(column)
             guard tableColumn.isHidden != isHidden else { continue }
@@ -489,6 +501,7 @@ final class ListViewController: FileViewController, NSOutlineViewDataSource, NSO
         let cell = outlineView.makeView(withIdentifier: FileCell.identifier, owner: nil) as? FileCell
             ?? FileCell(showsChevron: false)
         cell.show(item)
+        cell.details = { [weak self] in self?.details(of: $0) ?? [] }
         return cell
     }
 
