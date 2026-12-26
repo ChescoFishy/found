@@ -40,7 +40,7 @@ final class PaneController: NSViewController {
     private static let searchQueue = DispatchQueue(label: "found.search.results", qos: .userInitiated)
 
     private var measuring: [String: Core.Job] = [:]
-    private var isRenaming = false
+    private(set) var isRenaming = false
     private var lastTyped: TimeInterval = 0
     private var changedWhileRenaming: Set<String> = []
     /// A new order moves everything, so the list fades to it as a whole.

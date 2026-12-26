@@ -227,3 +227,25 @@
 "Clear" = "Vaciar";
 "Remove" = "Quitar";
 "Remove from Shelf" = "Quitar del estante";
+
+
+/* Toolbar */
+"Hide Toolbar" = "Ocultar barra de herramientas";
+"Customize Toolbar…" = "Personalizar barra de herramientas…";
+"Reset Toolbar" = "Restablecer barra de herramientas";
+"Commands" = "Comandos";
+"Command Palette" = "Paleta de comandos";
+"Hidden Files" = "Archivos ocultos";
+"Folder Sizes" = "Tamaño de carpetas";
+"Terminal" = "Terminal";
+"Shelf" = "Estante";
+"Other Pane" = "Otro panel";
+"Share" = "Compartir";
+"Search" = "Buscar";
+"Folder Shortcut" = "Acceso a carpeta";
+"Choose Folder" = "Elegir carpeta";
+"Choose Folder…" = "Elegir carpeta…";
+"Choose a folder for this button" = "Elige una carpeta para este botón";
+"Choose" = "Elegir";
+"Use Current Folder" = "Usar la carpeta actual";
+"Forget Folder" = "Olvidar carpeta";

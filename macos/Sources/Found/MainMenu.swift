@@ -103,6 +103,8 @@ enum MainMenu {
         for color in FinderTagColor.allCases {
             let entry = item(color.title, #selector(PaneController.toggleTag(_:)), tag: color.rawValue)
             entry.image = color.dotImage()
+            // macOS 27 hides pictures in menus, but here the color is the point.
+            if #available(macOS 27, *) { entry.preferredImageVisibility = .visible }
             entry.target = target
             if let selection, !selection.isEmpty {
                 let known = selection.compactMap { FinderTags.shared.cached(for: $0) }
@@ -151,6 +153,10 @@ enum MainMenu {
             .separator(),
             item(L("Show Hidden Files"), #selector(AppDelegate.toggleHidden), ".", [.command, .shift]),
             item(L("Show Folder Sizes"), #selector(AppDelegate.toggleFolderSizes)),
+            .separator(),
+            item(L("Hide Toolbar"), #selector(NSWindow.toggleToolbarShown(_:))),
+            item(L("Customize Toolbar…"), #selector(NSWindow.runToolbarCustomizationPalette(_:))),
+            item(L("Reset Toolbar"), #selector(BrowserWindowController.resetToolbar)),
         ])
     }
 

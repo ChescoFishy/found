@@ -236,6 +236,11 @@ extension PaneController: NSMenuItemValidation {
     // MARK: Menus
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        validate(item, whileTyping: view.window?.firstResponder is NSText)
+    }
+
+    /// Whether a command can be used now. The toolbar asks this too.
+    func validate(_ item: NSMenuItem, whileTyping isTyping: Bool) -> Bool {
         switch item.action {
         case #selector(changeViewMode):
             item.state = item.tag == viewMode.rawValue ? .on : .off
@@ -252,14 +257,13 @@ extension PaneController: NSMenuItemValidation {
         default: break
         }
         // While a name is being typed, ⌘⌫ and friends belong to the text.
-        if view.window?.firstResponder is NSText { return false }
+        if isTyping { return false }
         let count = selectionCount
         switch item.action {
         case #selector(goUp): return folder != "/"
         case #selector(newFolder), #selector(newFile): return !isSearching
         case #selector(paste(_:)), #selector(pasteMoving):
-            return !isSearching && NSPasteboard.general.canReadObject(
-                forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            return !isSearching && Clipboard.hasFiles
         case #selector(copyPath), #selector(openInTerminal): return true
         case #selector(renameSelection): return count >= 1
         case #selector(toggleTag(_:)):
