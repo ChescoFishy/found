@@ -68,7 +68,7 @@ final class SidebarTree: NSObject, NSOutlineViewDataSource {
 
     private func changeRows(to new: [SidebarSection]) {
         var changed: [NSObject] = []
-        var reloading: [SidebarSectionNode] = []
+        var needsReload = false
         let animated = outline.window != nil
         Motion.changeRows(animated: animated) {
             outline.beginUpdates()
@@ -78,7 +78,7 @@ final class SidebarTree: NSObject, NSOutlineViewDataSource {
                 changed += diff.updates.map { node.places[$0] }
                 // A closed section has no rows to change, but must count again.
                 if diff.shouldReloadAll || !outline.isItemExpanded(node) {
-                    if !diff.isEmpty { reloading.append(node) }
+                    needsReload = needsReload || !diff.isEmpty
                     continue
                 }
                 outline.removeItems(at: diff.removals, inParent: node, withAnimation: animated ? Motion.rowsOut : [])
@@ -89,8 +89,16 @@ final class SidebarTree: NSObject, NSOutlineViewDataSource {
             }
             outline.endUpdates()
         }
-        reloading.forEach { outline.reloadItem($0, reloadChildren: true) }
-        changed.forEach { refresh?($0) }
+        needsReload ? reload() : changed.forEach { refresh?($0) }
+    }
+
+    /// Load every row again. All of them, because the outline gives a title its
+    /// look only then, not to a row that is loaded by itself. There are few.
+    func reload() {
+        let wasUpdating = isUpdating
+        isUpdating = true
+        outline.reloadData()
+        isUpdating = wasUpdating
     }
 
     private func update(_ node: SidebarSectionNode, to section: SidebarSection) -> ListDiff {

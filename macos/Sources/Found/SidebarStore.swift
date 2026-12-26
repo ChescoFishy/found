@@ -26,7 +26,7 @@ final class SidebarStore {
     static let shared = SidebarStore()
     static let changed = Notification.Name("FoundSidebarChanged")
 
-    private struct Disk {
+    private struct Disk: Equatable {
         let path: String
         let name: String
         let symbol: String
@@ -284,15 +284,18 @@ final class SidebarStore {
             let disks = forDisks ? SidebarStore.findDisks() : nil
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let disks {
+                var isNews = false
+                if let disks, disks != self.disks {
                     self.disks = disks
                     self.layout.include(automatic: disks.map(\.path))
+                    isNews = true
                 }
-                if attempt == self.generation {
+                if attempt == self.generation, ranking != self.ranking || missing != self.missing {
                     self.ranking = ranking
                     self.missing = missing
+                    isNews = true
                 }
-                self.announce()
+                if isNews { self.announce() }
             }
         }
     }

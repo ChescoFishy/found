@@ -90,7 +90,9 @@ enum Motion {
     /// More than this is a new list, not a few rows changing places.
     static let mostRows = 60
 
-    static var isReduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var isReduced: Bool { isOff || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// Turned off in Found's own settings: not even fades.
+    private static var isOff: Bool { !Preferences.animates }
 
     // MARK: Lists
 
@@ -100,7 +102,7 @@ enum Motion {
     /// Run row changes with Found's timing, or at once if there are too many.
     static func changeRows(animated: Bool, _ changes: () -> Void) {
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated ? standard : 0
+            context.duration = animated && !isOff ? standard : 0
             context.timingFunction = settle
             changes()
         }
@@ -122,6 +124,7 @@ enum Motion {
     }
 
     static func crossFade(_ view: NSView, duration: TimeInterval = standard) {
+        guard !isOff else { return }
         let fade = CATransition()
         fade.type = .fade
         fade.duration = duration
@@ -151,6 +154,10 @@ enum Motion {
     static func arrive(
         _ view: NSView, from offset: CGVector = .zero, scale: CGFloat = 1, duration: TimeInterval = standard
     ) {
+        guard !isOff else {
+            view.layer?.removeAnimation(forKey: "leave")
+            return
+        }
         // Scaling needs the size; anything else can wait for the normal layout.
         if scale != 1 { view.layoutSubtreeIfNeeded() }
         guard let layer = view.layer else { return }
@@ -168,7 +175,7 @@ enum Motion {
         _ view: NSView, to offset: CGVector = .zero, scale: CGFloat = 1,
         duration: TimeInterval = quick, then done: @escaping () -> Void
     ) {
-        guard let layer = view.layer, view.window != nil else { return done() }
+        guard let layer = view.layer, view.window != nil, !isOff else { return done() }
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak layer] in
             guard layer?.animation(forKey: "leave") != nil else { return }

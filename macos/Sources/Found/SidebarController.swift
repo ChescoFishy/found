@@ -13,7 +13,6 @@ final class SidebarController: NSViewController, NSOutlineViewDelegate {
     private var isRenaming = false
     private var size = SidebarStore.shared.layout.iconSize
     var lookPopover: NSPopover?
-    private var editor: SidebarEditor?
 
     static var mountedVolumes: [(path: String, name: String)] { SidebarStore.shared.mountedVolumes }
 
@@ -162,11 +161,10 @@ final class SidebarController: NSViewController, NSOutlineViewDelegate {
             self.isRenaming = false
             if let typed, typed != old { SidebarStore.shared.rename(node, to: typed) }
             self.update()
-            // The outline lights up a title that has the focus, and leaves it
-            // like that; a row it loads again gets its own look back.
-            let row = self.outline.row(forItem: node)
-            if node is SidebarSectionNode, row >= 0 {
-                self.outline.reloadData(forRowIndexes: [row], columnIndexes: [0])
+            // A title stays lit up after typing until it is loaded again.
+            if node is SidebarSectionNode {
+                self.tree.reload()
+                self.highlight(self.current)
             }
         }
     }
@@ -178,8 +176,6 @@ final class SidebarController: NSViewController, NSOutlineViewDelegate {
     }
 
     @objc func edit(_ sender: Any?) {
-        guard let window = view.window, window.attachedSheet == nil else { return }
-        editor = SidebarEditor()
-        editor?.begin(on: window) { [weak self] in self?.editor = nil }
+        if let window = view.window { SidebarEditor.show(on: window) }
     }
 }

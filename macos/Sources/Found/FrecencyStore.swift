@@ -17,6 +17,8 @@ final class FrecencyStore {
 
     private static let key = "frecencyHistory"
     private static let maxEntries = 200
+    /// Every visit is saved, but nobody should wait for that.
+    private static let saving = DispatchQueue(label: "found.frecency.save", qos: .utility)
     private(set) var records: [String: Record] = [:]
 
     private init() {
@@ -80,8 +82,10 @@ final class FrecencyStore {
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(records) {
-            UserDefaults.standard.set(data, forKey: FrecencyStore.key)
+        FrecencyStore.saving.async { [records] in
+            if let data = try? JSONEncoder().encode(records) {
+                UserDefaults.standard.set(data, forKey: FrecencyStore.key)
+            }
         }
         NotificationCenter.default.post(name: FrecencyStore.changed, object: nil)
     }

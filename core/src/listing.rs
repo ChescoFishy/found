@@ -365,6 +365,36 @@ mod tests {
     }
 
     #[test]
+    fn folders_can_be_sorted_among_files() {
+        let dir = sys::test_dir("mixed");
+        fs::write(dir.join("b.txt"), "12345").unwrap();
+        fs::write(dir.join("d.md"), "1").unwrap();
+        fs::create_dir(dir.join("a")).unwrap();
+        fs::create_dir(dir.join("c")).unwrap();
+        fs::create_dir(dir.join("App.app")).unwrap();
+
+        let sorted = |by, ascending, folders_first| {
+            let order = Order { by, ascending, folders_first };
+            let mut entries = list(&dir, false, order).unwrap();
+            let listed: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+            // Search results take the other way to the same order.
+            entries.reverse();
+            sort(&mut entries, order);
+            assert_eq!(names(&entries), listed);
+            listed
+        };
+        assert_eq!(sorted(SortBy::Name, true, false), ["a", "App.app", "b.txt", "c", "d.md"]);
+        assert_eq!(sorted(SortBy::Name, false, false), ["d.md", "c", "b.txt", "App.app", "a"]);
+        // An app opens like a file, so it is not among the folders.
+        assert_eq!(sorted(SortBy::Name, false, true), ["c", "a", "d.md", "b.txt", "App.app"]);
+        // Folders nobody has measured count as the smallest, in order of name.
+        assert_eq!(sorted(SortBy::Size, false, false), ["b.txt", "d.md", "a", "App.app", "c"]);
+        // A folder is a kind too, and it comes before the others.
+        assert_eq!(sorted(SortBy::Kind, true, false), ["a", "c", "App.app", "d.md", "b.txt"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn missing_folder_is_an_error() {
         assert!(list(Path::new("/no/such/folder"), false, BY_NAME).is_err());
     }
@@ -426,8 +456,8 @@ mod tests {
 
             // Also check list_arena matches list across every sort mode.
             for by in [SortBy::Name, SortBy::Modified, SortBy::Created, SortBy::Size, SortBy::Kind] {
-                for ascending in [true, false] {
-                    let ord = Order { by, ascending, folders_first: true };
+                for (ascending, folders_first) in [(true, true), (true, false), (false, true), (false, false)] {
+                    let ord = Order { by, ascending, folders_first };
                     let expected = list(&dir, show_hidden, ord).unwrap();
                     let (arena, records) = list_arena(&dir, show_hidden, ord).unwrap();
                     assert_eq!(records.len(), expected.len());

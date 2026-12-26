@@ -36,6 +36,8 @@ enum MainMenu {
         return menu("Found", [
             item(L("About Found"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
+            item(L("Settings…"), #selector(AppDelegate.showSettings), ","),
+            .separator(),
             item(L("Empty Trash…"), #selector(AppDelegate.emptyTrash), "\u{8}", [.command, .shift]),
             .separator(),
             services,
@@ -130,7 +132,7 @@ enum MainMenu {
         let sort = NSMenuItem(title: L("Sort By"), action: nil, keyEquivalent: "")
         sort.submenu = menu(L("Sort By"), names.map { key, name in
             item(name, #selector(PaneController.changeOrder), tag: Int(key.rawValue))
-        })
+        } + [.separator(), item(L("Folders First"), #selector(PaneController.toggleFoldersFirst))])
         return sort
     }
 
@@ -150,8 +152,9 @@ enum MainMenu {
             item(L("Toggle Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             item(L("Edit Sidebar…"), #selector(BrowserWindowController.editSidebar(_:))),
             .separator(),
-            item(L("Show Hidden Files"), #selector(AppDelegate.toggleHidden), ".", [.command, .shift]),
+            item(L("Show Hidden Files"), #selector(PaneController.toggleHidden), ".", [.command, .shift]),
             item(L("Show Folder Sizes"), #selector(AppDelegate.toggleFolderSizes)),
+            item(L("View Options for This Folder…"), #selector(PaneController.showViewOptions), "j"),
         ])
     }
 

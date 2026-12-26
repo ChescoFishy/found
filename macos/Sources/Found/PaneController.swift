@@ -6,9 +6,12 @@ import Quartz
 /// window has one, or two side by side.
 final class PaneController: NSViewController {
     weak var host: BrowserWindowController?
-    let store = FolderStore()
+    let store: FolderStore
     private(set) var folder: String
-    private(set) var viewMode = Preferences.viewMode
+    /// How this folder is shown. Always what `ViewSettings` says about it.
+    private(set) var options: ViewOptions
+    var viewMode: ViewMode { options.mode }
+    private var look = Look()
 
     private var back: [String] = []
     private var forward: [String] = []
@@ -51,6 +54,8 @@ final class PaneController: NSViewController {
 
     init(folder: String) {
         self.folder = folder
+        options = ViewSettings.shared.options(for: folder)
+        store = FolderStore(listing: options.listing)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -112,12 +117,17 @@ final class PaneController: NSViewController {
         bar.trail.onDrop = { [weak self] paths, folder, move in
             FileOperations.shared.transfer(paths, to: folder, move: move) { self?.show($0, in: folder) }
         }
+        bar.onIconSize = { [weak self] size in self?.changeOptions { $0.iconSize = size } }
+        bar.iconSize = options.iconSize
+        bar.viewOptions.target = self
         shelfBar.onCopyHere = { [weak self] in self?.copyShelfHere(nil) }
         shelfBar.onMoveHere = { [weak self] in self?.moveShelfHere(nil) }
         shelfBar.onClear = { [weak self] in self?.clearShelf(nil) }
         showContentView()
         NotificationCenter.default.addObserver(
             self, selector: #selector(preferencesChanged), name: Preferences.changed, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(viewSettingsChanged), name: ViewSettings.changed, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(cutChanged), name: Clipboard.cutChanged, object: nil)
         go(to: folder)
@@ -210,13 +220,66 @@ final class PaneController: NSViewController {
 
     func focus() { view.window?.makeFirstResponder(content.focusTarget) }
 
+    // MARK: View options
+
+    func setViewMode(_ mode: ViewMode) { changeOptions { $0.mode = mode } }
+    func setOrder(_ order: Core.Order) { changeOptions { $0.order = order } }
+
+    /// Someone changed the view while looking at this folder. The settings
+    /// decide what that means; this pane follows them like all others.
+    func changeOptions(_ edit: (inout ViewOptions) -> Void) {
+        if let news = ViewSettings.shared.change(from: folder, edit) { announce(news, symbol: "checkmark.circle") }
+    }
+
+    @objc private func viewSettingsChanged() {
+        if let expected = store.expected {
+            store.expected?.listing = ViewSettings.shared.options(for: expected.folder).listing
+        }
+        bar.viewOptions.source = ViewSettings.shared.source(of: folder)
+        let old = options
+        options = ViewSettings.shared.options(for: folder)
+        guard options != old else { return }
+        if options.listing != old.listing { listAgain(hiddenChanged: options.showsHidden != old.showsHidden) }
+        if options.mode != old.mode { showViewMode() }
+        allContent.forEach { $0.showOptions() }
+        bar.iconSize = options.iconSize
+    }
+
+    private func listAgain(hiddenChanged: Bool) {
+        store.listing = options.listing
+        contentVersion += 1
+        isReordering = true
+        // Also while searching, or the folder would be in its old order afterwards.
+        store.loadedFolders.forEach { load($0) }
+        if isSearching { hiddenChanged ? startSearch(searchText) : fetchSearchResults() }
+    }
+
+    /// The view on show and those kept for this folder.
+    private var allContent: [FileViewController] {
+        cachedContent.values.map(\.controller).filter { $0 !== content } + [content]
+    }
+
+    /// Settings about files that hold in every folder.
+    private struct Look: Equatable {
+        let density = Preferences.rowDensity
+        let dates = Preferences.dateStyle
+        let extensions = Preferences.showsExtensions
+        let folderSizes = Preferences.showFolderSizes
+    }
+
+    @objc private func preferencesChanged() {
+        let old = look
+        look = Look()
+        guard look != old else { return }
+        allContent.forEach { $0.showLook() }
+        guard look.folderSizes != old.folderSizes else { return }
+        if look.folderSizes { store.loadedFolders.forEach { measure($0) } } else { measuring = [:] }
+    }
+
     /// Every icon on screen flies to its place in the new view, so you never
     /// lose sight of the files you were looking at.
-    func setViewMode(_ mode: ViewMode) {
-        guard mode != viewMode else { return }
+    private func showViewMode() {
         let selected = Set(selection.map(\.path))
-        viewMode = mode
-        Preferences.viewMode = mode
         // Search results are always a list; the choice shows once it is over.
         guard !isSearching else {
             host?.paneChanged(self)
@@ -265,15 +328,6 @@ final class PaneController: NSViewController {
         }, over: view, fadesOut: false)
     }
 
-    func setOrder(_ order: Core.Order) {
-        guard order != store.order else { return }
-        store.order = order
-        Preferences.order = order
-        contentVersion += 1
-        isReordering = true
-        if isSearching { fetchSearchResults() } else { store.loadedFolders.forEach { load($0) } }
-    }
-
     @objc private func cutChanged() {
         contentVersion += 1
         content?.showCut()
@@ -296,13 +350,6 @@ final class PaneController: NSViewController {
 
     var contentArea: NSView { contentHolder }
 
-    @objc private func preferencesChanged() {
-        contentVersion += 1
-        store.loadedFolders.forEach { load($0) }
-        if isSearching { startSearch(searchText) }
-        if Preferences.showFolderSizes { measure(folder) } else { measuring = [:] }
-    }
-
     /// The pane just became wider or narrower in one step.
     func showNewWidth() {
         if !content.glidesToNewWidth { Motion.crossFade(view, duration: Motion.quick) }
@@ -316,6 +363,14 @@ final class PaneController: NSViewController {
         let path = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
         loading += 1
         let attempt = loading
+        ViewSettings.shared.locate(path) { [weak self] in
+            guard let self, attempt == self.loading else { return }
+            self.open(path, selecting: selecting, step: step, attempt: attempt)
+        }
+    }
+
+    private func open(_ path: String, selecting: Set<String>, step: HistoryStep, attempt: Int) {
+        store.expected = (path, ViewSettings.shared.options(for: path).listing)
         let signpostID = Perf.signposter.makeSignpostID()
         let openInterval = Perf.signposter.beginInterval("FolderOpen", id: signpostID)
         let t0 = Perf.logTiming ? CFAbsoluteTimeGetCurrent() : 0
@@ -352,27 +407,48 @@ final class PaneController: NSViewController {
                 back.append(folder)
             }
         }
-        // The first folder of a window comes with the window.
-        if changedFolder, content.view.window != nil {
-            let heading: Motion.Heading = step == .forward || path.isInside(folder) ? .inward
-                : step == .back || folder.isInside(path) ? .outward : .elsewhere
-            Motion.replace(content.movingPart, in: contentHolder, heading: heading)
-        }
+        let heading: Motion.Heading = step == .forward || path.isInside(folder) ? .inward
+            : step == .back || folder.isInside(path) ? .outward : .elsewhere
         folder = path
+        options = ViewSettings.shared.options(for: path)
+        let isListedAnew = store.listing != options.listing
+        store.listing = options.listing
+        store.expected = nil
+        bar.viewOptions.source = ViewSettings.shared.source(of: path)
+        bar.iconSize = options.iconSize
         contentVersion += 1
-        if changedFolder { evictInactiveContent() }
+        if changedFolder {
+            evictInactiveContent()
+            bar.viewOptions.closeOptions()
+        }
         Preferences.lastFolder = path
         measuring = [:]
         cachedSelection = nil
         store.forget(outside: path)
         watcher = FolderWatcher(root: path) { [weak self] in self?.changed($0) }
         if isSearching {
+            content.showOptions()
             endSearch()
             content.select(selecting, reveal: true)
+        } else if activeMode != viewMode {
+            // This folder is shown another way than the one before it.
+            showContentView()
+            if changedFolder { evictInactiveContent() }
+            if !selecting.isEmpty {
+                contentHolder.layoutSubtreeIfNeeded()
+                content.select(selecting, reveal: true)
+            }
         } else {
+            content.showOptions()
             content.reload(path, selecting: selecting)
             if let mode = activeMode { cachedContent[mode] = (content, contentVersion) }
         }
+        // The first folder of a window comes with the window.
+        if changedFolder, content.view.window != nil {
+            Motion.replace(content.movingPart, in: contentHolder, heading: heading)
+        }
+        // Folders below this one that stay loaded were listed the old way.
+        if isListedAnew { store.loadedFolders.filter { $0 != path }.forEach { load($0) } }
         if case .failure(let error) = result {
             message.show(error: error as! Core.Failure)
         } else {
@@ -527,10 +603,10 @@ final class PaneController: NSViewController {
             if content is ListViewController {
                 // Reload while empty first so unhiding the Location column touches zero rows.
                 content.reload(folder)
-                syncSearchColumns()
+                (content as? ListViewController)?.fitColumns()
             } else {
                 showContentView()
-                syncSearchColumns()
+                (content as? ListViewController)?.fitColumns()
             }
         } else if hadResults {
             content.reload(folder)
@@ -539,7 +615,7 @@ final class PaneController: NSViewController {
         let launch = { [weak self] in
             guard let self, self.searchGeneration == generation, self.isSearching else { return }
             self.pendingSearch = nil
-            let search = Core.Search(root: self.folder, query: text, showHidden: Preferences.showHidden)
+            let search = Core.Search(root: self.folder, query: text, showHidden: self.options.showsHidden)
             self.search = search
 
             var lastSeenCount = -1
@@ -708,12 +784,9 @@ final class PaneController: NSViewController {
         }
         Motion.crossFade(contentHolder)
         if viewMode == .list, content is ListViewController {
-            syncSearchColumns()
+            (content as? ListViewController)?.fitColumns()
             content.reload(folder)
-            if let scroll = content.view as? NSScrollView {
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
+            if let first = items.first { content.scrollToTop(first.path) }
         } else {
             // The list still holds what was found: it must not be kept as this
             // folder's list, or switching to the list later would show that.
@@ -731,36 +804,6 @@ final class PaneController: NSViewController {
         let hide = isSearching && items.isEmpty
         if scroll.hasHorizontalScroller == hide {
             scroll.hasHorizontalScroller = !hide
-        }
-    }
-
-    /// Toggle the Location column and size columns to fit the pane without needless overflow.
-    private func syncSearchColumns() {
-        guard let scroll = content?.view as? NSScrollView,
-              let outline = scroll.documentView as? NSOutlineView,
-              let nameCol = outline.tableColumns.first,
-              let locCol = outline.tableColumns.first(where: { $0.identifier.rawValue == "location" })
-        else { return }
-        let hideLoc = !isSearching
-        if locCol.isHidden != hideLoc { locCol.isHidden = hideLoc }
-        let width = scroll.bounds.width
-        guard width > 0 else { return }
-        let gap = outline.intercellSpacing.width
-        let otherNonLoc = outline.tableColumns.dropFirst()
-            .filter { !$0.isHidden && $0 !== locCol }
-            .map { $0.width + gap }.reduce(0, +)
-        if isSearching {
-            let available = width - otherNonLoc - 60 - gap
-            if available >= 140 + 260 {
-                locCol.width = 260
-                nameCol.width = available - 260
-            } else {
-                let locW = min(260, max(locCol.minWidth, available - 160))
-                locCol.width = locW
-                nameCol.width = max(140, available - locW)
-            }
-        } else {
-            nameCol.width = max(140, width - otherNonLoc - 60)
         }
     }
 

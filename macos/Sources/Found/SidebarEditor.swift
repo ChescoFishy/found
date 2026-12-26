@@ -31,11 +31,20 @@ final class SidebarEditor: NSWindowController, NSWindowDelegate, NSOutlineViewDe
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func begin(on parent: NSWindow, then done: @escaping () -> Void) {
+    /// The sheet that is open. There is one sidebar, so there is one editor.
+    private static var current: SidebarEditor?
+
+    static func show(on parent: NSWindow) {
+        guard current == nil, parent.attachedSheet == nil else { return NSSound.beep() }
+        current = SidebarEditor()
+        current?.begin(on: parent)
+    }
+
+    private func begin(on parent: NSWindow) {
         guard let window else { return }
-        // As tall as the list wants, as long as the window behind can show it.
-        window.setContentSize(NSSize(width: 460, height: min(560, max(400, parent.frame.height - 90))))
-        parent.beginSheet(window) { _ in done() }
+        // Within the window behind, unless that is too small to be any guide.
+        window.setContentSize(NSSize(width: 460, height: parent.frame.height < 500 ? 560 : min(560, parent.frame.height - 90)))
+        parent.beginSheet(window) { _ in SidebarEditor.current = nil }
         window.makeFirstResponder(outline)
     }
 
