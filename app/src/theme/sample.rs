@@ -77,6 +77,7 @@ pub(super) fn sample(t: &Look, native: Option<&platform::Picture>, room: Size<Pi
 }
 fn places(t: &Look, room: Size<Pixels>) -> Div {
     let row_height = (t.theme.side.row * 0.32).clamp(7.5, 11.);
+    let fit = ((f32::from(room.height) - 13. - 4.) / row_height) as usize;
     col()
         .w((room.width * 0.27).floor())
         .flex_shrink_0()
@@ -88,14 +89,19 @@ fn places(t: &Look, room: Size<Pixels>) -> Div {
         .bg(t.side_fill())
         .border_r_1()
         .border_color(t.divider)
-        .children([16., 20., 12., 18., 14., 19., 13.].map(|w| {
-            row()
-                .h(px(row_height))
-                .flex_shrink_0()
-                .gap(px(2.))
-                .child(div().size(px(3.)).rounded_full().bg(t.side_icon))
-                .child(line(w, part(t.side_ink, 0.6)))
-        }))
+        .children(
+            [16., 20., 12., 18., 14., 19., 13.]
+                .into_iter()
+                .take(fit)
+                .map(|w| {
+                    row()
+                        .h(px(row_height))
+                        .flex_shrink_0()
+                        .gap(px(2.))
+                        .child(div().size(px(3.)).rounded_full().bg(t.side_icon))
+                        .child(line(w, part(t.side_ink, 0.6)))
+                }),
+        )
 }
 /// The name of the folder and one group of tools.
 fn head(t: &Look) -> Div {
@@ -226,7 +232,7 @@ fn files(t: &Look, height: f32, native: Option<&platform::Picture>) -> impl Iter
                     d.child(edge.h(px(1.)).bg(line))
                 })
                 .when(chosen, |d| d.child(behind(t.chosen_fill(), Some(t.mark))))
-                .child(match (is_folder, folder(t, 16.), native) {
+                .child(match (is_folder, folder(t, 11.), native) {
                     (true, Some(art), _) => div().relative().child(img(art).size(px(11.))),
                     (true, None, Some(p)) => {
                         div().relative().child(img(p.image.clone()).size(px(11.)))

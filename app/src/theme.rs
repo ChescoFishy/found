@@ -898,6 +898,7 @@ pub fn apply(s: &Settings, trying: Option<usize>, w: &Window) -> Rc<Look> {
     let theme = trying.unwrap_or_else(|| s.theme_in(dark));
     let look = get(theme, dark, s.touches);
     CURRENT.replace(Some(look.clone()));
+    folders::SCALE.set(w.scale_factor());
     look
 }
 
