@@ -840,13 +840,15 @@ impl Browser {
             return (self.compared(i), "");
         }
         if p.selected.is_empty() {
-            parts.push(if p.loading && !p.query.is_empty() {
-                trf("Searching… %@", &[&locale::count(n)])
-            } else if p.error.is_some() || p.loading && n == 0 {
-                String::new()
-            } else {
-                locale::count(n)
-            })
+            parts.push(
+                if p.loading && !p.query.is_empty() && !self.choosing_filter(i) {
+                    trf("Searching… %@", &[&locale::count(n)])
+                } else if p.error.is_some() || p.loading && n == 0 || self.choosing_filter(i) {
+                    String::new()
+                } else {
+                    locale::count(n)
+                },
+            )
         } else {
             let stacked = look().theme.chrome.status_height > 0.;
             if p.width < NARROW && !stacked {
