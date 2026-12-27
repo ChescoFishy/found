@@ -220,7 +220,7 @@ impl Browser {
             return None;
         }
         let width = self.panes[i].sheet(self.column_width())?;
-        let view = self.details_view(i, inspector::Place::Column, cx);
+        let view = self.details_view(i, inspector::Place::Column, width, cx);
         Some(
             div()
                 .id(("sheet", i))

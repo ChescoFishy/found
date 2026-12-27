@@ -18,6 +18,9 @@ const REST: std::time::Duration = std::time::Duration::from_millis(45);
 /// The kinds that are listed by name; the others are added up.
 const KINDS: usize = 5;
 
+/// Between the edge and what is told.
+const SIDE: f32 = 14.;
+
 #[derive(Default)]
 pub struct Details {
     /// Which selection this was last compared with, and what it is about.
@@ -386,14 +389,14 @@ impl Browser {
                 .into_any_element();
         }
         panel
-            .child(self.details_view(self.active, Place::Panel, cx))
+            .child(self.details_view(self.active, Place::Panel, width, cx))
             .into_any_element()
     }
     /// What it is, then what is in it, then what else there is to know. The
     /// middle takes whatever room is left, so nothing moves as it comes in.
-    pub fn details_view(&mut self, i: usize, place: Place, cx: &mut Cx) -> Div {
+    pub fn details_view(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
         let t = look();
-        let middle = self.contents(i, place, cx);
+        let middle = self.contents(i, place, width - 2. * SIDE, cx);
         let d = &self.details[i];
         let summary = [&d.kind, &d.size, &d.note]
             .into_iter()
@@ -525,7 +528,7 @@ impl Browser {
         col()
             .size_full()
             .overflow_hidden()
-            .px(px(14.))
+            .px(px(SIDE))
             .pt(px(14.))
             .pb(px(10.))
             .gap(px(12.))
@@ -546,11 +549,11 @@ impl Browser {
             .child(foot)
     }
     /// The middle: text, a picture, what is in a folder, or at least its icon.
-    fn contents(&mut self, i: usize, place: Place, cx: &mut Cx) -> Div {
+    fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
         let d = &self.details[i];
         let room = col().flex_1().min_h_0().w_full();
         if let Some(text) = &d.text {
-            return room.child(self.text_view(i, text, place, cx));
+            return room.child(self.text_view(i, text, place, width, cx));
         }
         if let Some(picture) = &d.picture {
             return room.child(page(picture.clone()).size_full());
@@ -610,7 +613,14 @@ impl Browser {
         let icons: Vec<_> = entries.iter().map(|e| self.picture(e, side, cx)).collect();
         room.child(row().gap(px(12.)).children(icons))
     }
-    fn text_view(&self, i: usize, text: &Arc<Text>, place: Place, cx: &mut Cx) -> Stateful<Div> {
+    fn text_view(
+        &self,
+        i: usize,
+        text: &Arc<Text>,
+        place: Place,
+        width: f32,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let t = look();
         let back = if t.theme.modern { t.list } else { t.window };
         let quote = quote_on(theme::over(t.button, theme::over(back, t.panel)));
@@ -621,10 +631,18 @@ impl Browser {
         let height = (size * 1.5).round();
         let handle = &self.details[i].scroll;
         let lines = text.clone();
-        let count = text.lines.len();
         // Numbers are for the wide one; beside the files every letter counts.
-        let digits = count.to_string().len();
+        let digits = text.lines.len().to_string().len();
         let numbers = place == Place::Column;
+        // Every letter of Menlo is this wide.
+        let letter = size * 0.602;
+        let aside = if numbers {
+            digits as f32 * letter + 12.
+        } else {
+            0.
+        };
+        let rows = text.rows(((width - 21. - aside) / letter).max(0.) as usize);
+        let (count, widest) = (rows.all.len(), rows.widest);
         let end = text.more;
         let list = uniform_list(("text", i), count + usize::from(end), move |range, _, _| {
             let t = look();
@@ -635,25 +653,40 @@ impl Browser {
                         .flex_shrink_0()
                         .whitespace_nowrap()
                         .px(px(10.));
-                    let Some(this) = lines.lines.get(n) else {
+                    let Some(shown) = rows.all.get(n) else {
                         return line.text_color(t.soft).child("⋯");
                     };
-                    let inks = this.inks.iter();
-                    let inks = inks.map(|(range, ink)| (range.clone(), ink.style(t.soft, quote)));
+                    let this = &lines.lines[shown.line];
+                    let part = &shown.part;
+                    let begins = part.start == 0;
+                    let inks = this.inks.iter().filter_map(|(range, ink)| {
+                        let from = range.start.max(part.start);
+                        let to = range.end.min(part.end);
+                        let range = from.checked_sub(part.start)?..to.checked_sub(part.start)?;
+                        (from < to).then(|| (range, ink.style(t.soft, quote)))
+                    });
+                    let words: SharedString = if part.len() == this.text.len() {
+                        this.text.clone()
+                    } else {
+                        this.text[part.clone()].to_owned().into()
+                    };
                     line.when(numbers, |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .pr(px(12.))
-                                .text_color(t.faint)
-                                .child(format!("{:>digits$}", n + 1)),
-                        )
+                        d.child(div().flex_shrink_0().pr(px(12.)).text_color(t.faint).child(
+                            if begins {
+                                format!("{:>digits$}", shown.line + 1)
+                            } else {
+                                " ".repeat(digits)
+                            },
+                        ))
                     })
-                    .child(StyledText::new(this.text.clone()).with_highlights(inks))
+                    .when(shown.inset > 0, |d| {
+                        d.child(div().flex_shrink_0().w(px(shown.inset as f32 * letter)))
+                    })
+                    .child(StyledText::new(words).with_highlights(inks))
                 })
                 .collect::<Vec<_>>()
         })
-        .with_width_from_item(Some(text.widest))
+        .with_width_from_item(Some(widest))
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .track_scroll(handle)
         .py(px(8.))
