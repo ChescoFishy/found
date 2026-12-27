@@ -308,7 +308,12 @@ impl Browser {
         if self.page.is_some() {
             return self.run_in_settings(cmd, w, cx);
         }
-        if self.panel == "Confirm" {
+        // Letters are for finding a file. Once something is done with it the
+        // next ones are for another.
+        if !matches!(cmd, "Select All" | "Quick Look") {
+            self.end_typing()
+        }
+        if self.panel == "Confirm" && !menu::leaves(cmd) {
             // Until a question is answered nothing else happens.
             match cmd {
                 "Keep Both" | "Merge" | "Replace" | "Skip" | "Delete Permanently" => {

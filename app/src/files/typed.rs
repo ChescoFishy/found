@@ -72,8 +72,9 @@ fn best(rows: &[Entry], typed: &str) -> Option<(usize, Rank, usize)> {
     best
 }
 impl Browser {
+    /// Not in another folder than where it was typed.
     pub fn is_typing(&self) -> bool {
-        !self.typed.text.is_empty()
+        !self.typed.text.is_empty() && self.typed.place == self.pane().path()
     }
     #[cfg(feature = "snapshots")]
     pub fn typed_text(&self) -> &str {
@@ -131,20 +132,23 @@ impl Browser {
     }
     /// All the files that match what is being typed.
     pub fn typed_paths(&self) -> Option<HashSet<PathBuf>> {
-        let rank = self.typed.rank?;
+        let rank = self.typed.rank.filter(|_| self.is_typing())?;
         let rows = self.pane().rows.iter();
         let hits = rows.filter(|e| find(&e.name, &self.typed.folded).is_some_and(|f| f.0 == rank));
         Some(hits.map(|e| e.path.clone()).collect())
     }
     /// Which part of a name to mark as what was typed.
     pub(super) fn typed_part(&self, i: usize, name: &str) -> Option<Range<usize>> {
-        let rank = self.typed.rank.filter(|_| self.active == i)?;
+        let rank = self
+            .typed
+            .rank
+            .filter(|_| self.active == i && self.is_typing())?;
         let (this, part) = find(name, &self.typed.folded)?;
         (this == rank).then_some(part)
     }
     /// What was typed so far, small, over the files.
     pub(super) fn typed_view(&self, i: usize) -> Option<AnyElement> {
-        if self.active != i || !self.is_typing() || self.typed.place != self.panes[i].path() {
+        if self.active != i || !self.is_typing() {
             return None;
         }
         let t = look();

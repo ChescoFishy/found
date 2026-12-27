@@ -889,6 +889,10 @@ impl Browser {
         let n = self.tabs.open.len();
         let p = self.pane();
         match cmd {
+            // What is open over the files goes first, not the tab behind it.
+            "Close" if !matches!(self.panel, "" | "Find" | "Rename" | "Go to Folder") => {
+                self.dismiss(w, cx)
+            }
             "Close" => self.close_tab(i, w, cx),
             "Merge All Windows" => self.merge_windows(cx),
             "Last Tab" => self.switch_tab(n - 1, cx),

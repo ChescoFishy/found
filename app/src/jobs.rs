@@ -38,11 +38,11 @@ pub struct Jobs {
 }
 impl Global for Jobs {}
 impl Jobs {
-    /// The sidebar editor must never undo a file operation.
-    pub fn sidebar_edit(&self, redo: bool) -> bool {
+    /// Editing the sidebar or the toolbar must never undo a file operation.
+    pub fn layout_edit(&self, name: &str, redo: bool) -> bool {
         let stack = if redo { &self.redo } else { &self.undo };
         self.running.iter().all(|j| j.step == Step::New)
-            && matches!(stack.last(), Some(Work::Layout(kept)) if kept.name() == "Edit Sidebar")
+            && matches!(stack.last(), Some(Work::Layout(kept)) if kept.name() == name)
     }
     /// Two jobs that never end, for pictures of the card.
     #[cfg(feature = "snapshots")]
