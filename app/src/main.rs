@@ -354,7 +354,8 @@ fn main() {
     app.on_open_urls(move |urls| {
         let paths = urls
             .iter()
-            .filter_map(|u| url::Url::parse(u).ok()?.to_file_path().ok());
+            .filter_map(|u| url::Url::parse(u).ok()?.to_file_path().ok())
+            .map(platform::stored);
         paths.for_each(|path| drop(asked.try_send(path)))
     });
     app.on_reopen(|cx| {

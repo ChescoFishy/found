@@ -13,6 +13,28 @@ pub fn file_url(path: &Path, dir: bool) -> Option<Retained<NSURL>> {
         dir,
     ))
 }
+/// macOS takes the accents in a path apart. The same files with their names as
+/// the disk has them, for what is copied or moved by this path to keep its own.
+pub fn stored(path: PathBuf) -> PathBuf {
+    if path.as_os_str().is_ascii() {
+        return path;
+    }
+    let apart = |s: &std::ffi::OsStr| {
+        NSString::from_str(&s.to_string_lossy()).decomposedStringWithCanonicalMapping()
+    };
+    let mut out = PathBuf::new();
+    for part in &path {
+        out.push(part);
+        // A file can have another name elsewhere, which would be the wrong one.
+        if !part.is_ascii()
+            && let Some(name) = found_core::sys::stored_name(&out)
+            && apart(&name) == apart(part)
+        {
+            out.set_file_name(name)
+        }
+    }
+    out
+}
 /// Where it went, if macOS says so.
 pub fn trash(path: &Path) -> Result<Option<PathBuf>, String> {
     #[cfg(feature = "snapshots")]
@@ -209,7 +231,7 @@ impl Reading {
                 let text = item.stringForType(&NSString::from_str("public.file-url"))?;
                 // Some apps name a file by its number instead of its path.
                 let url = NSURL::URLWithString(&text)?.filePathURL()?;
-                Some(PathBuf::from(url.path()?.to_string()))
+                Some(stored(PathBuf::from(url.path()?.to_string())))
             });
             self.files.extend(file);
             if begun.elapsed() > STEP {
@@ -619,4 +641,26 @@ fn files_reach_the_clipboard_unless_something_newer_does() {
     assert_eq!(finish(new), Some(true));
     assert_eq!(read(), Some(paths(2)));
     assert_eq!((clipboard().files, clipboard().cut), (2, false));
+}
+
+#[::core::prelude::v1::test]
+fn accents_stay_as_the_disk_has_them() {
+    let dir = std::env::temp_dir().join(format!("found-stored-{}", std::process::id()));
+    let dir = dir.join("a\u{f1}o");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let (whole, apart) = (dir.join("R\u{e9}sum\u{e9}"), dir.join("cafe\u{301}"));
+    for path in [&whole, &apart] {
+        std::fs::write(path, "").unwrap()
+    }
+    let taken_apart = dir
+        .parent()
+        .unwrap()
+        .join("an\u{303}o/Re\u{301}sume\u{301}");
+    assert_eq!(stored(taken_apart), whole);
+    assert_eq!(stored(dir.join("caf\u{e9}")), apart);
+    // Nothing is known about one that is not there.
+    let gone = dir.join("nin\u{303}o");
+    assert_eq!(stored(gone.clone()), gone);
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }

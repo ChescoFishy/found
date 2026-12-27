@@ -542,7 +542,7 @@ impl Browser {
             cx.stop_propagation();
             if drag::external_may_have_dir(d) {
                 platform::file_drag::accept_drop();
-                app.pin(d.0.to_vec(), id, cx)
+                app.pin(d.0.iter().cloned().map(platform::stored).collect(), id, cx)
             }
         }))
     }

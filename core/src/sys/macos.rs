@@ -828,6 +828,44 @@ fn keeps_attributes(path: &Path) -> bool {
         || answer.capabilities[INTERFACES] & EXTENDED_ATTRIBUTES != 0
 }
 
+/// The name of an item as its disk has it, which a path with the same letters
+/// written another way leads to just as well.
+pub fn stored_name(path: &Path) -> Option<std::ffi::OsString> {
+    const FSOPT_NOFOLLOW: u32 = 1;
+    #[repr(C)]
+    struct Answer {
+        size: u32,
+        name: AttrReference,
+        // A name has at most 255 letters of three bytes, and a zero.
+        bytes: [u8; 772],
+    }
+    let path = c_path(path).ok()?;
+    let mut wanted = AttrList {
+        bitmapcount: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: ATTR_CMN_NAME,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut answer =
+        Answer { size: 0, name: AttrReference { data_offset: 0, length: 0 }, bytes: [0; 772] };
+    let size = std::mem::size_of::<Answer>();
+    let to = std::ptr::from_mut(&mut answer).cast();
+    // SAFETY: both structures live through the call and `size` is that of the answer.
+    if unsafe { getattrlist(path.as_ptr(), &mut wanted, to, size, FSOPT_NOFOLLOW as _) } != 0 {
+        return None;
+    }
+    // Counted from where the reference is, which is right before the bytes.
+    let start = usize::try_from(answer.name.data_offset)
+        .ok()?
+        .checked_sub(std::mem::size_of::<AttrReference>())?;
+    let end = start.checked_add(answer.name.length as usize)?;
+    let name = answer.bytes.get(start..end)?.split(|b| *b == 0).next()?;
+    Some(std::ffi::OsStr::from_bytes(name).to_owned())
+}
+
 /// Give `to` the permissions, dates, tags and other attributes of `from`.
 pub fn copy_metadata(from: &Path, to: &Path) -> io::Result<()> {
     let (c_from, c_to) = (c_path(from)?, c_path(to)?);

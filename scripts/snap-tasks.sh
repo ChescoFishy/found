@@ -83,6 +83,8 @@ task "tab and return before the list" $orbit "run:Go to Folder" "type:~/Pic" +ke
 task "a column one went into is kept up to date" Projects "menu:as Columns" select:orbit wait:300 key:right \
     wait:300 'expect:"Projects/orbit" of 16' window:new go:$orbit "run:New File" wait:300 key:enter wait:600 \
     window:0 wait:300 'expect:"Projects/orbit" of 17'
+task "a pasted name keeps its accents" Documents "select:Résumé.pdf" menu:Copy go:Desktop menu:Paste \
+    wait:500 'expect:"Desktop/Résumé.pdf"'
 # What comes before the answer to what was typed.
 task "nothing found is not everything" $orbit type:zq key:cmd-a 'expect:chosen 0'
 task "return before the results" $orbit key:cmd-f type:main wait:600 key:cmd-a "type:config" \

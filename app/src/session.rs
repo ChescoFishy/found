@@ -136,7 +136,7 @@ pub fn shelf_receiver(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
     .on_drop(cx.listener(|_, d: &ExternalPaths, _, cx| {
         cx.stop_propagation();
         platform::file_drag::accept_drop();
-        keep_external(d.0.to_vec(), cx)
+        keep_external(d.0.iter().cloned().map(platform::stored).collect(), cx)
     }))
 }
 /// Take away what is no longer there, without waiting for a slow disk.

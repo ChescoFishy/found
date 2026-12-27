@@ -411,6 +411,7 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
     }))
     .on_drop(cx.listener(move |app, d: &ExternalPaths, w, cx| {
         cx.stop_propagation();
+        let files: Vec<_> = d.0.iter().cloned().map(platform::stored).collect();
         let from_shelf = file_drag::active_drag_for_external().is_some_and(|(_, shelf)| shelf);
         if from_shelf && path != customize::trash() {
             let action = if copy_requested(w) {
@@ -419,14 +420,14 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
                 app.settings.shelf_action
             };
             if fits(
-                d.0.iter().map(PathBuf::as_path),
+                files.iter().map(PathBuf::as_path),
                 &path,
                 action != settings::ShelfAction::Move,
             ) {
                 file_drag::accept_drop();
-                app.place_shelf(d.0.to_vec(), path.clone(), action, w, cx);
+                app.place_shelf(files, path.clone(), action, w, cx);
             }
-        } else if app.receive(d.0.to_vec(), path.clone(), w, cx) {
+        } else if app.receive(files, path.clone(), w, cx) {
             file_drag::accept_drop();
         }
     }))
