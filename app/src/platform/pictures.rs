@@ -30,12 +30,11 @@ impl Picture {
     pub fn bytes(&self) -> usize {
         self.image.as_bytes(0).map_or(0, <[u8]>::len)
     }
-    /// The same all over: a page with nothing on it.
+    /// A page with nothing on it. A picture of one color is not that, and the
+    /// edge may be drawn.
     pub fn is_empty(&self) -> bool {
         let bytes = self.image.as_bytes(0).unwrap_or_default();
-        let mut dots = bytes.as_chunks::<4>().0.iter();
-        let first = dots.next();
-        dots.all(|dot| Some(dot) == first)
+        is_blank(bytes, self.image.size(0).width.0 as usize)
     }
     #[cfg(test)]
     pub fn blank(side: u32) -> Self {
@@ -53,6 +52,19 @@ impl Picture {
             .h(px(self.height))
             .flex_shrink_0()
     }
+}
+
+/// White or clear, as far as anybody can tell, but for two dots at the edge.
+fn is_blank(bytes: &[u8], wide: usize) -> bool {
+    let rows = bytes.chunks_exact((wide * 4).max(4));
+    let high = rows.len();
+    rows.skip(2).take(high.saturating_sub(4)).all(|row| {
+        let dots = row.as_chunks::<4>().0;
+        dots.iter()
+            .skip(2)
+            .take(dots.len().saturating_sub(4))
+            .all(|[b, g, r, a]| *a < 8 || *b.min(g).min(r) > 245)
+    })
 }
 
 /// Draw into memory of our own. gpui wants blue first and colors that are not
@@ -385,6 +397,18 @@ mod tests {
         assert_eq!(dimensions(&dir.join("dot.gif")), Some([1, 1]));
         assert_eq!(dimensions(&dir.join("not.gif")), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[::core::prelude::v1::test]
+    fn only_white_pages_are_empty() {
+        let page = |dot: [u8; 4]| dot.repeat(64);
+        let mut white = page([255; 4]);
+        assert!(is_blank(&white, 8) && is_blank(&page([0; 4]), 8));
+        assert!(!is_blank(&page([0, 0, 0, 255]), 8));
+        // An edge is not something on it, a letter is.
+        white[..32].fill(90);
+        assert!(is_blank(&white, 8));
+        white[4 * (8 * 4 + 4)] = 90;
+        assert!(!is_blank(&white, 8));
     }
     #[::core::prelude::v1::test]
     fn folders_have_paper_in_them_unless_empty() {
