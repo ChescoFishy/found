@@ -1,0 +1,54 @@
+#!/bin/bash
+# Things a developer does on the first day, done with keys in the made-up home.
+# Each says what has to be true along the way. Nothing is drawn, no window is
+# opened, and all of it takes a few seconds:
+#
+#   scripts/snap-tasks.sh          every task
+#   scripts/snap-tasks.sh undo     those with "undo" in their name
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+only="${1:-}"
+(cd "$root/app" && cargo build --quiet --locked --features snapshots --profile snap) || exit 1
+export FOUND_SNAP_BUILT=1 FOUND_SNAP_LANG=en
+said="$(mktemp -d)"
+trap 'rm -rf "$said"' EXIT
+# task NAME FOLDER STEP…
+task() {
+    local name="$1" folder="$2" steps=()
+    shift 2
+    [[ "$name" == *"$only"* ]] || return 0
+    for step in "$@"; do steps+=(--do "$step"); done
+    while (($(jobs -rp | wc -l) >= 4)); do sleep 0.05; done
+    {
+        if "$root/scripts/snap.sh" --out - --folder "$folder" "${steps[@]}" >"$said/$name" 2>&1; then
+            echo "ok      $name"
+        else
+            echo "FAILED  $name"
+            sed 's/^/        /' "$said/$name"
+            touch "$said/failed"
+        fi
+    } &
+}
+orbit=Projects/orbit
+task "copied path with a line number" Projects 'clip:orbit/src/main.rs:42:7' \
+    "run:Go to Copied Path" wait:80 'expect:cursor "main.rs"'
+task "search keeps what was chosen" $orbit select:notes.txt key:cmd-f type:main \
+    'expect:query "main"' key:escape 'expect:cursor "notes.txt"'
+task "letters end with a command" $orbit type:src key:cmd-down wait:80 key:cmd-a 'expect:chosen 6'
+task "arrows after the trash" Downloads key:down key:down key:cmd-backspace wait:300 \
+    key:down 'expect:!cursor "orbit-main"'
+task "undo says what it undoes" $orbit select:notes.txt key:cmd-u wait:300 \
+    'expect:Duplicated 1 item' key:cmd-z wait:300 'expect:Undone: Duplicate'
+task "undo from another tab" Downloads select:invoice-0093.pdf key:shift-cmd-s go:Documents \
+    "run:Move Shelf Here" wait:300 key:cmd-t key:cmd-z wait:300 go:Downloads select:invoice-0093.pdf
+task "nothing behind a sheet" $orbit select:notes.txt "run:About Found" key:cmd-backspace \
+    wait:300 key:cmd-w 'expect:panel ""' 'expect:cursor "notes.txt"' 'expect:of 16'
+task "a new name counts" $orbit select:notes.txt key:enter type:zz key:cmd-f wait:300 \
+    'expect:cursor "zz.txt"'
+task "space closes quick look" Downloads key:down key:space "expect:preview true" \
+    key:cmd-backspace wait:300 key:space "expect:preview false"
+task "compare and copy what differs" Downloads/orbit-main key:shift-cmd-2 go:$orbit \
+    key:ctrl-cmd-c wait:100 "run:Select Differences" "expect:chosen 4"
+task "right starts at the first" $orbit key:cmd-1 key:right 'expect:cursor "assets"'
+wait
+[[ ! -e "$said/failed" ]]
