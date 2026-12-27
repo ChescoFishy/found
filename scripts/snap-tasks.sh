@@ -50,6 +50,9 @@ task "space closes quick look" Downloads key:down key:space "expect:preview true
     key:cmd-backspace wait:300 key:space "expect:preview false"
 task "compare and reveal differences" Downloads/orbit-main --size 640x380 key:shift-cmd-2 go:$orbit \
     key:ctrl-cmd-c wait:100 "run:Select Differences" "expect:chosen 4" "expect:!at 0 chosen 4"
+task "diff in the palette keeps the comparison" Downloads/orbit-main key:shift-cmd-2 go:$orbit \
+    key:alt-cmd-k type:diff key:enter wait:300 'expect:compare true' \
+    key:alt-cmd-k type:diff key:enter wait:300 'expect:compare true' 'expect:chosen 4'
 task "make room for info" Projects/orbit/src --size 640x380 select:lib.rs key:cmd-i \
     'expect:Hide sidebar' key:ctrl-cmd-s 'expect:info true' 'expect:!Hide sidebar'
 task "right starts at the first" $orbit key:cmd-1 key:right 'expect:cursor "assets"'
