@@ -73,6 +73,7 @@ case "${1:-}" in
 esac
 first="$(number "${1:-1}")" && last="$(number "${2:-20}")" && count="$(number "${3:-300}")" || exit 1
 room="${4:+,room}"
+((first <= last)) || { echo "no seeds from $first to $last" >&2; exit 1; }
 one() {
     dress "$1"
     local log="$logs/$1.log"
@@ -80,11 +81,15 @@ one() {
     if FOUND_SNAP_LANG=$language timeout 900 "$root/scripts/snap.sh" --out - --check "${look[@]}" --do "random:$1,$count$room" >>"$log" 2>&1; then
         rm "$log"
     else
+        touch "$logs/broken"
         echo "seed $1 (${look[*]} $language, step $(grep -c '^do ' "$log")): $(grep -m1 -E '^BROKEN|panicked at' -A1 "$log" | cut -c1-300 | tr '\n' ' ')"
     fi
 }
+rm -f "$logs/broken"
 for ((seed = first; seed <= last; seed++)); do
     while (($(jobs -rp | wc -l) >= 4)); do sleep 0.1; done
     one "$seed" &
 done
 wait
+echo "$((last - first + 1)) seeds, $count steps each"
+[[ ! -e "$logs/broken" ]]
