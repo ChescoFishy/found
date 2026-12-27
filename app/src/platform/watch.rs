@@ -9,6 +9,7 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::{ffi::OsStringExt, fs::OpenOptionsExt, net::UnixStream},
     },
+    time::{Duration, Instant},
 };
 pub struct Watch {
     queue: File,
@@ -17,7 +18,8 @@ pub struct Watch {
     /// Those it is in: with one of them it moves too, which says nothing to it.
     above: Vec<File>,
     others: Vec<File>,
-    _reader: UnixStream,
+    reader: UnixStream,
+    armed: Instant,
 }
 /// Each folder that is watched is a file that stays open. A list with more of
 /// them open than this is watched for the first ones.
@@ -99,12 +101,15 @@ impl Watch {
             root,
             above,
             others,
-            _reader: reader,
+            reader,
+            armed: Instant::now(),
         };
         Ok((watch, writer))
     }
     /// One answer: the new path of the first folder if that is what happened.
     pub fn wait(self) -> async_channel::Receiver<Option<PathBuf>> {
+        let ready = Instant::now();
+        let reading = ready.duration_since(self.armed);
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             // All of it, or what is not used below would be closed right away.
@@ -128,7 +133,24 @@ impl Watch {
                     // Keep the root and its parents through the pause. A write
                     // can arrive before a rename, or a name can change twice.
                     watch.others.clear();
-                    std::thread::sleep(std::time::Duration::from_millis(70));
+                    // If an expensive listing is already stale, give a
+                    // build writing into it more time between readings.
+                    let busy = ready.elapsed() < Duration::from_millis(500)
+                        && ev.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME) == 0;
+                    let delay = if busy {
+                        (reading.as_millis() * 8).clamp(70, 350)
+                    } else {
+                        70
+                    };
+                    let mut stop = libc::pollfd {
+                        fd: watch.reader.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    // SAFETY: one live socket. Closing the writer ends the pause.
+                    if unsafe { libc::poll(&mut stop, 1, delay as i32) } > 0 {
+                        break;
+                    }
                     let mut pending = vec![event(0, 0, 0); watch.above.len() + 2];
                     let now = libc::timespec {
                         tv_sec: 0,
@@ -206,6 +228,15 @@ mod tests {
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::create_dir_all(dir.join("other")).unwrap();
         dir.canonicalize().unwrap()
+    }
+    #[::core::prelude::v1::test]
+    fn a_reload_can_be_cancelled_even_after_a_write() {
+        let dir = folder("stop-write");
+        let (watch, stop) = Watch::new(&dir, []).unwrap();
+        std::fs::write(dir.join("new"), "").unwrap();
+        drop(stop);
+        assert_eq!(within(&watch.wait()), Some(None));
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[::core::prelude::v1::test]
     fn a_write_does_not_hide_a_move_of_the_parent() {
