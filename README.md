@@ -28,6 +28,17 @@ cd app && cargo test && cargo clippy --all-targets   # tests the app
 
 The app is signed ad hoc, so macOS may ask for folder permissions again after a rebuild. Set `FOUND_SIGN_IDENTITY` to a signing certificate to avoid that. Opening the Trash needs Full Disk Access.
 
+## Pictures without a window
+
+```sh
+scripts/snap.sh                       # says what it can do
+scripts/snap.sh --out build/snaps/find.png --folder Projects/orbit --both --sheet 2 --do key:cmd-f --do type:main
+scripts/snap-all.sh build/snaps/now   # every important view
+scripts/snap.sh --compare build/snaps/before build/snaps/now
+```
+
+These draw the real app offscreen, in a made-up home folder and with settings of its own, so nothing on the screen moves and nothing of yours is in the picture. `--time 200` says how long a frame takes. What macOS draws itself, such as menus, is missing. The code is in `app/src/snap.rs`, behind the `snapshots` feature, and is not in the app that is released.
+
 ## Make the installer
 
 ```sh
@@ -55,23 +66,41 @@ It signs with the key in `~/Library/Application Support/Found Signing`, made onc
 
 ## Beyond Finder
 
-- Two panes side by side (⇧⌘2), with F5 to copy and F6 to move across
-- Cut and paste files with ⌘X and ⌘V
-- Search as you type that ignores accents and word order
-- Folder sizes in the list (View menu)
-- Duplicate is ⌘U, not ⌘D as in Finder; any shortcut can be changed in Settings > Shortcuts
-- New file (⌥⌘N), copy path (⌥⌘C), open in Terminal (⌥⌘T)
-- Go to Folder (⇧⌘G, or click the path) with Tab completion; paste a copied path to go there
-- Paste copied files with the button that appears next to the path, or by right-clicking a folder
-- Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T); windows and tabs come back at the next launch
-- Undo for moves, copies, renames and trash
+### Finding things
+
+- A command palette (⌥⌘K) for folders, files, themes and every menu command. It opens with the places and commands you are likely to want, and ⌘Return shows a file in its folder
+- Search as you type that ignores accents and word order, marks what it matched and puts the best match first. It also understands `*.rs`, `>10mb`, `today`, `kind:image` and `folder:src`
+- Type in a folder to go to a file: every match is underlined, and ⌘A selects them all
+- Go to Folder (⇧⌘G, or click the path) with Tab completion and a few letters of each step, as in `~/p/or/s`. A copied path can be pasted there
+- Each arrow in the path lists the folders next to that one (⌥⌘↑), and holding Back or Forward lists where you were
+
+### Looking at files
+
+- Code and text to read beside the list, in the details (⌘I) or as the last column, with light coloring from the theme
+- Item counts or folder sizes in the list (View menu)
 - View, order, icon size and list columns for all folders in Settings (⌘,) or for one folder and those inside it (⌘J)
-- Gather files with ⇧⌘S or drop them on the Shelf toolbar icon. Its badge counts each folder once. Drag an individual item or use the Select Everything handle to drag the whole shelf. Choose Copy, Move, or Ask Every Time in Settings → Files → Shelf. Hold Option while dragging to copy.
-- A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
-- Trackpad gestures: swipe with two fingers to go back and forward (or three, as set in System Settings > Trackpad > More Gestures), force click a file for Quick Look. The side buttons of a mouse go back and forward too.
 - Icons that resize with a pinch, ⌘+ and ⌘−, or the slider
-- Customize the sidebar in Settings > Sidebar or View > Edit Sidebar. Drag folders and sections or use the arrows to reorder them. Choose icon style, size, row spacing and how many folders appear in Most Used. Select a folder to change its sidebar name, symbol or color.
-- A command palette (⌥⌘K) for folders, files and every menu command
+
+### Two panes (⇧⌘2)
+
+- F5 copies and F6 moves across, ⌥⌘→ goes to the other pane, and dragging the line between them makes one wider (double-click for halves)
+- Compare Panes (⌃⌘C) marks what is only here, newer, older or different by name, date and size. Select Differences picks what is worth copying over
+
+### Working with files
+
+- Cut and paste files with ⌘X and ⌘V, or paste with the button that appears next to the path
+- Undo for moves, copies, renames and trash, also with a button right after each
+- When a name is taken, Found shows both files with the newer and the larger one marked, and says what each answer does
+- Copy the path of a file (⌥⌘C), or only its name, or the path from your home, the project or the other pane
+- New file (⌥⌘N), open in Terminal (⌥⌘T). Duplicate is ⌘U, not ⌘D as in Finder; any shortcut can be changed in Settings > Shortcuts
+- Gather files with ⇧⌘S or drop them on the Shelf toolbar icon. Its badge counts each folder once. Drag one item, or the handle in front to drag the whole shelf. Choose Copy, Move, or Ask Every Time in Settings > Files > Shelf. Hold Option while dragging to copy
+
+### The window
+
+- Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T). Each keeps its selection and place, and windows and tabs come back at the next launch
+- A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
+- Customize the sidebar in Settings > Sidebar or View > Edit Sidebar. Drag folders and sections or use the arrows to reorder them. Choose icon style, size, row spacing and how many folders appear in Most Used. Select a folder to change its sidebar name, symbol or color
+- Trackpad gestures: swipe with two fingers to go back and forward (or three, as set in System Settings > Trackpad > More Gestures), force click a file for Quick Look. The side buttons of a mouse go back and forward too
 
 ## The first launch
 
@@ -93,7 +122,7 @@ Finder-like follows macOS Finder in light and dark, with native folders, a trans
 
 Found and Lumen share a translucent sidebar, raised toolbar buttons, alternating rows and subtle gradients. Found keeps neutral grays and the system accent. Lumen adds a cool blue tint. Settings and View Options (⌘J) use the same grouped controls and switches in every theme. Shared colors and sizes live in `app/src/theme.rs`, animations in `app/src/theme/motion.rs`. Panels and sections ease open and closed, and controls respond to hover and selection. With Reduce Motion on, changes use short fades or happen immediately. Turn off Animate changes in Settings > General to disable these effects.
 
-View > Theme, or Settings > Themes with a preview of each, changes the whole look, not just the colors: surfaces, type, density, how a chosen row is marked, folders, where the path sits and how things move. A theme is one entry in `app/src/theme/table.rs`; Found's own look uses the system's colors. The row height in Settings makes a theme's own rows a little lower or higher. A test checks that the text of every theme has enough contrast.
+View > Theme, or Settings > Themes with a preview of each, changes the whole look, not just the colors: surfaces, type, density, how a chosen row is marked, folders, where the path sits and how things move. A theme is one entry in `app/src/theme/table.rs` or `app/src/theme/sets/`; Found's own look uses the system's colors. The row height in Settings makes a theme's own rows a little lower or higher. A test checks that the text of every theme has enough contrast.
 
 Settings > Themes shows every theme as a small window in its own colors, type and shapes. Click one, or go from one to the next with the arrow keys. Appearance makes Found light or dark whatever macOS is set to, also in View > Appearance. Use another theme in the dark gives each its own theme: click the light or the dark sample, or press Tab, to say which one you are choosing.
 
