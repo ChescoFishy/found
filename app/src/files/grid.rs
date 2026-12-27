@@ -270,7 +270,7 @@ impl Browser {
             let room = (g.width
                 - 12.
                 - dots.as_ref().map_or(0., |_| 24.)
-                - mark.as_ref().map_or(0., |_| 14.))
+               )
             .max(1.);
             let (text, wide) = two_lines(text, room, size, t.weight(e.is_folder()), w);
             row()

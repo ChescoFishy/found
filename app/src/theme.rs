@@ -1072,6 +1072,8 @@ mod tests {
                     (t.accent_text, t.panel, 4.5),
                     (t.accent_text, over(t.pressed, t.panel), 4.5),
                     (t.danger, bar, 4.5),
+                    (t.active_soft(), over(t.active_tint(), bar), 4.5),
+                    (t.ink, over(t.active_tint(), bar), 4.5),
                     (t.danger, over(t.button, t.panel), 4.5),
                     (t.danger, over(t.pressed, t.panel), 4.5),
                     (t.on_accent, t.accent_fill, 4.5),

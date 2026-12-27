@@ -129,13 +129,20 @@ impl Browser {
         let quiet = self.panes.iter().all(|p| p.query.is_empty());
         self.compare.on && self.panes.len() == 2 && quiet && self.panes[i].error.is_none()
     }
-    /// "3 only here · 2 differ"
+    /// "3 only here · 2 differ", or with their marks where the path needs the room.
     pub fn compared(&self, i: usize) -> String {
         let marks = &self.compare.marks[i];
         let only = marks.values().filter(|m| **m == Mark::Only).count();
+        let other = marks.len() - only;
+        if self.panes[i].width < 340. && !marks.is_empty() {
+            let said = [(only, '+'), (other, '≠')].into_iter();
+            let said = said.filter(|(n, _)| *n > 0);
+            let said: Vec<_> = said.map(|(n, mark)| format!("{mark}{n}")).collect();
+            return said.join("  ");
+        }
         let said = [
             (only > 0).then(|| trf("%@ only here", &[&only])),
-            (marks.len() > only).then(|| trf("%@ differ", &[&(marks.len() - only)])),
+            (other > 0).then(|| trf("%@ differ", &[&other])),
         ];
         let said: Vec<_> = said.into_iter().flatten().collect();
         if said.is_empty() {

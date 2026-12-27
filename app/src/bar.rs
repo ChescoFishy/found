@@ -105,6 +105,11 @@ impl Browser {
         let stacked = extra > 0.;
         let active = self.active == i;
         let two = self.panes.len() == 2;
+        let soft = if two && active {
+            t.active_soft()
+        } else {
+            t.soft
+        };
         let editing = active && self.panel == "Go to Folder";
         let message = active && self.message.is_some();
         let paste =
@@ -193,11 +198,8 @@ impl Browser {
             // Which of the two has the keyboard has to be seen from the corner
             // of an eye.
             .when(two && active, |d| {
-                let tint = Rgba {
-                    a: 0.14,
-                    ..t.accent
-                };
-                d.child(div().absolute().inset_0().rounded(px(b.corner)).bg(tint))
+                let tint = div().absolute().inset_0().rounded(px(b.corner));
+                d.child(tint.bg(t.active_tint()))
             })
             .h(px(b.height + extra))
             .when(stacked, |d| d.pb(px(extra + 1.)).group("path-bar"))
@@ -209,7 +211,7 @@ impl Browser {
             .bg(t.bar_fill())
             .font_family(t.theme.details)
             .text_size(px(b.size))
-            .text_color(t.soft)
+            .text_color(soft)
             .when(b.outlined, |d| d.border_1().border_color(t.line))
             .when(b.line && b.top, |d| d.border_b_1().border_color(t.divider))
             .when(b.line && !b.top, |d| d.border_t_1().border_color(t.divider))
@@ -253,7 +255,7 @@ impl Browser {
                 .flex_shrink_0()
                 .max_w(px(words + 2.))
                 .gap(px(5.))
-                .when(!icon.is_empty(), |d| d.child(symbol(icon, 11., t.soft)))
+                .when(!icon.is_empty(), |d| d.child(symbol(icon, 11., soft)))
                 .child(div().truncate().child(text));
             if message {
                 theme::arrive(status, ("news", self.news), point(0., 3.), t.theme.quick)
@@ -848,6 +850,12 @@ impl Browser {
     fn trail(&mut self, i: usize, room: f32, w: &Window, cx: &mut Cx) -> AnyElement {
         let t = look();
         let b = t.path_bar();
+        let two = self.panes.len() == 2;
+        let soft = if two && self.active == i {
+            t.active_soft()
+        } else {
+            t.soft
+        };
         let target = self.target(i);
         let strong = self.active == i || self.panes.len() == 1;
         let steps = steps(&target);
@@ -898,10 +906,10 @@ impl Browser {
                     .w(px(CHEVRON))
                     .flex_shrink_0()
                     .justify_center()
-                    .text_color(t.soft)
+                    .text_color(soft)
                     .child("/")
             } else {
-                symbol_in(CHEVRON, "chevron.right", 7.5, t.soft)
+                symbol_in(CHEVRON, "chevron.right", 7.5, soft)
             }
         };
         let base = self.panes[i].path().to_owned();
@@ -1002,7 +1010,7 @@ impl Browser {
             let color = if is_last && strong && !pictures {
                 t.ink
             } else {
-                t.soft
+                soft
             };
             let (path, tab, menu) = (step.path.clone(), step.path.clone(), step.path.clone());
             let folder = base.clone();

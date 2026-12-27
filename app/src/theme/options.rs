@@ -211,6 +211,19 @@ impl Look {
         };
         fall(start, self.bar_end)
     }
+    /// Over the bar of the one of two panes that has the keyboard. It has to be
+    /// seen from the corner of an eye, which takes more in the dark.
+    pub fn active_tint(&self) -> Rgba {
+        part(self.accent, if self.dark { 0.22 } else { 0.14 })
+    }
+    /// The quiet text there.
+    pub fn active_soft(&self) -> Rgba {
+        // The desktop may shine through at its worst.
+        let behind = if self.dark { rgb(0xFFFFFF) } else { rgb(0) };
+        let window = over(self.window, behind);
+        let on = |c: Rgba| over(self.active_tint(), over(c, window));
+        readable(self.soft, &[on(self.bar), on(self.bar_end)], 4.5)
+    }
     /// Shades away from the text on it, which is as readable as on the color.
     pub fn chosen_fill(&self) -> Background {
         let amount = self.amount() * 0.3;
