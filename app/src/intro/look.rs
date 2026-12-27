@@ -65,6 +65,8 @@ pub struct Studio {
     /// When the show began, and whether it was one.
     since: Option<Instant>,
     chance: u32,
+    /// The group of themes on show, until then the one of the theme worn.
+    group: Option<theme::Group>,
 }
 /// Seconds since a moment, less than zero before it.
 fn since(moment: Instant) -> f32 {
@@ -196,6 +198,7 @@ impl Browser {
     fn surprise(&mut self, cx: &mut Cx) {
         let (now, _) = self.dress_now();
         let studio = &mut self.intro.studio;
+        studio.group = None;
         let count = theme::all().count();
         let id = (now + 1 + studio.pick(count - 1)) % count;
         let mut touches = Touches::default();
@@ -219,7 +222,7 @@ impl Browser {
         let come = land(span(t, 0.1, 0.5));
         let mut place = Bounds::new(
             point(0., lerp(18., 0., small) + 16. * (1. - come)),
-            size(STAGE.size.width, lerp(330., 214., small)),
+            size(STAGE.size.width, lerp(330., 190., small)),
         );
         for t in &studio.throws {
             // It gives way to what hits it.
@@ -377,7 +380,7 @@ impl Browser {
         let place = |i: usize, extra: f32| {
             at(
                 (i % 7) as f32 * CHIP_STEP,
-                228. + (i / 7) as f32 * 46. + extra,
+                (i / 7) as f32 * 46. + extra,
                 CHIP.0 + 6.,
                 CHIP.1 + 6.,
             )
@@ -387,7 +390,62 @@ impl Browser {
             .rounded(px(9.))
             .border_2()
         };
-        let mut themes: Vec<_> = theme::listed()
+        let groups: Vec<_> = theme::groups().collect();
+        let of_worn = |(_, all): &&(_, Vec<(usize, _)>)| all.iter().any(|t| t.0 == now);
+        let open = self
+            .intro
+            .studio
+            .group
+            .or(groups.iter().find(of_worn).map(|g| g.0));
+        let (part, down) = arrives(0.2);
+        let names = groups.iter().map(|&(group, _)| {
+            let on = Some(group) == open;
+            row()
+                .id(group.title())
+                .role(Role::Tab)
+                .aria_label(tr(group.title()))
+                .aria_selected(on)
+                .h(px(22.))
+                .px(px(10.))
+                .rounded_full()
+                .text_color(chalk(if on { 0.94 } else { 0.66 }))
+                .when_else(
+                    on,
+                    |d| d.bg(chalk(0.14)),
+                    |d| d.hover(|s| s.bg(chalk(0.07))),
+                )
+                .child(tr(group.title()))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.intro.studio.group = Some(group);
+                    cx.notify()
+                }))
+        });
+        let names = row().gap(px(4.)).children(names.collect::<Vec<_>>());
+        let head = at(-4., 203. + down, STAGE.size.width + 4., 22.)
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(12.))
+            .opacity(part)
+            .child(names.id("groups").role(Role::TabList))
+            .child(
+                row()
+                    .id("surprise")
+                    .role(Role::Button)
+                    .aria_label(tr("Surprise me"))
+                    .h(px(22.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .rounded_full()
+                    .bg(chalk(0.14))
+                    .hover(|s| s.bg(chalk(0.22)))
+                    .child(symbol("dice.fill", 12., chalk(0.94)))
+                    .child(tr("Surprise me"))
+                    .on_click(cx.listener(|app, _, _, cx| app.surprise(cx))),
+            );
+        let shown = groups.into_iter().filter(|g| Some(g.0) == open);
+        let themes: Vec<_> = shown
+            .flat_map(|g| g.1)
             .enumerate()
             .map(|(i, (id, theme))| {
                 let t = theme::get(id, dark, touches);
@@ -412,27 +470,6 @@ impl Browser {
                     }))
             })
             .collect();
-        let (part, down) = arrives(0.7);
-        themes.push(
-            place(themes.len(), down)
-                .id("surprise")
-                .role(Role::Button)
-                .aria_label(tr("Surprise me"))
-                .tooltip(view::tip(tr("Surprise me")))
-                .opacity(part)
-                .border_color(rgba(0))
-                .child(
-                    row()
-                        .w(px(CHIP.0))
-                        .h(px(CHIP.1))
-                        .justify_center()
-                        .rounded(px(6.))
-                        .bg(chalk(0.14))
-                        .child(symbol("dice.fill", 17., chalk(0.94))),
-                )
-                .hover(|s| s.border_color(chalk(0.35)))
-                .on_click(cx.listener(|app, _, _, cx| app.surprise(cx))),
-        );
         let lines = COLORS
             .into_iter()
             .enumerate()
@@ -507,7 +544,14 @@ impl Browser {
             .absolute()
             .inset_0()
             .when(small < 0.5, |d| d.invisible())
-            .child(div().children(themes))
+            .child(head)
+            // Two rows of them; should a group ever have more, they scroll.
+            .child(
+                at(0., 231., STAGE.size.width + 6., 88.)
+                    .id("looks-shown")
+                    .overflow_y_scroll()
+                    .children(themes),
+            )
             // Later lines first, so that they come from behind.
             .children(lines.into_iter().rev())
     }

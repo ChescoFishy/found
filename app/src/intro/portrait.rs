@@ -1,7 +1,7 @@
 //! A window of Found in the look it is asked for, large enough to judge type,
 //! folders, selection and spacing by.
 use super::*;
-use theme::{Icons, Look, over, plate};
+use theme::{Icons, Look, ToolStyle, over, plate};
 
 fn solid(color: Rgba) -> Rgba {
     Rgba { a: 1., ..color }
@@ -175,8 +175,15 @@ fn head(t: &Look) -> Div {
                     .px(px(10.))
                     .gap(px(11.))
                     .rounded(px(if t.theme.modern { 13. } else { 6. }))
-                    .bg(t.tool_fill())
-                    .when(t.theme.modern, theme::raised)
+                    .map(|d| match t.tools {
+                        ToolStyle::Tray => d.bg(t.tool_fill()),
+                        ToolStyle::Bare => d.px(px(2.)),
+                        ToolStyle::Outline => d
+                            .rounded(px(t.theme.chrome.corner))
+                            .border_1()
+                            .border_color(t.line),
+                    })
+                    .when(t.theme.modern && t.tools == ToolStyle::Tray, theme::raised)
             };
             let tools = tools.map(|name| symbol(name, 12., t.tool_ink(true)));
             if t.theme.chrome.glass_tools {
