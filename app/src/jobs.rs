@@ -376,7 +376,7 @@ impl Browser {
             let here = then
                 .place
                 .as_ref()
-                .is_none_or(|p| self.panes.iter().any(|q| q.path() == p));
+                .is_none_or(|p| self.pane().path() == p || self.target(self.active) == *p);
             let (text, symbol) = match work {
                 Work::Transfer(_, items, _) if items.iter().all(|(a, b)| a == b) => {
                     (trf("Duplicated %@", &[&n]), "plus.square.on.square")

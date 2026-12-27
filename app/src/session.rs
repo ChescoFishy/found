@@ -931,11 +931,6 @@ impl Browser {
                 }
                 self.persist(cx)
             }
-            "Other Pane" if self.panes.len() == 2 => {
-                self.leave_field(w, cx);
-                self.activate(1 - self.active, cx);
-                self.persist(cx)
-            }
             "Copy to Other Pane" | "Move to Other Pane" if self.panes.len() == 2 => self.transfer(
                 p.paths(),
                 self.panes[1 - self.active].path().to_owned(),

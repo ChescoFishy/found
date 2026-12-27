@@ -812,7 +812,7 @@ impl Browser {
                 };
                 let useful = match kind {
                     "Tags" => self.enabled("Copy"),
-                    "Other Pane" => self.enabled("Copy to Other Pane"),
+                    "Other Pane" => self.panes.len() == 2,
                     _ => true,
                 };
                 let shelf = kind == "Shelf" && !editing;
@@ -981,6 +981,10 @@ impl Browser {
             }
             _ => {
                 m.commands(self, &["Copy to Other Pane", "Move to Other Pane"]);
+                m.rule();
+                m.commands(self, &["Open in Other Pane", "Same Folder in Other Pane"]);
+                m.rule();
+                m.commands(self, &["Swap Panes", "Compare Panes"]);
             }
         }
     }

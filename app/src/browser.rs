@@ -327,6 +327,7 @@ impl Browser {
             || self.customize(cmd, w, cx)
             || self.search_command(cmd, cx)
             || self.workspace_action(cmd, w, cx)
+            || self.pane_action(cmd, w, cx)
         {
             return;
         }
@@ -447,7 +448,7 @@ impl Browser {
         // With a command key these are in the menus.
         let cmd = match key {
             _ if self.result_key(k).is_some() => self.result_key(k).unwrap_or_default(),
-            "tab" if !m.modified() => "Other Pane",
+            "tab" if !m.modified() => "Switch Pane",
             "enter" if !m.modified() => "Rename",
             "space" if !m.modified() => "Quick Look",
             _ if m.platform || m.control => return,

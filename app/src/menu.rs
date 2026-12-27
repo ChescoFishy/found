@@ -63,6 +63,22 @@ const TABS: &[Line] = &[
     Item("Tab 8", "ctrl-cmd-8"),
     Item("Last Tab", "ctrl-cmd-9"),
 ];
+const PANES: &[Line] = &[
+    Item("Switch Pane", "alt-cmd-right"),
+    Item("Swap Panes", "ctrl-cmd-x"),
+    Rule,
+    Item("Open in Other Pane", "alt-cmd-o"),
+    Item("Same Folder in Other Pane", "ctrl-cmd-e"),
+    Rule,
+    Item("Compare Panes", "ctrl-cmd-c"),
+    Item("Select Differences", ""),
+];
+const PATHS: &[Line] = &[
+    Item("Copy Name", ""),
+    Item("Copy Path from Home", ""),
+    Item("Copy Path from Project", "alt-shift-cmd-c"),
+    Item("Copy Path from Other Pane", ""),
+];
 const APPEARANCE: &[Line] = &[Item("System", ""), Item("Light", ""), Item("Dark", "")];
 const BAR: &[(&str, &[Line])] = &[
     (
@@ -132,6 +148,7 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Paste", "cmd-v"),
             Item("Move Item Here", "alt-cmd-v"),
             Item("Copy Path", "alt-cmd-c"),
+            Sub("Copy Path As", PATHS),
             Item("Select All", "cmd-a"),
         ],
     ),
@@ -152,6 +169,7 @@ const BAR: &[(&str, &[Line])] = &[
             Sub("Theme", &[Themes]),
             Rule,
             Item("Two Panes", "shift-cmd-2"),
+            Sub("Panes", PANES),
             Item("Toggle Sidebar", "ctrl-cmd-s"),
             Item("Always Show Tab Bar", ""),
             Item("Show Path Bar", ""),
@@ -771,6 +789,11 @@ impl Browser {
                 !searching && self.shelf > 0
             }
             "Clear Shelf" => self.shelf > 0,
+            "Switch Pane" | "Swap Panes" | "Compare Panes" | "Copy Path from Other Pane" => {
+                self.panes.len() == 2
+            }
+            "Select Differences" => self.has_differences(),
+            "Open in Other Pane" => n == 1 && p.has_folder(),
             "Duplicate" => n > 0 && !searching,
             "Open in New Tab" | "Add to Sidebar" => n > 0 && p.has_folder(),
             "Copy to Other Pane" | "Move to Other Pane" | "Send to Other Pane" => {
@@ -801,6 +824,7 @@ impl Browser {
         let o = self.pane().opts;
         match cmd {
             "Two Panes" => self.panes.len() == 2,
+            "Compare Panes" => self.compare.on,
             "Get Info" => self.inspector,
             "Show Hidden Files" => {
                 o.hidden || self.settings.always_hidden == settings::AlwaysHidden::All

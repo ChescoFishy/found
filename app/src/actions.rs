@@ -23,10 +23,40 @@ impl Browser {
         cx.notify();
     }
     pub fn copy_text(&mut self, text: String, cx: &mut Cx) {
+        self.put_text(text, cx);
+        self.announce(tr("Path copied"), "link", cx)
+    }
+    /// For what is not the plain path: says what it is.
+    fn copy_told(&mut self, lines: Vec<String>, cx: &mut Cx) {
+        let said = match &lines[..] {
+            [one] => trf("Copied “%@”", &[one]),
+            _ => tr("Paths copied"),
+        };
+        self.put_text(lines.join("\n"), cx);
+        self.announce(said, "link", cx)
+    }
+    fn copy_from_project(&mut self, all: Vec<PathBuf>, cx: &mut Cx) {
+        let task = cx.background_executor().spawn(async move {
+            let root = paths::project(all.first()?)?;
+            Some(all.iter().map(|p| paths::between(&root, p)).collect())
+        });
+        cx.spawn(async move |this, cx| {
+            let lines = task.await;
+            let _ = this.update(cx, |app, cx| match lines {
+                Some(lines) => app.copy_told(lines, cx),
+                None => app.announce(
+                    tr("This is not inside a project"),
+                    "questionmark.folder",
+                    cx,
+                ),
+            });
+        })
+        .detach()
+    }
+    fn put_text(&mut self, text: String, cx: &mut Cx) {
         platform::claim();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.check_clip(cx);
-        self.announce(tr("Path copied"), "link", cx)
+        self.check_clip(cx)
     }
     fn copy_files(&mut self, files: Vec<(PathBuf, bool)>, cut: bool, cx: &mut Cx) {
         let n = count(files.len());
@@ -223,6 +253,27 @@ impl Browser {
                     .iter()
                     .find(|e| e.is_folder() && p.selected.contains(&e.path));
                 return platform::terminal(one.map_or(folder, |e| e.path.clone()));
+            }
+            "Copy Name" | "Copy Path from Home" | "Copy Path from Other Pane" => {
+                let mut all = p.paths();
+                if all.is_empty() {
+                    all.push(folder)
+                }
+                let other = self.panes[(1 - self.active).min(self.panes.len() - 1)].path();
+                let lines = all.iter().map(|p| match cmd {
+                    "Copy Name" => name(p),
+                    "Copy Path from Home" => paths::short(p),
+                    _ => paths::between(other, p),
+                });
+                let lines = lines.collect();
+                return self.copy_told(lines, cx);
+            }
+            "Copy Path from Project" => {
+                let mut all = p.paths();
+                if all.is_empty() {
+                    all.push(folder)
+                }
+                return self.copy_from_project(all, cx);
             }
             "Copy Path" => {
                 let mut paths = p.paths();

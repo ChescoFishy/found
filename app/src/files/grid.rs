@@ -237,6 +237,7 @@ impl Browser {
         };
         let picture = self.picture(e, side, cx);
         let dots = self.dots(e, dot_bg, cx);
+        let mark = self.mark_of(i, &e.path, whole && shade == Shade::Chosen);
         let plate = div()
             .absolute()
             .when_else(
@@ -266,7 +267,11 @@ impl Browser {
             div().w_full().child(field(&self.input)).into_any_element()
         } else {
             let text = self.shown_name(e);
-            let room = (g.width - 12. - dots.as_ref().map_or(0., |_| 24.)).max(1.);
+            let room = (g.width
+                - 12.
+                - dots.as_ref().map_or(0., |_| 24.)
+                - mark.as_ref().map_or(0., |_| 14.))
+            .max(1.);
             let (text, wide) = two_lines(text, room, size, t.weight(e.is_folder()), w);
             row()
                 .max_w_full()
@@ -274,6 +279,7 @@ impl Browser {
                 .items_start()
                 .gap(px(4.))
                 .children(dots.map(|d| d.pt(px((line_of(size) - 8.) / 2.))))
+                .children(mark.map(|d| d.pt(px((line_of(size) - 8.) / 2.))))
                 .child(
                     div()
                         // A little more, or rounding would break the line again.

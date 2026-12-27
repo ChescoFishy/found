@@ -25,6 +25,9 @@ pub const DEFAULT_SIDEBAR: f32 = 210.;
 pub const ZOOM_MIN: f32 = 0.8;
 pub const ZOOM_MAX: f32 = 1.6;
 const ZOOM_STEPS: [f32; 7] = [0.8, 0.9, 1.0, 1.15, 1.3, 1.45, 1.6];
+fn halves() -> f32 {
+    0.5
+}
 fn default_zoom() -> f32 {
     1.0
 }
@@ -235,6 +238,9 @@ pub struct Settings {
     pub known: HashMap<PathBuf, platform::identity::Identity>,
     pub everywhere: bool,
     pub density: i8,
+    /// The part of the room the first of two panes takes.
+    #[serde(default = "halves")]
+    pub split: f32,
     #[serde(default = "default_zoom")]
     pub zoom: f32,
     pub dates: usize,
@@ -285,6 +291,7 @@ impl Default for Settings {
             known: Default::default(),
             everywhere: false,
             density: 0,
+            split: halves(),
             zoom: 1.0,
             dates: 0,
             hide_extensions: false,
@@ -577,6 +584,11 @@ impl Settings {
         });
         menu::normalize_shortcuts(&mut self.shortcuts);
         self.dates = self.dates.min(3);
+        self.split = if self.split.is_finite() {
+            self.split.clamp(0.2, 0.8)
+        } else {
+            halves()
+        };
         if !self.zoom.is_finite() || self.zoom <= 0. {
             self.zoom = 1.0;
         } else {

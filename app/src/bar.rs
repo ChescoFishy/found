@@ -190,6 +190,15 @@ impl Browser {
         let bar = row()
             .id(("bar", i))
             .relative()
+            // Which of the two has the keyboard has to be seen from the corner
+            // of an eye.
+            .when(two && active, |d| {
+                let tint = Rgba {
+                    a: 0.14,
+                    ..t.accent
+                };
+                d.child(div().absolute().inset_0().rounded(px(b.corner)).bg(tint))
+            })
             .h(px(b.height + extra))
             .when(stacked, |d| d.pb(px(extra + 1.)).group("path-bar"))
             .flex_shrink_0()
@@ -228,7 +237,19 @@ impl Browser {
                 .id("status")
                 .role(Role::Status)
                 .aria_label(text.clone())
-                .tooltip(tip(text.clone()))
+                .map(|d| {
+                    let compared = !message && self.compares(i);
+                    if !compared || !self.panes[i].selected.is_empty() {
+                        return d.tooltip(tip(text.clone()));
+                    }
+                    let said = self.compared_words(i);
+                    let said = if said.is_empty() { text.clone() } else { said };
+                    d.tooltip(tip(said))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            app.activate(i, cx);
+                            app.run("Select Differences", w, cx)
+                        }))
+                })
                 .flex_shrink_0()
                 .max_w(px(words + 2.))
                 .gap(px(5.))
@@ -793,6 +814,9 @@ impl Browser {
         }
         let n = p.rows.len();
         let mut parts = vec![];
+        if p.selected.is_empty() && self.compares(i) {
+            return (self.compared(i), "");
+        }
         if p.selected.is_empty() {
             parts.push(if p.loading && !p.query.is_empty() {
                 trf("Searching… %@", &[&locale::count(n)])
