@@ -39,6 +39,8 @@ impl Browser {
         // Whatever is copied while a slow disk looks for the project is newer.
         self.check_clip(cx);
         let stamp = self.clip.stamp;
+        self.copying += 1;
+        let turn = self.copying;
         let task = cx.background_executor().spawn(async move {
             let root = paths::project(all.first()?)?;
             Some(all.iter().map(|p| paths::between(&root, p)).collect())
@@ -46,7 +48,7 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let lines = task.await;
             let _ = this.update(cx, |app, cx| match lines {
-                _ if platform::clipboard().stamp != stamp => {}
+                _ if platform::clipboard().stamp != stamp || app.copying != turn => {}
                 Some(lines) => app.copy_told(lines, cx),
                 None => app.announce(
                     tr("This is not inside a project"),

@@ -81,6 +81,8 @@ struct Browser {
     tab_scroll: ScrollHandle,
     looks: theme::Picker,
     clip: platform::Clipboard,
+    /// Goes up with each path to be copied that has to be looked for first.
+    copying: u64,
     cut: HashSet<PathBuf>,
     rename_after: Option<PathBuf>,
     tags: HashMap<PathBuf, (i64, Vec<usize>)>,
@@ -222,6 +224,7 @@ impl Browser {
             looks: Default::default(),
             shelf: cx.global::<session::Shelf>().0.len(),
             clip: platform::clipboard(),
+            copying: 0,
             cut: Default::default(),
             rename_after: None,
             tags: Default::default(),

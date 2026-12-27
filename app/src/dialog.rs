@@ -361,6 +361,8 @@ impl Browser {
             return self.show_file(path, true, tab, cx);
         }
         let text = self.input.read(cx).content.to_string();
+        // A Tab that still waits for the list would change what this is for.
+        self.edit.tabbed = false;
         self.visit_text(text, true, tab, cx)
     }
     pub fn accept(&mut self, w: &mut Window, cx: &mut Cx) {
