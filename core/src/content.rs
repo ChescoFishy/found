@@ -1,7 +1,7 @@
 //! Whether some words are inside a file. Capitals make no difference. Files
 //! are read in pieces, never fetched from iCloud, and not marked as opened.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -11,6 +11,8 @@ pub const LARGEST: u64 = 64 << 20;
 const PIECE: usize = 128 << 10;
 /// Opening a pipe would wait for its other end.
 const O_NONBLOCK: i32 = 0x0004;
+/// The entry can turn into a link after we read the folder.
+const O_NOFOLLOW: i32 = 0x0100;
 
 /// What to look for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -50,15 +52,16 @@ impl Needle {
     /// Whether a file has it. `space` is only there to be used again, and
     /// `stopped` is asked now and then in a large file.
     pub fn is_in(&self, path: &Path, space: &mut Vec<u8>, stopped: impl Fn() -> bool) -> bool {
-        let file = OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path);
-        let Ok(mut file) = file else { return false };
-        if !file.metadata().is_ok_and(|m| m.is_file()) {
+        let file = OpenOptions::new().read(true).custom_flags(O_NONBLOCK | O_NOFOLLOW).open(path);
+        let Ok(file) = file else { return false };
+        if !file.metadata().is_ok_and(|m| m.is_file() && m.len() <= LARGEST) {
             return false;
         }
-        self.is_read(&mut file, space, stopped)
+        // A log may still be growing as we read.
+        self.is_read(&mut file.take(LARGEST), space, stopped)
     }
 
-    fn is_read(&self, file: &mut File, space: &mut Vec<u8>, stopped: impl Fn() -> bool) -> bool {
+    fn is_read(&self, file: &mut impl Read, space: &mut Vec<u8>, stopped: impl Fn() -> bool) -> bool {
         // The end of one piece stays before the next, as it may begin there.
         let kept = self.bytes.len() - 1;
         space.resize(PIECE + kept, 0);
@@ -108,6 +111,19 @@ mod tests {
         assert_eq!(find("el código", "código"), Some(3));
         assert_eq!(find("a.b", "a+b"), None);
         assert!(Needle::new("").is_none());
+    }
+
+    #[test]
+    fn a_replacement_between_listing_and_opening_still_has_to_qualify() {
+        let dir = crate::sys::test_dir("replaced");
+        let path = dir.join("file");
+        let link = dir.join("link");
+        fs::write(&path, "needle").unwrap();
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(!has(&link, "needle"));
+        OpenOptions::new().write(true).open(&path).unwrap().set_len(LARGEST + 1).unwrap();
+        assert!(!has(&path, "needle"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
