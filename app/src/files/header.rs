@@ -51,7 +51,7 @@ impl Browser {
                             .when(table && (field == 0 || !ends), |d| d.flex_1())
                             .min_w_0()
                             .truncate()
-                            .child(title),
+                            .child(theme::heading(title, t.theme.family)),
                     )
                     .when(sorted, |d| {
                         d.child(symbol(
@@ -131,7 +131,7 @@ impl Browser {
             .pr(px(14.))
             .border_b_1()
             .border_color(t.divider)
-            .text_size(px(t.theme.detail_size - 1.))
+            .text_size(px(theme::heading_size(t.theme.detail_size - 1.)))
             .font_family(t.theme.family)
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink)
@@ -141,7 +141,7 @@ impl Browser {
                     .pl(px(49.))
                     .pr(px(11.))
                     .bg(t.toolbar_base())
-                    .text_size(px(11.))
+                    .text_size(px(theme::heading_size(11.)))
             })
             .children(cells)
             .when(table, |d| {

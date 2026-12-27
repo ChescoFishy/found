@@ -540,7 +540,6 @@
 
 /* Theme options */
 "Soft light on tinted glass, the way macOS 27 draws its own windows." = "Luz suave sobre vidrio teñido, como macOS 27 dibuja sus propias ventanas.";
-"Adjust the Theme" = "Ajustar el tema";
 "Path bar:" = "Barra de ruta:";
 "Show the bar with the path and status" = "Mostrar la barra con la ruta y el estado";
 "Show Path Bar" = "Mostrar barra de ruta";
@@ -561,11 +560,9 @@
 
 /* Custom themes */
 "Pill-shaped path bar" = "Barra de ruta en forma de cápsula";
-"Custom themes" = "Temas personalizados";
 "Accent color" = "Color de acento";
 "Selection color" = "Color de selección";
 "Sidebar tint" = "Tinte de la barra lateral";
-"Current theme" = "Tema actual";
 "Save Theme…" = "Guardar tema…";
 "Save Theme" = "Guardar tema";
 "Remove theme" = "Quitar tema";
@@ -574,7 +571,6 @@
 "That name is already in use." = "Ese nombre ya está en uso.";
 "Enter six hexadecimal digits, such as #1474DF." = "Escribe seis dígitos hexadecimales, como #1474DF.";
 "Apply" = "Aplicar";
-"In use" = "En uso";
 "Save" = "Guardar";
 "Custom…" = "Personalizar…";
 
@@ -750,3 +746,29 @@
 "This folder is no longer here" = "Esta carpeta ya no está aquí";
 "It was moved, renamed or deleted." = "La movieron, renombraron o eliminaron.";
 "This disk does not answer" = "Este disco no responde";
+
+/* Theme engine, and choosing a look. */
+"Appearance" = "Apariencia";
+"System" = "Sistema";
+"Light" = "Claro";
+"Dark" = "Oscuro";
+"Minimal" = "Minimalistas";
+"Crafted" = "Con carácter";
+"Use another theme in the dark" = "Usar otro tema en modo oscuro";
+"Yours" = "Tuyos";
+"Save…" = "Guardar…";
+"Adjust" = "Ajustar";
+"1 change of yours" = "1 cambio tuyo";
+"%d changes of yours" = "%d cambios tuyos";
+"Made from %@" = "Hecho a partir de %@";
+"Copy as Text" = "Copiar como texto";
+"Paste Theme" = "Pegar tema";
+"Remove…" = "Quitar…";
+"Round" = "Redondeadas";
+"Flat" = "Planas";
+"Underlined" = "Subrayadas";
+"Bare" = "Sin fondo";
+"Outlined" = "Con contorno";
+"Tabs" = "Pestañas";
+"There is no theme to paste" = "No hay ningún tema que pegar";
+"Choose Copy as Text for a theme first, or copy the text someone sent you." = "Elige antes Copiar como texto en un tema, o copia el texto que te enviaron.";

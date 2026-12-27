@@ -2,22 +2,29 @@
 //! for light or for dark, ready for a row to read while it is drawn. Files
 //! carry the color, everything around them stays quiet.
 use super::*;
+use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
 
+mod adjust;
 mod custom;
 pub use custom::{COLORS, Preset, SWATCHES};
 mod folders;
 mod motion;
 mod options;
 mod picker;
+mod sample;
 mod sets;
+mod shapes;
+mod share;
 mod table;
 pub use folders::folder;
 pub use motion::*;
 pub use options::{Dividers, Rows, STEPS, Touches, level_at, raised, round};
+pub use picker::Picker;
+pub use shapes::*;
 
 const SYSTEM: &str = ".SystemUIFont";
 const ROUNDED: &str = ".AppleSystemUIFontRounded";
@@ -138,7 +145,17 @@ pub enum Group {
     /// With a world of its own.
     Crafted,
 }
-#[derive(Clone, Copy, PartialEq, Debug)]
+impl Group {
+    pub const ALL: [Self; 3] = [Self::System, Self::Minimal, Self::Crafted];
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Minimal => "Minimal",
+            Self::Crafted => "Crafted",
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum TabStyle {
     /// Round, in a round tray.
     Capsule,
@@ -147,7 +164,7 @@ pub enum TabStyle {
     /// Only names, the open one with a line under it.
     Underline,
 }
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum ToolStyle {
     /// Raised where the theme is `modern`, and otherwise on a soft tray.
     Tray,
@@ -169,6 +186,9 @@ pub struct Chrome {
     pub tabs: TabStyle,
     pub tools: ToolStyle,
     pub heads: HeadStyle,
+    /// How round tabs, tool groups and the search field are, in the styles that
+    /// are not all round.
+    pub corner: f32,
     /// The theme's own folder for dark or not, and small or not: what goes into
     /// an SVG of 100 by 100. Without it macOS's folders stay.
     pub folder: Option<fn(bool, bool) -> String>,
@@ -227,6 +247,7 @@ const FOUND: Theme = Theme {
         tabs: TabStyle::Capsule,
         tools: ToolStyle::Tray,
         heads: HeadStyle::Plain,
+        corner: 6.,
         folder: None,
         sidebar_width: settings::DEFAULT_SIDEBAR,
         glass_tools: false,
@@ -357,10 +378,17 @@ pub fn all() -> impl Iterator<Item = &'static Theme> {
 }
 /// In the order they are offered. An index is saved, so new ones go last in `all`.
 pub fn listed() -> impl Iterator<Item = (usize, &'static Theme)> {
-    all()
-        .enumerate()
-        .filter(|t| t.1.modern)
-        .chain(all().enumerate().filter(|t| !t.1.modern))
+    groups().flat_map(|(_, themes)| themes)
+}
+/// The themes of each group that has any.
+pub fn groups() -> impl Iterator<Item = (Group, Vec<(usize, &'static Theme)>)> {
+    Group::ALL
+        .into_iter()
+        .map(|group| {
+            let of = |t: &(usize, &'static Theme)| t.1.chrome.group == group;
+            (group, all().enumerate().filter(of).collect::<Vec<_>>())
+        })
+        .filter(|(_, themes)| !themes.is_empty())
 }
 pub fn index(name: &str) -> Option<usize> {
     all().position(|t| t.name.eq_ignore_ascii_case(name))
@@ -389,6 +417,9 @@ pub struct Look {
     pub divider: Rgba,
     pub accent: Rgba,
     pub accent_text: Rgba,
+    /// The accent as the ground of words, and those words. It is a shade darker
+    /// where white is almost readable on the accent, as on the blue of macOS.
+    pub accent_fill: Rgba,
     pub on_accent: Rgba,
     pub accent_hover: Rgba,
     pub danger: Rgba,
@@ -424,6 +455,8 @@ pub struct Look {
     pub row_contrast: u8,
     pub dividers: Dividers,
     pub gradient: u8,
+    pub tabs: TabStyle,
+    pub tools: ToolStyle,
 }
 fn part(color: Rgba, alpha: f32) -> Rgba {
     Rgba { a: alpha, ..color }
@@ -482,6 +515,7 @@ fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
         divider: rgba(0),
         accent: rgba(c.accent),
         accent_text: rgba(c.accent),
+        accent_fill: rgba(c.accent),
         on_accent: rgba(c.ink),
         accent_hover: rgba(c.accent),
         danger: if dark { rgb(0xFF8989) } else { rgb(0xBA202B) },
@@ -530,6 +564,8 @@ fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
         row_contrast: 0,
         dividers: Dividers::Soft,
         gradient: 0,
+        tabs: touches.tabs.unwrap_or(theme.chrome.tabs),
+        tools: touches.tools.unwrap_or(theme.chrome.tools),
     };
     if list.a < 0.01 {
         look.panel = part(window, 1.)
@@ -617,7 +653,7 @@ impl Look {
             },
         );
         let selected = over(self.selection, list);
-        let surfaces = [
+        let mut surfaces = smallvec::SmallVec::<[Rgba; 16]>::from_iter([
             list,
             window,
             bar,
@@ -630,8 +666,19 @@ impl Look {
             over(self.hover, self.panel),
             self.stripe.map_or(list, |c| over(c, list)),
             self.card.map_or(list, |c| over(c, list)),
-        ];
+        ]);
+        // Without a plate under them, tabs and tools stand on the window itself.
+        let plain = self.tabs != TabStyle::Capsule || self.tools != ToolStyle::Tray;
+        if plain {
+            for ground in [window, head] {
+                let strip = over(self.button, ground);
+                surfaces.extend([over(self.hover, ground), strip, over(self.hover, strip)])
+            }
+        }
         self.ink = readable(self.ink, &surfaces, 4.5);
+        if plain {
+            self.ink = readable(self.ink, &[over(self.pressed, head)], 4.5)
+        }
         self.side_chosen = readable(self.side_chosen, &side_selected, 4.5);
         self.soft = readable(self.soft, &surfaces, 4.5);
         self.faint = readable(self.faint, &surfaces, 3.);
@@ -645,14 +692,23 @@ impl Look {
             self.mark = self.accent;
         }
         self.side_mark = readable(self.side_mark, &side_selected, 3.);
-        self.on_accent = foreground(self.accent);
+        let white = rgb(0xFFFFFF);
+        let darker = |step: u8| over(part(rgb(0), f32::from(step) / 50.), self.accent);
+        // Black on a strong color looks out of place, so it is only for those
+        // that are light.
+        (self.accent_fill, self.on_accent) = if contrast(white, self.accent) >= 3. {
+            let fill = (0..50).map(darker).find(|&c| contrast(white, c) >= 4.5);
+            (fill.unwrap_or(self.accent), white)
+        } else {
+            (self.accent, rgb(0))
+        };
         // Move the fill away from its label so hovering never dims the text.
         let tint = if self.on_accent == rgb(0) {
             rgb(0xFFFFFF)
         } else {
             rgb(0)
         };
-        self.accent_hover = over(part(tint, 0.12), self.accent);
+        self.accent_hover = over(part(tint, 0.12), self.accent_fill);
         self.accent_text = readable(
             self.accent,
             &[
@@ -772,7 +828,45 @@ pub fn look() -> Rc<Look> {
         .with_borrow(Clone::clone)
         .unwrap_or_else(|| get(0, false, Touches::default()))
 }
-pub fn is_dark(w: &Window) -> bool {
+/// Whether everything of Found is light or dark, whatever macOS is set to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+impl Appearance {
+    /// These are commands too.
+    pub const ALL: [(Self, &str, &str); 3] = [
+        (Self::System, "System", "circle.lefthalf.filled"),
+        (Self::Light, "Light", "sun.max"),
+        (Self::Dark, "Dark", "moon"),
+    ];
+    pub fn named(cmd: &str) -> Option<Self> {
+        Self::ALL.iter().find(|a| a.1 == cmd).map(|a| a.0)
+    }
+    pub fn dark(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+    /// Menus, Quick Look and the buttons of a window are drawn by macOS, which
+    /// has to be told. This is about the app, so it needs no window.
+    pub fn tell(self, cx: &App) {
+        thread_local!(static TOLD: Cell<Appearance> = const { Cell::new(Appearance::System) });
+        if TOLD.replace(self) != self {
+            cx.set_window_appearance(match self {
+                Self::System => None,
+                Self::Light => Some(WindowAppearance::Light),
+                Self::Dark => Some(WindowAppearance::Dark),
+            })
+        }
+    }
+}
+fn system_is_dark(w: &Window) -> bool {
     #[cfg(feature = "snapshots")]
     if snap::dark() {
         return true;
@@ -783,8 +877,9 @@ pub fn is_dark(w: &Window) -> bool {
     )
 }
 /// Choose the look before drawing a window. Returns it.
-pub fn apply(id: usize, touches: Touches, w: &Window) -> Rc<Look> {
-    let look = get(id, is_dark(w), touches);
+pub fn apply(s: &Settings, w: &Window) -> Rc<Look> {
+    let dark = s.appearance.dark(system_is_dark(w));
+    let look = get(s.theme_in(dark), dark, s.touches);
     CURRENT.replace(Some(look.clone()));
     look
 }
@@ -881,6 +976,23 @@ mod tests {
         })
     }
     #[::core::prelude::v1::test]
+    fn an_appearance_wins_over_the_system() {
+        for system in [false, true] {
+            assert_eq!(Appearance::System.dark(system), system);
+            assert!(!Appearance::Light.dark(system) && Appearance::Dark.dark(system));
+        }
+        for (appearance, cmd, _) in Appearance::ALL {
+            assert_eq!(Appearance::named(cmd), Some(appearance));
+            assert_eq!(index(cmd), None, "a theme has the name of an appearance");
+        }
+    }
+    #[::core::prelude::v1::test]
+    fn every_theme_is_listed_once() {
+        let mut ids: Vec<_> = listed().map(|(id, _)| id).collect();
+        ids.sort();
+        assert_eq!(ids, (0..all().count()).collect::<Vec<_>>());
+    }
+    #[::core::prelude::v1::test]
     fn saved_theme_numbers_are_stable() {
         let names = [
             "Found",
@@ -961,7 +1073,9 @@ mod tests {
                     (t.danger, bar, 4.5),
                     (t.danger, over(t.button, t.panel), 4.5),
                     (t.danger, over(t.pressed, t.panel), 4.5),
-                    (t.on_accent, t.accent, 4.5),
+                    (t.on_accent, t.accent_fill, 4.5),
+                    // Only checkmarks and symbols stand on the accent itself.
+                    (t.on_accent, t.accent, 3.),
                     (t.switch_thumb(), t.accent, 3.),
                     (t.on_accent, t.accent_hover, 4.5),
                     (t.soft, over(t.idle, list), 4.5),
@@ -997,6 +1111,31 @@ mod tests {
                 assert!(contrast(t.on_accent, t.accent_hover) >= 4.5);
             }
         }
+    }
+    #[::core::prelude::v1::test]
+    fn words_on_the_accent_are_white_unless_it_is_light() {
+        let with = |color: u32| {
+            let mut t = resolve(0, false, false, Touches::default());
+            t.accent = rgb(color);
+            t.balance_contrast(true);
+            t
+        };
+        let blue = with(0x007AFF);
+        assert_eq!(blue.on_accent, rgb(0xFFFFFF));
+        // Darker, but not by more than it takes.
+        assert!((4.5..4.8).contains(&contrast(blue.on_accent, blue.accent_fill)));
+        let navy = with(0x001144);
+        assert_eq!(
+            (navy.accent_fill, navy.on_accent),
+            (navy.accent, rgb(0xFFFFFF))
+        );
+        let mut yellow = resolve(0, true, false, Touches::default());
+        yellow.accent = rgb(0xFFDD00);
+        yellow.balance_contrast(true);
+        assert_eq!(
+            (yellow.accent_fill, yellow.on_accent),
+            (yellow.accent, rgb(0))
+        );
     }
     #[::core::prelude::v1::test]
     fn a_picked_color_gives_way_only_when_it_has_to() {

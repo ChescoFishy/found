@@ -58,6 +58,8 @@ impl RenderOnce for Switch {
 pub struct Form {
     rows: Vec<Part>,
     compact: bool,
+    /// Every row keeps room for a button to reset it, so nothing moves aside.
+    resettable: bool,
 }
 enum Part {
     Heading(AnyElement, Option<AnyElement>),
@@ -71,6 +73,12 @@ impl Form {
         Self {
             compact: true,
             ..Self::default()
+        }
+    }
+    pub fn resettable() -> Self {
+        Self {
+            resettable: true,
+            ..Self::compact()
         }
     }
     fn line(&self, label: impl Into<SharedString>, control: impl IntoElement) -> Div {
@@ -210,7 +218,8 @@ impl RenderOnce for Form {
                         let rule = div().h(px(1.)).mx(px(12.)).flex_shrink_0().bg(t.line);
                         card.push(rule.into_any_element())
                     }
-                    let line = match reset {
+                    let none = || div().size(px(20.)).flex_shrink_0().into_any_element();
+                    let line = match reset.or_else(|| self.resettable.then(none)) {
                         Some(btn) => row()
                             .w_full()
                             .gap(px(4.))
@@ -345,6 +354,36 @@ pub fn tick(on: bool) -> Div {
                 t.theme.quick,
             ))
         })
+}
+/// Commands in words next to each other, one of them on.
+pub fn words(choices: Vec<(&'static str, bool)>, cx: &mut Cx) -> Div {
+    let t = theme::look();
+    row()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(theme::round(7.))
+        .bg(t.button)
+        .children(choices.into_iter().map(|(cmd, on)| {
+            row()
+                .id(cmd)
+                .role(Role::RadioButton)
+                .aria_label(tr(cmd))
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .min_w(px(58.))
+                .h(px(20.))
+                .px(px(9.))
+                .justify_center()
+                .rounded(theme::round(5.))
+                .text_size(px(12.))
+                .text_color(if on { t.ink } else { t.soft })
+                .child(tr(cmd))
+                .on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
+                .highlight(
+                    if on { t.pressed } else { rgba(0) },
+                    if on { t.pressed } else { t.hover },
+                    on,
+                )
+        }))
 }
 /// Symbols next to each other, one of them on.
 pub fn segments(choices: Vec<(&'static str, &'static str, bool)>, cx: &mut Cx) -> Div {

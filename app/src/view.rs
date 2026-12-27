@@ -76,11 +76,11 @@ pub fn main_button(
     cx: &mut Cx,
 ) -> theme::Highlight {
     let t = look();
-    let accent = t.accent;
+    let accent = t.accent_fill;
     push(label.into(), cmd, cx)
         .active(move |s| s.bg(accent))
         .text_color(t.on_accent)
-        .highlight(t.accent, t.accent_hover, false)
+        .highlight(accent, t.accent_hover, false)
 }
 /// White or black, whichever reads better on the accent.
 pub fn on_accent(t: &theme::Look) -> Rgba {
@@ -323,7 +323,7 @@ pub fn moves_window(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        let t = theme::apply(self.settings.theme, self.settings.touches, w);
+        let t = theme::apply(&self.settings, w);
         theme::begin_frame(self.settings.still, cx);
         // Offscreen it is always the one in front.
         self.front = w.is_window_active() || cfg!(feature = "snapshots");
@@ -474,9 +474,7 @@ impl Render for Browser {
                 div()
                     .absolute()
                     .left(px(if w.is_fullscreen() { 12. } else { 95. }))
-                    .top(px(
-                        (self.top() - if t.theme.compact { 28. } else { 36. }) / 2.
-                    ))
+                    .top(px((self.top() - t.tool_height()) / 2.))
                     .group("toggle-sidebar")
                     .child(
                         self.side_button(cx)

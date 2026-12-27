@@ -346,47 +346,67 @@ impl Browser {
         let wanted = self.panel == "Find" || !self.pane().query.is_empty();
         wanted && (self.settings.layout.toolbar.hidden || self.layout_tools(w).1 == 0.)
     }
+    /// Stands on the sidebar while there is one, whose color can be far from
+    /// the rest of the window.
     pub fn side_button(&self, cx: &mut Cx) -> Div {
         let t = look();
-        let side = if t.theme.compact { 28. } else { 36. };
-        let button = row()
+        let raised = t.theme.modern && t.tools == theme::ToolStyle::Tray;
+        let beside = self.side_open > 0.5 && !raised;
+        let ink = if beside { t.side_ink } else { t.ink };
+        let wash = |a: f32| Rgba { a, ..ink };
+        let (rest, over) = match (t.tools, beside) {
+            (theme::ToolStyle::Tray, _) if raised => (rgba(0), t.hover),
+            (theme::ToolStyle::Tray, true) => (wash(0.07), wash(0.16)),
+            (theme::ToolStyle::Tray, false) => (t.button, t.pressed),
+            (_, true) => (rgba(0), wash(0.1)),
+            (_, false) => (rgba(0), t.hover),
+        };
+        let button = theme::tool_shape(row())
             .id("toggle-sidebar")
             .role(Role::Button)
             .aria_label(tr("Toggle Sidebar"))
-            .size(px(side))
+            .size(px(t.tool_height()))
             .flex_shrink_0()
             .justify_center()
-            .rounded_full()
-            .child(symbol("sidebar.leading", 16., t.ink))
+            .child(symbol("sidebar.leading", 16., ink))
             .tooltip(tip(tr("Toggle Sidebar")))
             // A press here is not one on the title bar, which moves the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|app, _, w, cx| app.run("Toggle Sidebar", w, cx)));
-        if t.theme.modern {
-            self.plate()
-                .child(button.highlight(rgba(0), t.hover, false))
+            .on_click(cx.listener(|app, _, w, cx| app.run("Toggle Sidebar", w, cx)))
+            .highlight(rest, over, false);
+        if t.theme.modern || t.tools != theme::ToolStyle::Tray {
+            let plate = self.plate().child(button);
+            plate.when(beside && t.tools == theme::ToolStyle::Outline, |d| {
+                d.border_color(wash(0.2))
+            })
         } else {
-            div().child(button.highlight(t.button, t.pressed, false))
+            div().child(button)
         }
     }
     fn tool_width(&self, tool: &Tool, w: &Window) -> f32 {
         let labels = self.settings.layout.toolbar.labels;
-        let text = |text: &str, size| bar::text_width(text, size, FontWeight::NORMAL, &look(), w);
+        let t = look();
+        let text = |text: &str, size| bar::text_width(text, size, FontWeight::NORMAL, &t, w);
+        let one = t.tool_width();
+        // The name below a symbol, with room to the next one.
+        let under = |name: &str| (text(name, 10.) + 10.).max(one);
         match tool {
             Space => 16.,
             Flexible | Search => 0.,
             Navigation if labels == 2 => text(&tr("Back"), 13.) + text(&tr("Forward"), 13.) + 40.,
-            Navigation if labels == 0 && look().theme.chrome.glass_tools => 73.,
-            Navigation => 80.,
+            Navigation if labels == 0 && t.capsules() => 73.,
+            Navigation if labels == 1 => under(&tr("Back")) + under(&tr("Forward")),
+            Navigation => 2. * one,
             Modes if labels == 2 => {
                 let all = MODES.iter().map(|m| text(&tr(m.2), 13.) + 20.);
                 all.sum()
             }
-            Modes if labels == 0 && look().theme.chrome.glass_tools => 172.,
-            Modes => 120.,
+            Modes if labels == 0 && t.capsules() => 172.,
+            Modes if labels == 1 => MODES.iter().map(|m| under(&tr(m.2))).sum(),
+            Modes => 3. * one,
             tool if labels == 2 => text(&tool.label(), 13.) + 22.,
-            tool if labels == 1 => (text(&tool.label(), 10.) + 10.).max(42.),
-            _ => 40.,
+            tool if labels == 1 => under(&tool.label()),
+            _ => one,
         }
     }
     /// How many items there is room for, and the width of the search field.
@@ -515,13 +535,7 @@ impl Browser {
     }
     /// What the buttons of one group stand on.
     fn plate(&self) -> Div {
-        let t = look();
-        row()
-            .h(px(if t.theme.compact { 28. } else { 36. }))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(t.tool_fill())
-            .when(t.theme.modern, theme::raised)
+        theme::tool_plate(row().h(px(look().tool_height())).flex_shrink_0())
     }
     /// One button of a group, without what it does.
     fn press(
@@ -542,22 +556,18 @@ impl Browser {
         } else {
             t.faint
         };
-        row()
+        theme::tool_shape(row())
             .id(id)
             .role(Role::Button)
             .aria_label(label.clone())
             .when(!enabled, |d| d.aria_description(tr("Unavailable")))
             .relative()
             .h_full()
-            .min_w(px(40.))
+            .min_w(px(t.tool_width()))
             .justify_center()
-            .rounded_full()
             .text_color(ink)
             .when(on, |d| {
-                d.child(theme::emphasize(
-                    div().absolute().inset(px(3.)).rounded_full().bg(t.pressed),
-                    "tool-selection",
-                ))
+                d.child(theme::emphasize(theme::tool_mark(), "tool-selection"))
             })
             .when(enabled, |d| d.active(|s| s.opacity(0.6)))
             .when_else(
@@ -579,20 +589,25 @@ impl Browser {
                 },
             )
             .when(labels == 1, |d| {
-                // Below the plate, as wide as it is or wider.
-                d.child(
-                    div()
-                        .absolute()
-                        .top(relative(1.))
-                        .left_0()
-                        .right_0()
-                        .text_center()
-                        .text_size(px(10.))
-                        .text_color(t.soft)
-                        .whitespace_nowrap()
-                        .child(label),
-                )
-                .mb(px(0.))
+                // Below the plate. The button is as wide as its name, so that two
+                // of them never touch.
+                let wide = div().invisible().h_0().overflow_hidden();
+                let wide = wide.px(px(5.)).text_size(px(10.)).whitespace_nowrap();
+                d.flex_col()
+                    .child(wide.child(label.clone()))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(relative(1.))
+                            .left_0()
+                            .right_0()
+                            .text_center()
+                            .text_size(px(10.))
+                            .text_color(t.soft)
+                            .whitespace_nowrap()
+                            .child(label),
+                    )
+                    .mb(px(0.))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
@@ -685,9 +700,7 @@ impl Browser {
                     .children(sides.map(|(cmd, icon, forward)| {
                         let way = self
                             .press(cmd, tr(cmd), icon, self.enabled(cmd), false, cx)
-                            .when(t.theme.chrome.glass_tools && labels == 0, |d| {
-                                d.min_w(px(35.5))
-                            });
+                            .when(t.capsules() && labels == 0, |d| d.min_w(px(35.5)));
                         way.tooltip(tip(tr(cmd)))
                             .when(!editing, |d| {
                                 d.on_click(cx.listener(move |app, _, w, cx| {
@@ -703,7 +716,7 @@ impl Browser {
                                     }),
                                 )
                             })
-                            .when(forward, |d| {
+                            .when(forward && t.tools != theme::ToolStyle::Bare, |d| {
                                 d.child(
                                     div()
                                         .absolute()
@@ -727,7 +740,7 @@ impl Browser {
             Modes => {
                 let shown = self.settings.get(self.pane().base()).mode;
                 // Keep direct access to each view even with separate capsules.
-                let separate = t.theme.chrome.glass_tools && labels == 0;
+                let separate = t.capsules() && labels == 0;
                 let group = if separate {
                     row().flex_shrink_0().gap(px(8.))
                 } else {
@@ -819,7 +832,7 @@ impl Browser {
                                                 .h(px(15.))
                                                 .px(px(3.))
                                                 .rounded_full()
-                                                .bg(t.accent)
+                                                .bg(t.accent_fill)
                                                 .text_color(t.on_accent)
                                                 .text_size(px(10.))
                                                 .font_weight(FontWeight::SEMIBOLD)
@@ -887,9 +900,7 @@ impl Browser {
             Search if search > 0. => div().id("search").child(self.search_field(search, cx)),
             Search => self.plate().id("search").child(
                 self.press("Find", tool.label(), "magnifyingglass", true, false, cx)
-                    .when(t.theme.chrome.glass_tools && labels == 0, |d| {
-                        d.min_w(px(34.))
-                    })
+                    .when(t.capsules() && labels == 0, |d| d.min_w(px(34.)))
                     .tooltip(tip(tr("Search this folder")))
                     .on_click(cx.listener(|app, _, w, cx| app.run("Find", w, cx))),
             ),

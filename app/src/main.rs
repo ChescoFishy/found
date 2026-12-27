@@ -73,6 +73,8 @@ struct Browser {
     shelf: usize,
     shelf_preview: Option<Bounds<Pixels>>,
     shelf_scroll: ScrollHandle,
+    tab_scroll: ScrollHandle,
+    looks: theme::Picker,
     clip: platform::Clipboard,
     cut: HashSet<PathBuf>,
     rename_after: Option<PathBuf>,
@@ -203,6 +205,8 @@ impl Browser {
             details: Default::default(),
             shelf_preview: None,
             shelf_scroll: ScrollHandle::new(),
+            tab_scroll: ScrollHandle::new(),
+            looks: Default::default(),
             shelf: cx.global::<session::Shelf>().0.len(),
             clip: platform::clipboard(),
             cut: Default::default(),
@@ -374,6 +378,7 @@ fn main() {
         cx.spawn(async move |cx| {
             let (settings, windows, greet) = data.await;
             cx.update(|cx| {
+                settings.appearance.tell(cx);
                 cx.set_global(settings);
                 menu::install(cx);
                 update::start(cx);

@@ -63,6 +63,7 @@ const TABS: &[Line] = &[
     Item("Tab 8", "ctrl-cmd-8"),
     Item("Last Tab", "ctrl-cmd-9"),
 ];
+const APPEARANCE: &[Line] = &[Item("System", ""), Item("Light", ""), Item("Dark", "")];
 const BAR: &[(&str, &[Line])] = &[
     (
         "Found",
@@ -147,6 +148,7 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Smaller Icons", "cmd--"),
             Item("Actual Size", "cmd-0"),
             Rule,
+            Sub("Appearance", APPEARANCE),
             Sub("Theme", &[Themes]),
             Rule,
             Item("Two Panes", "shift-cmd-2"),
@@ -219,6 +221,9 @@ const ALWAYS: &[&str] = &[
     "Show Folder Sizes",
     "Always Show Tab Bar",
     "Show Path Bar",
+    "System",
+    "Light",
+    "Dark",
 ];
 /// What does with the introduction in front, which has nothing else to act on.
 const GREETING: &[&str] = &[
@@ -552,7 +557,14 @@ fn build(lines: &'static [Line]) -> Vec<MenuItem> {
             Sub(name, lines) => {
                 items.push(MenuItem::submenu(Menu::new(tr(name)).items(build(lines))))
             }
-            Themes => items.extend(theme::listed().map(|(_, t)| action(t.name))),
+            Themes => {
+                for (i, (_, themes)) in theme::groups().enumerate() {
+                    if i > 0 {
+                        items.push(MenuItem::separator())
+                    }
+                    items.extend(themes.into_iter().map(|(_, t)| action(t.name)))
+                }
+            }
             Services => items.push(MenuItem::os_submenu(
                 tr("Services"),
                 SystemMenuType::Services,
@@ -629,6 +641,12 @@ pub fn install(cx: &mut App) {
     let bar = BAR.iter();
     cx.set_menus(bar.map(|(name, lines)| Menu::new(tr(name)).items(build(lines))));
     let made = platform::menubar::adopt();
+    for (group, themes) in theme::groups() {
+        let first = entries().position(|e| e.cmd == themes[0].1.name);
+        if let Some(first) = first {
+            platform::menubar::head(first, &tr(group.title()))
+        }
+    }
     // Drawn offscreen there is no menu bar.
     let expected = if cfg!(feature = "snapshots") {
         0
@@ -799,7 +817,8 @@ impl Browser {
             _ => {
                 settings::MODES.get(o.mode) == Some(&cmd)
                     || settings::FIELDS.get(o.sort.0) == Some(&cmd)
-                    || theme::index(cmd) == Some(self.settings.theme)
+                    || theme::index(cmd) == Some(self.settings.worn())
+                    || theme::Appearance::named(cmd) == Some(self.settings.appearance)
                     || self.tagged(cmd)
             }
         }

@@ -347,10 +347,7 @@ impl Browser {
         {
             return;
         }
-        if let Some(theme) = theme::index(cmd) {
-            self.settings.theme = theme;
-            self.save(cx);
-            cx.notify();
+        if self.theme_command(cmd, cx) {
             return;
         }
         let p = self.pane();
@@ -415,7 +412,7 @@ impl Browser {
                 }
                 return;
             }
-            if self.slider_key(k, cx) {
+            if self.slider_key(k, cx) || self.picker_key(k, cx) {
                 return;
             }
             if self.page == Some("Sidebar") {
