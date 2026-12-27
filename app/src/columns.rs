@@ -360,6 +360,29 @@ mod tests {
         Arc::new(listing::list(&dir, true, o.order()).unwrap())
     }
     #[::core::prelude::v1::test]
+    fn a_new_reading_stops_the_watches_passed_between_columns() {
+        use std::io::Read;
+        let mut p = Pane::new("/a".into());
+        let mut readers = Vec::new();
+        for (n, path) in ["/a/b", "/a/b/c", "/a/b/c/d"].into_iter().enumerate() {
+            let (reader, stop) = platform::Cancellation::pair().unwrap();
+            reader.set_nonblocking(true).unwrap();
+            readers.push(reader);
+            p.after_watch = Some(stop);
+            p.after = Some(Level {
+                path: path.into(),
+                ..Default::default()
+            });
+            if n < 2 {
+                p.enter(n + 1);
+            }
+        }
+        p.stop();
+        for mut reader in readers {
+            assert_eq!(reader.read(&mut [0]).unwrap(), 0)
+        }
+    }
+    #[::core::prelude::v1::test]
     fn columns_lead_in_and_back_out() {
         let rows = folder("found-gpui-columns");
         let root = rows[0].path.parent().unwrap().to_owned();

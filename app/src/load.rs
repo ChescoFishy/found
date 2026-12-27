@@ -173,6 +173,12 @@ impl Pane {
     /// Stop following the folder and measuring what is in it.
     pub fn stop(&mut self) {
         self.watch = None;
+        self.after_watch = None;
+        self.here_watch = None;
+        // The next reading watches the earlier columns together.
+        for level in &mut self.before {
+            level.watch = None;
+        }
         self.search_task = None;
         self.size_task = None;
     }
@@ -239,8 +245,6 @@ impl Browser {
             p.before.clear();
             p.after = None
         }
-        p.after_watch = None;
-        p.here_watch = None;
         p.opts = o;
         p.hidden = self.settings.hidden_for(o);
         p.sizes = self.settings.folder_sizes();
