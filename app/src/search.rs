@@ -805,22 +805,26 @@ impl Browser {
                     app.retype(suggested(&text, &pick), w, cx)
                 }))
         });
-        let hints = if choosing {
-            Some(
-                row()
-                    .gap(px(12.))
-                    .child(key_hint("↑↓", tr("Choose")))
-                    .when(p.width >= 320., |d| d.child(key_hint("↩", tr("Apply")))),
-            )
-        } else {
-            (!typing && !p.rows.is_empty() && p.width >= 460.).then(|| {
-                row()
-                    .gap(px(12.))
-                    .px(px(4.))
-                    .child(key_hint("↩", tr("Open")))
-                    .child(key_hint("⌘↩", tr("Show in Its Folder")))
-            })
+        // Return in the field selects a result. Only in the list does it open it.
+        let results = self.active == i
+            && (typing || self.panel.is_empty())
+            && !p.rows.is_empty()
+            && p.find.fresh
+            && !choosing;
+        // The first hint must fit even beside a long folder name.
+        let reveal = results && p.width >= if self.has_wider(i) { 410. } else { 210. };
+        let hint = |key, label| {
+            key_hint(key, tr(label))
+                .h(px(20.))
+                .px(px(4.))
+                .whitespace_nowrap()
         };
+        let hints = [
+            choosing.then(|| hint("↑↓", "Choose")),
+            choosing.then(|| hint("↩", "Apply")),
+            reveal.then(|| hint("⌘↩", "Show in Its Folder")),
+            (results && !typing && p.cursor.is_some()).then(|| hint("↩", "Open")),
+        ];
         let busy = (!choosing && p.loading && !p.query.is_empty() && p.width >= 520.).then(|| {
             // Most searches are over before anyone could read this.
             div()
@@ -835,6 +839,7 @@ impl Browser {
         });
         let scopes = self.has_wider(i).then(|| {
             let here = paths::shown(p.path());
+            let limit = (p.width - 190.).clamp(32., 140.);
             let all = [
                 (here, "Search Only Here", !p.find.home),
                 (tr("Home"), "Search Home Folder", p.find.home),
@@ -853,7 +858,7 @@ impl Browser {
                         .text_color(if on { t.ink } else { t.soft })
                         .when(on, |d| d.bg(t.button))
                         .when(!on, |d| d.hover(move |s| s.bg(hover)))
-                        .child(div().max_w(px(140.)).truncate().child(name))
+                        .child(div().max_w(px(limit)).truncate().child(name))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.activate(i, cx);
                             app.search_command(cmd, cx);
@@ -878,11 +883,14 @@ impl Browser {
                     row()
                         .flex_1()
                         .min_w_0()
+                        // Only whole suggestions fit on the first line.
+                        .h(px(20.))
+                        .flex_wrap()
                         .gap(px(5.))
                         .overflow_hidden()
                         .children(chips)
-                        .children(more)
-                        .children(hints),
+                        .children(hints.into_iter().flatten())
+                        .children(more),
                 )
                 .children(busy)
                 .children(scopes),

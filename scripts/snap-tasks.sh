@@ -40,6 +40,9 @@ task "choose a kind before leaving find" $orbit --size 640x380 key:cmd-f 'type:m
     'expect:cursor "main.rs"' 'expect:query ""'
 task "choose an extension with arrows" $orbit key:cmd-f type:ext: wait:300 key:down key:tab \
     'expect:query "ext:ts"' wait:500 key:down 'expect:cursor "theme.ts"'
+task "show a result in its folder from the list" $orbit --size 640x380 key:cmd-f \
+    'type:mai kind:code' wait:400 key:down 'expect:cursor "main.rs"' key:cmd-enter wait:400 \
+    'expect:* "Projects/orbit/src"' 'expect:cursor "main.rs"' 'expect:query ""'
 task "letters end with a command" $orbit type:src key:cmd-down wait:80 key:cmd-a 'expect:chosen 6'
 task "arrows after the trash" Downloads key:down key:down key:cmd-backspace wait:300 \
     key:down 'expect:!cursor "orbit-main"'
