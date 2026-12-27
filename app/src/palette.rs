@@ -127,7 +127,7 @@ fn rank(text: &str, known: &[Candidate], rows: &[Entry], local: &str, root: &Pat
         .collect()
 }
 /// The parts of a title to stand out, whole letters with all their accents.
-fn marked(title: &str, positions: &[u32]) -> Vec<std::ops::Range<usize>> {
+pub fn marked(title: &str, positions: &[u32]) -> Vec<std::ops::Range<usize>> {
     title
         .grapheme_indices(true)
         .map(|(at, letter)| at..at + letter.len())

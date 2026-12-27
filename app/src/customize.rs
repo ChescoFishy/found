@@ -403,6 +403,9 @@ impl Layout {
             })
             .collect()
     }
+    pub fn was_visited(&self, path: &Path) -> bool {
+        self.visits.contains_key(path)
+    }
     fn count_in(&mut self, visits: impl IntoIterator<Item = (PathBuf, Visits)>) {
         for (p, v) in visits {
             let target = self.visits.entry(p).or_default();

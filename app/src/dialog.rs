@@ -20,9 +20,14 @@ pub struct Edit {
     preview_scroll: UniformListScrollHandle,
     /// The version the preview was made from.
     planned: u64,
-    /// Folders that go on from what is typed, and the one the arrows are on.
-    pub options: Vec<PathBuf>,
+    /// Folders that go on from what is typed, and the one Return goes to.
+    pub options: Vec<paths::Place>,
     pub option: Option<usize>,
+    /// The path the field began with. Until it changes, `options` are the
+    /// folders visited last.
+    pub began: String,
+    /// What is missing of the path that is typed, and where.
+    pub gone: Option<(String, PathBuf)>,
     /// There is nothing at the path that was typed.
     pub missing: bool,
 }
@@ -76,6 +81,7 @@ impl Browser {
         self.edit.preview.clear();
         self.edit.preview_scroll = Default::default();
         self.edit.options.clear();
+        self.edit.gone = None;
         self.edit.missing = false;
         self.active_slider = None;
         self.close_palette();
@@ -100,6 +106,8 @@ impl Browser {
         self.edit.options.clear();
         self.edit.option = None;
         self.edit.missing = false;
+        self.edit.gone = None;
+        self.edit.began = value.clone();
         self.edit.preview.clear();
         let file = cmd == "Rename" && !self.edit.paths.first().is_some_and(|(_, dir)| *dir);
         let ext = platform::extension(&value).len();
@@ -168,16 +176,28 @@ impl Browser {
         match self.panel {
             "Go to Folder" => {
                 self.edit.missing = false;
+                self.edit.gone = None;
                 self.edit.option = None;
+                if text.trim().is_empty() || text == self.edit.began {
+                    self.edit.options = self.recent_places();
+                    return cx.notify();
+                }
                 let base = self.pane().path().to_owned();
                 let task = cx
                     .background_executor()
                     .spawn(async move { paths::complete(&text, &base) });
                 cx.spawn(async move |this, cx| {
-                    let options = task.await;
+                    let found = task.await;
                     this.update(cx, |app, cx| {
                         if app.edit.version == version {
-                            app.edit.options = options;
+                            // Return goes to the first unless the path is one.
+                            app.edit.option =
+                                (!found.exact && !found.places.is_empty()).then_some(0);
+                            app.edit.options = match &found.gone {
+                                Some((_, place)) => vec![place.clone().into()],
+                                None => found.places,
+                            };
+                            app.edit.gone = found.gone;
                             cx.notify()
                         }
                     })
@@ -235,9 +255,14 @@ impl Browser {
         let ticket = self.pane().ticket;
         let version = self.edit.version;
         let task = cx.background_executor().spawn(async move {
-            paths::candidates(&text, typed.then_some(base.as_path()))
+            let exact = paths::candidates(&text, typed.then_some(base.as_path()))
                 .into_iter()
-                .find_map(Entry::read)
+                .find_map(Entry::read);
+            // Return can come before the list does.
+            exact.or_else(|| {
+                let places = typed.then(|| paths::complete(&text, &base).places)?;
+                Entry::read(places.into_iter().next()?.path)
+            })
         });
         cx.spawn(async move |this, cx| {
             let found = task.await;
@@ -282,7 +307,7 @@ impl Browser {
         let work = match self.panel {
             "Go to Folder" => {
                 if let Some(path) = self.edit.option.and_then(|n| self.edit.options.get(n)) {
-                    let path = path.clone();
+                    let path = path.path.clone();
                     self.dismiss(w, cx);
                     return self.go(path, cx);
                 }
@@ -357,25 +382,58 @@ impl Browser {
             _ => {}
         }
     }
-    /// As far as all the folders that match agree, or into the only one.
+    /// As far as all the folders that match agree, or into the chosen one.
     fn complete(&mut self, w: &mut Window, cx: &mut Cx) {
-        let Some(first) = self.edit.options.first() else {
-            return;
+        let e = &self.edit;
+        let Some(first) = e.options.first().filter(|_| e.gone.is_none()) else {
+            return w.play_system_bell();
         };
         let text = self.input.read(cx).content.to_string();
-        let chosen = self.edit.option.and_then(|n| self.edit.options.get(n));
         let typed = text.rsplit('/').next().unwrap_or_default();
-        let whole = chosen.or((self.edit.options.len() == 1).then_some(first));
-        let end = match whole {
-            Some(path) => format!("{}/", name(path)),
-            None => paths::common(self.edit.options.iter().map(|p| name(p))),
+        let names = || e.options.iter().map(|p| name(&p.path));
+        let common = paths::common(names());
+        let longer = common.chars().count() > typed.chars().count()
+            && found_core::name::fold(&common).starts_with(&found_core::name::fold(typed));
+        let parent = first.path.parent();
+        let together = e.options.iter().all(|p| p.path.parent() == parent);
+        let chosen = e.option.unwrap_or(0);
+        // As in a shell, as long as the arrows did not choose one.
+        let value = if chosen == 0 && longer && together && e.options.len() > 1 {
+            format!("{}{common}", &text[..text.len() - typed.len()])
+        } else {
+            let path = &e.options.get(chosen).unwrap_or(first).path;
+            format!("{}/", paths::short(path)).replace("//", "/")
         };
-        if whole.is_none() && end.chars().count() <= typed.chars().count() {
-            return w.play_system_bell();
-        }
-        let value = format!("{}{end}", &text[..text.len() - typed.len()]);
         self.input
             .update(cx, |input, cx| input.set(value, 0, w, cx))
+    }
+    /// Where one was before, the way back first and then the places used most.
+    /// Whoever has not been anywhere yet is offered the favorites.
+    fn recent_places(&self) -> Vec<paths::Place> {
+        let here = self.pane().path();
+        let mut ranked = self.settings.layout.ranked_places();
+        ranked.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        let visited = ranked.iter().filter(|(_, score)| *score > 0);
+        let back = self.pane().history.along(false).cloned();
+        let before = back.chain(visited.map(|(p, _)| p.clone()));
+        let some = |places: &mut dyn Iterator<Item = PathBuf>| {
+            let mut all: Vec<paths::Place> = vec![];
+            for path in places {
+                let known = all.iter().any(|p| p.path == path);
+                if path != here && !known && !self.custom.is_missing(&path) {
+                    all.push(path.into());
+                    if all.len() == 8 {
+                        break;
+                    }
+                }
+            }
+            all
+        };
+        let recent = some(&mut before.into_iter());
+        if recent.is_empty() {
+            return some(&mut ranked.iter().map(|(p, _)| p.clone()));
+        }
+        recent
     }
     fn asks_to_delete(&self) -> bool {
         let first = self.questions.front();
