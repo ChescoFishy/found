@@ -460,7 +460,7 @@ pub struct Look {
     pub tabs: TabStyle,
     pub tools: ToolStyle,
 }
-fn part(color: Rgba, alpha: f32) -> Rgba {
+pub fn part(color: Rgba, alpha: f32) -> Rgba {
     Rgba { a: alpha, ..color }
 }
 /// One color seen through another.

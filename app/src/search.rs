@@ -2,7 +2,7 @@
 //! selecting, opening and every command work on them as on any other files.
 use super::*;
 use found_core::search::{self as engine, FileKind, Filter, Search, SizeOp};
-use found_core::{fuzzy, name::fold};
+use found_core::{content::Needle, fuzzy, name::fold};
 use locale::trf;
 use platform::watch::Watch;
 use std::time::Duration;
@@ -16,6 +16,10 @@ pub struct Find {
     words: Vec<String>,
     /// The filters in the text: where each is and what it means.
     chips: Vec<(std::ops::Range<usize>, SharedString)>,
+    /// What has to be inside the files.
+    pub texts: Vec<Needle>,
+    /// Nothing was asked for so far, only which way.
+    pub unasked: bool,
     /// Values of a filter that is still being typed.
     choices: Vec<String>,
     choice: usize,
@@ -135,6 +139,7 @@ fn chip(filter: &Filter, typed: &str) -> String {
             let folder = typed.split_once(':').map_or(typed, |(_, f)| f);
             trf("Inside “%@”", &[&folder])
         }
+        Filter::Text(text) => trf("Contains “%@”", &[text]),
     }
 }
 /// Values that finish a filter. Match accents the same way the search does.
@@ -180,6 +185,7 @@ fn suggestions(text: &str) -> Vec<String> {
     [
         (tr("kind:"), has(|f| matches!(f, Filter::Kinds(_)))),
         ("ext:".into(), has(|f| matches!(f, Filter::Exts(_)))),
+        (tr("text:"), has(|f| matches!(f, Filter::Text(_)))),
         (">10mb".into(), has(|f| matches!(f, Filter::Size(_)))),
         (tr("today"), has(|f| matches!(f, Filter::Modified(_)))),
         (tr("week"), has(|f| matches!(f, Filter::Modified(_)))),
@@ -345,7 +351,15 @@ impl Browser {
         let query = p.query.clone();
         p.find.words.clear();
         p.find.chips.clear();
+        p.find.texts.clear();
+        p.find.unasked = engine::Query::parse(&query, 0).is_empty();
         for part in engine::parts(&query) {
+            if let Some(Filter::Text(text)) = &part.filter {
+                let Some(needle) = Needle::new(text) else {
+                    continue;
+                };
+                p.find.texts.push(needle)
+            }
             if let Some(filter) = &part.filter {
                 let means = chip(filter, &query[part.range.clone()]);
                 p.find.chips.push((part.range, means.into()))
@@ -900,6 +914,17 @@ impl Browser {
     pub fn nothing_found(&self, i: usize, cx: &mut Cx) -> Div {
         let t = look();
         let p = &self.panes[i];
+        if p.find.unasked {
+            return col()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .px(px(24.))
+                .text_center()
+                .text_size(px(13.))
+                .text_color(t.soft)
+                .child(tr("Type what the files should contain"));
+        }
         let place = if p.find.home {
             tr("Home")
         } else {
@@ -1037,7 +1062,7 @@ mod tests {
         for kind in spanish.map(|k| format!("tipo:{k}")) {
             assert!(engine::parts(&kind)[0].filter.is_some(), "{kind}");
         }
-        for word in ["hoy", "semana", "carpeta:src"] {
+        for word in ["hoy", "semana", "carpeta:src", "texto:src"] {
             assert!(engine::parts(word)[0].filter.is_some(), "{word}");
         }
     }
@@ -1046,7 +1071,7 @@ mod tests {
         assert_eq!(suggestions("main kind:a"), ["kind:audio", "kind:archive"]);
         assert_eq!(
             suggestions("ext:rs >10mb"),
-            ["kind:", "today", "week", "folder:"]
+            ["kind:", "text:", "today", "week", "folder:"]
         );
         assert_eq!(suggested("mai TIPO:cod", "tipo:código"), "mai tipo:código ");
         assert_eq!(suggested("main ki", "kind:"), "main kind:");

@@ -843,7 +843,11 @@ impl Browser {
             parts.push(
                 if p.loading && !p.query.is_empty() && !self.choosing_filter(i) {
                     trf("Searching… %@", &[&locale::count(n)])
-                } else if p.error.is_some() || p.loading && n == 0 || self.choosing_filter(i) {
+                } else if p.find.unasked && !p.query.is_empty()
+                    || p.error.is_some()
+                    || p.loading && n == 0
+                    || self.choosing_filter(i)
+                {
                     String::new()
                 } else {
                     locale::count(n)

@@ -123,6 +123,8 @@ extern "C" {
     fn copyfile_state_free(state: *mut c_void) -> c_int;
     fn copyfile_state_set(state: *mut c_void, flag: u32, value: *const c_void) -> c_int;
     fn copyfile_state_get(state: *mut c_void, flag: u32, value: *mut c_void) -> c_int;
+    fn setiopolicy_np(what: c_int, scope: c_int, policy: c_int) -> c_int;
+    fn getiopolicy_np(what: c_int, scope: c_int) -> c_int;
     fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
     fn getxattr(
         path: *const c_char,
@@ -864,6 +866,36 @@ pub fn stored_name(path: &Path) -> Option<std::ffi::OsString> {
     let end = start.checked_add(answer.name.length as usize)?;
     let name = answer.bytes.get(start..end)?.split(|b| *b == 0).next()?;
     Some(std::ffi::OsStr::from_bytes(name).to_owned())
+}
+
+/// While this is there, what this thread reads neither counts as opened nor is
+/// fetched from iCloud.
+pub struct Unnoticed([(c_int, c_int); 2]);
+
+impl Unnoticed {
+    const THREAD: c_int = 1;
+
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        const ACCESS_TIMES: c_int = 2;
+        const FETCH_MISSING: c_int = 3;
+        const OFF: c_int = 1;
+        Self([ACCESS_TIMES, FETCH_MISSING].map(|what| {
+            // SAFETY: plain numbers, and only this thread is concerned.
+            let before = unsafe { getiopolicy_np(what, Self::THREAD) };
+            unsafe { setiopolicy_np(what, Self::THREAD, OFF) };
+            (what, before.max(0))
+        }))
+    }
+}
+
+impl Drop for Unnoticed {
+    fn drop(&mut self) {
+        for (what, before) in self.0 {
+            // SAFETY: as above.
+            unsafe { setiopolicy_np(what, Self::THREAD, before) };
+        }
+    }
 }
 
 /// Give `to` the permissions, dates, tags and other attributes of `from`.

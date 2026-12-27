@@ -1,6 +1,6 @@
 //! Finding files below a folder with word search and structured filters
-//! (`kind:`, `ext:`, `size:`, `date:`, `folder:`, plus Spanish equivalents and
-//! the short forms `*.rs`, `>10mb`, `today` and `week`), using bulk directory
+//! (`kind:`, `ext:`, `size:`, `date:`, `folder:`, `text:`, plus Spanish equivalents
+//! and the short forms `*.rs`, `>10mb`, `today` and `week`), using bulk directory
 //! reads and parallel workers.
 
 use std::collections::VecDeque;
@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::content::{self, Needle};
 use crate::job::Notifier;
 use crate::listing::{dir_prefix, join_bytes, Entry, Hidden};
 use crate::{access, name, sys};
@@ -184,6 +185,8 @@ pub enum Filter {
     Opens(u32),
     /// Below a folder with this in its name, already folded.
     Within(String),
+    /// With this inside the file. Nothing yet while it is being typed.
+    Text(String),
 }
 
 /// A word or a filter and where it is in what was typed, so that it can be
@@ -212,6 +215,13 @@ pub fn parts(raw: &str) -> Vec<Part> {
             },
             None => {
                 let n = raw[start..].find(char::is_whitespace).unwrap_or(raw.len() - start);
+                // text:"two words"
+                if let Some((text, end)) = quoted_text(raw, start, start + n) {
+                    at = end;
+                    let filter = Some(Filter::Text(text.to_owned()));
+                    parts.push(Part { range: start..end, filter, word: String::new() });
+                    continue;
+                }
                 (&raw[start..start + n], start + n, false)
             }
         };
@@ -224,6 +234,23 @@ pub fn parts(raw: &str) -> Vec<Part> {
         }
     }
     parts
+}
+
+fn asks_for_text(key: &str) -> bool {
+    matches!(name::fold(key).as_str(), "text" | "texto" | "contains" | "contiene")
+}
+
+/// The words of a `text:` that has them in quotes, and where it ends.
+fn quoted_text(raw: &str, start: usize, end: usize) -> Option<(&str, usize)> {
+    let (key, val) = raw[start..end].split_once(':')?;
+    if !val.starts_with('"') || !asks_for_text(key) {
+        return None;
+    }
+    let from = start + key.len() + 2;
+    Some(match raw[from..].find('"') {
+        Some(n) => (&raw[from..from + n], from + n + 1),
+        None => (&raw[from..], raw.len()),
+    })
 }
 
 impl Filter {
@@ -247,6 +274,9 @@ impl Filter {
     }
 
     fn keyed(key: &str, val: &str) -> Option<Filter> {
+        if asks_for_text(key) {
+            return Some(Filter::Text(val.to_owned()));
+        }
         if val.is_empty() {
             // All by itself it asks for folders and nothing else.
             return matches!(key, "folder" | "carpeta")
@@ -292,6 +322,7 @@ pub struct Query {
     /// Changed since then, or called like this.
     pub dated: Vec<(String, i64)>,
     pub within: Vec<String>,
+    pub texts: Vec<Needle>,
 }
 
 impl Query {
@@ -323,6 +354,7 @@ impl Query {
             Filter::Opened(span) => raise(&mut self.min_accessed_ms, now_ms.saturating_sub(span)),
             Filter::Opens(least) => raise(&mut self.min_opens, least),
             Filter::Within(folder) => self.within.push(folder),
+            Filter::Text(text) => self.texts.extend(Needle::new(&text)),
         }
     }
 
@@ -336,6 +368,7 @@ impl Query {
             && self.min_opens.is_none()
             && self.dated.is_empty()
             && self.within.is_empty()
+            && self.texts.is_empty()
     }
 
     /// Whether what is directly in this folder can match at all.
@@ -500,6 +533,8 @@ struct Shared {
 /// Folders still to visit, nearest first, and how many are being visited now.
 struct Queue {
     folders: VecDeque<PathBuf>,
+    /// What was made or fetched by a program. Reading all of it comes last.
+    later: VecDeque<PathBuf>,
     busy: usize,
 }
 
@@ -515,6 +550,7 @@ impl Search {
 
     pub fn start_with_hidden(root: &Path, query: &str, hidden: Hidden) -> Search {
         let parsed = Query::parse(query, now_millis());
+        let reads = !parsed.texts.is_empty();
         let mut folders = VecDeque::new();
         if !parsed.is_empty() {
             folders.push_back(root.to_owned());
@@ -526,12 +562,14 @@ impl Search {
             stop: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             results: Mutex::default(),
-            queue: Mutex::new(Queue { folders, busy: 0 }),
+            queue: Mutex::new(Queue { folders, later: VecDeque::new(), busy: 0 }),
             changed: Condvar::new(),
             notifier: Mutex::new((None, None)),
         });
         // 4 workers hit the sweet spot for APFS directory traversal without lock contention.
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(4);
+        // Reading what is in files is work for more of them.
+        let most = if reads { 8 } else { 4 };
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(most);
         for _ in 0..threads {
             let shared = shared.clone();
             std::thread::spawn(move || shared.work());
@@ -587,9 +625,11 @@ impl Shared {
 
     fn work(&self) {
         let mut folded = String::with_capacity(128);
+        let mut space = Vec::new();
+        let _unnoticed = (!self.query.texts.is_empty()).then(sys::Unnoticed::new);
         let mut queue = self.queue.lock().unwrap();
         loop {
-            if self.stop.load(Relaxed) || (queue.folders.is_empty() && queue.busy == 0) {
+            if self.stop.load(Relaxed) || (queue.folders.is_empty() && queue.later.is_empty() && queue.busy == 0) {
                 let was_finished = self.finished.swap(true, Relaxed);
                 self.changed.notify_all();
                 drop(queue);
@@ -598,22 +638,32 @@ impl Shared {
                 }
                 return;
             }
-            let Some(folder) = queue.folders.pop_front() else {
+            let next = match queue.folders.pop_front() {
+                None => queue.later.pop_front(),
+                some => some,
+            };
+            let Some(folder) = next else {
                 queue = self.changed.wait(queue).unwrap();
                 continue;
             };
             queue.busy += 1;
             drop(queue);
-            let inside = self.visit(&folder, &mut folded);
+            let inside = self.visit(&folder, &mut folded, &mut space);
             queue = self.queue.lock().unwrap();
-            queue.folders.extend(inside);
+            for folder in inside {
+                if !self.query.texts.is_empty() && is_made(&folder) {
+                    queue.later.push_back(folder)
+                } else {
+                    queue.folders.push_back(folder)
+                }
+            }
             queue.busy -= 1;
             self.changed.notify_all();
         }
     }
 
     /// Record the matches in one folder and return the folders inside it.
-    fn visit(&self, folder: &Path, folded: &mut String) -> Vec<PathBuf> {
+    fn visit(&self, folder: &Path, folded: &mut String, space: &mut Vec<u8>) -> Vec<PathBuf> {
         let mut inside = Vec::new();
         let mut found = Vec::new();
         let prefix = dir_prefix(folder);
@@ -652,19 +702,51 @@ impl Shared {
             true
         });
 
-        if !found.is_empty() {
-            let mut results = self.results.lock().unwrap();
-            results.extend(found);
-            let hit_limit = results.len() >= MAX_RESULTS;
-            if hit_limit {
-                results.truncate(MAX_RESULTS);
-                self.stop.store(true, Relaxed);
+        if self.query.texts.is_empty() {
+            self.add(found);
+            return inside;
+        }
+        // One by one, so that a folder with many files shows the first ones.
+        for entry in found {
+            if self.stop.load(Relaxed) {
+                break;
             }
-            drop(results);
-            self.notify(hit_limit);
+            let size = entry.size.unwrap_or(0);
+            // What a link leads to is found where it is.
+            let readable = !entry.is_dir && !entry.is_symlink && size > 0 && size <= content::LARGEST;
+            let stopped = || self.stop.load(Relaxed);
+            let has = |text: &Needle| text.is_in(&entry.path, space, stopped);
+            if readable && self.query.texts.iter().all(has) {
+                self.add(vec![entry])
+            }
         }
         inside
     }
+
+    fn add(&self, found: Vec<Entry>) {
+        if found.is_empty() {
+            return;
+        }
+        let mut results = self.results.lock().unwrap();
+        results.extend(found);
+        let hit_limit = results.len() >= MAX_RESULTS;
+        if hit_limit {
+            results.truncate(MAX_RESULTS);
+            self.stop.store(true, Relaxed);
+        }
+        drop(results);
+        self.notify(hit_limit);
+    }
+}
+
+/// Whether what is in a folder was most likely not written by anyone here.
+fn is_made(folder: &Path) -> bool {
+    let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    matches!(
+        name,
+        "node_modules" | "target" | "build" | "dist" | "out" | "vendor" | "venv" | "Pods" | "DerivedData"
+            | "__pycache__" | "Library"
+    )
 }
 
 #[cfg(test)]
@@ -759,6 +841,37 @@ mod tests {
         let words: Vec<_> = all.iter().map(|p| p.word.as_str()).collect();
         assert_eq!(words, ["ano", "", "two words", "open en"]);
         assert!(parts("  \"\" \" ").is_empty());
+    }
+
+    #[test]
+    fn text_is_looked_for_inside_files() {
+        let dir = sys::test_dir("search-text");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+        fs::write(dir.join("src/main.rs"), "fn main() { Orbit::new() }").unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub struct Orbit;\n// two words").unwrap();
+        fs::write(dir.join("node_modules/x/orbit.js"), "orbit()").unwrap();
+        fs::write(dir.join("orbit.bin"), b"\0\0orbit").unwrap();
+        fs::write(dir.join("notes.md"), "nothing").unwrap();
+        assert_eq!(find(&dir, "text:orbit", false), ["lib.rs", "main.rs", "orbit.js"]);
+        assert_eq!(find(&dir, "texto:ORBIT ext:rs lib", false), ["lib.rs"]);
+        assert_eq!(find(&dir, "text:orbit text:main", false), ["main.rs"]);
+        assert_eq!(find(&dir, "text:\"two words\" lib", false), ["lib.rs"]);
+        assert!(find(&dir, "text:words\\ two", false).is_empty());
+        // Until there is something to look for it changes nothing.
+        assert_eq!(find(&dir, "notes text:", false), ["notes.md"]);
+        assert!(find(&dir, "text:", false).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn quoted_text_is_one_part() {
+        let raw = "a text:\"two words\" b contiene:\"and on";
+        let all = parts(raw);
+        let texts: Vec<_> = all.iter().map(|p| &raw[p.range.clone()]).collect();
+        assert_eq!(texts, ["a", "text:\"two words\"", "b", "contiene:\"and on"]);
+        assert_eq!(all[1].filter, Some(Filter::Text("two words".into())));
+        assert_eq!(all[3].filter, Some(Filter::Text("and on".into())));
     }
 
     #[test]

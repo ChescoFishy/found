@@ -786,6 +786,9 @@
 "Inside “%@”" = "Dentro de “%@”";
 "kind:" = "tipo:";
 "folder:" = "carpeta:";
+"text:" = "texto:";
+"Contains “%@”" = "Contiene “%@”";
+"Type what the files should contain" = "Escribe lo que deben contener los archivos";
 "today" = "hoy";
 "week" = "semana";
 "image" = "imagen";

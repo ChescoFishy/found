@@ -2,9 +2,10 @@
 //! of the columns. While it is closed it reads nothing, and what was asked
 //! about an earlier selection is given up.
 use super::*;
-use found_core::job::Job;
+use found_core::{content::Needle, job::Job};
 use locale::trf;
 use platform::Picture;
+use std::cell::Cell;
 use theme::look;
 use view::*;
 
@@ -35,6 +36,8 @@ pub struct Details {
     entries: Vec<Entry>,
     picture: Option<Picture>,
     text: Option<Arc<Text>>,
+    /// The line of it to begin with, until it was drawn.
+    aim: Cell<Option<usize>>,
     /// What a chosen folder has in it.
     inside: Arc<Vec<Entry>>,
     /// Nothing more is coming that could take the place of the icon.
@@ -65,7 +68,13 @@ struct Read {
     tags: Vec<String>,
     facts: Vec<(&'static str, String)>,
 }
-fn read(path: &Path, folder: bool, hidden: listing::Hidden, order: Order) -> Read {
+fn read(
+    path: &Path,
+    folder: bool,
+    hidden: listing::Hidden,
+    order: Order,
+    wanted: &[Needle],
+) -> Read {
     let mut out = Read {
         tags: platform::tags::read(path).unwrap_or_default(),
         ..Default::default()
@@ -82,7 +91,7 @@ fn read(path: &Path, folder: bool, hidden: listing::Hidden, order: Order) -> Rea
         if out.away {
             out.note = tr("In iCloud")
         } else {
-            out.text = text::read(path);
+            out.text = text::read(path, wanted);
             if out.text.is_none()
                 && let Some([wide, high]) = platform::dimensions(path)
             {
@@ -149,7 +158,7 @@ fn by_kind(kinds: impl Iterator<Item = Arc<str>>, most: usize) -> Vec<(SharedStr
 fn subject(p: &Pane, chosen: &[&Entry]) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
-    (chosen.len(), p.hidden.shows(b".", true)).hash(&mut h);
+    (chosen.len(), p.hidden.shows(b".", true), &p.find.texts).hash(&mut h);
     for e in chosen {
         (e.path.as_os_str().as_encoded_bytes(), e.changed).hash(&mut h)
     }
@@ -250,6 +259,7 @@ impl Browser {
             _ => None,
         };
         let (hidden, order) = (p.hidden, p.opts.order());
+        let wanted = p.find.texts.clone();
         let one = (chosen.len() == 1).then(|| chosen[0].path.clone());
         let mut old = std::mem::take(&mut self.details[i]);
         if let Some(job) = old.measuring.take() {
@@ -285,7 +295,7 @@ impl Browser {
             let from = path.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { read(&from, folder, hidden, order) })
+                .spawn(async move { read(&from, folder, hidden, order, &wanted) })
                 .await;
             let done = folder || found.away || found.text.is_some();
             this.update(cx, |app, cx| {
@@ -293,6 +303,7 @@ impl Browser {
                     return;
                 };
                 if let Some(text) = found.text {
+                    d.aim.set(text.hit());
                     d.text = Some(Arc::new(text));
                     d.picture = None
                 } else {
@@ -632,7 +643,8 @@ impl Browser {
         let handle = &self.details[i].scroll;
         let lines = text.clone();
         // Numbers are for the wide one; beside the files every letter counts.
-        let digits = text.lines.len().to_string().len();
+        let skipped = text.skipped;
+        let digits = (skipped + text.lines.len()).to_string().len();
         let numbers = place == Place::Column;
         // Every letter of Menlo is this wide.
         let letter = size * 0.602;
@@ -643,6 +655,17 @@ impl Browser {
         };
         let rows = text.rows(((width - 21. - aside) / letter).max(0.) as usize);
         let (count, widest) = (rows.all.len(), rows.widest);
+        if let Some(line) = self.details[i].aim.take()
+            && let Some(hit) = text.lines.get(line).and_then(|l| l.hits.first())
+        {
+            let row = |r: &text::Row| r.line == line && r.part.end > hit.start;
+            let row = rows.all.iter().position(row).unwrap_or(0);
+            handle.scroll_to_item(row, ScrollStrategy::Center)
+        }
+        let mark = HighlightStyle {
+            background_color: Some(Hsla::from(theme::part(t.accent, 0.3))),
+            ..Default::default()
+        };
         let end = text.more;
         let list = uniform_list(("text", i), count + usize::from(end), move |range, _, _| {
             let t = look();
@@ -659,12 +682,16 @@ impl Browser {
                     let this = &lines.lines[shown.line];
                     let part = &shown.part;
                     let begins = part.start == 0;
-                    let inks = this.inks.iter().filter_map(|(range, ink)| {
+                    let here = |range: &std::ops::Range<usize>| {
                         let from = range.start.max(part.start);
                         let to = range.end.min(part.end);
-                        let range = from.checked_sub(part.start)?..to.checked_sub(part.start)?;
-                        (from < to).then(|| (range, ink.style(t.soft, quote)))
-                    });
+                        (from < to).then(|| from - part.start..to - part.start)
+                    };
+                    let inks = this.inks.iter();
+                    let inks =
+                        inks.filter_map(|(r, ink)| Some((here(r)?, ink.style(t.soft, quote))));
+                    let marks = this.hits.iter().filter_map(|r| Some((here(r)?, mark)));
+                    let inks: Vec<_> = combine_highlights(inks, marks).collect();
                     let words: SharedString = if part.len() == this.text.len() {
                         this.text.clone()
                     } else {
@@ -673,7 +700,7 @@ impl Browser {
                     line.when(numbers, |d| {
                         d.child(div().flex_shrink_0().pr(px(12.)).text_color(t.faint).child(
                             if begins {
-                                format!("{:>digits$}", shown.line + 1)
+                                format!("{:>digits$}", skipped + shown.line + 1)
                             } else {
                                 " ".repeat(digits)
                             },

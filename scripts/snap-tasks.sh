@@ -104,6 +104,11 @@ task "a field without any room" $orbit key:shift-cmd-2 size:415x700 key:shift-cm
 task "a folder that is there again" Projects/later window:new go:Projects "run:New Folder" wait:500 \
     type:later key:enter wait:500 go:Projects/later "run:New File" wait:500 key:escape wait:300 \
     window:0 'expect:"Projects/later" of 1'
+# Inside the files, also when the words are in quotes.
+task "text in files" $orbit key:cmd-f "type:text:constant" wait:600 'expect:of 1 at' \
+    key:down key:cmd-enter wait:400 'expect:/orbit/src' 'expect:cursor "lib.rs"'
+task "quoted text in files" $orbit key:cmd-f 'type:text:"pull on" ext:rs' wait:600 key:down 'expect:cursor "lib.rs"'
+task "text not typed yet" $orbit key:cmd-f "type:notes text:" wait:600 key:down 'expect:cursor "notes.txt"'
 # What comes before the answer to what was typed.
 task "nothing found is not everything" $orbit type:zq key:cmd-a 'expect:chosen 0'
 task "return before the results" $orbit key:cmd-f type:main wait:600 key:cmd-a "type:config" \

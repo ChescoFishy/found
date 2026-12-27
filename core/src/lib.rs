@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod batch_rename;
+pub mod content;
 pub mod fuzzy;
 pub mod job;
 pub mod listing;

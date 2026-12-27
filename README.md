@@ -71,7 +71,7 @@ It signs with the key in `~/Library/Application Support/Found Signing`, made onc
 ### Finding things
 
 - A command palette (⌥⌘K) for folders, files, themes and every menu command. It opens with the places and commands you are likely to want, and ⌘Return shows a file in its folder
-- Search as you type that ignores accents and word order, marks what it matched and puts the best match first. It also understands `*.rs`, `>10mb`, `today`, `kind:image` and `folder:src`
+- Search as you type that ignores accents and word order, marks what it matched and puts the best match first. It also understands `*.rs`, `>10mb`, `today`, `kind:image`, `folder:src` and `text:orbit`, which looks inside files up to 64 MB and marks what it found in Info
 - Type in a folder to go to a file: every match is underlined, and ⌘A selects them all
 - Go to Folder (⇧⌘G, or click the path) with Tab completion and a few letters of each step, as in `~/p/or/s`. A copied path can be pasted there. ⌘Return opens it in a new tab
 - Each arrow in the path lists the folders next to that one (⌥⌘↑), and holding Back or Forward lists where you were

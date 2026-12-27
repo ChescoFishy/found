@@ -1,6 +1,7 @@
 //! The first lines of a file, if it is text. Only a small part is ever read,
 //! and never one that is still in iCloud or waiting for someone to write it.
 use super::code::{self, Ink};
+use found_core::content::Needle;
 use std::{
     io::Read,
     ops::Range,
@@ -13,12 +14,18 @@ use std::{
 const BYTES: usize = 64 << 10;
 const LINES: usize = 400;
 const WIDE: usize = 400;
+/// Lines before the first one with what was looked for.
+const ABOVE: usize = 8;
+/// How much is looked through for what a search found.
+const LOOKED: usize = 1 << 20;
 /// A paragraph is one line to a file.
 const PARAGRAPH: usize = 4000;
 
 pub struct Line {
     pub text: gpui::SharedString,
     pub inks: Vec<(Range<usize>, Ink)>,
+    /// Where what was looked for is.
+    pub hits: Vec<Range<usize>>,
     /// Words that go on below when there is no more room, unlike code.
     flows: bool,
 }
@@ -41,11 +48,13 @@ pub struct Text {
     pub lines: Vec<Line>,
     /// The file goes on after these.
     pub more: bool,
+    /// How many lines come before these.
+    pub skipped: usize,
     /// The rows for the last width they were asked for, in letters.
     rows: Mutex<Option<(usize, Arc<Rows>)>>,
 }
 impl Text {
-    fn new(text: &str, cut: bool, name: &str) -> Option<Self> {
+    fn new(text: &str, cut: bool, name: &str, wanted: &[Needle]) -> Option<Self> {
         // Files from before Mac OS X end their lines like this.
         let old = !text.contains('\n') && text.contains('\r');
         let mut all = text.split(if old { '\r' } else { '\n' }).peekable();
@@ -55,10 +64,6 @@ impl Text {
         let mut more = cut;
         while let Some(line) = all.next() {
             let last = all.peek().is_none();
-            if lines.len() == LINES {
-                more |= !last || !line.is_empty();
-                break;
-            }
             // Where reading stopped, the last line is only a part of one.
             if cut && last && !lines.is_empty() {
                 break;
@@ -71,16 +76,33 @@ impl Text {
         if lines.is_empty() {
             return None;
         }
+        // What was found is among the first lines, or a little below the top.
+        let hit = |line: &String| wanted.iter().any(|w| w.find(line.as_bytes()).is_some());
+        let first = lines.iter().position(hit).unwrap_or(0);
+        let skipped = if first + ABOVE < LINES {
+            0
+        } else {
+            first - ABOVE
+        };
+        more |= lines.len() - skipped > LINES;
+        lines.truncate(skipped + LINES);
         let lines = lines.into_iter().map(|line| Line {
             inks: painter.line(&line),
+            hits: hits(&line, wanted),
             flows: painter.flows(&line),
             text: line.into(),
         });
         Some(Self {
-            lines: lines.collect(),
+            // Those before are gone through for their open quotes and comments.
+            lines: lines.collect::<Vec<_>>().split_off(skipped),
             more,
+            skipped,
             rows: Mutex::default(),
         })
+    }
+    /// The first line with what was looked for.
+    pub fn hit(&self) -> Option<usize> {
+        self.lines.iter().position(|l| !l.hits.is_empty())
     }
     /// The rows for a room that is so many letters wide.
     pub fn rows(&self, letters: usize) -> Arc<Rows> {
@@ -108,6 +130,26 @@ impl Text {
         *last = Some((letters, rows.clone()));
         rows
     }
+}
+/// Everywhere these are in a line, from left to right and none over another.
+fn hits(line: &str, wanted: &[Needle]) -> Vec<Range<usize>> {
+    let mut all: Vec<Range<usize>> = vec![];
+    for w in wanted {
+        let mut at = 0;
+        while let Some(n) = w.find(&line.as_bytes()[at..]) {
+            all.push(at + n..at + n + w.len());
+            at += n + w.len()
+        }
+    }
+    all.sort_unstable_by_key(|r| (r.start, r.end));
+    all.dedup_by(|next, kept| {
+        let joins = next.start < kept.end;
+        if joins {
+            kept.end = kept.end.max(next.end)
+        }
+        joins
+    });
+    all
 }
 /// Breaks a line between words, or inside one that is longer than the room.
 fn flow(text: &str, room: usize, mut row: impl FnMut(Range<usize>, usize)) {
@@ -158,7 +200,7 @@ pub struct Start {
     pub inks: Vec<(Range<usize>, Ink)>,
 }
 pub fn start(path: &Path) -> Option<Start> {
-    Some(shorten(&read(path)?))
+    Some(shorten(&read(path, &[])?))
 }
 fn shorten(text: &Text) -> Start {
     let (most, wide) = (20, 40);
@@ -281,35 +323,6 @@ fn western(bytes: &[u8]) -> Option<String> {
     })
 }
 
-unsafe extern "C" {
-    fn setiopolicy_np(what: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
-    fn getiopolicy_np(what: libc::c_int, scope: libc::c_int) -> libc::c_int;
-}
-/// While this is there, what this thread reads neither counts as opened nor is
-/// fetched from iCloud.
-struct Unnoticed([(libc::c_int, libc::c_int); 2]);
-impl Unnoticed {
-    const THREAD: libc::c_int = 1;
-    fn new() -> Self {
-        const ACCESS_TIMES: libc::c_int = 2;
-        const FETCH_MISSING: libc::c_int = 3;
-        const OFF: libc::c_int = 1;
-        Self([ACCESS_TIMES, FETCH_MISSING].map(|what| {
-            // SAFETY: plain numbers, and only this thread is concerned.
-            let before = unsafe { getiopolicy_np(what, Self::THREAD) };
-            unsafe { setiopolicy_np(what, Self::THREAD, OFF) };
-            (what, before.max(0))
-        }))
-    }
-}
-impl Drop for Unnoticed {
-    fn drop(&mut self) {
-        for (what, before) in self.0 {
-            // SAFETY: as above.
-            unsafe { setiopolicy_np(what, Self::THREAD, before) };
-        }
-    }
-}
 /// The contents are still somewhere else, and reading would bring them here.
 pub fn is_away(path: &Path) -> bool {
     use std::os::macos::fs::MetadataExt;
@@ -317,14 +330,14 @@ pub fn is_away(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.st_flags() & DATALESS != 0)
 }
 /// Reads the disk: never call it on the main thread.
-pub fn read(path: &Path) -> Option<Text> {
+pub fn read(path: &Path, wanted: &[Needle]) -> Option<Text> {
     use std::os::unix::fs::OpenOptionsExt;
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     // A drawing made of text is still a drawing.
     if name.ends_with(".svg") || is_away(path) {
         return None;
     }
-    let _unnoticed = Unnoticed::new();
+    let _unnoticed = found_core::sys::Unnoticed::new();
     let file = std::fs::OpenOptions::new()
         .read(true)
         // Opening a pipe would wait for its other end.
@@ -335,18 +348,19 @@ pub fn read(path: &Path) -> Option<Text> {
     if !about.is_file() {
         return None;
     }
-    let mut bytes = Vec::with_capacity(BYTES.min(about.len() as usize) + 1);
-    file.take(BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
-    let cut = bytes.len() > BYTES;
-    bytes.truncate(BYTES);
-    Text::new(&decode(&bytes, cut)?, cut, &name)
+    let most = if wanted.is_empty() { BYTES } else { LOOKED };
+    let mut bytes = Vec::with_capacity(most.min(about.len() as usize) + 1);
+    file.take(most as u64 + 1).read_to_end(&mut bytes).ok()?;
+    let cut = bytes.len() > most;
+    bytes.truncate(most);
+    Text::new(&decode(&bytes, cut)?, cut, &name, wanted)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn lines(text: &str) -> Vec<String> {
-        let text = Text::new(text, false, "a.txt").unwrap();
+        let text = Text::new(text, false, "a.txt", &[]).unwrap();
         text.lines.iter().map(|l| l.text.to_string()).collect()
     }
     #[::core::prelude::v1::test]
@@ -398,17 +412,33 @@ mod tests {
         assert_eq!(lines("if \u{202E}x"), ["if \u{FFFD}x"]);
         let long = lines(&"x".repeat(5000));
         assert_eq!(long[0].chars().count(), PARAGRAPH + 1);
-        let long = Text::new(&"x".repeat(5000), false, "a.rs").unwrap();
+        let long = Text::new(&"x".repeat(5000), false, "a.rs", &[]).unwrap();
         assert_eq!(long.lines[0].text.chars().count(), WIDE + 1);
-        let many = Text::new(&"x\n".repeat(LINES + 5), false, "a").unwrap();
+        let many = Text::new(&"x\n".repeat(LINES + 5), false, "a", &[]).unwrap();
         assert!(many.more && many.lines.len() == LINES);
-        let whole = Text::new(&"x\n".repeat(LINES), false, "a").unwrap();
+        let whole = Text::new(&"x\n".repeat(LINES), false, "a", &[]).unwrap();
         assert!(!whole.more && whole.lines.len() == LINES);
-        let cut = Text::new("whole\npar", true, "a").unwrap();
+        let cut = Text::new("whole\npar", true, "a", &[]).unwrap();
         assert!(cut.more && cut.lines.len() == 1);
     }
+    #[::core::prelude::v1::test]
+    fn what_was_looked_for_is_on_show() {
+        let wanted = [Needle::new("orbit").unwrap(), Needle::new("bits").unwrap()];
+        let text = "/* a\n".to_owned() + &"x\n".repeat(1000) + "an Orbit, Orbits\n*/\nend\n";
+        let text = Text::new(&text, false, "a.rs", &wanted).unwrap();
+        assert_eq!((text.skipped, text.hit()), (1001 - ABOVE, Some(ABOVE)));
+        let line = &text.lines[ABOVE];
+        assert_eq!(line.hits, [3..8, 10..16]);
+        // Still inside the comment that began far above.
+        assert_eq!(line.inks, [(0..16, Ink::Comment)]);
+        assert!(!text.more && text.lines.len() == ABOVE + 3);
+        let near = Text::new("a\nb orbit", false, "a.rs", &wanted).unwrap();
+        assert_eq!((near.skipped, near.hit()), (0, Some(1)));
+        let none = Text::new("a", false, "a.rs", &wanted).unwrap();
+        assert_eq!((none.skipped, none.hit()), (0, None));
+    }
     fn rows(text: &str, name: &str, letters: usize) -> Vec<String> {
-        let text = Text::new(text, false, name).unwrap();
+        let text = Text::new(text, false, name, &[]).unwrap();
         let rows = text.rows(letters);
         let shown = |r: &Row| " ".repeat(r.inset) + &text.lines[r.line].text[r.part.clone()];
         rows.all.iter().map(shown).collect()
@@ -438,7 +468,7 @@ mod tests {
         let said =
             "  - Año nuevo, vida nueva:   https://example.com/a/long/one 日本語のテキスト fin.";
         for letters in 0..90 {
-            let text = Text::new(said, false, "a.md").unwrap();
+            let text = Text::new(said, false, "a.md", &[]).unwrap();
             let rows = text.rows(letters);
             let all: String = rows.all.iter().map(|r| &said[r.part.clone()]).collect();
             let bare = |s: &str| s.replace(' ', "");
@@ -452,7 +482,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_small_sheet_keeps_colors_on_their_words() {
         let long = format!("let a = \"{}\";\n// é", "ü".repeat(60));
-        let start = shorten(&Text::new(&long, false, "a.rs").unwrap());
+        let start = shorten(&Text::new(&long, false, "a.rs", &[]).unwrap());
         let words: Vec<_> = start
             .inks
             .iter()
@@ -469,10 +499,10 @@ mod tests {
         let pipe = dir.join("pipe");
         let c = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        assert!(read(&pipe).is_none() && read(&dir).is_none());
+        assert!(read(&pipe, &[]).is_none() && read(&dir, &[]).is_none());
         let big = dir.join("big.log");
         std::fs::write(&big, "a line of it\n".repeat(200_000)).unwrap();
-        let text = read(&big).unwrap();
+        let text = read(&big, &[]).unwrap();
         assert!(text.more && text.lines.len() == LINES);
         std::fs::remove_dir_all(&dir).unwrap();
     }
