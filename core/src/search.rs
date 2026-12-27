@@ -691,8 +691,17 @@ impl Shared {
                 name::fold_into(name_str, folded);
             }
             if allowed && self.query.matches_item(item, name_str, folded, &prefix) {
-                let path = join_bytes(&prefix, item.name);
-                found.push(Entry::from_bulk(path, item));
+                if self.query.texts.is_empty() {
+                    found.push(Entry::from_bulk(join_bytes(&prefix, item.name), item));
+                } else if !item.is_dir && !item.is_symlink && (1..=content::LARGEST).contains(&item.size) {
+                    // A large folder may have very few hits. Only make entries
+                    // for those, as the directory batches arrive.
+                    let path = join_bytes(&prefix, item.name);
+                    let stopped = || self.stop.load(Relaxed);
+                    if self.query.texts.iter().all(|text| text.is_in(&path, space, stopped)) {
+                        self.add(vec![Entry::from_bulk(path, item)]);
+                    }
+                }
             }
             if item.is_dir && !name::is_package_name(name_str) {
                 let path = join_bytes(&prefix, item.name);
@@ -703,24 +712,7 @@ impl Shared {
             true
         });
 
-        if self.query.texts.is_empty() {
-            self.add(found);
-            return inside;
-        }
-        // One by one, so that a folder with many files shows the first ones.
-        for entry in found {
-            if self.stop.load(Relaxed) {
-                break;
-            }
-            let size = entry.size.unwrap_or(0);
-            // What a link leads to is found where it is.
-            let readable = !entry.is_dir && !entry.is_symlink && size > 0 && size <= content::LARGEST;
-            let stopped = || self.stop.load(Relaxed);
-            let has = |text: &Needle| text.is_in(&entry.path, space, stopped);
-            if readable && self.query.texts.iter().all(has) {
-                self.add(vec![entry])
-            }
-        }
+        self.add(found);
         inside
     }
 
