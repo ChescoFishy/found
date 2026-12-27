@@ -399,7 +399,7 @@ impl Browser {
                     .into()
             }
             "Toggle Sidebar" => {
-                self.sidebar = !self.sidebar;
+                self.toggle_sidebar(w);
                 self.persist(cx)
             }
             "Quit Found" => menu::quit(cx),

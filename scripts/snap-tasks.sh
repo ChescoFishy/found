@@ -54,7 +54,11 @@ task "diff in the palette keeps the comparison" Downloads/orbit-main key:shift-c
     key:alt-cmd-k type:diff key:enter wait:300 'expect:compare true' \
     key:alt-cmd-k type:diff key:enter wait:300 'expect:compare true' 'expect:chosen 4'
 task "make room for info" Projects/orbit/src --size 640x380 select:lib.rs key:cmd-i \
-    'expect:Hide sidebar' key:ctrl-cmd-s 'expect:info true' 'expect:!Hide sidebar'
+    'expect:sidebar false inspector true' key:cmd-i 'expect:sidebar true inspector false' \
+    key:cmd-i size:980x500 'expect:sidebar true inspector true' size:640x380 key:ctrl-cmd-s \
+    'expect:sidebar true inspector false' 'expect:cursor "lib.rs"'
+task "info when even the files barely fit" Projects/orbit/src --size 460x380 key:cmd-i \
+    'expect:Widen the window' size:640x380 'expect:!Widen the window' 'expect:inspector true'
 task "right starts at the first" $orbit key:cmd-1 key:right 'expect:cursor "assets"'
 task "a typed place in a new tab" $orbit "run:Go to Folder" "type:~/Downloads/invoice-0093.pdf" \
     key:cmd-enter wait:300 'expect:tab 2/2' 'expect:cursor "invoice-0093.pdf"' 'expect:panel ""'

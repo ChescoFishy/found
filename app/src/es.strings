@@ -838,9 +838,6 @@
 "Paths copied" = "Rutas copiadas";
 "This is not inside a project" = "Esto no está dentro de un proyecto";
 
-/* A small window */
-"Hide sidebar to see Info" = "Oculta la barra lateral";
-
 /* Editor themes */
 "A gray terminal, with a green cursor on every folder." = "Una terminal gris, con un cursor verde en cada carpeta.";
 "Slate blue, with a rose line under where you are." = "Azul pizarra, con una línea rosa debajo de donde estás.";
@@ -851,3 +848,6 @@
 "White space, folders in outline and one thin line." = "Espacio en blanco, carpetas en contorno y una sola línea fina.";
 "Round green folders, and room between the rows." = "Carpetas verdes y redondeadas, y espacio entre las filas.";
 "Plain gray stone, with the names of folders cut in bold." = "Piedra gris y lisa, con los nombres de las carpetas grabados en negrita.";
+
+/* First hour */
+"Widen the window to see Info" = "Amplía la ventana para ver la información";
