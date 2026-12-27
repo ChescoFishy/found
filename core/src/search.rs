@@ -638,11 +638,12 @@ impl Shared {
                 }
                 return;
             }
-            let next = match queue.folders.pop_front() {
-                None => queue.later.pop_front(),
-                some => some,
-            };
-            let Some(folder) = next else {
+            // A source folder still being read can have more below it. Give
+            // it the first chance at the result limit, even with idle workers.
+            if queue.folders.is_empty() && queue.busy == 0 {
+                queue.folders = std::mem::take(&mut queue.later);
+            }
+            let Some(folder) = queue.folders.pop_front() else {
                 queue = self.changed.wait(queue).unwrap();
                 continue;
             };
@@ -742,11 +743,7 @@ impl Shared {
 /// Whether what is in a folder was most likely not written by anyone here.
 fn is_made(folder: &Path) -> bool {
     let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    matches!(
-        name,
-        "node_modules" | "target" | "build" | "dist" | "out" | "vendor" | "venv" | "Pods" | "DerivedData"
-            | "__pycache__" | "Library"
-    )
+    GENERATED.contains(&name) || matches!(name, "build" | "out" | "vendor" | "Library")
 }
 
 #[cfg(test)]
@@ -862,6 +859,26 @@ mod tests {
         assert_eq!(find(&dir, "notes text:", false), ["notes.md"]);
         assert!(find(&dir, "text:", false).is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn generated_trees_wait_for_the_last_source_folder() {
+        let dir = sys::test_dir("search-later");
+        let source = dir.join("src/a/b/c/d/e/f");
+        let made = dir.join("node_modules");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(made.join("dep")).unwrap();
+        fs::write(source.join("first"), "orbit").unwrap();
+        fs::write(made.join("second"), "orbit").unwrap();
+        fs::write(made.join("dep/third"), "orbit").unwrap();
+        let search = Search::start(&dir, "text:orbit", true);
+        while !search.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let found = search.results();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].name, "first");
     }
 
     #[test]
