@@ -24,23 +24,20 @@ pub struct Find {
     sorted: bool,
     /// Return came before the results did.
     waiting: bool,
-    before: Option<Before>,
-}
-/// How the folder was when the search began, to go back to.
-struct Before {
-    path: PathBuf,
-    selected: HashSet<PathBuf>,
-    scroll: UniformListScrollHandle,
-    expanded: HashSet<PathBuf>,
-    columns: Vec<columns::Level>,
+    /// How the folder was when the search began, to go back to.
+    before: Option<Arc<history::Seen>>,
 }
 impl Find {
     /// How it was asked for besides the text, and the same again.
     pub fn ways(&self) -> [bool; 3] {
         [self.home, self.hidden, self.sorted]
     }
-    pub fn again([home, hidden, sorted]: [bool; 3]) -> Self {
+    pub fn before(&self) -> Option<Arc<history::Seen>> {
+        self.before.clone()
+    }
+    pub fn again([home, hidden, sorted]: [bool; 3], before: Option<Arc<history::Seen>>) -> Self {
         Self {
+            before,
             home,
             hidden,
             sorted,
@@ -241,15 +238,12 @@ impl Browser {
         let p = self.current();
         if p.query.is_empty() {
             p.find = Find {
-                before: Some(Before {
-                    path: p.path().to_owned(),
-                    selected: p.selected.clone(),
-                    scroll: p.scroll.clone(),
-                    expanded: std::mem::take(&mut p.expanded),
-                    columns: std::mem::take(&mut p.before),
-                }),
+                before: Some(p.seen()),
                 ..Default::default()
             };
+            p.back = None;
+            p.expanded.clear();
+            p.before.clear();
             // Other results of the same search stay until better ones are
             // there; the files of the folder are none.
             p.after = None;
@@ -273,6 +267,7 @@ impl Browser {
     }
     /// Back to the folder as it was, or with what was chosen if it is in it.
     pub fn end_search(&mut self, cx: &mut Cx) {
+        let mode = self.settings.get(self.pane().path()).mode;
         let p = self.current();
         if p.query.is_empty() {
             return;
@@ -281,13 +276,14 @@ impl Browser {
         p.stop();
         p.scroll = Default::default();
         let before = std::mem::take(&mut p.find).before;
-        if let Some(b) = before.filter(|b| b.path == p.path()) {
-            p.expanded = b.expanded;
-            p.before = b.columns;
-            let here = |path: &PathBuf| path.parent() == Some(b.path.as_path());
-            if !p.selected.iter().any(here) {
-                p.selected = b.selected.into();
-                p.scroll = b.scroll;
+        if let Some(seen) = before.filter(|b| b.folder == p.path()) {
+            let here = |path: &&PathBuf| path.parent() == Some(seen.folder.as_path());
+            let chosen: HashSet<_> = p.selected.iter().filter(here).cloned().collect();
+            p.selected.clear();
+            p.come_back(seen, mode);
+            // Chosen meanwhile, which wins over what was before.
+            if !chosen.is_empty() {
+                p.selected = chosen.into()
             }
         }
         // It comes into view if it is not where it was.

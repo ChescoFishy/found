@@ -96,9 +96,11 @@ pub struct Seen {
     /// The columns before the last: folder, what leads on, how far down.
     columns: Vec<(PathBuf, PathBuf, Pixels)>,
     /// The folder of the last column.
-    folder: PathBuf,
+    pub folder: PathBuf,
     query: String,
     find: [bool; 3],
+    /// How the folder was before that search.
+    under: Option<Arc<Seen>>,
 }
 /// What to put back once the files are there, and the revision of the
 /// selection until then: with another one somebody has chosen something else.
@@ -143,6 +145,7 @@ impl Pane {
             folder: self.path().to_owned(),
             query: self.query.clone(),
             find: self.find.ways(),
+            under: self.find.before(),
         })
     }
     /// Before the folder is read: what has to be known for that. `mode` is how
@@ -150,7 +153,7 @@ impl Pane {
     pub fn come_back(&mut self, seen: Arc<Seen>, mode: usize) {
         if !seen.query.is_empty() {
             self.query = seen.query.clone();
-            self.find = search::Find::again(seen.find);
+            self.find = search::Find::again(seen.find, seen.under.clone());
             self.selected.clear();
         } else if mode == 2 && !seen.columns.is_empty() {
             let columns = seen.columns.iter().cloned();
