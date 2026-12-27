@@ -2,6 +2,7 @@
 use super::*;
 
 const CLASSIC: Chrome = Chrome {
+    group: Group::Crafted,
     gradient: 0,
     ..FOUND.chrome
 };
@@ -1240,6 +1241,7 @@ pub(super) static THEMES: [Theme; 12] = [
             status_height: 27.,
             table: true,
             gradient: 0,
+            ..FOUND.chrome
         },
         colors: [
             Colors {

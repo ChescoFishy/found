@@ -102,6 +102,10 @@ pub fn size_text(n: Option<u64>, estimated: bool) -> SharedString {
     }
 }
 pub fn language() -> String {
+    #[cfg(feature = "snapshots")]
+    if let Ok(language) = std::env::var("FOUND_SNAP_LANG") {
+        return language;
+    }
     NSLocale::preferredLanguages()
         .firstObject()
         .map(|s| s.to_string())

@@ -23,6 +23,8 @@ mod platform;
 mod search;
 mod session;
 mod settings;
+#[cfg(feature = "snapshots")]
+mod snap;
 mod swipe;
 mod theme;
 mod update;
@@ -308,6 +310,8 @@ fn launch_and(tabs: Tabs, cmd: Option<&'static str>, cx: &mut App) {
     cx.activate(true);
 }
 fn main() {
+    #[cfg(feature = "snapshots")]
+    snap::main();
     platform::timing::start();
     let explicit = std::env::args_os()
         .nth(1)

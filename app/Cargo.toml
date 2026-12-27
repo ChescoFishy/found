@@ -34,6 +34,10 @@ unicode-segmentation = "1"
 image = { version = "0.25", default-features = false }
 smallvec = "1"
 
+[features]
+# Pictures of the app without a window; see scripts/snap.sh. Never in a release.
+snapshots = ["gpui/test-support", "gpui_platform/test-support", "image/png"]
+
 [[bin]]
 name = "FoundGpui"
 path = "src/main.rs"
@@ -42,6 +46,13 @@ path = "src/main.rs"
 
 [profile.dev]
 debug = 0
+
+# Pictures are drawn and packed by the libraries, so those are worth optimizing.
+[profile.snap]
+inherits = "dev"
+opt-level = 1
+[profile.snap.package."*"]
+opt-level = 2
 
 [profile.release]
 opt-level = 2

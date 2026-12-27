@@ -5,7 +5,6 @@ use super::*;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::LazyLock,
 };
 
 mod custom;
@@ -14,6 +13,7 @@ mod folders;
 mod motion;
 mod options;
 mod picker;
+mod sets;
 mod table;
 pub use folders::folder;
 pub use motion::*;
@@ -128,8 +128,50 @@ struct Colors {
     sidebar_selection: u32,
     sidebar_selection_ink: u32,
 }
-/// Layout of the file window, independent of the palette.
+/// Which row of the picker a theme stands in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Group {
+    /// As macOS draws its own windows.
+    System,
+    /// Flat and quiet, made for working all day.
+    Minimal,
+    /// With a world of its own.
+    Crafted,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TabStyle {
+    /// Round, in a round tray.
+    Capsule,
+    /// Flat plates side by side, as in an editor.
+    Flat,
+    /// Only names, the open one with a line under it.
+    Underline,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ToolStyle {
+    /// Raised where the theme is `modern`, and otherwise on a soft tray.
+    Tray,
+    /// Bare symbols; only hovering shows where a button ends.
+    Bare,
+    /// A thin line around each group.
+    Outline,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum HeadStyle {
+    Plain,
+    /// Small capitals, spaced out: sidebar sections and column titles.
+    Caps,
+}
+/// Layout of the file window, independent of the palette. Every theme takes the
+/// rest from `FOUND.chrome`, so a new trait needs a value only there.
 pub struct Chrome {
+    pub group: Group,
+    pub tabs: TabStyle,
+    pub tools: ToolStyle,
+    pub heads: HeadStyle,
+    /// The theme's own folder for dark or not, and small or not: what goes into
+    /// an SVG of 100 by 100. Without it macOS's folders stay.
+    pub folder: Option<fn(bool, bool) -> String>,
     pub sidebar_width: f32,
     pub glass_tools: bool,
     pub large_places: bool,
@@ -181,6 +223,11 @@ pub struct Theme {
 const FOUND: Theme = Theme {
     name: "Found",
     chrome: Chrome {
+        group: Group::System,
+        tabs: TabStyle::Capsule,
+        tools: ToolStyle::Tray,
+        heads: HeadStyle::Plain,
+        folder: None,
         sidebar_width: settings::DEFAULT_SIDEBAR,
         glass_tools: false,
         large_places: false,
@@ -304,7 +351,9 @@ const FOUND: Theme = Theme {
     travel: 32.,
 };
 pub fn all() -> impl Iterator<Item = &'static Theme> {
-    std::iter::once(&FOUND).chain(&table::THEMES)
+    std::iter::once(&FOUND)
+        .chain(&table::THEMES)
+        .chain(sets::all())
 }
 /// In the order they are offered. An index is saved, so new ones go last in `all`.
 pub fn listed() -> impl Iterator<Item = (usize, &'static Theme)> {
@@ -724,6 +773,10 @@ pub fn look() -> Rc<Look> {
         .unwrap_or_else(|| get(0, false, Touches::default()))
 }
 pub fn is_dark(w: &Window) -> bool {
+    #[cfg(feature = "snapshots")]
+    if snap::dark() {
+        return true;
+    }
     matches!(
         w.appearance(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark

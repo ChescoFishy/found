@@ -1,0 +1,41 @@
+#!/bin/bash
+# Pictures of Found without opening a window. The real app is drawn offscreen,
+# in a made-up home folder and with settings of its own, so nothing of yours is
+# shown or changed:
+#
+#   scripts/snap.sh --out build/snaps/list.png --theme Found --both
+#   scripts/snap.sh --out build/snaps/all.png --theme all --both --sheet 4 --scale 1
+#   scripts/snap.sh --out build/snaps/find.png --folder Projects/orbit \
+#       --do key:cmd-f --do type:main
+#   scripts/snap.sh --out build/snaps/themes.png --page Themes --dark
+#
+# A folder is one in the made-up home. FOUND_SNAP_LANG=es draws in Spanish.
+# Without options it says what else there is.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+export FOUND_SNAP_LANG="${FOUND_SNAP_LANG:-en}"
+where="$(pwd)"
+(cd "$root/app" && cargo build --quiet --locked --features snapshots --profile snap)
+stage="$root/build/snap-stage"
+mkdir -p "$stage"
+# Made once, then cloned for every run, dates included.
+model="$stage/model-$(cksum <"$root/scripts/snap-home.sh" | cut -d' ' -f1)"
+if [[ ! -d "$model/home" ]]; then
+    fresh="$(mktemp -d "$stage/new.XXXXXX")"
+    "$root/scripts/snap-home.sh" "$fresh/home"
+    # Another run may have been faster.
+    mv -n "$fresh" "$model" 2>/dev/null || true
+fi
+run="$(mktemp -d "$stage/run.XXXXXX")"
+trap 'rm -rf "$run"' EXIT
+cp -cpR "$model/home" "$run/home"
+export HOME="$run/home" FOUND_GPUI_DATA="$run/data"
+args=()
+while (($#)); do
+    case "$1" in
+        --folder) args+=("$1" "$([[ "$2" == /* ]] && echo "$2" || echo "$HOME/$2")"); shift 2 ;;
+        --out) args+=("$1" "$([[ "$2" == /* ]] && echo "$2" || echo "$where/$2")"); shift 2 ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+"$root/app/target/snap/FoundGpui" ${args[@]+"${args[@]}"}

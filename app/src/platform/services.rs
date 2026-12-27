@@ -37,6 +37,12 @@ pub fn error(code: i32) -> String {
 /// The one everybody shares, except in a test: that must not take away what
 /// someone copied.
 fn pasteboard() -> Retained<NSPasteboard> {
+    #[cfg(feature = "snapshots")]
+    return NSPasteboard::pasteboardWithName(&NSString::from_str(&format!(
+        "app.found.Found.gpui.snap.{}",
+        std::process::id()
+    )));
+    #[cfg(not(feature = "snapshots"))]
     if cfg!(test) || std::env::var_os("FOUND_GPUI_DATA").is_some() {
         NSPasteboard::pasteboardWithName(&NSString::from_str("app.found.Found.gpui.test"))
     } else {
@@ -431,7 +437,16 @@ pub fn volumes() -> Vec<Disk> {
                 path,
             })
         };
-        mounted.iter().flatten().filter_map(read).collect()
+        let all = mounted.iter().flatten().filter_map(read);
+        // What is plugged in right now does not belong in a picture.
+        #[cfg(feature = "snapshots")]
+        let all = all.filter(|d| d.path == Path::new("/")).chain([Disk {
+            path: "/Volumes/Backup".into(),
+            name: "Backup".into(),
+            symbol: "externaldrive",
+            ejectable: true,
+        }]);
+        all.collect()
     })
 }
 pub fn eject(path: &Path) -> Result<(), String> {
@@ -444,6 +459,10 @@ pub fn reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 pub fn more_contrast() -> bool {
+    #[cfg(feature = "snapshots")]
+    if snap::contrast() {
+        return true;
+    }
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
 }
 /// The accent color chosen in System Settings, and the one of selected text on
@@ -506,6 +525,9 @@ pub fn say(text: &str) {
 }
 /// Room left on the disk a folder is on, counting what macOS would clear away.
 pub fn free_space(path: &Path) -> Option<u64> {
+    if cfg!(feature = "snapshots") {
+        return Some(274_000_000_000);
+    }
     use objc2_foundation::{
         NSNumber, NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeAvailableCapacityKey,
     };

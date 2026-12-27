@@ -1,0 +1,490 @@
+//! Pictures of Found without a window: the real app, drawn offscreen, so that a
+//! change can be looked at while someone works on the same Mac. Only in builds
+//! with the `snapshots` feature; `scripts/snap.sh` sets it up and explains it.
+use super::*;
+use image::{Rgba as Pixel, RgbaImage};
+use std::{cell::Cell, sync::atomic::AtomicBool, time::Duration};
+
+thread_local! {
+    static DARK: Cell<bool> = const { Cell::new(false) };
+}
+static CONTRAST: AtomicBool = AtomicBool::new(false);
+/// A desktop for whatever is glass to let through, already blurred.
+struct Desktop {
+    window: Entity<Browser>,
+    dark: bool,
+}
+impl Render for Desktop {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let [from, to] = if self.dark {
+            [rgb(0x2A3A5C), rgb(0x4E3450)]
+        } else {
+            [rgb(0xA9CBEA), rgb(0xE6CCDC)]
+        };
+        div()
+            .size_full()
+            .child(self.window.clone())
+            .bg(linear_gradient(
+                150.,
+                linear_color_stop(from, 0.),
+                linear_color_stop(to, 1.),
+            ))
+    }
+}
+/// What a window would be told by macOS.
+pub fn dark() -> bool {
+    DARK.get()
+}
+pub fn contrast() -> bool {
+    CONTRAST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+struct Shot {
+    out: PathBuf,
+    size: Size<Pixels>,
+    scale: f32,
+    folder: PathBuf,
+    page: Option<&'static str>,
+    themes: Vec<usize>,
+    modes: Vec<bool>,
+    view: usize,
+    steps: Vec<String>,
+    sheet: usize,
+    settings: Option<String>,
+}
+const HELP: &str = "\
+FoundGpui (built with --features snapshots) --out FILE.png [options]
+  --theme NAME[,NAME…]|all   which themes (default Found)
+  --dark | --light | --both  appearance (default light)
+  --contrast                 as with Increase Contrast
+  --size WxH                 in points (default 1080x660, settings 620x520)
+  --scale N                  pixels per point (default 2)
+  --folder PATH              what the window shows (default: home)
+  --view icons|list|columns  how it shows it (default list)
+  --page NAME                a Settings page: General, Themes, Sidebar, … or Welcome[:STEP]
+  --settings JSON            merged over the default settings, as in settings.json
+  --sheet N                  one picture with all shots, N next to each other
+  --do STEP                  repeatable, in order:
+      run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
+      move:X,Y  drag:X1,Y1,X2,Y2  hold:X1,Y1,X2,Y2 (a drag not let go)
+      select:NAME[,NAME…]  wait:MS";
+
+fn parse() -> Result<Shot, String> {
+    let mut shot = Shot {
+        out: PathBuf::new(),
+        size: Size::default(),
+        scale: 2.,
+        folder: home(),
+        page: None,
+        themes: vec![0],
+        modes: vec![false],
+        view: 1,
+        steps: vec![],
+        sheet: 0,
+        settings: None,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(flag) = args.next() {
+        let mut value = || args.next().ok_or(format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--out" => shot.out = value()?.into(),
+            "--theme" => {
+                let names = value()?;
+                shot.themes = if names == "all" {
+                    theme::listed().map(|t| t.0).collect()
+                } else {
+                    let find = |n: &str| theme::index(n).ok_or(format!("no theme {n}"));
+                    names.split(',').map(find).collect::<Result<_, _>>()?
+                }
+            }
+            "--dark" => shot.modes = vec![true],
+            "--light" => shot.modes = vec![false],
+            "--both" => shot.modes = vec![false, true],
+            "--contrast" => CONTRAST.store(true, std::sync::atomic::Ordering::Relaxed),
+            "--size" => {
+                let text = value()?;
+                let (x, y) = text.split_once('x').ok_or("--size WxH")?;
+                let side = |s: &str| s.parse::<f32>().map_err(|e| e.to_string());
+                shot.size = size(px(side(x)?), px(side(y)?))
+            }
+            "--scale" => shot.scale = value()?.parse().map_err(|_| "--scale N")?,
+            "--folder" => shot.folder = value()?.into(),
+            "--view" => {
+                shot.view = match value()?.as_str() {
+                    "icons" => 0,
+                    "list" => 1,
+                    "columns" => 2,
+                    other => return Err(format!("no view {other}")),
+                }
+            }
+            "--page" => shot.page = Some(value()?.leak()),
+            "--settings" => shot.settings = Some(value()?),
+            "--sheet" => shot.sheet = value()?.parse().map_err(|_| "--sheet N")?,
+            "--do" => shot.steps.push(value()?),
+            _ => return Err(format!("unknown {flag}\n{HELP}")),
+        }
+    }
+    if shot.out.as_os_str().is_empty() {
+        return Err(HELP.into());
+    }
+    if shot.size.width == px(0.) {
+        shot.size = match shot.page {
+            Some(page) if page.starts_with(intro::PAGE) => size(px(880.), px(580.)),
+            Some(_) => size(px(620.), px(520.)),
+            None => size(px(1080.), px(660.)),
+        }
+    }
+    Ok(shot)
+}
+
+pub fn main() {
+    let shot = match parse() {
+        Ok(shot) => shot,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2)
+        }
+    };
+    // Everything is written below these, never in the real ones.
+    assert!(
+        std::env::var_os("FOUND_GPUI_DATA").is_some(),
+        "FOUND_GPUI_DATA has to say where settings go; use scripts/snap.sh"
+    );
+    locale::init();
+    let mut all = vec![];
+    for &id in &shot.themes {
+        for &dark in &shot.modes {
+            DARK.set(dark);
+            theme::reset_cache();
+            let picture = take(&shot, id, dark);
+            let name = theme::all().nth(id).map_or("", |t| t.name);
+            if shot.sheet == 0 && shot.themes.len() * shot.modes.len() > 1 {
+                let stem = shot.out.file_stem().unwrap_or_default().to_string_lossy();
+                let mode = if dark { "dark" } else { "light" };
+                let file = shot.out.with_file_name(format!("{stem}-{name}-{mode}.png"));
+                save(&picture, &file)
+            } else {
+                all.push(picture)
+            }
+        }
+    }
+    if let [one] = &all[..] {
+        save(one, &shot.out)
+    } else if let Some(first) = all.first() {
+        let (w, h) = first.dimensions();
+        let gap = 24;
+        let across = shot.sheet.max(1) as u32;
+        let down = (all.len() as u32).div_ceil(across);
+        let mut sheet = RgbaImage::from_pixel(
+            across * (w + gap) + gap,
+            down * (h + gap) + gap,
+            Pixel([128, 128, 132, 255]),
+        );
+        for (i, picture) in all.iter().enumerate() {
+            let (x, y) = (i as u32 % across, i as u32 / across);
+            let place = (gap + x * (w + gap), gap + y * (h + gap));
+            image::imageops::replace(&mut sheet, picture, place.0.into(), place.1.into());
+        }
+        save(&sheet, &shot.out)
+    }
+    // Threads of macOS may still be busy; nothing of theirs matters now.
+    std::process::exit(0)
+}
+fn save(picture: &RgbaImage, file: &Path) {
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match picture.save(file) {
+        Ok(()) => println!("{}", file.display()),
+        Err(e) => {
+            eprintln!("{}: {e}", file.display());
+            std::process::exit(1)
+        }
+    }
+}
+
+fn settings(shot: &Shot, theme: usize) -> Settings {
+    let mut plain = Settings::default();
+    plain.welcome = None;
+    (plain.still, plain.no_updates, plain.no_restore) = (true, true, true);
+    let mut json = serde_json::to_value(plain).unwrap();
+    if let Some(more) = &shot.settings {
+        let more: serde_json::Value = serde_json::from_str(more).expect("--settings is not JSON");
+        merge(&mut json, more)
+    }
+    let mut settings: Settings = serde_json::from_value(json).expect("--settings does not fit");
+    settings.theme = theme;
+    settings.base.mode = shot.view;
+    settings.normalize();
+    settings
+}
+fn merge(into: &mut serde_json::Value, from: serde_json::Value) {
+    match (into, from) {
+        (serde_json::Value::Object(into), serde_json::Value::Object(from)) => {
+            for (key, value) in from {
+                merge(into.entry(key).or_insert(serde_json::Value::Null), value)
+            }
+        }
+        (into, from) => *into = from,
+    }
+}
+
+fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
+    let text = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(
+        text,
+        Arc::new(()),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.allow_parking();
+    let settings = settings(shot, id);
+    cx.update(|cx| {
+        input::bind(cx);
+        cx.set_global(session::Shelf::default());
+        cx.set_global(session::Windows::default());
+        cx.set_global(jobs::Jobs::default());
+        cx.set_global(update::Updates::default());
+        cx.set_global(settings);
+        menu::install(cx);
+    });
+    let (page, step) = match shot.page.map(|p| p.split_once(':').unwrap_or((p, ""))) {
+        Some((page, step)) => (Some(page), step.parse::<usize>().ok()),
+        None => (None, None),
+    };
+    let folder = shot.folder.clone();
+    let mut inside = None;
+    let window = cx
+        .open_window(shot.size, |w, cx| {
+            let window = cx.new(|cx| {
+                let tabs = Tabs::new(folder);
+                if page.is_none() {
+                    return Browser::new(tabs, w, cx);
+                }
+                let mut app = Browser::with_page(tabs, page, w, cx);
+                if let Some(step) = step {
+                    app.intro_to(step, cx)
+                }
+                app
+            });
+            inside = Some(window.clone());
+            cx.new(|_| Desktop { window, dark })
+        })
+        .expect("no window");
+    let any = window.into();
+    cx.simulate_window_scale_factor_change(any, shot.scale);
+    let app = inside.unwrap();
+    let mut stage = Stage { cx, any, app };
+    stage.settle(400);
+    for step in &shot.steps {
+        stage.act(step);
+        stage.settle(120);
+    }
+    // Icons and previews come from threads of macOS.
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(25));
+        stage.settle(60);
+    }
+    let picture = stage.cx.capture_screenshot(any).expect("no picture");
+    let lights = match page {
+        None => Some(stage.cx.read_entity(&stage.app, |app, _| app.lights)),
+        Some(intro::PAGE) => Some(point(px(14.), px(14.))),
+        Some(_) => Some(point(px(12.), px(10.))),
+    };
+    finish(picture, shot.scale, lights)
+}
+struct Stage {
+    // Before the context, which wants every entity back when it goes.
+    app: Entity<Browser>,
+    any: AnyWindowHandle,
+    cx: HeadlessAppContext,
+}
+impl Stage {
+    fn with(&mut self, f: impl FnOnce(&mut Browser, &mut Window, &mut Cx)) {
+        let app = self.app.clone();
+        self.cx
+            .update_window(self.any, |_, w, cx| app.update(cx, |app, cx| f(app, w, cx)))
+            .expect("the window closed")
+    }
+    /// Draw, let everything that was asked for arrive, and draw again.
+    fn settle(&mut self, ms: u64) {
+        for _ in 0..3 {
+            self.draw();
+            self.cx.run_until_parked();
+            self.cx.advance_clock(Duration::from_millis(ms / 3 + 1));
+            self.cx.run_until_parked();
+        }
+        self.draw()
+    }
+    fn draw(&mut self) {
+        let any = self.any;
+        self.cx
+            .update_window(any, |_, w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx)
+            })
+            .expect("the window closed");
+    }
+    fn event(&mut self, event: PlatformInput) {
+        let any = self.any;
+        let sent = self
+            .cx
+            .update_window(any, |_, w, cx| w.dispatch_event(event, cx));
+        sent.expect("the window closed");
+        self.cx.run_until_parked();
+        self.draw()
+    }
+    fn point_to(&mut self, at: Point<Pixels>, pressed: Option<MouseButton>) {
+        self.event(PlatformInput::MouseMove(MouseMoveEvent {
+            position: at,
+            pressed_button: pressed,
+            ..Default::default()
+        }))
+    }
+    fn press(&mut self, at: Point<Pixels>, button: MouseButton, count: usize) {
+        self.event(PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: at,
+            click_count: count,
+            ..Default::default()
+        }))
+    }
+    fn release(&mut self, at: Point<Pixels>, button: MouseButton, count: usize) {
+        self.event(PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: at,
+            click_count: count,
+            ..Default::default()
+        }))
+    }
+    fn keys(&mut self, key: &str) {
+        let key: &'static str = key.to_owned().leak();
+        let stroke = Keystroke::parse(key).unwrap_or_else(|e| panic!("{key}: {e}"));
+        self.stroke(stroke)
+    }
+    fn stroke(&mut self, stroke: Keystroke) {
+        let any = self.any;
+        self.cx
+            .update_window(any, |_, w, cx| w.dispatch_keystroke(stroke, cx))
+            .expect("the window closed");
+        self.cx.run_until_parked();
+        self.draw()
+    }
+    fn act(&mut self, step: &str) {
+        let (what, rest) = step.split_once(':').unwrap_or((step, ""));
+        let numbers: Vec<f32> = rest
+            .split(',')
+            .filter_map(|n| n.trim().parse().ok())
+            .collect();
+        let at = |i: usize| match numbers.get(i..i + 2) {
+            Some(&[x, y]) => point(px(x), px(y)),
+            _ => panic!("{step}: needs places as X,Y"),
+        };
+        match what {
+            "run" => {
+                // These would leave the picture and reach the desktop.
+                let away = ["Open in Terminal", "Quit Found", "Full Disk Access"];
+                assert!(!away.contains(&rest), "{rest} is not for pictures");
+                let cmd: &'static str = rest.to_owned().leak();
+                self.with(|app, w, cx| app.run(cmd, w, cx))
+            }
+            "key" => rest.split(' ').for_each(|k| self.keys(k)),
+            "type" => {
+                for c in rest.chars() {
+                    let key = if c == ' ' {
+                        "space".into()
+                    } else {
+                        c.to_string()
+                    };
+                    self.stroke(Keystroke {
+                        modifiers: Modifiers::default(),
+                        key,
+                        key_char: Some(c.to_string()),
+                        ..Default::default()
+                    })
+                }
+            }
+            "move" => self.point_to(at(0), None),
+            "click" | "right" | "double" => {
+                let button = if what == "right" {
+                    MouseButton::Right
+                } else {
+                    MouseButton::Left
+                };
+                self.point_to(at(0), None);
+                for n in 1..=1 + usize::from(what == "double") {
+                    self.press(at(0), button, n);
+                    self.release(at(0), button, n)
+                }
+            }
+            "drag" | "hold" => {
+                let (from, to) = (at(0), at(2));
+                self.point_to(from, None);
+                self.press(from, MouseButton::Left, 1);
+                for part in 1..=6 {
+                    let way = (to - from) * (part as f32 / 6.);
+                    self.point_to(from + way, Some(MouseButton::Left))
+                }
+                if what == "drag" {
+                    self.release(to, MouseButton::Left, 1)
+                }
+            }
+            "select" => {
+                let names: Vec<_> = rest.split(',').collect();
+                self.with(|app, _, cx| {
+                    let p = app.current();
+                    let found = p.rows.iter().enumerate();
+                    let found: Vec<_> = found
+                        .filter(|(_, e)| names.iter().any(|n| *n == &*e.name))
+                        .map(|(i, e)| (i, e.path.clone()))
+                        .collect();
+                    assert!(!found.is_empty(), "{rest}: not in this folder");
+                    p.cursor = Some(found[0].0);
+                    p.anchor = p.cursor;
+                    p.selected = found
+                        .into_iter()
+                        .map(|(_, path)| path)
+                        .collect::<HashSet<_>>()
+                        .into();
+                    app.follow(cx);
+                    cx.notify()
+                })
+            }
+            "wait" => {
+                let ms = numbers.first().copied().unwrap_or(100.) as u64;
+                std::thread::sleep(Duration::from_millis(ms));
+                self.settle(ms)
+            }
+            _ => panic!("unknown step {step}\n{HELP}"),
+        }
+    }
+}
+
+/// Add the buttons that macOS draws itself.
+fn finish(mut picture: RgbaImage, scale: f32, lights: Option<Point<Pixels>>) -> RgbaImage {
+    let lights = lights.unwrap_or_default();
+    for (offset, color) in [
+        (0., [255., 95., 87.]),
+        (20., [254., 188., 46.]),
+        (40., [40., 200., 64.]),
+    ] {
+        let x = (f32::from(lights.x) + 7. + offset) * scale;
+        let y = (f32::from(lights.y) + 7.) * scale;
+        let reach = (7. * scale).ceil();
+        for py in (y - reach).max(0.) as u32..(y + reach) as u32 {
+            for px in (x - reach).max(0.) as u32..(x + reach) as u32 {
+                let Some(pixel) = picture.get_pixel_mut_checked(px, py) else {
+                    continue;
+                };
+                let away = (px as f32 + 0.5 - x).hypot(py as f32 + 0.5 - y);
+                let cover = (6. * scale - away + 0.5).clamp(0., 1.);
+                for c in 0..3 {
+                    pixel[c] = (pixel[c] as f32 * (1. - cover) + color[c] * cover) as u8
+                }
+            }
+        }
+    }
+    for pixel in picture.pixels_mut() {
+        pixel[3] = 255
+    }
+    picture
+}

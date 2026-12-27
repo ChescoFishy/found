@@ -54,18 +54,33 @@ fn drawing(id: usize, dark: bool, small: bool) -> Arc<Image> {
         _=>format!(r##"<path fill="#{:06x}" d="M5 82V20Q5 12 13 12H34L45 22H87Q95 22 95 30V82Z"/>
             <rect fill="#{:06x}" x="3" y="33" width="94" height="55" rx="8"/>"##,shade(0x245568,0x36717F),shade(0x448292,0x72A9B2)),
     };
+    image(&shape)
+}
+/// What takes the place of macOS's folder, for themes that draw their own.
+pub fn folder(look: &Look, side: f32) -> Option<Arc<Image>> {
+    /// By theme, for dark or not, small or not.
+    type Drawn = HashMap<(usize, bool, bool), Arc<Image>>;
+    thread_local! {
+        static ART: RefCell<Drawn> = RefCell::default();
+    }
+    let own = look.theme.chrome.folder;
+    // The first ten have theirs above.
+    if own.is_none() && (look.theme.modern || !(1..=10).contains(&look.id)) {
+        return None;
+    }
+    let (dark, small) = (look.dark, side <= 32.);
+    Some(ART.with_borrow_mut(|art| {
+        art.entry((look.id, dark, small))
+            .or_insert_with(|| match own {
+                Some(shape) => image(&shape(dark, small)),
+                None => drawing(look.id, dark, small),
+            })
+            .clone()
+    }))
+}
+fn image(shape: &str) -> Arc<Image> {
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 100 100">{shape}</svg>"#
     );
     Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
-}
-/// What takes the place of macOS's folder, for themes that draw their own.
-pub fn folder(look: &Look, side: f32) -> Option<Arc<Image>> {
-    /// For light and dark, small and large.
-    static ART: LazyLock<[[Arc<Image>; 10]; 4]> = LazyLock::new(|| {
-        std::array::from_fn(|n| std::array::from_fn(|i| drawing(i + 1, n & 1 != 0, n & 2 != 0)))
-    });
-    let id = look.id.checked_sub(1).filter(|_| !look.theme.modern)?;
-    let kind = usize::from(look.dark) + if side <= 32. { 2 } else { 0 };
-    Some(ART[kind][id].clone())
 }

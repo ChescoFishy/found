@@ -312,7 +312,8 @@ impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let t = theme::apply(self.settings.theme, self.settings.touches, w);
         theme::begin_frame(self.settings.still, cx);
-        self.front = w.is_window_active();
+        // Offscreen it is always the one in front.
+        self.front = w.is_window_active() || cfg!(feature = "snapshots");
         self.icons.draw();
         let full = Some(w.is_fullscreen());
         if std::mem::replace(&mut self.full, full) != full {

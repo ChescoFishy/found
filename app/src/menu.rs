@@ -629,7 +629,13 @@ pub fn install(cx: &mut App) {
     let bar = BAR.iter();
     cx.set_menus(bar.map(|(name, lines)| Menu::new(tr(name)).items(build(lines))));
     let made = platform::menubar::adopt();
-    debug_assert_eq!(made, table().len(), "each item belongs to one command");
+    // Drawn offscreen there is no menu bar.
+    let expected = if cfg!(feature = "snapshots") {
+        0
+    } else {
+        table().len()
+    };
+    debug_assert_eq!(made, expected, "each item belongs to one command");
     let new = Shown {
         enabled: true,
         on: false,
