@@ -85,6 +85,16 @@ impl Intro {
             f32::MAX
         }
     }
+    /// Skip to the end of the welcome. A click on one of its buttons gets here
+    /// too, after the button has already gone on to a step of its own.
+    fn hurry(&mut self) {
+        let whole = Duration::from_secs_f32(OPENED);
+        if self.step == HELLO && self.since.elapsed() < whole {
+            self.since = Instant::now()
+                .checked_sub(whole)
+                .unwrap_or_else(Instant::now)
+        }
+    }
     /// When nothing moves anymore, so that no more frames are asked for.
     fn length(&self) -> f32 {
         match self.step {
@@ -340,13 +350,8 @@ impl Browser {
                     .absolute()
                     .inset_0()
                     .on_click(cx.listener(|app, _, _, cx| {
-                        let whole = Duration::from_secs_f32(OPENED);
-                        if app.intro.since.elapsed() < whole {
-                            app.intro.since = Instant::now()
-                                .checked_sub(whole)
-                                .unwrap_or_else(Instant::now);
-                            cx.notify()
-                        }
+                        app.intro.hurry();
+                        cx.notify()
                     })),
             )
             .child(
@@ -583,5 +588,19 @@ fn each_step_ends_and_says_something_in_spanish() {
         for text in [words.title, words.finder, words.found] {
             assert!(spanish.contains(&format!("\"{text}\" = ")), "{text}");
         }
+    }
+}
+#[::core::prelude::v1::test]
+fn a_click_hurries_the_welcome_and_nothing_after_it() {
+    let mut intro = Intro::default();
+    intro.hurry();
+    assert!(intro.since.elapsed().as_secs_f32() >= OPENED);
+    for step in 1..STEPS {
+        let mut intro = Intro {
+            step,
+            ..Default::default()
+        };
+        intro.hurry();
+        assert!(intro.since.elapsed().as_secs_f32() < 1., "{step}");
     }
 }
