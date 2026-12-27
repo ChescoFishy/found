@@ -84,11 +84,13 @@ impl Watch {
     pub fn wait(self) -> async_channel::Receiver<Option<PathBuf>> {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
+            // All of it, or what is not used below would be closed right away.
+            let watch = self;
             let mut ev = event(0, 0, 0);
             loop {
                 let n = unsafe {
                     libc::kevent(
-                        self.queue.as_raw_fd(),
+                        watch.queue.as_raw_fd(),
                         std::ptr::null(),
                         0,
                         &mut ev,
@@ -102,8 +104,8 @@ impl Watch {
                 if n == 1 && ev.filter == libc::EVFILT_VNODE {
                     let is = |f: &File| ev.ident == f.as_raw_fd() as usize;
                     let moved = ev.fflags & libc::NOTE_RENAME != 0
-                        && self.root.iter().chain(&self.above).any(is);
-                    let root = self.root.as_ref().filter(|_| moved);
+                        && watch.root.iter().chain(&watch.above).any(is);
+                    let root = watch.root.as_ref().filter(|_| moved);
                     let _ = tx.try_send(root.and_then(place));
                 }
                 break;
@@ -130,5 +132,51 @@ fn event(fd: i32, filter: i16, fflags: u32) -> libc::kevent {
         fflags,
         data: 0,
         udata: std::ptr::null_mut(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    /// What a wait says within a moment: nothing yet, that it ended, or news.
+    fn within(rx: &async_channel::Receiver<Option<PathBuf>>) -> Option<Option<Option<PathBuf>>> {
+        for _ in 0..200 {
+            match rx.try_recv() {
+                Ok(news) => return Some(Some(news)),
+                Err(async_channel::TryRecvError::Closed) => return Some(None),
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+            }
+        }
+        None
+    }
+    fn folder(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("found-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        dir.canonicalize().unwrap()
+    }
+    #[::core::prelude::v1::test]
+    fn all_the_folders_are_watched_until_it_is_stopped() {
+        let dir = folder("watch");
+        let begin = || {
+            let (watch, stop) = Watch::new(&dir.join("a/b"), [dir.join("other")]).unwrap();
+            let news = watch.wait();
+            std::thread::sleep(Duration::from_millis(20));
+            (news, stop)
+        };
+        let (news, _stop) = begin();
+        std::fs::write(dir.join("other/new"), "").unwrap();
+        assert_eq!(within(&news), Some(Some(None)), "in another folder");
+        // Its thread ends too, and what it had open is closed.
+        let (news, stop) = begin();
+        drop(stop);
+        assert_eq!(within(&news), Some(None), "stopped");
+        let (news, _stop) = begin();
+        std::fs::rename(dir.join("a"), dir.join("z")).unwrap();
+        assert_eq!(within(&news), Some(Some(Some(dir.join("z/b")))));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
