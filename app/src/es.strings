@@ -827,6 +827,7 @@
 "%@ only here" = "%@ solo aquí";
 "%@ differ" = "%@ distintos";
 "No differences" = "Sin diferencias";
+"By name, date and size. Folders are not opened." = "Por nombre, fecha y tamaño. Las carpetas no se abren.";
 "Click to select what is only here or newer" = "Haz clic para seleccionar lo que solo está aquí o es más nuevo";
 "Copy Path As" = "Copiar ruta como";
 "Copy Name" = "Copiar nombre";

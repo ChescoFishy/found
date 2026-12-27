@@ -399,7 +399,8 @@ impl Browser {
             .w(px(WIDTH))
             .gap(px(4.))
             .items_center()
-            .tooltip(view::tip(idea))
+            // What is said about the one that is on is above.
+            .when(!on, |d| d.tooltip(view::tip(idea)))
             .child(
                 div()
                     .p(px(2.))

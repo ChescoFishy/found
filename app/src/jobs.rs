@@ -382,8 +382,8 @@ impl Browser {
                     let text = match then.place.as_deref().filter(|_| !here) {
                         None if moved => trf("Moved %@ here", &[&n]),
                         None => trf("Copied %@ here", &[&n]),
-                        Some(p) if moved => trf("Moved %1$@ to “%2$@”", &[&n, &name(p)]),
-                        Some(p) => trf("Copied %1$@ to “%2$@”", &[&n, &name(p)]),
+                        Some(p) if moved => trf("Moved %1$@ to “%2$@”", &[&n, &paths::shown(p)]),
+                        Some(p) => trf("Copied %1$@ to “%2$@”", &[&n, &paths::shown(p)]),
                     };
                     (text, "checkmark.circle")
                 }

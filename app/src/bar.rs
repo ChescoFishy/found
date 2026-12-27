@@ -146,6 +146,9 @@ impl Browser {
         let undo_width = undo.as_ref().map_or(0., |title| {
             text_width(title, b.size, FontWeight::MEDIUM, &t, w) + UNDO_PAD * 2. + 10.
         });
+        // What was done says more than the word on the button.
+        let small = undo.is_some() && alone && words + undo_width + 12. > inner;
+        let undo_width = if small { 34. } else { undo_width };
         let fixed = if alone { 0. } else { 32. }
             + paste_width
             + if stacked { 0. } else { undo_width }
@@ -278,13 +281,23 @@ impl Browser {
                 .aria_label(title.clone())
                 .flex_shrink_0()
                 .h(px(if stacked { 17. } else { 20. }))
-                .px(px(UNDO_PAD))
+                .when_else(
+                    small,
+                    |d| d.w(px(24.)).justify_center(),
+                    |d| d.px(px(UNDO_PAD)),
+                )
                 .rounded(theme::pill())
                 .bg(t.button)
                 .text_color(t.ink)
                 .font_weight(FontWeight::MEDIUM)
                 .hover(move |s| s.bg(pressed))
-                .child(title)
+                .map(|d| {
+                    if small {
+                        d.child(symbol("arrow.uturn.backward", 11., t.ink))
+                    } else {
+                        d.child(title)
+                    }
+                })
                 .tooltip(tip(format!(
                     "{} {}",
                     tr("Undo"),

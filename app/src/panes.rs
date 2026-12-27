@@ -301,6 +301,7 @@ impl Browser {
         let mut lines: Vec<_> = lines
             .map(|(m, n)| format!("{}: {}", m.words(), count(n)))
             .collect();
+        lines.push(tr("By name, date and size. Folders are not opened."));
         if n[0] + n[1] + n[3] > 0 {
             lines.push(tr("Click to select what is only here or newer"))
         }
