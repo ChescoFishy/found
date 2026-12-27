@@ -737,7 +737,7 @@ impl Browser {
                 f.ranking = None;
                 f.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 if let Some(other) = f.activate.take() {
-                    app.activate_soon(other, cx)
+                    app.soon(cx, move |app, w, cx| app.activate_match(other, w, cx))
                 }
                 cx.notify();
             })
@@ -746,7 +746,7 @@ impl Browser {
         cx.notify();
     }
     /// Commands need the window, which a task does not have.
-    fn activate_soon(&self, other: bool, cx: &mut Cx) {
+    pub fn soon(&self, cx: &mut Cx, act: impl FnOnce(&mut Self, &mut Window, &mut Cx) + 'static) {
         let window = cx
             .windows()
             .into_iter()
@@ -754,9 +754,7 @@ impl Browser {
         let this = cx.weak_entity();
         if let Some(window) = window {
             cx.defer(move |cx| {
-                let _ = window.update(cx, |_, w, cx| {
-                    this.update(cx, |app, cx| app.activate_match(other, w, cx))
-                });
+                let _ = window.update(cx, |_, w, cx| this.update(cx, |app, cx| act(app, w, cx)));
             })
         }
     }

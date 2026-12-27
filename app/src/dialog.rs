@@ -20,6 +20,9 @@ pub struct Edit {
     preview_scroll: UniformListScrollHandle,
     /// The version the preview was made from.
     planned: u64,
+    /// The version `options` are for, and Tab came before they did.
+    listed: u64,
+    tabbed: bool,
     /// Folders that go on from what is typed, and the one Return goes to.
     pub options: Vec<paths::Place>,
     pub option: Option<usize>,
@@ -178,8 +181,10 @@ impl Browser {
                 self.edit.missing = false;
                 self.edit.gone = None;
                 self.edit.option = None;
+                self.edit.tabbed = false;
                 if text.trim().is_empty() || text == self.edit.began {
                     self.edit.options = self.recent_places();
+                    self.edit.listed = version;
                     return cx.notify();
                 }
                 let base = self.pane().path().to_owned();
@@ -198,6 +203,14 @@ impl Browser {
                                 None => found.places,
                             };
                             app.edit.gone = found.gone;
+                            app.edit.listed = version;
+                            if std::mem::take(&mut app.edit.tabbed) {
+                                app.soon(cx, move |app, w, cx| {
+                                    if app.edit.version == version {
+                                        app.complete(w, cx)
+                                    }
+                                })
+                            }
                             cx.notify()
                         }
                     })
@@ -416,6 +429,11 @@ impl Browser {
     }
     /// As far as all the folders that match agree, or into the chosen one.
     fn complete(&mut self, w: &mut Window, cx: &mut Cx) {
+        // The list is still that of what was typed before.
+        if self.edit.listed != self.edit.version {
+            self.edit.tabbed = true;
+            return;
+        }
         let e = &self.edit;
         let Some(first) = e.options.first().filter(|_| e.gone.is_none()) else {
             return w.play_system_bell();

@@ -81,6 +81,25 @@ impl Work {
             _ => String::new(),
         }
     }
+    /// Everything it reads, writes or removes.
+    #[cfg(feature = "snapshots")]
+    pub fn paths(&self) -> Vec<&Path> {
+        match self {
+            Self::Transfer(_, items, _) | Self::Replace(_, items, _) | Self::Rename(items) => {
+                let both = items.iter().flat_map(|(a, b)| [a, b]);
+                both.map(PathBuf::as_path).collect()
+            }
+            Self::Trash(paths)
+            | Self::ConfirmDelete(paths)
+            | Self::Delete(paths, _)
+            | Self::Compress(paths)
+            | Self::Tags(paths, _) => paths.iter().map(PathBuf::as_path).collect(),
+            Self::Restore(tags) => tags.iter().map(|(p, _)| p.as_path()).collect(),
+            Self::Guarded(work, _) => work.paths(),
+            Self::Create(path, _) => vec![path],
+            Self::Empty | Self::Layout(_) | Self::Views(_) => vec![],
+        }
+    }
     /// How many items it is about.
     pub fn len(&self) -> usize {
         match self {
@@ -544,6 +563,11 @@ fn transfer(
 /// their contents have to be there again first.
 pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -> Outcome {
     let mut out = Outcome::default();
+    #[cfg(all(feature = "snapshots", not(test)))]
+    if let Some(path) = snap::outside(work.paths()) {
+        out.fail(path, "Not in the made-up home");
+        return out;
+    }
     match work {
         Work::Guarded(mut work, ids) => {
             let mut ids = ids.into_iter();

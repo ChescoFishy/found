@@ -286,7 +286,7 @@ impl Browser {
                 .await;
             let done = folder || found.away || found.text.is_some();
             this.update(cx, |app, cx| {
-                let Some(d) = app.about(subject, place) else {
+                let Some(d) = app.about(i, subject, place) else {
                     return;
                 };
                 if let Some(text) = found.text {
@@ -315,7 +315,7 @@ impl Browser {
                 .spawn(async move { platform::thumbnail(&path, side) })
                 .await;
             this.update(cx, |app, cx| {
-                let Some(d) = app.about(subject, place) else {
+                let Some(d) = app.about(i, subject, place) else {
                     return;
                 };
                 let old = std::mem::replace(&mut d.picture, page);
@@ -329,10 +329,10 @@ impl Browser {
         }));
         self.details[i] = d
     }
-    fn about(&mut self, subject: u64, place: Place) -> Option<&mut Details> {
-        self.details
-            .iter_mut()
-            .find(|d| d.subject == subject && d.stamp.is_some_and(|s| s.2 == place))
+    /// What is shown about `subject` in one pane; the other can have it too.
+    fn about(&mut self, i: usize, subject: u64, place: Place) -> Option<&mut Details> {
+        let d = &mut self.details[i];
+        (d.subject == subject && d.stamp.is_some_and(|s| s.2 == place)).then_some(d)
     }
     /// Add up what is in the folders that are chosen.
     fn measure(&self, i: usize, subject: u64, dirs: Vec<PathBuf>, files: u64, cx: &mut Cx) -> Job {

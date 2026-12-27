@@ -442,8 +442,10 @@ impl Browser {
     /// that is not.
     pub fn report(&mut self, work: &Work, errors: Vec<(PathBuf, String)>, whole: bool) {
         let mut detail = operations::reasons(&errors);
-        // A batch rename goes back to the start instead of stopping halfway.
-        if whole && errors.len() < work.len() && !matches!(work.operation(), Work::Rename(_)) {
+        // A batch rename goes back to the start instead of stopping halfway, and
+        // an archive is one thing.
+        let one = matches!(work.operation(), Work::Rename(_) | Work::Compress(_));
+        if whole && errors.len() < work.len() && !one {
             detail = format!("{detail}\n\n{}", tr("Everything else is done."))
         }
         self.fail(work.failed(&errors), detail)

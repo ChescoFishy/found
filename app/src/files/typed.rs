@@ -19,6 +19,17 @@ pub struct Typed {
     place: PathBuf,
     _gone: Option<Task<()>>,
 }
+impl Typed {
+    fn matches(&self, rows: &[Entry]) -> HashSet<PathBuf> {
+        let mut room = Room::default();
+        let mut fits = |e: &&Entry| {
+            let place = find(&e.name, &self.folded, &mut room).map(|f| f.0);
+            place.is_some() && place == self.rank
+        };
+        let hits = rows.iter().filter(|e| fits(e));
+        hits.map(|e| e.path.clone()).collect()
+    }
+}
 /// Where in a name the letters are, the better places first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Rank {
@@ -26,13 +37,20 @@ enum Rank {
     Word,
     Inside,
 }
+/// Room to fold a name in, used again for the next: a folder can have many.
+#[derive(Default)]
+struct Room {
+    folded: String,
+    /// Folding can change how long a letter is, so each keeps where it was.
+    from: Vec<usize>,
+}
 /// The best place of `typed`, which is folded, in a name.
-fn find(name: &str, typed: &str) -> Option<(Rank, Range<usize>)> {
-    // Folding can change how long a letter is, so each keeps where it was.
-    let mut folded = String::with_capacity(name.len());
-    let mut from = Vec::with_capacity(name.len());
+fn find(name: &str, typed: &str, room: &mut Room) -> Option<(Rank, Range<usize>)> {
+    let Room { folded, from } = room;
+    folded.clear();
+    from.clear();
     for (at, c) in name.char_indices() {
-        fold_char(c, &mut folded);
+        fold_char(c, folded);
         from.resize(folded.len(), at)
     }
     let mut best = None;
@@ -59,8 +77,9 @@ fn find(name: &str, typed: &str) -> Option<(Rank, Range<usize>)> {
 /// The first of the best, how good it is and how many are as good.
 fn best(rows: &[Entry], typed: &str) -> Option<(usize, Rank, usize)> {
     let mut best: Option<(usize, Rank, usize)> = None;
+    let mut room = Room::default();
     for (i, e) in rows.iter().enumerate() {
-        let Some((rank, _)) = find(&e.name, typed) else {
+        let Some((rank, _)) = find(&e.name, typed, &mut room) else {
             continue;
         };
         match &mut best {
@@ -138,12 +157,10 @@ impl Browser {
         self.follow(cx);
         cx.notify()
     }
-    /// All the files that match what is being typed.
+    /// All the files that match what is being typed, which can be none.
     pub fn typed_paths(&self) -> Option<HashSet<PathBuf>> {
-        let rank = self.typed.rank.filter(|_| self.is_typing())?;
-        let rows = self.pane().rows.iter();
-        let hits = rows.filter(|e| find(&e.name, &self.typed.folded).is_some_and(|f| f.0 == rank));
-        Some(hits.map(|e| e.path.clone()).collect())
+        self.is_typing()
+            .then(|| self.typed.matches(&self.pane().rows))
     }
     /// Which part of a name to mark as what was typed.
     pub(super) fn typed_part(&self, i: usize, name: &str) -> Option<Range<usize>> {
@@ -151,7 +168,7 @@ impl Browser {
             .typed
             .rank
             .filter(|_| self.active == i && self.is_typing())?;
-        let (this, part) = find(name, &self.typed.folded)?;
+        let (this, part) = find(name, &self.typed.folded, &mut Room::default())?;
         (this == rank).then_some(part)
     }
     /// What was typed so far, small, over the files.
@@ -233,7 +250,7 @@ impl Browser {
 mod tests {
     use super::*;
     fn part<'a>(name: &'a str, typed: &str) -> Option<(Rank, &'a str)> {
-        find(name, &fold(typed)).map(|(rank, part)| (rank, &name[part]))
+        find(name, &fold(typed), &mut Room::default()).map(|(rank, part)| (rank, &name[part]))
     }
     #[::core::prelude::v1::test]
     fn the_hint_leaves_the_matching_name_in_view() {
@@ -252,6 +269,24 @@ mod tests {
         assert_eq!(part("tomato_to", "to"), Some((Rank::Start, "to")));
         assert_eq!(part("auto_to", "to"), Some((Rank::Word, "to")));
         assert_eq!(part("one", "two"), None);
+    }
+    #[::core::prelude::v1::test]
+    fn no_match_chooses_nothing() {
+        let dir = std::env::temp_dir().join(format!("found-none-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["one.txt", "two.txt"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let order = settings::Options::default().order();
+        let rows = found_core::listing::list(&dir, true, order).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let typed = |text: &str| Typed {
+            folded: text.into(),
+            rank: best(&rows, text).map(|f| f.1),
+            ..Default::default()
+        };
+        assert_eq!(typed("tw").matches(&rows).len(), 1);
+        assert!(typed("zq").matches(&rows).is_empty());
     }
     #[::core::prelude::v1::test]
     fn accents_don_t_have_to_be_typed() {

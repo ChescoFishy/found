@@ -52,7 +52,12 @@ pub struct Compare {
     marks: [Marks; 2],
     /// How many of each mark, once there is an answer: not counted to draw.
     counts: Option<[Counts; 2]>,
+    /// The marks are of the listings in `of`. Until then they are only shown.
+    done: bool,
     task: Option<Task<()>>,
+}
+fn stamp(a: &Pane, b: &Pane) -> Stamp {
+    [a, b].map(|p| (p.revision, p.path().to_owned()))
 }
 /// What is directly inside `a`, against what is inside `b`. Nothing is read
 /// for it: a folder that is in both may still have other things in it.
@@ -105,23 +110,30 @@ impl Browser {
         let [a, b] = &self.panes[..] else { return };
         let quiet = |p: &Pane| p.query.is_empty() && p.error.is_none();
         let ready = |p: &Pane| quiet(p) && !p.loading;
-        let seen = |p: &Pane| (p.revision, p.path().to_owned());
-        let of = [seen(a), seen(b)];
+        let of = stamp(a, b);
         if self.compare.of.as_ref() == Some(&of) {
             return;
         }
-        if !ready(a) || !ready(b) {
+        // When a folder is only read again its marks stay until there are new
+        // ones, so that they don't blink. Those of another folder are wrong.
+        let old = self.compare.of.as_ref();
+        let moved = old.is_some_and(|old| (0..2).any(|i| old[i].1 != of[i].1));
+        if moved || !ready(a) || !ready(b) {
+            self.compare.done = false;
             // The results of a search are from anywhere.
-            if !quiet(a) || !quiet(b) {
+            if moved || !quiet(a) || !quiet(b) {
                 self.compare.marks = Default::default();
                 self.compare.counts = None
             }
+        }
+        if !ready(a) || !ready(b) {
             return;
         }
         let rows = [a.rows.clone(), b.rows.clone()];
         let hidden = a.hidden == b.hidden;
         let [(_, first), (_, second)] = of.clone();
         self.compare.of = Some(of);
+        self.compare.done = false;
         let work = cx.background_executor().spawn(async move {
             let marks = marks((&first, &rows[0]), (&second, &rows[1]), hidden);
             let counts = [counted(&marks[0]), counted(&marks[1])];
@@ -133,9 +145,19 @@ impl Browser {
             let _ = this.update(cx, |app, cx| {
                 app.compare.marks = marks;
                 app.compare.counts = Some(counts);
+                app.compare.done = true;
                 cx.notify()
             });
         }));
+    }
+    /// Whether the marks are of what the folders have in them now. Something
+    /// is chosen by them only then, as what is chosen is copied or deleted.
+    fn is_compared(&self) -> bool {
+        let [a, b] = &self.panes[..] else {
+            return false;
+        };
+        let current = self.compare.of.as_ref() == Some(&stamp(a, b));
+        self.compare.done && current && !a.loading && !b.loading
     }
     pub fn compares(&self, i: usize) -> bool {
         let quiet = self.panes.iter().all(|p| p.query.is_empty());
@@ -177,7 +199,7 @@ impl Browser {
     }
     pub fn has_differences(&self) -> bool {
         let [only, newer, _, other] = self.counts(self.active);
-        self.compares(self.active) && only + newer + other > 0
+        self.is_compared() && self.compares(self.active) && only + newer + other > 0
     }
     pub fn mark_of(&self, i: usize, path: &Path, chosen: bool) -> Option<Stateful<Div>> {
         if !self.compares(i) {
@@ -250,6 +272,7 @@ impl Browser {
                 }
             }
             "Compare Panes" if two => self.compare.on = !self.compare.on,
+            "Select Differences" if two && !self.has_differences() => w.play_system_bell(),
             "Select Differences" if two => {
                 let all: HashSet<_> = self.to_copy().cloned().collect();
                 let p = self.current();

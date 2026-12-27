@@ -55,5 +55,24 @@ task "make room for info" Projects/orbit/src --size 640x380 select:lib.rs key:cm
 task "right starts at the first" $orbit key:cmd-1 key:right 'expect:cursor "assets"'
 task "a typed place in a new tab" $orbit "run:Go to Folder" "type:~/Downloads/invoice-0093.pdf" \
     key:cmd-enter wait:300 'expect:tab 2/2' 'expect:cursor "invoice-0093.pdf"' 'expect:panel ""'
+# What comes before the answer to what was typed.
+task "nothing found is not everything" $orbit type:zq key:cmd-a 'expect:chosen 0'
+task "return before the results" $orbit key:cmd-f type:main wait:600 key:cmd-a "type:config" \
+    +key:cmd-enter wait:900 'expect:cursor "config.json"' 'expect:query ""'
+task "chosen while it searches" $orbit key:cmd-f type:o +key:enter wait:900 'expect:chosen 1'
+task "another folder is not compared yet" Downloads/orbit-main key:shift-cmd-2 go:$orbit \
+    key:ctrl-cmd-c wait:100 go:Documents "+run:Select Differences" 'expect:!chosen 4'
+task "tab before the list" $orbit "run:Go to Folder" "type:~/Projects/or" wait:200 key:cmd-a \
+    "type:~/Pic" +key:tab wait:300 'expect:~/Pictures/'
+# A picture can be of any folder, but changes only the made-up ones.
+elsewhere="$(mktemp -d)"
+echo kept >"$elsewhere/probe"
+task "files of the real home stay" "$elsewhere" select:probe key:cmd-backspace wait:300 \
+    'expect:panel "Error"'
 wait
+[[ "$(cat "$elsewhere/probe" 2>/dev/null)" == kept ]] || {
+    echo "FAILED  a real file is gone"
+    touch "$said/failed"
+}
+rm -rf "$elsewhere"
 [[ ! -e "$said/failed" ]]

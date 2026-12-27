@@ -22,10 +22,18 @@ pub struct Find {
     pub hidden: bool,
     /// By a column someone asked for, not the best match first.
     sorted: bool,
-    /// Return came before the results did.
-    waiting: bool,
+    /// The rows are of this text, and not still of the one before.
+    fresh: bool,
+    /// Return came before the results did, and with it perhaps a command.
+    waiting: Option<Option<&'static str>>,
     /// How the folder was when the search began, to go back to.
     before: Option<Arc<history::Seen>>,
+}
+impl Pane {
+    /// Whether what is there now is not yet the answer to what was typed.
+    fn awaits(&self) -> bool {
+        self.loading && (self.rows.is_empty() || !self.find.fresh)
+    }
 }
 impl Find {
     /// How it was asked for besides the text, and the same again.
@@ -253,7 +261,8 @@ impl Browser {
         p.cursor = None;
         p.anchor = None;
         p.scroll = Default::default();
-        p.find.waiting = false;
+        p.find.fresh = false;
+        p.find.waiting = None;
         p.query = text;
         self.refresh_search(self.active, cx)
     }
@@ -359,8 +368,27 @@ impl Browser {
                     };
                     p.loading = !done;
                     p.show(rows, &index, cx);
-                    if done && std::mem::take(&mut p.find.waiting) {
-                        p.select(0, Modifiers::default())
+                    p.find.fresh = true;
+                    // What was chosen or opened meanwhile is not changed.
+                    let free = p.cursor.is_none() && p.selected.is_empty();
+                    if done
+                        && let Some(then) = p.find.waiting.take()
+                        && free
+                        && app.panel.is_empty()
+                        && app.pane().ticket == ticket
+                    {
+                        app.current().select(0, Modifiers::default());
+                        if let Some(cmd) = then {
+                            app.soon(cx, move |app, w, cx| {
+                                // Only if nothing came between.
+                                if app.pane().ticket == ticket
+                                    && app.panel.is_empty()
+                                    && app.enabled(cmd)
+                                {
+                                    app.run(cmd, w, cx)
+                                }
+                            })
+                        }
                     }
                     cx.notify();
                     true
@@ -511,13 +539,18 @@ impl Browser {
                 self.end_search(cx)
             }
             "enter" if k.modifiers.platform => {
+                const SHOW: &str = "Show in Its Folder";
                 let p = self.current();
+                if p.awaits() {
+                    p.find.waiting = Some(Some(SHOW));
+                    return self.dismiss(w, cx);
+                }
                 if p.cursor.is_none() {
                     p.select(0, Modifiers::default())
                 }
-                if self.enabled("Show in Its Folder") {
+                if self.enabled(SHOW) {
                     self.dismiss(w, cx);
-                    self.run("Show in Its Folder", w, cx)
+                    self.run(SHOW, w, cx)
                 }
             }
             "tab" if !k.modifiers.modified() => {
@@ -540,8 +573,8 @@ impl Browser {
     /// On to the results, beginning with the first.
     fn enter_results(&mut self, w: &mut Window, cx: &mut Cx) {
         let p = self.current();
-        if p.rows.is_empty() && p.loading {
-            p.find.waiting = true
+        if p.awaits() {
+            p.find.waiting = Some(None)
         } else if p.cursor.is_none() {
             p.select(0, Modifiers::default())
         }

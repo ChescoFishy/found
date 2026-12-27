@@ -70,6 +70,21 @@ pub fn trash(path: &Path) -> Result<Option<PathBuf>, String> {
         .map_err(|e| e.to_string())?;
     Ok(Some(to))
 }
+/// The first of these that is not in the made-up home. A picture can be of any
+/// folder, but nothing outside of the home may be changed for one.
+pub fn outside<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<&'a Path> {
+    // The settings are made up too, right beside the home. Without them this
+    // is a real home.
+    let real = |p: &Path| p.canonicalize().ok();
+    let stage = std::env::var_os("FOUND_GPUI_DATA").map(PathBuf::from);
+    let stage = stage.and_then(|p| real(p.parent()?));
+    let home = real(&home()).filter(|h| h.parent() == stage.as_deref());
+    paths.into_iter().find(|p| {
+        // A folder that is still to be made is where the one around it is.
+        let around = p.ancestors().skip(1).find_map(real);
+        home.is_none() || !around.is_some_and(|a| a.starts_with(home.as_ref().unwrap()))
+    })
+}
 fn named(path: &Path) -> &Path {
     path.strip_prefix(home()).unwrap_or(path)
 }
