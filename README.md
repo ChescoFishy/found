@@ -56,7 +56,7 @@ The installer is for Apple silicon and macOS 14 or later. It is not notarized, w
 - Trackpad gestures: swipe with two fingers to go back and forward (or three, as set in System Settings > Trackpad > More Gestures), force click a file for Quick Look. The side buttons of a mouse go back and forward too.
 - Icons that resize with a pinch, ⌘+ and ⌘−, or the slider
 - Customize the sidebar in Settings > Sidebar or View > Edit Sidebar. Drag folders and sections or use the arrows to reorder them. Choose icon style, size, row spacing and how many folders appear in Most Used. Select a folder to change its sidebar name, symbol or color.
-- A command palette (⌘K) for folders, files and every menu command
+- A command palette (⌥⌘K) for folders, files and every menu command
 
 ## The first launch
 

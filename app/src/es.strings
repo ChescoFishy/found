@@ -600,7 +600,7 @@
 "Put files on the shelf with ⇧⌘S as you go, then drop them all in one place." = "Ve dejando archivos en el estante con ⇧⌘S y suéltalos todos juntos en un lugar.";
 "One place to ask" = "Un solo lugar para pedir";
 "Menus for commands, the sidebar for folders, search for files." = "Menús para los comandos, la barra lateral para las carpetas, la búsqueda para los archivos.";
-"⌘K finds all three. Type a few letters and press Return." = "⌘K encuentra las tres cosas. Escribe unas letras y pulsa Intro.";
+"⌥⌘K finds all three. Type a few letters and press Return." = "⌥⌘K encuentra las tres cosas. Escribe unas letras y pulsa Intro.";
 "Invoice.pdf" = "Factura.pdf";
 "Notes.txt" = "Notas.txt";
 "Budget.xlsx" = "Presupuesto.xlsx";

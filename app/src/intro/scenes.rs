@@ -33,7 +33,7 @@ pub const WORDS: [Words; 4] = [
     Words {
         title: "One place to ask",
         finder: "Menus for commands, the sidebar for folders, search for files.",
-        found: "⌘K finds all three. Type a few letters and press Return.",
+        found: "⌥⌘K finds all three. Type a few letters and press Return.",
         turn: 2.2,
     },
 ];
@@ -561,7 +561,7 @@ fn ask(t: f32, folder: Folders) -> Div {
                 .child(pointer(238., 52. + 26. * 8.4 * reached).opacity(here))
         })
         .when(open > 0., |d| d.child(palette))
-        .child(keys(&["⌘", "K"], 225., 300., press(t, 2.6)).opacity(land(span(t, 2.2, 2.4))))
+        .child(keys(&["⌥", "⌘", "K"], 225., 300., press(t, 2.6)).opacity(land(span(t, 2.2, 2.4))))
 }
 #[::core::prelude::v1::test]
 fn a_flight_ends_where_it_should() {

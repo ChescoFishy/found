@@ -180,7 +180,7 @@ const BAR: &[(&str, &[Line])] = &[
             Rule,
             Item("Go to Folder…", "shift-cmd-g"),
             Item("Go to Copied Path", ""),
-            Item("Command Palette…", "cmd-k"),
+            Item("Command Palette…", "alt-cmd-k"),
         ],
     ),
     (
