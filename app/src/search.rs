@@ -747,7 +747,7 @@ impl Browser {
                         .when(!on, |d| d.hover(move |s| s.bg(hover)))
                         .child(div().max_w(px(140.)).truncate().child(name))
                         .on_click(cx.listener(move |app, _, _, cx| {
-                            app.active = i;
+                            app.activate(i, cx);
                             app.search_command(cmd, cx);
                         }))
                 }))
