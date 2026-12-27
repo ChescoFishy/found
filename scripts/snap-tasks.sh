@@ -55,6 +55,11 @@ task "make room for info" Projects/orbit/src --size 640x380 select:lib.rs key:cm
 task "right starts at the first" $orbit key:cmd-1 key:right 'expect:cursor "assets"'
 task "a typed place in a new tab" $orbit "run:Go to Folder" "type:~/Downloads/invoice-0093.pdf" \
     key:cmd-enter wait:300 'expect:tab 2/2' 'expect:cursor "invoice-0093.pdf"' 'expect:panel ""'
+# Found by scripts/snap-random.sh.
+task "a click elsewhere ends a field" $orbit select:notes.txt key:enter click:25,286 'expect:panel ""' \
+    key:cmd-f 'expect:panel "Find"' click:25,286 'expect:panel ""'
+task "no archive of several folders" $orbit key:cmd-f type:o wait:600 key:down key:cmd-a \
+    'offered:!Compress' offered:Copy
 # What comes before the answer to what was typed.
 task "nothing found is not everything" $orbit type:zq key:cmd-a 'expect:chosen 0'
 task "return before the results" $orbit key:cmd-f type:main wait:600 key:cmd-a "type:config" \

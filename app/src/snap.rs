@@ -3,12 +3,28 @@
 //! with the `snapshots` feature; `scripts/snap.sh` sets it up and explains it.
 use super::*;
 use image::{Rgba as Pixel, RgbaImage};
-use std::{cell::Cell, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+    time::Duration,
+};
+
+mod random;
 
 thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
 }
 static CONTRAST: AtomicBool = AtomicBool::new(false);
+/// How often something was replaced or deleted for good, which undo can't undo.
+static LOST: AtomicUsize = AtomicUsize::new(0);
+pub fn lose() {
+    LOST.fetch_add(1, Relaxed);
+}
+fn lost() -> usize {
+    LOST.load(Relaxed)
+}
+/// Some thread did, whether or not anybody waits for it.
+static PANICKED: AtomicBool = AtomicBool::new(false);
 /// A desktop for whatever is glass to let through, already blurred.
 struct Desktop {
     window: Entity<Browser>,
@@ -40,7 +56,7 @@ pub fn contrast() -> bool {
 }
 
 thread_local! {
-    static PREVIEWED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(vec![]) };
+    static PREVIEWED: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
 }
 /// Said in place of what would leave the picture and reach the desktop.
 pub fn instead(what: &str, files: &[&Path]) {
@@ -57,6 +73,59 @@ pub fn preview(files: Vec<PathBuf>) {
 }
 pub fn end_preview() {
     preview(vec![])
+}
+/// Commands for the desktop, or for a server far away. There is neither here.
+pub fn leaves(cmd: &str) -> bool {
+    let away = [
+        "Quit Found",
+        "Hide Found",
+        "Hide Others",
+        "Show All",
+        "Minimize",
+        "Zoom",
+        "Check for Updates",
+        "Install and Relaunch",
+        "Relaunch Now",
+    ];
+    let leaves = away.contains(&cmd);
+    if leaves {
+        instead(cmd, &[])
+    }
+    leaves
+}
+/// A context menu that is open, which only `pick` can see.
+#[derive(Default)]
+struct Menu {
+    titles: Vec<String>,
+    ids: Vec<usize>,
+    answer: Option<async_channel::Sender<usize>>,
+}
+thread_local! {
+    static MENU: RefCell<Menu> = RefCell::default();
+}
+pub fn popup(lines: Vec<platform::Line>) -> async_channel::Receiver<usize> {
+    fn add(lines: Vec<platform::Line>, menu: &mut Menu) {
+        for line in lines {
+            match line {
+                platform::Line::Pick {
+                    title, id, enabled, ..
+                } if enabled => {
+                    menu.titles.push(title);
+                    menu.ids.push(id)
+                }
+                platform::Line::Sub(_, lines) => add(lines, menu),
+                _ => {}
+            }
+        }
+    }
+    let (answer, wait) = async_channel::bounded(1);
+    let mut menu = Menu {
+        answer: Some(answer),
+        ..Default::default()
+    };
+    add(lines, &mut menu);
+    MENU.set(menu);
+    wait
 }
 /// Into the one of the made-up home; macOS only knows the real one.
 pub fn trash(path: &Path) -> Result<Option<PathBuf>, String> {
@@ -99,6 +168,7 @@ struct Shot {
     modes: Vec<bool>,
     view: usize,
     steps: Vec<String>,
+    check: bool,
     sheet: usize,
     settings: Option<String>,
     time: usize,
@@ -125,9 +195,18 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
       wheel:X,Y,BY  clip:TEXT (\\n is a new line) as if copied in another app
       tell:WORD  prints where each pane is, what is chosen, what is open and
       what has the keyboard;  expect:TEXT  stops if none of that has TEXT in it
-      (expect:!TEXT if it has);  files:FOLDER  prints what is on the disk
+      (expect:!TEXT if it has);  offered:CMD  stops if the menus don't
+      let one do that now (offered:!CMD if they do);  files:FOLDER  prints what is on the disk
       show:WHAT, for what cannot be reached with a click: progress, done,
       update, loading, ready, failed, card, trouble, many
+      menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
+      pick:TITLE  from the context menu a right click opened
+      window:N  goes on in another window, window:new in a new one
+      cmd-click:X,Y  shift-click:X,Y
+      random:SEED,COUNT  so many things someone could do;  undoall  redoall
+  --steps FILE               the steps in a file, on lines that begin with do
+  --check                    after each step, look whether all is as it has to
+                             be; says BROKEN and ends with 4 if it is not
 FoundGpui --compare BEFORE AFTER   two pictures, or two folders of them:
   how much of each is different; it ends with 1 if anything is";
 
@@ -142,6 +221,7 @@ fn parse() -> Result<Shot, String> {
         modes: vec![false],
         view: 1,
         steps: vec![],
+        check: false,
         sheet: 0,
         settings: None,
         time: 0,
@@ -185,6 +265,12 @@ fn parse() -> Result<Shot, String> {
             "--sheet" => shot.sheet = value()?.parse().map_err(|_| "--sheet N")?,
             "--time" => shot.time = value()?.parse().map_err(|_| "--time N")?,
             "--do" => shot.steps.push(value()?),
+            "--steps" => {
+                let text = std::fs::read_to_string(value()?).map_err(|e| e.to_string())?;
+                let steps = text.lines().filter_map(|l| l.strip_prefix("do "));
+                shot.steps.extend(steps.map(str::to_owned))
+            }
+            "--check" => shot.check = true,
             _ => return Err(format!("unknown {flag}\n{HELP}")),
         }
     }
@@ -352,6 +438,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
         gpui_platform::current_headless_renderer,
     );
     cx.allow_parking();
+    let checks = shot.check.then(random::Checks::new);
     let settings = settings(shot, id);
     cx.update(|cx| {
         input::bind(cx);
@@ -388,11 +475,22 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     let any = window.into();
     cx.simulate_window_scale_factor_change(any, shot.scale);
     let app = inside.unwrap();
-    let mut stage = Stage { cx, any, app };
+    let mut stage = Stage {
+        held: Modifiers::default(),
+        cx,
+        any,
+        app,
+    };
     stage.settle(400);
-    for (n, step) in shot.steps.iter().enumerate() {
+    if let Some(checks) = checks {
+        stage.keep_to(checks, &shot.steps);
+        // The window of the picture can be closed by now.
+        std::process::exit(0)
+    }
+    let steps: &[String] = if shot.check { &[] } else { &shot.steps };
+    for (n, step) in steps.iter().enumerate() {
         stage.act(step.strip_prefix('+').unwrap_or(step));
-        if !shot.steps.get(n + 1).is_some_and(|s| s.starts_with('+')) {
+        if !steps.get(n + 1).is_some_and(|s| s.starts_with('+')) {
             stage.settle(120);
         }
     }
@@ -422,6 +520,8 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     finish(picture, shot.scale, lights)
 }
 struct Stage {
+    /// Keys that are down during a click.
+    held: Modifiers,
     // Before the context, which wants every entity back when it goes.
     app: Entity<Browser>,
     any: AnyWindowHandle,
@@ -445,6 +545,7 @@ impl Stage {
         self.draw()
     }
     fn draw(&mut self) {
+        self.keep_window();
         let any = self.any;
         self.cx
             .update_window(any, |_, w, cx| {
@@ -474,7 +575,8 @@ impl Stage {
             button,
             position: at,
             click_count: count,
-            ..Default::default()
+            modifiers: self.held,
+            first_mouse: false,
         }))
     }
     fn release(&mut self, at: Point<Pixels>, button: MouseButton, count: usize) {
@@ -482,7 +584,7 @@ impl Stage {
             button,
             position: at,
             click_count: count,
-            ..Default::default()
+            modifiers: self.held,
         }))
     }
     fn keys(&mut self, key: &str) {
@@ -518,12 +620,35 @@ impl Stage {
         };
         match what {
             "run" => {
-                // These would leave the picture and reach the desktop.
-                let away = ["Open in Terminal", "Quit Found", "Full Disk Access"];
-                assert!(!away.contains(&rest), "{rest} is not for pictures");
                 let cmd: &'static str = rest.to_owned().leak();
                 self.with(|app, w, cx| app.run(cmd, w, cx))
             }
+            // As from the menu bar: only if it is offered there now.
+            "menu" => {
+                let cmd = menu::entries().find(|e| e.cmd == rest);
+                let cmd = cmd.unwrap_or_else(|| panic!("{step}: no menu has it")).cmd;
+                self.with(|app, w, cx| app.dispatch(&menu::Run(cmd), w, cx))
+            }
+            "pick" => {
+                let menu = MENU.take();
+                let line = menu.titles.iter().position(|t| t == rest);
+                match line.zip(menu.answer) {
+                    Some((n, answer)) => drop(answer.try_send(menu.ids[n])),
+                    None => println!("  (no menu with {rest:?})"),
+                }
+            }
+            "size" => {
+                let (x, y) = rest.split_once('x').unwrap_or_default();
+                let side = |s: &str| px(s.parse().expect("size:WxH"));
+                let to = size(side(x), side(y));
+                let any = self.any;
+                let done = self.cx.update_window(any, |_, w, cx| {
+                    w.resize(to);
+                    w.bounds_changed(cx)
+                });
+                done.expect("the window closed")
+            }
+            "window" => self.turn_to(rest.parse().ok()),
             "key" => rest.split(' ').for_each(|k| self.keys(k)),
             "type" => {
                 for c in rest.chars() {
@@ -536,12 +661,16 @@ impl Stage {
                         modifiers: Modifiers::default(),
                         key,
                         key_char: Some(c.to_string()),
-                        ..Default::default()
                     })
                 }
             }
             "move" => self.point_to(at(0), None),
-            "click" | "right" | "double" => {
+            "click" | "right" | "double" | "cmd-click" | "shift-click" => {
+                self.held = match what {
+                    "cmd-click" => Modifiers::command(),
+                    "shift-click" => Modifiers::shift(),
+                    _ => Modifiers::default(),
+                };
                 let button = if what == "right" {
                     MouseButton::Right
                 } else {
@@ -552,6 +681,7 @@ impl Stage {
                     self.press(at(0), button, n);
                     self.release(at(0), button, n)
                 }
+                self.held = Modifiers::default()
             }
             "drag" | "hold" => {
                 let (from, to) = (at(0), at(2));
@@ -608,6 +738,14 @@ impl Stage {
                     std::process::exit(3)
                 }
             }
+            // Whether the menus let one do this now.
+            "offered" => {
+                let (cmd, wanted) = rest.strip_prefix('!').map_or((rest, true), |t| (t, false));
+                if self.app.read_with(&self.cx, |app, _| app.enabled(cmd)) != wanted {
+                    println!("NOT offered:{rest}: {}", self.told());
+                    std::process::exit(3)
+                }
+            }
             "files" => {
                 let inside = std::fs::read_dir(home().join(rest)).into_iter().flatten();
                 let mut all: Vec<_> = inside.flatten().map(|f| name(&f.path())).collect();
@@ -630,6 +768,25 @@ impl Stage {
 }
 
 impl Stage {
+    /// Do the steps, each followed by a look at what always has to be true.
+    fn keep_to(&mut self, mut checks: random::Checks, steps: &[String]) {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            PANICKED.store(true, Relaxed);
+            before(info)
+        }));
+        for (n, step) in steps.iter().enumerate() {
+            let wait = !steps.get(n + 1).is_some_and(|s| s.starts_with('+'));
+            let done = match step.strip_prefix("random:") {
+                Some(what) => self.roam(what, &mut checks),
+                None => self.checked(step, wait, &mut checks),
+            };
+            if let Err(why) = done {
+                println!("BROKEN {why}\n  {}", self.told());
+                std::process::exit(4)
+            }
+        }
+    }
     /// All that matters of the state, a line for each pane.
     fn told(&mut self) -> String {
         let mut out = String::new();

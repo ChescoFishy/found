@@ -36,7 +36,8 @@ if [[ ! -d "$model/home" ]]; then
     mv -n "$fresh" "$model" 2>/dev/null || true
 fi
 run="$(mktemp -d "$stage/run.XXXXXX")"
-trap 'rm -rf "$run"' EXIT
+# Some of what --check makes there can't be written to.
+trap 'chmod -R u+rwx "$run" 2>/dev/null; rm -rf "$run"' EXIT
 cp -cpR "$model/home" "$run/home"
 export HOME="$run/home" FOUND_GPUI_DATA="$run/data"
 args=()

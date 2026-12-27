@@ -196,7 +196,8 @@ impl Browser {
             Grab::Window => {
                 // macOS takes over from here, and may keep the release.
                 self.grab = None;
-                if !w.is_fullscreen() {
+                // Offscreen there is nothing to move.
+                if !w.is_fullscreen() && !cfg!(feature = "snapshots") {
                     w.start_window_move()
                 }
                 return;

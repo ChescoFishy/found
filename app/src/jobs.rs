@@ -79,6 +79,16 @@ impl Jobs {
             })
         }
     }
+    /// Nothing is running or waits to be undone, however short it is.
+    #[cfg(feature = "snapshots")]
+    pub fn is_idle(&self) -> bool {
+        self.running.is_empty() && self.waiting.is_empty()
+    }
+    /// How much was begun so far, to tell whether something began.
+    #[cfg(feature = "snapshots")]
+    pub fn begun(&self) -> u64 {
+        self.next
+    }
     /// Something is still being done to files.
     pub fn is_busy(&self) -> bool {
         self.running.iter().any(|j| !j.done)

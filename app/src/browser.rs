@@ -319,6 +319,10 @@ impl Browser {
             "Open Selection" => "Open",
             cmd => cmd.strip_suffix('…').unwrap_or(cmd),
         };
+        #[cfg(feature = "snapshots")]
+        if snap::leaves(cmd) {
+            return;
+        }
         if self.page.is_some() {
             return self.run_in_settings(cmd, w, cx);
         }

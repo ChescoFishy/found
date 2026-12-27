@@ -47,6 +47,7 @@ mod kinds;
 pub mod menubar;
 pub mod pacing;
 mod pictures;
+#[cfg_attr(feature = "snapshots", allow(dead_code))]
 mod popup;
 #[cfg_attr(feature = "snapshots", allow(dead_code))]
 mod preview;

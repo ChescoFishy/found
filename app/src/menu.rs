@@ -947,7 +947,7 @@ impl Browser {
     }
     /// While text is being edited, the Edit menu belongs to the text and the
     /// commands that change files stay out of the way.
-    fn allows(&self, cmd: &str, w: &Window, cx: &App) -> bool {
+    pub fn allows(&self, cmd: &str, w: &Window, cx: &App) -> bool {
         let Some(field) = self.typing_in(w, cx) else {
             let editing = match self.panel {
                 "Customize Toolbar" => Some(self.panel),

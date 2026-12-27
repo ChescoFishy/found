@@ -170,6 +170,12 @@ fn dot(color: u32) -> Option<Retained<NSImage>> {
 /// Show a menu at the pointer. The answer comes once it closed; the channel
 /// closes without one if nothing was chosen.
 pub fn popup(lines: Vec<Line>) -> async_channel::Receiver<usize> {
+    #[cfg(feature = "snapshots")]
+    return snap::popup(lines);
+    #[cfg(not(feature = "snapshots"))]
+    open_popup(lines)
+}
+fn open_popup(lines: Vec<Line>) -> async_channel::Receiver<usize> {
     let (answer, rx) = async_channel::bounded(1);
     if let Some(mtm) = MainThreadMarker::new() {
         let this = Popup::alloc(mtm).set_ivars(Pending {

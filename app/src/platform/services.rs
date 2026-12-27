@@ -464,6 +464,13 @@ pub fn volumes() -> Vec<Disk> {
     })
 }
 pub fn eject(path: &Path) -> Result<(), String> {
+    #[cfg(feature = "snapshots")]
+    return Err(format!("{} is made up", path.display()));
+    #[cfg(not(feature = "snapshots"))]
+    eject_disk(path)
+}
+#[cfg_attr(feature = "snapshots", allow(dead_code))]
+fn eject_disk(path: &Path) -> Result<(), String> {
     let url = file_url(path, true).ok_or("Invalid path")?;
     NSWorkspace::sharedWorkspace()
         .unmountAndEjectDeviceAtURL_error(&url)

@@ -568,6 +568,10 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
         out.fail(path, "Not in the made-up home");
         return out;
     }
+    #[cfg(feature = "snapshots")]
+    if matches!(work, Work::Delete(..) | Work::Replace(..)) {
+        snap::lose()
+    }
     match work {
         Work::Guarded(mut work, ids) => {
             let mut ids = ids.into_iter();
