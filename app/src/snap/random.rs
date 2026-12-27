@@ -432,6 +432,17 @@ fn truths(app: &Browser, w: &Window, cx: &mut Cx) -> Result<(), String> {
         }
         _ => {}
     }
+    // macOS keeps the window at least this big.
+    let room = w.viewport_size();
+    if room.width >= px(640.) && room.height >= px(380.) {
+        let panes = app.panes.iter().map(|p| p.width);
+        let tight = panes.clone().find(|w| *w < 120.);
+        if let Some(width) = tight {
+            return Err(format!("a pane is only {width} wide in {room:?}"));
+        }
+        let all: f32 = panes.sum();
+        ensure(all <= f32::from(room.width) + 1., "the panes do not fit")?
+    }
     if app.panel == "Rename" {
         let mut rows = app.panes.iter().flat_map(|p| p.rows.iter());
         ensure(
