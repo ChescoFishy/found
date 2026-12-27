@@ -6,6 +6,8 @@ use theme::{COLORS, Look, SWATCHES, Touches};
 
 /// A theme and what was changed about it.
 type Dress = (usize, Touches);
+/// Where that theme is in the list.
+const FINDER: usize = 12;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Choice {
     Finder,
@@ -17,13 +19,10 @@ const CHOICES: [(Choice, &str); 3] = [
     (Choice::Found, "Quiet, so the files stand out."),
     (Choice::Custom, "Do whatever you like with it."),
 ];
-fn finder() -> usize {
-    theme::index("Finder-like").unwrap_or(0)
-}
 fn choice_of(dress: Dress) -> Choice {
     match dress {
         (0, touches) if touches == Touches::default() => Choice::Found,
-        (id, touches) if id == finder() && touches == Touches::default() => Choice::Finder,
+        (FINDER, touches) if touches == Touches::default() => Choice::Finder,
         _ => Choice::Custom,
     }
 }
@@ -161,7 +160,7 @@ impl Browser {
         studio.throws.clear();
         studio.custom = choice == Choice::Custom;
         let dress = match choice {
-            Choice::Finder => (finder(), Touches::default()),
+            Choice::Finder => (FINDER, Touches::default()),
             Choice::Found => (0, Touches::default()),
             Choice::Custom => studio.own.unwrap_or(before),
         };
@@ -303,7 +302,7 @@ impl Browser {
         let dark = theme::look().dark;
         let own = |id| theme::get(id, dark, Touches::default());
         let (name, picture) = match choice {
-            Choice::Finder => ("Finder-like".into(), chip(&own(finder()))),
+            Choice::Finder => ("Finder-like".into(), chip(&own(FINDER))),
             Choice::Found => ("Found".into(), chip(&own(0))),
             Choice::Custom => (
                 tr("Custom…").trim_end_matches('…').to_owned(),
@@ -803,6 +802,9 @@ mod tests {
         assert_eq!(choice_of((0, plain)), Choice::Found);
         assert_eq!(choice_of((0, red)), Choice::Custom);
         assert_eq!(choice_of((3, plain)), Choice::Custom);
+        assert_eq!(theme::index("Finder-like"), Some(FINDER));
+        assert_eq!(choice_of((FINDER, plain)), Choice::Finder);
+        assert_eq!(choice_of((FINDER, red)), Choice::Custom);
         let studio = Studio {
             custom: true,
             ..Default::default()

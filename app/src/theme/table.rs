@@ -1235,6 +1235,7 @@ pub(super) static THEMES: [Theme; 12] = [
             sidebar_width: 181.,
             glass_tools: true,
             large_places: true,
+            gray_disks: true,
             single_tab: false,
             status_height: 27.,
             table: true,

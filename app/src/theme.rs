@@ -133,6 +133,8 @@ pub struct Chrome {
     pub sidebar_width: f32,
     pub glass_tools: bool,
     pub large_places: bool,
+    /// Disks and iCloud Drive keep out of the accent color.
+    pub gray_disks: bool,
     pub single_tab: bool,
     /// Zero keeps the status in the same row as the path.
     pub status_height: f32,
@@ -182,6 +184,7 @@ const FOUND: Theme = Theme {
         sidebar_width: settings::DEFAULT_SIDEBAR,
         glass_tools: false,
         large_places: false,
+        gray_disks: false,
         single_tab: true,
         status_height: 0.,
         table: false,

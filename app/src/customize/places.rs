@@ -313,6 +313,10 @@ impl Browser {
             None if t.theme.modern && !self.front => theme::Look::legible(t.side_soft, under, ink),
             None if chosen && !t.theme.modern => ink,
             None if chosen => theme::Look::legible(t.side_icon, under, ink),
+            None if t.theme.chrome.gray_disks && automatic(&place.path) => Rgba {
+                a: t.side_ink.a * 0.6,
+                ..t.side_ink
+            },
             None => t.side_icon,
         };
         let symbol = place.symbol(disks);

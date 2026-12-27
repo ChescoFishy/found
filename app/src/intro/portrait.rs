@@ -36,7 +36,7 @@ pub fn portrait(t: &Look, room: Bounds<f32>, native: Option<&platform::Picture>)
             .h_full()
             // Children are not cut to the round corners by themselves.
             .rounded_r(px(CORNER))
-            .when(theme.modern, |d| d.bg(over(t.bar, ground)))
+            .when(theme.modern, |d| d.bg(over(t.toolbar_base(), ground)))
             .child(head(t))
             .when(t.bar_shown && bar.top, |d| d.child(strip()))
             .child(
@@ -168,16 +168,28 @@ fn head(t: &Look) -> Div {
                 .font_weight(FontWeight::BOLD)
                 .child(t.theme.name),
         )
-        .child(
-            row()
-                .h(px(26.))
-                .px(px(10.))
-                .gap(px(11.))
-                .rounded(px(if t.theme.modern { 13. } else { 6. }))
-                .bg(t.tool_fill())
-                .when(t.theme.modern, theme::raised)
-                .children(tools.map(|name| symbol(name, 12., t.ink))),
-        )
+        .map(|d| {
+            let plate = || {
+                row()
+                    .h(px(26.))
+                    .px(px(10.))
+                    .gap(px(11.))
+                    .rounded(px(if t.theme.modern { 13. } else { 6. }))
+                    .bg(t.tool_fill())
+                    .when(t.theme.modern, theme::raised)
+            };
+            let tools = tools.map(|name| symbol(name, 12., t.tool_ink(true)));
+            if t.theme.chrome.glass_tools {
+                // Finder gives each of them a plate of its own.
+                d.child(
+                    row()
+                        .gap(px(6.))
+                        .children(tools.map(|tool| plate().child(tool))),
+                )
+            } else {
+                d.child(plate().children(tools))
+            }
+        })
 }
 fn files(t: &Look, native: Option<&platform::Picture>) -> Div {
     let theme = t.theme;
@@ -195,9 +207,36 @@ fn files(t: &Look, native: Option<&platform::Picture>) -> Div {
     ];
     let high = l.row.clamp(20., 30.) + l.gap.min(4.);
     let side = l.icon.clamp(14., 20.);
+    let table = theme.chrome.table;
+    let title = |name: &str| {
+        div()
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(tr(name))
+    };
+    let head = row()
+        .flex_shrink_0()
+        .h(px(24.))
+        .px(px(l.mark.inset() + 8.))
+        .mb(px(4.))
+        .border_b_1()
+        .border_color(t.line)
+        .text_color(t.soft)
+        .child(title("Name").pl(px(27.)).flex_1().text_color(t.ink))
+        .child(title("Size"));
+    // Finder draws its stripes on where there are no more files.
+    let rest = (names.len()..18).filter(|_| table).map(|i| {
+        div()
+            .relative()
+            .flex_shrink_0()
+            .h(px(high))
+            .when_some(t.stripe.filter(|_| i % 2 == 1), |d, stripe| {
+                d.child(plate(l.mark, 0., stripe, None, [false; 2]))
+            })
+    });
     col()
         .size_full()
-        .pt(px(4.))
+        .when_else(table, |d| d.child(head), |d| d.pt(px(4.)))
         .children(names.into_iter().enumerate().map(|(i, file)| {
             let (name, ending, size, dir) = file;
             let on = i == 1;
@@ -261,6 +300,7 @@ fn files(t: &Look, native: Option<&platform::Picture>) -> Div {
                         ),
                 )
         }))
+        .children(rest)
 }
 fn path(t: &Look, b: &theme::Bar) -> Div {
     let step = |name: String| {
@@ -270,7 +310,8 @@ fn path(t: &Look, b: &theme::Bar) -> Div {
             .when(b.plates, |d| d.bg(t.button))
             .child(name)
     };
-    row()
+    let status = t.theme.chrome.status_height > 0.;
+    let bar = row()
         .flex_shrink_0()
         .h(px(b.height.min(28.)))
         .px(px(12.))
@@ -281,7 +322,7 @@ fn path(t: &Look, b: &theme::Bar) -> Div {
         .when_else(
             b.margin > 0.,
             |d| d.m(px(b.margin.min(6.))).rounded(px(b.corner.min(14.))),
-            |d| d.when(!b.top, |d| d.rounded_br(px(CORNER))),
+            |d| d.when(!b.top && !status, |d| d.rounded_br(px(CORNER))),
         )
         .when(b.outlined, |d| d.border_1().border_color(t.line))
         .when(b.line, |d| {
@@ -290,5 +331,19 @@ fn path(t: &Look, b: &theme::Bar) -> Div {
         })
         .child(step(tr("Documents")))
         .child(if b.slash { "/" } else { "›" })
-        .child(step(tr("Photos")))
+        .child(step(tr("Photos")));
+    div().flex_shrink_0().child(bar).when(status, |d| {
+        d.child(
+            row()
+                .h(px(24.))
+                .justify_center()
+                .rounded_br(px(CORNER))
+                .bg(t.bar_fill())
+                .border_t_1()
+                .border_color(t.divider)
+                .text_size(px(b.size))
+                .text_color(t.soft)
+                .child(locale::trf("%d items", &[&9])),
+        )
+    })
 }
