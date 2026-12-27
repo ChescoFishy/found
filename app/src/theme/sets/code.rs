@@ -28,7 +28,7 @@ const EDITOR: Theme = Theme {
     ..FOUND
 };
 
-pub(super) static THEMES: &[Theme] = &[PROMPT, RELAY];
+pub(super) static THEMES: &[Theme] = &[PROMPT, RELAY, SOLDER];
 
 const PROMPT: Theme = Theme {
     name: "Prompt",
@@ -274,6 +274,133 @@ fn relay(dark: bool, _: bool) -> String {
         r##"<path fill="#{tab:06x}" d="M5 33V18Q5 12 11 12H37L50 25V33Z"/>
     <path fill="#{back:06x}" d="M5 25H89Q95 25 95 31V78H5Z"/>
     <path fill="#{front:06x}" d="M5 36H95V81Q95 87 89 87H11Q5 87 5 81Z"/>"##
+    )
+}
+
+const SOLDER: Theme = Theme {
+    name: "Solder",
+    idea: "Olive outlines frame the tools, folders and selection.",
+    colors: [
+        Colors {
+            window: 0xEEEEE5_FF,
+            sidebar: 0xE3E5D9_FF,
+            list: 0xF8F9F0_FF,
+            bar: 0xE8EBDD_FF,
+            ink: 0x292D22_FF,
+            ink_soft: 0x545D48_FF,
+            ink_faint: 0x6B755F_FF,
+            line: 0xCDD2BD_FF,
+            accent: 0x4E6107_FF,
+            selection: 0xDAEB95_FF,
+            selection_ink: 0x263110_FF,
+            selection_ink_soft: 0x46551B_FF,
+            selection_mark: 0x607611_FF,
+            selection_idle: 0xE1E4D6_FF,
+            hover: 0x4E6107_12,
+            sidebar_ink: 0x313623_FF,
+            sidebar_ink_soft: 0x536047_FF,
+            sidebar_icon: 0x576623_FF,
+            sidebar_selection: 0xCFD9AE_FF,
+            sidebar_selection_ink: 0x28320D_FF,
+            stripe: 0,
+            card: 0,
+        },
+        Colors {
+            window: 0x25271F_FF,
+            sidebar: 0x1D201B_FF,
+            list: 0x292C24_FF,
+            bar: 0x20221E_FF,
+            ink: 0xE6EAD9_FF,
+            ink_soft: 0xB9C0AB_FF,
+            ink_faint: 0x979E88_FF,
+            line: 0x414638_FF,
+            accent: 0xC5DD76_FF,
+            selection: 0x434F2C_FF,
+            selection_ink: 0xEAFBB7_FF,
+            selection_ink_soft: 0xD3E89F_FF,
+            selection_mark: 0xC5DD76_FF,
+            selection_idle: 0x414637_FF,
+            hover: 0xC8DE74_12,
+            sidebar_ink: 0xDBDDCB_FF,
+            sidebar_ink_soft: 0xAFBA9D_FF,
+            sidebar_icon: 0xB4C97D_FF,
+            sidebar_selection: 0x38452A_FF,
+            sidebar_selection_ink: 0xE4F5B9_FF,
+            stripe: 0,
+            card: 0,
+        },
+    ],
+    family: "PT Mono",
+    details: "PT Mono",
+    name_size: 13.,
+    detail_size: 11.5,
+    folder_weight: FontWeight::BOLD,
+    chrome: Chrome {
+        tabs: TabStyle::Flat,
+        tools: ToolStyle::Outline,
+        heads: HeadStyle::Plain,
+        corner: 3.,
+        folder: Some(solder),
+        sidebar_width: 190.,
+        ..EDITOR.chrome
+    },
+    side: Side {
+        icons: Icons::Outline,
+        icon: 13.,
+        row: 25.,
+        size: 12.,
+        mark: Mark::Outline {
+            width: 1.,
+            inset: 0.,
+            corner: 3.,
+        },
+        ..EDITOR.side
+    },
+    list: List {
+        row: 24.,
+        icon: 17.,
+        mark: Mark::Outline {
+            inset: 5.,
+            corner: 3.,
+            width: 1.,
+        },
+        lines: false,
+        gap: 0.,
+    },
+    grid: Grid {
+        mark: GridMark::Plate,
+        size: 12.,
+        corner: 3.,
+        label_corner: 3.,
+        ..EDITOR.grid
+    },
+    bar: Bar {
+        margin: 5.,
+        corner: 3.,
+        line: false,
+        outlined: true,
+        top: false,
+        height: 26.,
+        step_corner: 3.,
+        ..EDITOR.bar
+    },
+    quick: 85,
+    standard: 130,
+    travel: 5.,
+    ..EDITOR
+};
+
+/// One clipped corner, like a circuit board.
+fn solder(dark: bool, small: bool) -> String {
+    let (ink, fill) = if dark {
+        (0xCADA86, 0x3A4427)
+    } else {
+        (0x52631D, 0xE2EAB6)
+    };
+    let width = if small { 7 } else { 3 };
+    format!(
+        r##"<path stroke="#{ink:06x}" stroke-width="{width}" fill="#{fill:06x}" d="M8 72V14H38L50 26H92V86H22Z"/>
+    <path fill="#{ink:06x}" d="M8 35V14H38L50 26H92V35Z"/>"##
     )
 }
 
