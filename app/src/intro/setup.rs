@@ -297,14 +297,12 @@ impl Browser {
         let explain = if open {
             tr("Full Disk Access is on. Found can open every folder without asking again.")
         } else {
-            tr(
-                "macOS guards the desktop, documents, downloads and more. With Full Disk Access you allow it once, not folder by folder.",
-            )
+            tr("This lets Found read protected files across your Mac, including Mail and Messages.")
         };
         let steps = [
-            "Open the list with the button.",
-            "Turn on Found.",
-            "Choose Quit & Reopen. You come back right here.",
+            "Open Full Disk Access below.",
+            "Turn on Found. If it’s missing, drag the Found icon into the app list first.",
+            "If asked, unlock with Touch ID or your password and choose Quit & Reopen.",
         ];
         let list = col()
             .gap(px(8.))
@@ -326,21 +324,21 @@ impl Browser {
         let words = column(tr(if open {
             "Found is let in"
         } else {
-            "Let Found in"
+            "Full Disk Access"
         }))
+        .top(px(157.))
+        .gap(px(9.))
         .child(words(explain))
         .when(!open, |d| {
             d.child(list.pt(px(4.)))
                 .child(
                     row().pt(px(6.)).child(
-                        pill("privacy", tr("Open Privacy Settings…"), false)
+                        pill("privacy", tr("Open Full Disk Access…"), false)
                             .bg(chalk(0.13))
-                            .on_click(|_, _, _| platform::full_access_settings()),
+                            .on_click(|_, _, cx| access::open(cx)),
                     ),
                 )
-                .child(note(tr(
-                    "You can skip this. macOS then asks the first time you open each of those folders.",
-                )))
+                .child(note(tr("Optional. You can still use Found without it.")))
         });
         div()
             .size_full()

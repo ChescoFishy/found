@@ -193,6 +193,10 @@ impl Browser {
         Form::default()
             .section(tr("Startup & Windows"))
             .row(
+                tr("Welcome to Found"),
+                row().child(button(tr("Replay Introduction…"), "Welcome to Found", cx)),
+            )
+            .row(
                 tr("New windows open:"),
                 row().child(menu_button("start", Browser::start_choices, self, cx)),
             )

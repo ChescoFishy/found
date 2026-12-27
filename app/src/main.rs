@@ -1,3 +1,4 @@
+mod access;
 mod actions;
 mod bar;
 mod browser;
@@ -322,7 +323,9 @@ fn main() {
     app.on_reopen(|cx| {
         // The Dock can ask before the settings are read.
         if let Some(first) = cx.try_global::<Settings>().map(Settings::first_folder) {
-            if cx.global::<session::Windows>().intro.is_some() {
+            if cx.global::<session::Windows>().waiting.is_some()
+                || cx.global::<session::Windows>().intro.is_some()
+            {
                 return intro::open(None, cx);
             }
             launch(Tabs::new(first), cx)
@@ -345,8 +348,8 @@ fn main() {
                 Tabs::read()
             };
             // The welcome comes first, and opens them when it is over.
-            let greet = settings.welcome.is_some() && explicit.is_none();
-            if windows.is_empty() && !greet {
+            let greet = settings.welcome.is_some();
+            if windows.is_empty() && (!greet || explicit.is_some()) {
                 windows.push(Tabs::new(
                     explicit.unwrap_or_else(|| settings.first_folder()),
                 ))
@@ -367,7 +370,14 @@ fn main() {
                 }
             });
             while let Ok(path) = asks.recv().await {
-                cx.update(|cx| launch(Tabs::new(path), cx))
+                cx.update(|cx| {
+                    let tabs = Tabs::new(path);
+                    if let Some(waiting) = &mut cx.global_mut::<session::Windows>().waiting {
+                        waiting.push(tabs);
+                    } else {
+                        launch(tabs, cx)
+                    }
+                })
             }
         })
         .detach();

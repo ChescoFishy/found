@@ -112,6 +112,9 @@ pub fn open(waiting: Option<Vec<Tabs>>, cx: &mut App) {
     if known.is_some_and(|known| known.update(cx, |_, w, _| w.activate_window()).is_ok()) {
         return;
     }
+    if waiting.is_none() && cx.global::<session::Windows>().waiting.is_some() {
+        return;
+    }
     let first = waiting.is_some();
     if first {
         cx.global_mut::<session::Windows>().waiting = waiting;
@@ -138,10 +141,12 @@ pub fn open(waiting: Option<Vec<Tabs>>, cx: &mut App) {
             app
         })
     });
-    cx.spawn(async move |cx| {
-        if let Ok(handle) = opened.await {
+    cx.spawn(async move |cx| match opened.await {
+        Ok(handle) => {
             cx.update(|cx| cx.global_mut::<session::Windows>().intro = Some(handle.into()))
         }
+        Err(_) if first => cx.update(closed),
+        Err(_) => {}
     })
     .detach();
     cx.activate(true)

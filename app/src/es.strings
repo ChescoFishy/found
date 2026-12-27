@@ -128,12 +128,10 @@
 "Searching…" = "Buscando…";
 "Searching… %@" = "Buscando… %@";
 "No results for “%@”" = "Sin resultados para “%@”";
-"Open Privacy Settings…" = "Abrir ajustes de privacidad…";
 
 "Path" = "Ruta";
 "Show the folders in between" = "Mostrar las carpetas intermedias";
 "Found can’t open this folder yet" = "Found aún no puede abrir esta carpeta";
-"Give Found Full Disk Access in Privacy & Security, then try again." = "Dale a Found acceso total al disco en Privacidad y seguridad e inténtalo de nuevo.";
 "You don’t have permission to open this folder" = "No tienes permiso para abrir esta carpeta";
 "Its owner can change that with Get Info in Finder." = "Su propietario puede cambiarlo con Obtener información en el Finder.";
 "Looked in “%@” and everything inside it." = "Se buscó en “%@” y en todo lo que contiene.";
@@ -625,14 +623,8 @@
 "Surprise me" = "Sorpréndeme";
 "Set up your folders" = "Prepara tus carpetas";
 "Everything here is also in Settings (⌘,)." = "Todo esto también está en Ajustes (⌘,).";
-"Let Found in" = "Deja entrar a Found";
 "Found is let in" = "Found ya puede entrar";
 "Full Disk Access is on. Found can open every folder without asking again." = "El acceso total al disco está activado. Found puede abrir todas las carpetas sin volver a preguntar.";
-"macOS guards the desktop, documents, downloads and more. With Full Disk Access you allow it once, not folder by folder." = "macOS protege el escritorio, los documentos, las descargas y más. Con el acceso total al disco lo permites una sola vez, no carpeta por carpeta.";
-"Open the list with the button." = "Abre la lista con el botón.";
-"Turn on Found." = "Activa Found.";
-"Choose Quit & Reopen. You come back right here." = "Elige Salir y volver a abrir. Volverás justo aquí.";
-"You can skip this. macOS then asks the first time you open each of those folders." = "Puedes omitirlo. macOS preguntará la primera vez que abras cada una de esas carpetas.";
 "Check for Updates…" = "Buscar actualizaciones…";
 "Updates" = "Actualizaciones";
 "Look for updates every day" = "Buscar actualizaciones cada día";
@@ -663,3 +655,14 @@
 "Found can only replace itself where it is installed. Move it to the Applications folder, open it from there and try again." = "Found solo puede reemplazarse donde está instalado. Muévelo a la carpeta Aplicaciones, ábrelo desde ahí e inténtalo de nuevo.";
 "macOS did not let Found replace itself. You can install the new version by hand." = "macOS no dejó que Found se reemplazara. Puedes instalar la versión nueva a mano.";
 "Try Again" = "Reintentar";
+"Open Full Disk Access…" = "Abrir acceso total al disco…";
+"Turn on Found in Full Disk Access, then quit and reopen Found if asked." = "Activa Found en Acceso total al disco. Si se te pide, sal y vuelve a abrir Found.";
+"This lets Found read protected files across your Mac, including Mail and Messages." = "Permite a Found leer archivos protegidos de tu Mac, incluidos los de Mail y Mensajes.";
+"Open Full Disk Access below." = "Abre Acceso total al disco con el botón.";
+"Turn on Found. If it’s missing, drag the Found icon into the app list first." = "Activa Found. Si no aparece, arrastra su icono a la lista de apps.";
+"If asked, unlock with Touch ID or your password and choose Quit & Reopen." = "Si se te pide, usa Touch ID o tu contraseña y elige Salir y volver a abrir.";
+"Optional. You can still use Found without it." = "Es opcional. Puedes usar Found sin este permiso.";
+"Full Disk Access" = "Acceso total al disco";
+"Replay Introduction…" = "Volver a ver la presentación…";
+"Drag Found into the Full Disk Access list." = "Arrastra Found a la lista de Acceso total al disco.";
+"Already listed? Turn on the switch next to Found." = "Si ya aparece, activa el interruptor de Found.";

@@ -69,7 +69,6 @@ const BAR: &[(&str, &[Line])] = &[
         &[
             Item("About Found", ""),
             Item("Check for Updates…", ""),
-            Item("Welcome to Found", ""),
             Rule,
             Item("Settings…", "cmd-,"),
             Rule,
@@ -205,7 +204,6 @@ const BAR: &[(&str, &[Line])] = &[
 const ALWAYS: &[&str] = &[
     "About Found",
     "Check for Updates…",
-    "Welcome to Found",
     "Settings…",
     "Hide Found",
     "Hide Others",
@@ -579,7 +577,6 @@ pub fn install(cx: &mut App) {
             let folder = cx.global::<Settings>().first_folder();
             launch_and(Tabs::new(folder), Some(run.0), cx)
         }
-        "Welcome to Found" => intro::open(None, cx),
         "Hide Found" => cx.hide(),
         "Hide Others" => cx.hide_other_apps(),
         "Show All" => cx.unhide_other_apps(),

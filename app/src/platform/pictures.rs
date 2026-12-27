@@ -109,6 +109,11 @@ fn pixels(image: &NSImage, width: f32, height: f32, tint: Option<Rgba>) -> Optio
         is_page,
     })
 }
+pub fn application_icon(side: f32) -> Option<Picture> {
+    let app = objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new()?);
+    fitted(&*app.applicationIconImage()?, side)
+}
+
 fn fitted(image: &NSImage, side: f32) -> Option<Picture> {
     let size = image.size();
     if size.width <= 0. || size.height <= 0. {

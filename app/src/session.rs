@@ -138,6 +138,7 @@ pub struct Windows {
     windows: Vec<(WindowId, Tabs)>,
     pub settings: Option<AnyWindowHandle>,
     pub intro: Option<AnyWindowHandle>,
+    pub access: Option<AnyWindowHandle>,
     /// To open once the introduction is over.
     pub waiting: Option<Vec<Tabs>>,
     pub quitting: bool,
@@ -163,7 +164,9 @@ impl Windows {
     }
     pub fn close(id: WindowId, cx: &mut App) {
         let all = cx.global_mut::<Self>();
-        if all.settings.is_some_and(|w| w.window_id() == id) {
+        if all.access.is_some_and(|w| w.window_id() == id) {
+            all.access = None
+        } else if all.settings.is_some_and(|w| w.window_id() == id) {
             all.settings = None
         } else if all.intro.is_some_and(|w| w.window_id() == id) {
             all.intro = None;

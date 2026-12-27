@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 mod feed;
+pub use feed::bundle;
 mod sheet;
 use feed::{Release, Trouble};
 

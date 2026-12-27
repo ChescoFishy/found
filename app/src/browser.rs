@@ -380,7 +380,6 @@ impl Browser {
                 self.persist(cx)
             }
             "Quit Found" => menu::quit(cx),
-            "Welcome to Found" => cx.defer(|cx| intro::open(None, cx)),
             "Settings" => cx.defer(|cx| Browser::open_settings("General", cx)),
             "Themes" => cx.defer(|cx| Browser::open_settings("Themes", cx)),
             "View Options" => self.panel = if self.panel == cmd { "" } else { cmd },

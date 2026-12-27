@@ -71,8 +71,8 @@ impl Browser {
             Some(libc::EPERM) => (
                 "lock",
                 tr("Found can’t open this folder yet"),
-                tr("Give Found Full Disk Access in Privacy & Security, then try again."),
-                Some((tr("Open Privacy Settings…"), "Privacy Settings")),
+                tr("Turn on Found in Full Disk Access, then quit and reopen Found if asked."),
+                Some((tr("Open Full Disk Access…"), "Privacy Settings")),
             ),
             Some(libc::EACCES) => (
                 "lock",

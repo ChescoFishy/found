@@ -260,11 +260,6 @@ pub fn open_with(app: PathBuf, files: Vec<PathBuf>) {
     args.extend(files.into_iter().map(Into::into));
     launch(args)
 }
-/// Where someone can let Found into the folders macOS guards.
-pub fn privacy_settings() {
-    let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
-    launch(vec![page.into()])
-}
 /// The list of apps that may read everything.
 pub fn full_access_settings() {
     let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";

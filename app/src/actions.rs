@@ -201,7 +201,7 @@ impl Browser {
                 }
                 return;
             }
-            "Privacy Settings" => return platform::privacy_settings(),
+            "Privacy Settings" => return access::open(cx),
             "Rename" if some => return self.rename(files(), w, cx),
             "New Folder" | "New File" => {
                 then.rename = true;

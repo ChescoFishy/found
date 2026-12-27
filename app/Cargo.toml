@@ -1,8 +1,11 @@
 [package]
 name = "found-gpui"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 [dependencies]
+core-graphics = "0.24"
+core-foundation = "0.10"
+raw-window-handle = "0.6"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 found-core = { path = "../core" }
@@ -13,7 +16,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "block2", "bitflags", "objc2-core-foundation", "objc2-uniform-type-identifiers", "NSAccessibility", "NSAccessibilityConstants", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSCell", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSFontDescriptor",
-    "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSharingService",
+    "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "libc", "NSRunningApplication", "NSResponder", "NSSharingService",
     "NSView", "NSWindow", "NSWorkspace",
 ] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "CFCGTypes", "CFRunLoop"] }
