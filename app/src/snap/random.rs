@@ -3,6 +3,7 @@
 //! is said as a step for `--do`, so that a failure can be cut down to a few.
 use super::*;
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Beside the made-up home, for what must never happen there.
 const OUTSIDE: &str = "outside";
@@ -189,6 +190,10 @@ impl Checks {
     }
 }
 
+/// Another app changed something. Then undo can rightly refuse, and what was
+/// found further down can be gone: only the folder itself is watched.
+static MEDDLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// How things were before a step, for keys that must not reach the files.
 struct Before {
     apart: bool,
@@ -293,6 +298,7 @@ impl Stage {
         match step {
             "undoall" => return self.undo_all(checks),
             "redoall" => return self.redo_all(checks),
+            _ if step.starts_with("disk:") => Self::meddled(&step[5..]),
             _ => self.act(step),
         }
         let calm = std::mem::replace(&mut checks.calm, wait);
@@ -321,7 +327,7 @@ impl Stage {
         Ok(())
     }
     fn check(&mut self, checks: &Checks) -> Result<(), String> {
-        if PANICKED.load(std::sync::atomic::Ordering::Relaxed) {
+        if PANICKED.load(Relaxed) {
             return Err("a thread panicked".into());
         }
         for (any, app) in self.all_windows() {
@@ -382,6 +388,7 @@ impl Stage {
             });
             if let Some(trouble) = trouble
                 && lost() == checks.lost
+                && !MEDDLED.load(Relaxed)
             {
                 return Err(format!("{cmd} did not work: {trouble}"));
             }
@@ -499,7 +506,9 @@ fn pane_truths(p: &Pane) -> Result<(), String> {
     }
     if p.query.is_empty() {
         shows(p.path(), &p.rows, p, true)?
-    } else if let Some(e) = p.rows.iter().find(|e| e.path.symlink_metadata().is_err()) {
+    } else if !MEDDLED.load(Relaxed)
+        && let Some(e) = p.rows.iter().find(|e| e.path.symlink_metadata().is_err())
+    {
         return Err(format!("{:?} was found but is gone", named(&e.path)));
     }
     Ok(())
@@ -746,6 +755,50 @@ impl Stage {
             _ => one("redoall"),
         }
     }
+    /// Another app makes, renames or takes away something that is on show.
+    fn meddle(&mut self, dice: &mut Dice) -> Option<String> {
+        let (dirs, files) = self.cx.read_entity(&self.app, |app, _| {
+            let mut dirs = vec![];
+            let mut files = vec![];
+            for p in &app.panes {
+                dirs.push(p.path().to_owned());
+                dirs.extend(p.before.iter().map(|l| l.path.clone()));
+                dirs.extend(p.after.iter().map(|l| l.path.clone()));
+                dirs.extend(p.expanded.iter().cloned());
+                files.extend(p.rows.iter().take(30).map(|e| e.path.clone()));
+            }
+            dirs.sort();
+            (dirs, files)
+        });
+        let ours = |p: &&PathBuf| {
+            let inside = p.strip_prefix(home()).ok();
+            let real = p.canonicalize().is_ok_and(|real| real.starts_with(home()));
+            // The folders of the first level are where everything else goes.
+            inside.is_some_and(|p| p.components().count() > 1) && real
+        };
+        let all: Vec<_> = if dice.chance(50) { &dirs } else { &files }
+            .iter()
+            .filter(ours)
+            .collect();
+        let at = named(all.get(dice.below(all.len()))?).to_str()?;
+        Some(format!(
+            "disk:{} {at}",
+            dice.one(&["make", "make", "name", "take"])
+        ))
+    }
+    fn meddled(what: &str) {
+        let (what, at) = what.split_once(' ').expect("disk:HOW PATH");
+        let at = home().join(at);
+        lose();
+        MEDDLED.store(true, Relaxed);
+        // It can be gone by now, or read-only.
+        let _ = match what {
+            "make" => std::fs::write(at.join("from elsewhere.txt"), "x"),
+            "name" => std::fs::rename(&at, at.with_file_name("named elsewhere")),
+            _ if at.is_dir() => std::fs::remove_dir_all(&at),
+            _ => std::fs::remove_file(&at),
+        };
+    }
     /// The commands the menu bar would let one choose.
     fn allowed(&mut self) -> Vec<&'static str> {
         let app = self.app.clone();
@@ -794,7 +847,14 @@ impl Stage {
         for n in 0..count {
             self.keep_window();
             if ahead.is_empty() {
-                ahead.extend(if tight && dice.chance(60) {
+                let other = if dice.chance(5) {
+                    self.meddle(&mut dice)
+                } else {
+                    None
+                };
+                ahead.extend(if let Some(step) = other {
+                    vec![step]
+                } else if tight && dice.chance(60) {
                     self.squeeze(&mut dice)
                 } else {
                     self.idea(&mut dice)
