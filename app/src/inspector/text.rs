@@ -1,0 +1,341 @@
+//! The first lines of a file, if it is text. Only a small part is ever read,
+//! and never one that is still in iCloud or waiting for someone to write it.
+use super::code::{self, Ink};
+use std::{io::Read, ops::Range, path::Path};
+
+/// How much is read, how many lines are kept and how long one may get. What
+/// is beyond nobody reads in a preview.
+const BYTES: usize = 64 << 10;
+const LINES: usize = 400;
+const WIDE: usize = 400;
+
+pub struct Line {
+    pub text: gpui::SharedString,
+    pub inks: Vec<(Range<usize>, Ink)>,
+}
+#[derive(Default)]
+pub struct Text {
+    pub lines: Vec<Line>,
+    /// The line that takes the most room, by its place.
+    pub widest: usize,
+    /// The file goes on after these.
+    pub more: bool,
+}
+impl Text {
+    fn new(text: &str, cut: bool, name: &str) -> Option<Self> {
+        // Files from before Mac OS X end their lines like this.
+        let old = !text.contains('\n') && text.contains('\r');
+        let mut all = text.split(if old { '\r' } else { '\n' }).peekable();
+        let mut lines = vec![];
+        let mut more = cut;
+        while let Some(line) = all.next() {
+            let last = all.peek().is_none();
+            if lines.len() == LINES {
+                more |= !last || !line.is_empty();
+                break;
+            }
+            // Where reading stopped, the last line is only a part of one.
+            if cut && last && !lines.is_empty() {
+                break;
+            }
+            lines.push(tidy(line))
+        }
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        let widest = (0..lines.len()).max_by_key(|i| lines[*i].chars().count())?;
+        let mut painter = code::Painter::new(name);
+        let lines = lines.into_iter().map(|line| Line {
+            inks: painter.line(&line),
+            text: line.into(),
+        });
+        Some(Self {
+            lines: lines.collect(),
+            widest,
+            more,
+        })
+    }
+}
+
+/// The first few lines as one piece, for a small sheet among the icons.
+#[derive(Clone)]
+pub struct Start {
+    pub text: gpui::SharedString,
+    pub inks: Vec<(Range<usize>, Ink)>,
+}
+pub fn start(path: &Path) -> Option<Start> {
+    Some(shorten(&read(path)?))
+}
+fn shorten(text: &Text) -> Start {
+    let (most, wide) = (20, 40);
+    let mut out = String::new();
+    let mut inks = vec![];
+    for line in text.lines.iter().take(most) {
+        let from = out.len();
+        let end = line.text.char_indices().nth(wide).map(|(at, _)| at);
+        let end = end.unwrap_or(line.text.len());
+        let kept = line.inks.iter().filter(|(range, _)| range.start < end);
+        inks.extend(kept.map(|(r, ink)| (from + r.start..from + r.end.min(end), *ink)));
+        out.push_str(&line.text[..end]);
+        out.push('\n')
+    }
+    out.pop();
+    Start {
+        text: out.into(),
+        inks,
+    }
+}
+
+/// Tabs become spaces, and what would hide or turn the text around is shown.
+fn tidy(line: &str) -> String {
+    let mut out = String::with_capacity(line.len().min(WIDE * 2));
+    let mut wide = 0;
+    for c in line.trim_end().chars() {
+        if wide >= WIDE {
+            out.push('…');
+            break;
+        }
+        match c {
+            '\t' => {
+                let step = 4 - wide % 4;
+                out.extend(std::iter::repeat_n(' ', step));
+                wide += step;
+                continue;
+            }
+            // Source with these in it can do something else than it seems to.
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => out.push('\u{FFFD}'),
+            '\u{FEFF}' => continue,
+            c if c.is_control() => continue,
+            c => out.push(c),
+        }
+        wide += 1
+    }
+    out
+}
+
+/// Bytes as text, or nothing if they don't look like any. `cut` says that the
+/// file goes on, so its last letter may be incomplete.
+pub fn decode(bytes: &[u8], cut: bool) -> Option<String> {
+    let wide = |bytes: &[u8], read: fn([u8; 2]) -> u16| {
+        let units = bytes.as_chunks::<2>().0.iter().map(|pair| read(*pair));
+        let text: String = char::decode_utf16(units)
+            .map(|c| c.unwrap_or('\u{FFFD}'))
+            .collect();
+        // Any two bytes make a letter of some script, so guessing has to show.
+        let odd = text.chars().filter(|c| *c == '\u{FFFD}').count();
+        (odd * 50 <= text.len()).then_some(text)
+    };
+    let text = match bytes {
+        [] => return None,
+        // Four bytes to a letter, which nothing writes by itself.
+        [0xFF, 0xFE, 0, 0, ..] => return None,
+        [0xEF, 0xBB, 0xBF, rest @ ..] => utf8(rest, cut)?,
+        [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes)?,
+        [0xFE, 0xFF, rest @ ..] => wide(rest, u16::from_be_bytes)?,
+        // Text to a program, but not to anyone reading it.
+        _ if [&b"%PDF"[..], b"%!PS", b"{\\rtf"]
+            .iter()
+            .any(|start| bytes.starts_with(start)) =>
+        {
+            return None;
+        }
+        _ if bytes.contains(&0) => {
+            // Without a mark, Latin text in two bytes has every other one empty.
+            let empty = |from: usize| {
+                let all = bytes.iter().skip(from).step_by(2);
+                let none = all.clone().filter(|b| **b == 0).count();
+                none * 10 / all.count().max(1)
+            };
+            match (empty(0), empty(1)) {
+                (0, 7..) => wide(bytes, u16::from_le_bytes)?,
+                (7.., 0) => wide(bytes, u16::from_be_bytes)?,
+                _ => return None,
+            }
+        }
+        _ => utf8(bytes, cut).or_else(|| western(bytes))?,
+    };
+    let strange = |c: &char| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0C' | '\x1B');
+    let odd = text.chars().filter(strange).count();
+    (odd * 50 <= text.len() && !text.trim().is_empty()).then_some(text)
+}
+fn utf8(bytes: &[u8], cut: bool) -> Option<String> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) if cut && e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    Some(text.to_owned())
+}
+/// What Windows wrote before Unicode, and most of what other systems did.
+fn western(bytes: &[u8]) -> Option<String> {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž',
+        '\u{8F}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}',
+        'ž', 'Ÿ',
+    ];
+    let high = bytes.iter().filter(|b| **b >= 0x80).count();
+    (high * 4 <= bytes.len()).then(|| {
+        bytes
+            .iter()
+            .map(|b| match b {
+                0x80..=0x9F => HIGH[usize::from(b - 0x80)],
+                b => char::from(*b),
+            })
+            .collect()
+    })
+}
+
+unsafe extern "C" {
+    fn setiopolicy_np(what: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
+    fn getiopolicy_np(what: libc::c_int, scope: libc::c_int) -> libc::c_int;
+}
+/// While this is there, what this thread reads neither counts as opened nor is
+/// fetched from iCloud.
+struct Unnoticed([(libc::c_int, libc::c_int); 2]);
+impl Unnoticed {
+    const THREAD: libc::c_int = 1;
+    fn new() -> Self {
+        const ACCESS_TIMES: libc::c_int = 2;
+        const FETCH_MISSING: libc::c_int = 3;
+        const OFF: libc::c_int = 1;
+        Self([ACCESS_TIMES, FETCH_MISSING].map(|what| {
+            // SAFETY: plain numbers, and only this thread is concerned.
+            let before = unsafe { getiopolicy_np(what, Self::THREAD) };
+            unsafe { setiopolicy_np(what, Self::THREAD, OFF) };
+            (what, before.max(0))
+        }))
+    }
+}
+impl Drop for Unnoticed {
+    fn drop(&mut self) {
+        for (what, before) in self.0 {
+            // SAFETY: as above.
+            unsafe { setiopolicy_np(what, Self::THREAD, before) };
+        }
+    }
+}
+/// The contents are still somewhere else, and reading would bring them here.
+pub fn is_away(path: &Path) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const DATALESS: u32 = 0x4000_0000;
+    path.metadata().is_ok_and(|m| m.st_flags() & DATALESS != 0)
+}
+/// Reads the disk: never call it on the main thread.
+pub fn read(path: &Path) -> Option<Text> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    // A drawing made of text is still a drawing.
+    if name.ends_with(".svg") || is_away(path) {
+        return None;
+    }
+    let _unnoticed = Unnoticed::new();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        // Opening a pipe would wait for its other end.
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let about = file.metadata().ok()?;
+    if !about.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(BYTES.min(about.len() as usize) + 1);
+    file.take(BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+    let cut = bytes.len() > BYTES;
+    bytes.truncate(BYTES);
+    Text::new(&decode(&bytes, cut)?, cut, &name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn lines(text: &str) -> Vec<String> {
+        let text = Text::new(text, false, "a.txt").unwrap();
+        text.lines.iter().map(|l| l.text.to_string()).collect()
+    }
+    #[::core::prelude::v1::test]
+    fn text_is_read_however_it_was_written() {
+        let said = "Año “uno”\n";
+        assert_eq!(decode(said.as_bytes(), false).as_deref(), Some(said));
+        let mut marked = vec![0xEF, 0xBB, 0xBF];
+        marked.extend(said.as_bytes());
+        assert_eq!(decode(&marked, false).as_deref(), Some(said));
+        let little: Vec<u8> = said.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let big: Vec<u8> = said.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let with = |mark: [u8; 2], rest: &[u8]| [&mark[..], rest].concat();
+        assert_eq!(decode(&with([0xFF, 0xFE], &little), false).unwrap(), said);
+        assert_eq!(decode(&with([0xFE, 0xFF], &big), false).unwrap(), said);
+        // Without a mark, as some Windows programs leave it.
+        let plain = "plain words\r\n";
+        let little: Vec<u8> = plain.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode(&little, false).unwrap(), plain);
+        assert_eq!(
+            decode(b"Caf\xE9 \x93quoted\x94", false).unwrap(),
+            "Café “quoted”"
+        );
+    }
+    #[::core::prelude::v1::test]
+    fn what_is_not_text_is_left_alone() {
+        assert!(decode(b"", false).is_none());
+        assert!(decode(b" \n\n", false).is_none());
+        assert!(decode(&[0; 4096], false).is_none());
+        assert!(decode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", false).is_none());
+        assert!(decode(b"%PDF-1.7\n1 0 obj", false).is_none());
+        assert!(decode(b"\xCF\xFA\xED\xFE\x0C\0\0\x01\0\0\0\0", false).is_none());
+        // Packed bytes that happen to have no zero among them.
+        let packed: Vec<u8> = (0..600u32).map(|i| (i * 7919 % 255 + 1) as u8).collect();
+        assert!(decode(&packed, false).is_none());
+    }
+    #[::core::prelude::v1::test]
+    fn a_letter_cut_in_half_does_not_spoil_the_rest() {
+        let bytes = "todo está".as_bytes();
+        let part = &bytes[..bytes.len() - 1];
+        assert_eq!(decode(part, true).unwrap(), "todo est");
+        // At the end of a whole file it is another way of writing.
+        assert_ne!(decode(part, false).unwrap(), "todo est");
+    }
+    #[::core::prelude::v1::test]
+    fn lines_are_short_and_say_what_they_hide() {
+        assert_eq!(lines("a\r\n\tb\n\n\n"), ["a", "    b"]);
+        assert_eq!(lines("one\rtwo"), ["one", "two"]);
+        assert_eq!(lines("ab\tc"), ["ab  c"]);
+        assert_eq!(lines("if \u{202E}x"), ["if \u{FFFD}x"]);
+        let long = lines(&"x".repeat(5000));
+        assert_eq!(long[0].chars().count(), WIDE + 1);
+        let many = Text::new(&"x\n".repeat(LINES + 5), false, "a").unwrap();
+        assert!(many.more && many.lines.len() == LINES);
+        let whole = Text::new(&"x\n".repeat(LINES), false, "a").unwrap();
+        assert!(!whole.more && whole.lines.len() == LINES);
+        let cut = Text::new("whole\npar", true, "a").unwrap();
+        assert!(cut.more && cut.lines.len() == 1);
+    }
+    #[::core::prelude::v1::test]
+    fn a_small_sheet_keeps_colors_on_their_words() {
+        let long = format!("let a = \"{}\";\n// é", "ü".repeat(60));
+        let start = shorten(&Text::new(&long, false, "a.rs").unwrap());
+        let words: Vec<_> = start
+            .inks
+            .iter()
+            .map(|(r, _)| &start.text[r.clone()])
+            .collect();
+        assert_eq!(words[0], "let");
+        assert_eq!(words[1], format!("\"{}", "ü".repeat(31)));
+        assert_eq!(words[2], "// é");
+    }
+    #[::core::prelude::v1::test]
+    fn only_files_are_read_and_never_waited_for() {
+        let dir = std::env::temp_dir().join(format!("found-text-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pipe = dir.join("pipe");
+        let c = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(read(&pipe).is_none() && read(&dir).is_none());
+        let big = dir.join("big.log");
+        std::fs::write(&big, "a line of it\n".repeat(200_000)).unwrap();
+        let text = read(&big).unwrap();
+        assert!(text.more && text.lines.len() == LINES);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

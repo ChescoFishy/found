@@ -232,6 +232,16 @@ pub fn list_with_hidden(dir: &Path, hidden: Hidden, order: Order) -> io::Result<
     Ok(entries)
 }
 
+/// How many items `dir` shows, without keeping any. Stops at `most`.
+pub fn count(dir: &Path, hidden: Hidden, most: usize) -> io::Result<usize> {
+    let mut n = 0;
+    sys::read_dir_bulk(dir, sys::ScanMode::Listing, |item| {
+        n += usize::from(hidden.shows(item.name, item.is_hidden));
+        n < most
+    })?;
+    Ok(n)
+}
+
 /// A file while its folder is being read and sorted.
 /// Only entry names live in the arena; all entries share the listed directory.
 struct ArenaEntry {
@@ -457,6 +467,10 @@ mod tests {
 
         let entries = list(&dir, false, BY_NAME).unwrap();
         assert_eq!(names(&entries), ["alias", "zoo", "b2.txt", "b10.txt", "broken"]);
+        assert_eq!(count(&dir, Hidden::None, 100).unwrap(), 5);
+        assert_eq!(count(&dir, Hidden::All, 100).unwrap(), 6);
+        assert_eq!(count(&dir, Hidden::All, 2).unwrap(), 2);
+        assert!(count(&dir.join("nowhere"), Hidden::All, 2).is_err());
         assert!(entries[0].is_symlink && entries[0].is_dir);
         assert_eq!(entries[1].size, None);
         assert_eq!(entries[3].size, Some(5));

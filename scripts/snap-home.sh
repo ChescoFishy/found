@@ -18,11 +18,99 @@ printf '[package]\nname = "orbit"\nversion = "0.4.1"\nedition = "2024"\n' >Cargo
 printf 'fn main() {\n    let sky = orbit::Sky::new();\n    println!("{} bodies", sky.len());\n}\n' >src/main.rs
 printf '{\n  "gravity": 6.674e-11,\n  "bodies": 9\n}\n' >config.json
 printf 'body { background: #0b1020; }\n' >docs/style.css
+cat >src/lib.rs <<'END'
+//! A sky full of bodies that pull on each other.
+use std::f64::consts::TAU;
+
+/// Newton's constant, in SI units.
+const G: f64 = 6.674e-11;
+
+#[derive(Clone, Debug, Default)]
+pub struct Body {
+    pub name: String,
+    pub mass: f64,
+    pub at: [f64; 3],
+    pub speed: [f64; 3],
+}
+
+pub struct Sky {
+    bodies: Vec<Body>,
+    /// Seconds since the first of January.
+    pub time: f64,
+}
+
+impl Sky {
+    pub fn new() -> Self {
+        let sun = Body { name: "Sun".into(), mass: 1.989e30, ..Default::default() };
+        Self { bodies: vec![sun], time: 0.0 }
+    }
+    pub fn len(&self) -> usize {
+        self.bodies.len()
+    }
+    /* One step, with the speeds half a step ahead.
+       Energy stays where it is that way. */
+    pub fn step(&mut self, dt: f64) {
+        for i in 0..self.bodies.len() {
+            let pull = self.pull_on(i);
+            let body = &mut self.bodies[i];
+            for axis in 0..3 {
+                body.speed[axis] += pull[axis] * dt;
+                body.at[axis] += body.speed[axis] * dt;
+            }
+        }
+        self.time = (self.time + dt) % TAU; // wraps around
+    }
+    fn pull_on(&self, i: usize) -> [f64; 3] {
+        let here = &self.bodies[i];
+        let mut sum = [0.0; 3];
+        for (j, other) in self.bodies.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let away: Vec<f64> = (0..3).map(|a| other.at[a] - here.at[a]).collect();
+            let far = away.iter().map(|d| d * d).sum::<f64>().sqrt().max(1e-9);
+            for axis in 0..3 {
+                sum[axis] += G * other.mass * away[axis] / far.powi(3);
+            }
+        }
+        sum
+    }
+}
+END
+cat >benchmark.py <<'END'
+"""How long a year takes, for skies of different sizes."""
+import subprocess
+import time
+
+SIZES = [10, 100, 1_000]
+
+
+def run(size: int) -> float:
+    # The first run also warms the cache.
+    start = time.perf_counter()
+    subprocess.run(["orbit", "--bodies", str(size)], check=True)
+    return time.perf_counter() - start
+
+
+if __name__ == "__main__":
+    for size in SIZES:
+        print(f"{size:>6} bodies: {run(size):.2f} s")
+END
+cat >docs/design.md <<'END'
+# Design
+
+Orbit keeps the numbers apart from the picture. The engine knows
+nothing about windows, and the renderer never moves a body.
+
+## The step
+
+Leapfrog, because energy does not drift away with it.
+END
 file Cargo.lock 48213; file LICENSE 1069; file .gitignore 31; file Makefile 612
-file src/lib.rs 5120; file src/camera.rs 8921; file src/engine/kepler.rs 14322; file src/engine/integrator.rs 9921
+file src/camera.rs 8921; file src/engine/kepler.rs 14322; file src/engine/integrator.rs 9921
 file src/render/trails.rs 7712; file src/render/shader.wgsl 3301; file src/ui/panel.tsx 4410; file src/ui/theme.ts 1280
-file tests/orbits.rs 6100; file docs/design.md 22310; file docs/index.html 1840; file scripts/deploy.sh 940
-file notes.txt 733; file benchmark.py 2210; file orbit-0.4.1.dmg 18400000; file telemetry.csv 912000
+file tests/orbits.rs 6100; file docs/index.html 1840; file scripts/deploy.sh 940
+file notes.txt 733; file orbit-0.4.1.dmg 18400000; file telemetry.csv 912000
 cd "$home"
 file Projects/lantern/package.json 1450; file Projects/lantern/index.ts 3300
 file Projects/dotfiles/.zshrc 2100; file Projects/dotfiles/install.sh 890

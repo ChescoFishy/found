@@ -125,6 +125,8 @@ pub enum Grab {
     /// The strip at the top, which moves the window.
     Window,
     Sidebar,
+    /// The left edge of the inspector.
+    Info,
     /// The line between two panes.
     Split,
     /// The right edge of a column: its place in the list, where it was
@@ -140,7 +142,8 @@ pub enum Grab {
 }
 
 const SIDEBAR: std::ops::RangeInclusive<f32> = 150.0..=340.;
-pub const INSPECTOR: f32 = 245.;
+pub const INSPECTOR: f32 = 264.;
+const INFO: std::ops::RangeInclusive<f32> = 220.0..=520.;
 
 impl Browser {
     pub fn side_width(&self) -> f32 {
@@ -151,15 +154,21 @@ impl Browser {
             .sidebar_width()
             .clamp(*SIDEBAR.start(), *SIDEBAR.end())
     }
-    fn info_width(&self) -> f32 {
-        (INSPECTOR * self.info_open).round()
+    /// The files keep enough room for their names and dates.
+    fn full_info_width(&self, w: &Window) -> f32 {
+        let room = f32::from(w.viewport_size().width) - self.side_width() - 320.;
+        let most = room.clamp(*INFO.start(), *INFO.end());
+        self.settings.info_width.clamp(*INFO.start(), most).round()
+    }
+    fn info_width(&self, w: &Window) -> f32 {
+        (self.full_info_width(w) * self.info_open).round()
     }
     fn inspects(&self, w: &Window) -> bool {
         self.inspector && f32::from(w.viewport_size().width) > 720.
     }
     /// How wide each pane is. Everything in a pane is laid out from this.
     fn pane_widths(&self, w: &Window) -> [f32; 2] {
-        let room = f32::from(w.viewport_size().width) - self.side_width() - self.info_width();
+        let room = f32::from(w.viewport_size().width) - self.side_width() - self.info_width(w);
         if self.panes.len() < 2 {
             return [room, 0.];
         }
@@ -186,6 +195,10 @@ impl Browser {
             Grab::Sidebar => {
                 self.settings.side_resized = true;
                 self.settings.side_width = x.clamp(*SIDEBAR.start(), *SIDEBAR.end())
+            }
+            Grab::Info => {
+                let right = f32::from(w.viewport_size().width);
+                self.settings.info_width = (right - x).clamp(*INFO.start(), *INFO.end())
             }
             Grab::Split => {
                 let [a, b] = self.pane_widths(w);
@@ -224,7 +237,7 @@ impl Browser {
     }
     fn let_go(&mut self, cx: &mut Cx) {
         match self.grab.take() {
-            Some(Grab::Sidebar | Grab::Zoom(_) | Grab::Level(..)) => self.save(cx),
+            Some(Grab::Sidebar | Grab::Info | Grab::Zoom(_) | Grab::Level(..)) => self.save(cx),
             Some(Grab::Column(..)) => {
                 let columns = self.pane().opts.columns;
                 self.change_view(cx, |o| o.columns = columns)
@@ -364,7 +377,12 @@ impl Render for Browser {
             p.fit(width)
         }
         if self.inspects(w) {
-            self.inspect(cx)
+            self.inspect(self.active, inspector::Place::Panel, cx)
+        }
+        for i in 0..self.panes.len() {
+            if self.shows_sheet(i) {
+                self.inspect(i, inspector::Place::Column, cx)
+            }
         }
         if self.titled != *self.pane().base() {
             self.titled = self.pane().base().to_owned();
@@ -374,6 +392,17 @@ impl Render for Browser {
         self.sync_preview();
         let side = self.side_width();
         let split = side + widths[0];
+        let info = self.info_width(w);
+        let info_panel = (info > 0.).then(|| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .w(px(info))
+                .h_full()
+                .opacity(self.info_open)
+                .overflow_hidden()
+                .child(self.inspector_panel(self.full_info_width(w), cx))
+        });
         let panes: Vec<_> = (0..self.panes.len())
             .map(|i| self.pane_view(i, w, cx))
             .collect();
@@ -434,17 +463,10 @@ impl Render for Browser {
                             .when(self.panes.len() == 2, |d| {
                                 d.child(self.handle("split", split - side, Grab::Split, cx))
                             })
-                            .when(self.info_width() > 0., |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_shrink_0()
-                                        .w(px(self.info_width()))
-                                        .h_full()
-                                        .opacity(self.info_open)
-                                        .overflow_hidden()
-                                        .child(self.inspector_panel(cx)),
-                                )
+                            .children(info_panel)
+                            .when(self.info_open == 1., |d| {
+                                let right = widths[0] + widths[1];
+                                d.child(self.handle("info-edge", right, Grab::Info, cx))
                             }),
                     ),
             )
@@ -692,8 +714,8 @@ impl Browser {
         let strip = t.path_bar();
         let shows_bar = self.shows_bar(i);
         let bar = shows_bar.then(|| self.pane_bar(i, w, cx));
-        let p = &self.panes[i];
         let files = self.body(i, cx);
+        let p = &self.panes[i];
         let from = match p.heading {
             Heading::Inward => t.theme.travel,
             Heading::Outward => -t.theme.travel,

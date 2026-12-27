@@ -21,7 +21,7 @@ pub use options::{Dividers, Rows, STEPS, Touches, level_at, raised, round};
 
 const SYSTEM: &str = ".SystemUIFont";
 const ROUNDED: &str = ".AppleSystemUIFontRounded";
-const MONO: &str = "Menlo";
+pub const MONO: &str = "Menlo";
 // gpui finds fonts by family, and the narrow and wide cuts of the system's own
 // have none. These come with macOS and are the closest in color and width.
 const CONDENSED: &str = "Avenir Next Condensed";
@@ -561,7 +561,7 @@ fn vivid(c: Rgba) -> Rgba {
 }
 /// Preserve the original hue where possible. Resolve once per appearance,
 /// after macOS has supplied its accent and selection colors.
-fn readable(color: Rgba, surfaces: &[Rgba], minimum: f32) -> Rgba {
+pub fn readable(color: Rgba, surfaces: &[Rgba], minimum: f32) -> Rgba {
     let mut bgs = smallvec::SmallVec::<[f32; 16]>::with_capacity(surfaces.len());
     let mut ok = true;
     for &bg in surfaces {

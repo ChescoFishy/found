@@ -65,7 +65,8 @@ struct Browser {
     questions: std::collections::VecDeque<(Box<operations::Question>, jobs::Then)>,
     trouble: (String, String),
     inspector: bool,
-    details: inspector::Details,
+    /// What is known about the selection of each pane.
+    details: [inspector::Details; 2],
     custom: customize::Editor,
     hotkeys: settings::HotkeyEditor,
     intro: intro::Intro,
@@ -76,6 +77,7 @@ struct Browser {
     cut: HashSet<PathBuf>,
     rename_after: Option<PathBuf>,
     tags: HashMap<PathBuf, (i64, Vec<usize>)>,
+    counts: HashMap<PathBuf, files::Count>,
     icons: icons::Icons,
     /// What Quick Look shows for this window.
     previewed: Vec<PathBuf>,
@@ -111,7 +113,7 @@ struct Browser {
     placing: Option<Task<()>>,
     /// The window has the keyboard.
     front: bool,
-    typing: (Instant, String),
+    typed: files::Typed,
     /// What just happened and its symbol; `news` tells it from the next one.
     message: Option<(String, &'static str)>,
     news: u64,
@@ -206,6 +208,7 @@ impl Browser {
             cut: Default::default(),
             rename_after: None,
             tags: Default::default(),
+            counts: Default::default(),
             icons: Default::default(),
             previewed: vec![],
             sidebar: true,
@@ -227,7 +230,7 @@ impl Browser {
             titled: PathBuf::new(),
             placing: None,
             front: true,
-            typing: (Instant::now(), String::new()),
+            typed: Default::default(),
             message: None,
             news: 0,
             offer: None,

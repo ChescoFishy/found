@@ -124,6 +124,10 @@ pub struct Pane {
     pub across: ScrollHandle,
     /// Why the folder can't be read, as the engine numbers it.
     pub error: Option<i32>,
+    /// Files that are hidden, if there are no others.
+    pub unseen: usize,
+    /// The cursor was last moved with the keyboard, so it should be seen.
+    pub by_keys: bool,
 }
 impl Pane {
     pub fn new(path: PathBuf) -> Self {
@@ -280,6 +284,7 @@ impl Browser {
         p.scroll = Default::default();
         p.across = Default::default();
         p.error = None;
+        p.unseen = 0;
         p.expanded.clear();
         let path = p.path().to_owned();
         if new {
@@ -369,6 +374,10 @@ impl Browser {
             "Open" => self.open(false, cx),
             "Reload" => self.load(self.active, cx),
             // Columns of folders have nothing in common to choose from.
+            "Select All" if let Some(hits) = self.typed_paths() => {
+                self.end_typing();
+                self.current().selected = hits.into()
+            }
             "Select All" => {
                 self.current().selected = p
                     .rows
@@ -439,12 +448,22 @@ impl Browser {
         if key == "escape" && !self.pane().query.is_empty() {
             return self.end_search(cx);
         }
+        if self.is_typing() && !m.modified() {
+            match key {
+                "escape" => {
+                    self.end_typing();
+                    return cx.notify();
+                }
+                "backspace" => return self.type_name(None, cx),
+                "space" if self.wants_space() => return self.type_name(Some(" "), cx),
+                _ => {}
+            }
+        }
         // With a command key these are in the menus.
         let cmd = match key {
             "tab" if !m.modified() => "Other Pane",
             "enter" if !m.modified() => "Rename",
-            // In the middle of typing a name a space is part of it.
-            "space" if !m.modified() && self.typing.0.elapsed().as_secs() > 0 => "Quick Look",
+            "space" if !m.modified() => "Quick Look",
             _ if m.platform || m.control => return,
             _ => "",
         };
@@ -489,23 +508,17 @@ impl Browser {
                 let Some(ch) = k.key_char.as_ref() else {
                     return;
                 };
-                if self.typing.0.elapsed().as_secs() > 0 {
-                    self.typing.1.clear()
-                }
-                self.typing.0 = Instant::now();
-                self.typing.1.push_str(&ch.to_lowercase());
-                let Some(i) = self
-                    .pane()
-                    .rows
-                    .iter()
-                    .position(|r| r.name.to_lowercase().starts_with(&self.typing.1))
-                else {
+                // Anything else that has no letter has no file either.
+                if ch.chars().any(char::is_control) {
                     return;
-                };
-                i
+                }
+                let letter = ch.clone();
+                return self.type_name(Some(&letter), cx);
             }
         };
+        self.end_typing();
         self.current().select(i.min(last), m);
+        self.current().by_keys = true;
         self.follow(cx);
         cx.notify();
     }

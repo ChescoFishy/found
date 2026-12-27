@@ -6,6 +6,8 @@ use theme::look;
 use view::*;
 
 pub const WIDTH: f32 = 230.;
+/// The narrowest and widest the last column gets when it has to be scrolled to.
+const SHEET: [f32; 2] = [250., 340.];
 
 #[derive(Default)]
 pub struct Level {
@@ -15,6 +17,7 @@ pub struct Level {
     pub chosen: PathBuf,
     pub scroll: UniformListScrollHandle,
     pub error: Option<i32>,
+    pub unseen: usize,
 }
 impl Pane {
     /// The folder the pane was opened at. Its view options hold for all.
@@ -59,6 +62,7 @@ impl Pane {
                 rows: self.rows.clone(),
                 scroll: self.scroll.clone(),
                 error: self.error,
+                unseen: self.unseen,
             });
             self.selected.clear();
             next
@@ -69,6 +73,7 @@ impl Pane {
         self.rows = to.rows;
         self.scroll = to.scroll;
         self.error = to.error;
+        self.unseen = to.unseen;
         self.cursor = self
             .rows
             .iter()
@@ -82,26 +87,56 @@ impl Pane {
         self.before.clear();
         self.after = None
     }
-    /// The folder whose contents belong in the next column.
-    fn next(&self) -> Option<PathBuf> {
+    /// The only one chosen, which has something to show in the next column.
+    fn sole(&self) -> Option<&Entry> {
         let one =
             self.selected.iter().next().filter(|_| {
                 self.opts.mode == 2 && self.query.is_empty() && self.selected.len() == 1
             })?;
         let known = self.cursor.and_then(|j| self.rows.get(j));
-        let e = known
+        known
             .filter(|e| e.path == *one)
-            .or_else(|| self.rows.iter().find(|e| e.path == *one))?;
-        e.is_folder().then(|| one.clone())
+            .or_else(|| self.rows.iter().find(|e| e.path == *one))
+    }
+    /// The folder whose contents belong in the next column.
+    fn next(&self) -> Option<PathBuf> {
+        self.sole()
+            .filter(|e| e.is_folder())
+            .map(|e| e.path.clone())
+    }
+    /// How wide the column about a chosen file is: what the others leave, and
+    /// never so much that the file itself would be out of sight. A narrow pane
+    /// has no room for it.
+    fn sheet(&self, column: f32) -> Option<f32> {
+        let room = self.room();
+        let most = room - column;
+        if most < SHEET[0] || !self.sole().is_some_and(|e| !e.is_folder()) {
+            return None;
+        }
+        let left = room - column * (self.before.len() + 1) as f32;
+        Some(left.max(SHEET[1].min(most)).floor())
     }
 }
 impl Browser {
+    fn column_width(&self) -> f32 {
+        (WIDTH * self.settings.zoom.max(1.0)).round()
+    }
+    /// Whether the last column is about a file. The inspector says the same
+    /// and more, so while it is open there is no need for both.
+    pub fn shows_sheet(&self, i: usize) -> bool {
+        let told = self.info_open > 0. && self.active == i;
+        !told && self.panes[i].sheet(self.column_width()).is_some()
+    }
     /// The selection changed: show what is inside it, if it is a folder.
     pub fn follow(&mut self, cx: &mut Cx) {
         self.follow_in(self.active, cx)
     }
     pub fn follow_in(&mut self, i: usize, cx: &mut Cx) {
         let p = &mut self.panes[i];
+        if p.sole().is_some_and(|e| !e.is_folder()) {
+            // Behind the last of the columns, where the file is told about.
+            p.across.scroll_to_item(p.before.len() + 1)
+        }
         let next = p.next();
         if p.after.as_ref().map(|l| &l.path) != next.as_ref() {
             p.after = None;
@@ -114,10 +149,13 @@ impl Browser {
         let folder = path.clone();
         let task = cx.background_executor().spawn(async move {
             let watch = platform::watch::Watch::new(&folder, []).ok();
-            (listing::list_with_hidden(&folder, hidden, o.order()), watch)
+            let rows = listing::list_with_hidden(&folder, hidden, o.order());
+            let empty = rows.as_ref().is_ok_and(Vec::is_empty);
+            let unseen = empty.then(|| files::notice::unseen(&folder, hidden));
+            (rows, unseen.unwrap_or_default(), watch)
         });
         cx.spawn(async move |this, cx| {
-            let (rows, watch) = task.await;
+            let (rows, unseen, watch) = task.await;
             let watch = this.update(cx, |app, cx| {
                 let p = app.panes.iter_mut().find(|p| p.ticket == ticket)?;
                 if p.next().as_ref() != Some(&path) {
@@ -130,6 +168,7 @@ impl Browser {
                     path: path.clone(),
                     chosen: PathBuf::new(),
                     scroll,
+                    unseen,
                 });
                 cx.notify();
                 let (watch, stop) =
@@ -175,21 +214,67 @@ impl Browser {
         self.follow(cx);
         cx.notify()
     }
-    pub fn columns_view(&self, i: usize, cx: &mut Cx) -> Div {
+    /// The column about a chosen file, after all the others.
+    fn sheet_view(&mut self, i: usize, cx: &mut Cx) -> Option<Stateful<Div>> {
+        if !self.shows_sheet(i) {
+            return None;
+        }
+        let width = self.panes[i].sheet(self.column_width())?;
+        let view = self.details_view(i, inspector::Place::Column, cx);
+        Some(
+            div()
+                .id(("sheet", i))
+                .role(Role::Complementary)
+                .aria_label(tr("Info"))
+                .w(px(width))
+                .flex_shrink_0()
+                .h_full()
+                .child(view)
+                // It belongs to the file, so clicking it keeps that chosen.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, w, cx| {
+                        cx.stop_propagation();
+                        app.leave_field(w, cx);
+                        app.activate(i, cx)
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |app, _, w, cx| {
+                        cx.stop_propagation();
+                        app.leave_field(w, cx);
+                        app.activate(i, cx);
+                        app.current().pick();
+                        app.file_menu(w, cx)
+                    }),
+                ),
+        )
+    }
+    pub fn columns_view(&mut self, i: usize, cx: &mut Cx) -> Div {
         let t = look();
+        let sheet = self.sheet_view(i, cx);
         let p = &self.panes[i];
+        let width = self.column_width();
         let count = p.before.len() + 1 + usize::from(p.after.is_some());
         let columns: Vec<_> = (0..count)
             .map(|n| {
                 let active = n == p.before.len();
                 let rows = p.rows_at(n);
-                let (path, scroll, error) = match (p.before.get(n), &p.after) {
-                    (Some(l), _) => (l.path.clone(), &l.scroll, l.error),
-                    (None, Some(l)) if !active => (l.path.clone(), &l.scroll, l.error),
-                    _ => (p.path().to_owned(), &p.scroll, p.error),
+                let (path, scroll, error, unseen) = match (p.before.get(n), &p.after) {
+                    (Some(l), _) => (l.path.clone(), &l.scroll, l.error, l.unseen),
+                    (None, Some(l)) if !active => (l.path.clone(), &l.scroll, l.error, l.unseen),
+                    _ => (p.path().to_owned(), &p.scroll, p.error, p.unseen),
                 };
                 let inside = if rows.is_empty() {
-                    self.notice(i, error, active && p.loading, cx)
+                    let why = files::notice::Why {
+                        error,
+                        unseen,
+                        active,
+                        loading: active && p.loading,
+                        narrow: true,
+                    };
+                    self.notice(i, &path, why, cx)
                 } else {
                     let list = uniform_list(
                         ("column", (i << 8) + n),
@@ -204,7 +289,7 @@ impl Browser {
                     self.scrolled(("column-bar", n), list, scroll, cx)
                 };
                 drag::target(div().id(("place", n)), path, cx)
-                    .w(px((WIDTH * self.settings.zoom.max(1.0)).round()))
+                    .w(px(width))
                     .flex_shrink_0()
                     .h_full()
                     .border_r_1()
@@ -245,7 +330,8 @@ impl Browser {
                 .overflow_x_scroll()
                 .restrict_scroll_to_axis()
                 .track_scroll(&p.across)
-                .children(columns),
+                .children(columns)
+                .children(sheet),
         )
     }
 }
@@ -286,5 +372,30 @@ mod tests {
         p.fold();
         assert_eq!(p.path(), root);
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[::core::prelude::v1::test]
+    fn a_file_gets_the_room_that_is_left() {
+        let dir = std::env::temp_dir().join("found-gpui-sheet");
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::write(dir.join("one.txt"), "1").unwrap();
+        let o = settings::Options::default();
+        let mut p = Pane::new(dir.clone());
+        p.opts.mode = 2;
+        p.rows = Arc::new(listing::list(&dir, true, o.order()).unwrap());
+        let file = p.rows.iter().position(|e| !e.is_dir).unwrap();
+        p.fit(900.);
+        assert_eq!(p.sheet(230.), None, "nothing is chosen");
+        p.select(1 - file, Modifiers::default());
+        assert_eq!(p.sheet(230.), None, "a folder has a column of its own");
+        p.select(file, Modifiers::default());
+        assert_eq!(p.sheet(230.), Some(p.room() - 230.));
+        // Behind many columns it is scrolled to, and the file stays in sight.
+        p.before = (0..5).map(|_| Level::default()).collect();
+        assert_eq!(p.sheet(230.), Some(SHEET[1]));
+        p.fit(500.);
+        assert!(p.sheet(230.).unwrap() + 230. <= p.room());
+        p.fit(430.);
+        assert_eq!(p.sheet(230.), None, "too narrow");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -5,14 +5,18 @@ use settings::{Column, FIELDS};
 use theme::{GridMark, Mark, look};
 use view::*;
 
+mod counts;
 mod grid;
 mod header;
 mod marquee;
-mod notice;
+pub mod notice;
 mod scroll;
+mod typed;
+pub use counts::Count;
 pub use grid::Grid;
 pub use marquee::Marquee;
 pub use scroll::scroll_to;
+pub use typed::Typed;
 
 /// How something chosen stands out: where the keyboard is, or elsewhere.
 #[derive(Clone, Copy, PartialEq)]
@@ -24,8 +28,24 @@ enum Shade {
 /// Room for the sort mark and the chevron.
 pub const COMPACT: f32 = 600.;
 
+/// Digits of one width, so that dates and sizes line up under each other.
+fn even_digits() -> FontFeatures {
+    static EVEN: std::sync::LazyLock<FontFeatures> =
+        std::sync::LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+    EVEN.clone()
+}
 fn list_margin() -> f32 {
     if look().theme.chrome.table { 5. } else { 4. }
+}
+
+/// What a detail keeps from the next one. Numbers end right before it, so
+/// they need more.
+fn ending(table: bool, ends: bool) -> f32 {
+    match (table, ends) {
+        (true, _) => 14.,
+        (false, true) => 16.,
+        (false, false) => 10.,
+    }
 }
 
 impl Pane {
@@ -108,8 +128,19 @@ impl Browser {
         }
     }
     /// The name as shown. Extensions carry less weight, or none at all.
-    fn title(&self, e: &Entry, shade: Shade) -> StyledText {
-        self.styled(self.shown_name(e).into(), e, shade)
+    fn title(&self, i: usize, e: &Entry, shade: Shade) -> StyledText {
+        self.styled(i, self.shown_name(e).into(), e, shade)
+    }
+    /// Where the arrow keys go on from, if the selection doesn't show it: it
+    /// is one of many, or not chosen at all.
+    fn is_cursor(&self, i: usize, n: usize, j: usize, chosen: bool) -> bool {
+        let p = &self.panes[i];
+        p.by_keys
+            && self.front
+            && self.active == i
+            && n == p.before.len()
+            && p.cursor == Some(j)
+            && (!chosen || p.selected.len() > 1)
     }
     fn shown_name(&self, e: &Entry) -> String {
         let mut full = name(&e.path);
@@ -122,13 +153,24 @@ impl Browser {
         full
     }
     /// `text` is the name, or as much of it as fits.
-    fn styled(&self, text: SharedString, e: &Entry, shade: Shade) -> StyledText {
+    fn styled(&self, i: usize, text: SharedString, e: &Entry, shade: Shade) -> StyledText {
         let t = look();
+        let typed = self.typed_part(i, &text).map(|part| {
+            let line = UnderlineStyle {
+                thickness: px(1.5),
+                ..Default::default()
+            };
+            let mark = HighlightStyle {
+                underline: Some(line),
+                ..Default::default()
+            };
+            (part, mark)
+        });
         let ext = platform::extension(&text).len();
         let harmless =
             self.settings.hide_extensions && platform::can_hide_extension(&name(&e.path));
         if t.theme.chrome.table || e.is_dir || harmless || ext == 0 {
-            return StyledText::new(text);
+            return StyledText::new(text).with_highlights(typed);
         }
         // gpui mixes a translucent color with the one already there.
         let list = theme::over(t.list, t.window);
@@ -142,7 +184,8 @@ impl Browser {
             ..Default::default()
         };
         let range = text.len() - ext - 1..text.len();
-        StyledText::new(text).with_highlights([(range, dim)])
+        let both = combine_highlights([(range, dim)], typed).collect::<Vec<_>>();
+        StyledText::new(text).with_highlights(both)
     }
     fn dots(&mut self, e: &Entry, on: Rgba, cx: &mut Cx) -> Option<Div> {
         let colors = self.tags_of(e, cx);
@@ -208,9 +251,19 @@ impl Browser {
     /// A line of the list or of a column: what they share is the name.
     fn line(&mut self, i: usize, n: usize, j: usize, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
-        let p = &self.panes[i];
-        let rows = p.rows_at(n);
+        let rows = self.panes[i].rows_at(n);
         let e = &rows[j];
+        let hidden = self.panes[i].hidden;
+        let counted = self.panes[i].fields.iter().any(|(field, _)| *field == 3)
+            && self.panes[i].sizes == settings::FolderSizes::Off
+            && !t.theme.chrome.table
+            && e.is_folder();
+        let items = if counted {
+            self.count_of(e, hidden, cx)
+        } else {
+            None
+        };
+        let p = &self.panes[i];
         let list = p.opts.mode == 1;
         let table = t.theme.chrome.table;
         let chosen = p.is_chosen(n, &e.path);
@@ -224,11 +277,13 @@ impl Browser {
             Shade::Chosen if n < p.before.len() => Shade::Idle,
             shade => shade,
         };
-        let ink = if shade == Shade::Chosen {
-            t.chosen
-        } else {
-            t.ink
+        let faint = e.is_hidden || self.cut.contains(&e.path);
+        let ink = match shade {
+            Shade::Chosen => t.chosen,
+            _ if faint => t.soft,
+            _ => t.ink,
         };
+        let cursor = self.is_cursor(i, n, j, chosen);
         let depth = if list && p.query.is_empty() {
             e.path
                 .strip_prefix(p.path())
@@ -239,7 +294,6 @@ impl Browser {
         let open = p.expanded.contains(&e.path);
         let folder = e.is_folder();
         let nested = list && p.query.is_empty();
-        let faint = e.is_hidden || self.cut.contains(&e.path);
         let fields = if list { p.fields.clone() } else { vec![] };
         // Keep the disclosure, icon and a readable name inside their column
         // even when the tree is many levels deep.
@@ -296,7 +350,7 @@ impl Browser {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_middle()
-                        .child(self.title(e, shade)),
+                        .child(self.title(i, e, shade)),
                 )
                 .children(dots)
                 .into_any_element()
@@ -318,7 +372,9 @@ impl Browser {
                 1 => platform::date(e.modified, self.settings.dates),
                 2 => platform::date(e.created, self.settings.dates),
                 3 if e.is_dir && !show_sizes && table => "--".into(),
-                3 if e.is_dir && !show_sizes => "–".into(),
+                3 if e.is_dir && !show_sizes => {
+                    items.map_or("–".into(), |n| counts::words(n).into())
+                }
                 3 if table && e.size == Some(0) && !e.size_estimated => tr("Zero bytes").into(),
                 3 => platform::size_text(e.size, e.size_estimated),
                 4 => SharedString::from(platform::kind(e)),
@@ -327,20 +383,27 @@ impl Browser {
                 6 => e.opens.to_string().into(),
                 _ => location(e, self.panes[i].path()).into(),
             };
+            let ends = field == 3 || field == 6 || compact;
             div()
                 .w(px(width))
                 .flex_shrink_0()
-                .pr(px(if table { 14. } else { 10. }))
+                .pr(px(ending(table, ends)))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .font_family(t.theme.details)
                 .text_size(px(detail_size))
                 .text_color(soft)
-                .when(field == 3 || field == 6 || compact, |d| d.text_right())
+                .font_features(even_digits())
+                .when(ends, |d| d.text_right())
                 .child(text)
         });
+        let shape = |color: Rgba| theme::plate(mark, t.theme.list.gap, color, None, [false; 2]);
+        let hover = t.hover;
+        // Finder's own table has none.
+        let hovers = shade == Shade::Plain && !table && !renaming;
         let cell = row()
+            .group("line")
             .relative()
             .w_full()
             .h(px(height))
@@ -348,14 +411,9 @@ impl Browser {
             .when(table && list, |d| d.pl(px(12.)).pr(px(3.)))
             .text_color(ink)
             // In the shape a chosen row has, as in Finder.
-            .when_some(back, |d, stripe| {
-                d.child(theme::plate(
-                    mark,
-                    t.theme.list.gap,
-                    stripe,
-                    None,
-                    [false; 2],
-                ))
+            .when_some(back, |d, stripe| d.child(shape(stripe)))
+            .when(hovers, |d| {
+                d.child(shape(rgba(0)).group_hover("line", move |s| s.bg(hover)))
             })
             .when_some(t.row_line.filter(|_| list), |d, line| {
                 // A border would shorten the selection by a pixel, splitting
@@ -369,6 +427,19 @@ impl Browser {
                     theme::plate(mark, t.theme.list.gap, paint(fill), Some(line), joins),
                     "line-selection",
                 ))
+            })
+            .when(cursor, |d| {
+                let color = if shade == Shade::Chosen {
+                    t.chosen
+                } else {
+                    t.accent
+                };
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(shape(rgba(0)).border(px(1.5)).border_color(color)),
+                )
             })
             .when(nested, |d| {
                 let chevron = if !folder {
@@ -484,6 +555,8 @@ impl Browser {
                 app.leave_field(w, cx);
                 app.activate(i, cx);
                 app.current().enter(n);
+                app.current().by_keys = false;
+                app.end_typing();
                 let m = event.modifiers;
                 app.forced = false;
                 app.pressed = (event.click_count == 1).then(|| pressed.clone());
@@ -546,11 +619,23 @@ impl Browser {
         )
     }
     /// What a pane shows, without its bar.
-    pub fn body(&self, i: usize, cx: &mut Cx) -> Div {
+    pub fn body(&mut self, i: usize, cx: &mut Cx) -> Div {
+        let p = &self.panes[i];
+        let columns = p.opts.mode == 2 && p.shows_columns();
+        let columns = columns.then(|| self.columns_view(i, cx));
         let p = &self.panes[i];
         let content = match p.opts.mode {
-            2 if p.shows_columns() => self.columns_view(i, cx),
-            _ if p.rows.is_empty() => self.notice(i, p.error, p.loading, cx),
+            _ if let Some(columns) = columns => columns,
+            _ if p.rows.is_empty() => {
+                let why = notice::Why {
+                    error: p.error,
+                    loading: p.loading,
+                    unseen: p.unseen,
+                    narrow: p.room() < 280.,
+                    active: true,
+                };
+                self.notice(i, p.path(), why, cx)
+            }
             mode => {
                 let cols = p.columns;
                 let n = p.rows.len();
@@ -612,6 +697,7 @@ impl Browser {
             .child(self.swipes(i, cx))
             .child(content)
             .children(self.swipe_arrow(i))
+            .children(self.typed_view(i))
             .children(self.zoom_bar(i, cx))
             .on_mouse_down(
                 MouseButton::Right,
