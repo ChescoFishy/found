@@ -1,4 +1,196 @@
 //! Almost nothing but the files.
 use super::*;
 
-pub(super) static THEMES: &[Theme] = &[];
+/// A second tab brings the tab strip with it. Until then the path is enough.
+const QUIET: Theme = Theme {
+    chrome: Chrome {
+        group: Group::Minimal,
+        tabs: TabStyle::Underline,
+        tools: ToolStyle::Bare,
+        single_tab: false,
+        gradient: 0,
+        ..FOUND.chrome
+    },
+    glass: false,
+    modern: false,
+    bar: Bar {
+        line: false,
+        ..FOUND.bar
+    },
+    ..FOUND
+};
+
+pub(super) static THEMES: &[Theme] = &[Theme {
+    name: "Air",
+    idea: "A single line marks the selected row.",
+    colors: [
+        Colors {
+            window: 0xFFFFFF_FF,
+            sidebar: 0xFFFFFF_FF,
+            list: 0xFFFFFF_FF,
+            bar: 0xFFFFFF_FF,
+            stripe: 0,
+            card: 0,
+            ink: 0x191A1C_FF,
+            ink_soft: 0x5C6063_FF,
+            ink_faint: 0x7A7D80_FF,
+            line: 0,
+            accent: 0x292B2D_FF,
+            selection: 0xDEE1E4_FF,
+            selection_ink: 0x0D0D0F_FF,
+            selection_ink_soft: 0x424446_FF,
+            selection_mark: 0x292B2D_FF,
+            selection_idle: 0xE9EBED_FF,
+            hover: 0x17191B_0C,
+            sidebar_ink: 0x353639_FF,
+            sidebar_ink_soft: 0x616366_FF,
+            sidebar_icon: 0x55585A_FF,
+            sidebar_selection: 0xECEDEE_FF,
+            sidebar_selection_ink: 0x191A1C_FF,
+        },
+        Colors {
+            window: 0x141516_FF,
+            sidebar: 0x141516_FF,
+            list: 0x141516_FF,
+            bar: 0x141516_FF,
+            stripe: 0,
+            card: 0,
+            ink: 0xF1F2F3_FF,
+            ink_soft: 0xB1B5B9_FF,
+            ink_faint: 0x909397_FF,
+            line: 0,
+            accent: 0xE3E6E9_FF,
+            selection: 0x3D4146_FF,
+            selection_ink: 0xFFFFFF_FF,
+            selection_ink_soft: 0xDADCDE_FF,
+            selection_mark: 0xE3E6E9_FF,
+            selection_idle: 0x2B2D30_FF,
+            hover: 0xFFFFFF_10,
+            sidebar_ink: 0xDADDE0_FF,
+            sidebar_ink_soft: 0xA9AEB2_FF,
+            sidebar_icon: 0xCDD0D4_FF,
+            sidebar_selection: 0x2A2D2F_FF,
+            sidebar_selection_ink: 0xF2F5F7_FF,
+        },
+    ],
+    family: SYSTEM,
+    details: SYSTEM,
+    name_size: 14.,
+    name_weight: FontWeight(400.),
+    folder_weight: FontWeight(500.),
+    detail_size: 12.,
+    compact: false,
+    chrome: Chrome {
+        tabs: TabStyle::Underline,
+        heads: HeadStyle::Plain,
+        corner: 4.,
+        folder: Some(air),
+        sidebar_width: 206.,
+        ..QUIET.chrome
+    },
+    side: Side {
+        icons: Icons::Outline,
+        icon: 14.,
+        row: 32.,
+        size: 13.,
+        weight: FontWeight(400.),
+        header: 11.,
+        header_weight: FontWeight(600.),
+        mark: Mark::Underline {
+            inset: 0.,
+            width: 1.,
+        },
+    },
+    list: List {
+        row: 32.,
+        gap: 0.,
+        icon: 20.,
+        lines: false,
+        mark: Mark::Underline {
+            inset: 10.,
+            width: 1.,
+        },
+    },
+    grid: Grid {
+        mark: GridMark::Cell,
+        size: 13.,
+        padding: 46.,
+        narrowest: 122.,
+        gap: 8.,
+        margin: 14.,
+        corner: 4.,
+        label_corner: 4.,
+    },
+    bar: Bar {
+        top: false,
+        height: 32.,
+        slash: true,
+        size: 11.5,
+        step_corner: 4.,
+        ..QUIET.bar
+    },
+    quick: 85,
+    standard: 155,
+    travel: 6.,
+    ..QUIET
+}];
+
+/// At 20 points the one-point stroke sits on whole pixels, even at 1×.
+fn air(dark: bool, small: bool) -> String {
+    let ink = if dark { "DDE0E2" } else { "37393B" };
+    let width = if small { 5 } else { 3 };
+    format!(
+        r##"<path fill="none" stroke="#{ink}" stroke-width="{width}" stroke-linejoin="round" d="M7.5 75V25Q7.5 17.5 15 17.5H37.5L47.5 27.5H85Q92.5 27.5 92.5 35V75Q92.5 82.5 85 82.5H15Q7.5 82.5 7.5 75Z"/>"##
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Soft type and the accent keep their intended weights after balancing.
+    #[::core::prelude::v1::test]
+    fn quiet_colors_need_no_adjustment() {
+        for theme in THEMES {
+            let id = index(theme.name).unwrap();
+            for dark in [false, true] {
+                let t = resolve(id, dark, false, Touches::default());
+                let c = &theme.colors[usize::from(dark)];
+                for (ink, seen) in [
+                    (c.ink, t.ink),
+                    (c.ink_soft, t.soft),
+                    (c.ink_faint, t.faint),
+                    (c.accent, t.accent_text),
+                    (c.accent, t.accent_fill),
+                    (c.selection_ink, t.chosen),
+                    (c.selection_ink_soft, t.chosen_soft),
+                    (c.sidebar_ink, t.side_ink),
+                    (c.sidebar_ink_soft, t.side_soft),
+                    (c.sidebar_icon, t.side_icon),
+                    (c.sidebar_selection_ink, t.side_chosen),
+                ] {
+                    assert_eq!(rgba(ink), seen, "{} dark={dark} {ink:08x}", theme.name);
+                }
+            }
+        }
+    }
+
+    /// Check the face of each folder, including in the pane without focus.
+    #[::core::prelude::v1::test]
+    fn folders_stand_out_in_both_panes() {
+        for theme in THEMES {
+            for dark in [false, true] {
+                let c = &theme.colors[usize::from(dark)];
+                for small in [false, true] {
+                    let shape = theme.chrome.folder.unwrap()(dark, small);
+                    let face = shape.rsplit_once('#').unwrap().1;
+                    let color = rgb(u32::from_str_radix(&face[..6], 16).unwrap());
+                    for ground in [c.list, c.selection, c.selection_idle] {
+                        let ratio = contrast(color, rgba(ground));
+                        assert!(ratio >= 3., "{} on {ground:08x}: {ratio}", theme.name);
+                    }
+                }
+            }
+        }
+    }
+}

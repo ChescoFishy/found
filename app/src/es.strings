@@ -839,3 +839,6 @@
 
 /* The first day: what was missing when using all of it */
 "No room for Info" = "Sin espacio para Información";
+
+/* Quiet themes */
+"A single line marks the selected row." = "Una sola línea marca la fila seleccionada.";
