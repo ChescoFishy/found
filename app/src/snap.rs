@@ -102,7 +102,8 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
   --settings JSON            merged over the default settings, as in settings.json
   --sheet N                  one picture with all shots, N next to each other
   --time N                   also draw N more frames and say how long one takes
-  --do STEP                  repeatable, in order:
+  --do STEP                  repeatable, in order; with a + before it (+key:tab)
+                             before anything can answer the one before:
       run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
       move:X,Y  drag:X1,Y1,X2,Y2  hold:X1,Y1,X2,Y2 (a drag not let go)
       select:NAME[,NAME…]  wait:MS  go:FOLDER (in the home)
@@ -374,9 +375,11 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     let app = inside.unwrap();
     let mut stage = Stage { cx, any, app };
     stage.settle(400);
-    for step in &shot.steps {
-        stage.act(step);
-        stage.settle(120);
+    for (n, step) in shot.steps.iter().enumerate() {
+        stage.act(step.strip_prefix('+').unwrap_or(step));
+        if !shot.steps.get(n + 1).is_some_and(|s| s.starts_with('+')) {
+            stage.settle(120);
+        }
     }
     // Icons and previews come from threads of macOS.
     for _ in 0..6 {
