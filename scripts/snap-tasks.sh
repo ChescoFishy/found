@@ -60,6 +60,18 @@ task "a click elsewhere ends a field" $orbit select:notes.txt key:enter click:25
     key:cmd-f 'expect:panel "Find"' click:25,286 'expect:panel ""'
 task "no archive of several folders" $orbit key:cmd-f type:o wait:600 key:down key:cmd-a \
     'offered:!Compress' offered:Copy
+task "the other pane goes with its folder" $orbit key:shift-cmd-2 go: select:Projects menu:Rename type:sun \
+    key:enter wait:500 'expect:"sun/orbit" of 16'
+task "another tab goes with its folder" $orbit key:cmd-t go: select:Projects menu:Rename type:sun \
+    key:enter wait:500 key:ctrl-tab wait:300 'expect:* "sun/orbit" of 16'
+task "a pane leaves what is in the trash" $orbit key:shift-cmd-2 go: select:Projects key:cmd-backspace \
+    wait:500 'expect:!Projects' key:cmd-z wait:500 'expect:!panel "Error"'
+task "another window goes with its folder" $orbit window:new go: select:Projects menu:Rename type:sun \
+    key:enter wait:500 window:0 wait:300 'expect:* "sun/orbit" of 16'
+task "found in another window" $orbit key:cmd-f type:notes wait:900 window:new go:$orbit \
+    select:notes.txt key:cmd-backspace wait:900 window:0 'expect:!notes.txt'
+task "no name for what moved away" $orbit select:notes.txt key:cmd-backspace "+run:Rename" wait:500 \
+    'expect:panel ""'
 # What comes before the answer to what was typed.
 task "nothing found is not everything" $orbit type:zq key:cmd-a 'expect:chosen 0'
 task "return before the results" $orbit key:cmd-f type:main wait:600 key:cmd-a "type:config" \

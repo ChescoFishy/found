@@ -100,6 +100,17 @@ impl Work {
             Self::Empty | Self::Layout(_) | Self::Views(_) => vec![],
         }
     }
+    /// What is not there any more once it is done, and nowhere to follow to.
+    pub fn takes_away(&self, errors: &[(PathBuf, String)]) -> Vec<PathBuf> {
+        match self.operation() {
+            Self::Trash(paths) | Self::Delete(paths, _) => {
+                let failed: HashSet<_> = errors.iter().map(|(p, _)| p).collect();
+                let gone = paths.iter().filter(|p| !failed.contains(p));
+                gone.cloned().collect()
+            }
+            _ => vec![],
+        }
+    }
     /// How many items it is about.
     pub fn len(&self) -> usize {
         match self {

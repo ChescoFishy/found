@@ -14,6 +14,8 @@ pub struct Watch {
     queue: File,
     /// The first folder, which can be followed when it moves.
     root: Option<File>,
+    /// Those it is in: with one of them it moves too, which says nothing to it.
+    above: Vec<File>,
     _others: Vec<File>,
     _reader: UnixStream,
 }
@@ -38,6 +40,7 @@ impl Watch {
                 .open(path)
                 .ok()
         };
+        let above: Vec<File> = root.ancestors().skip(1).filter_map(open).collect();
         let root = open(root);
         let others: Vec<File> = others.into_iter().filter_map(|p| open(&p)).collect();
         let mut changes = vec![event(reader.as_raw_fd(), libc::EVFILT_READ, 0)];
@@ -46,6 +49,13 @@ impl Watch {
                 file.as_raw_fd(),
                 libc::EVFILT_VNODE,
                 libc::NOTE_WRITE | libc::NOTE_RENAME | libc::NOTE_DELETE | libc::NOTE_ATTRIB,
+            )
+        }));
+        changes.extend(above.iter().map(|file| {
+            event(
+                file.as_raw_fd(),
+                libc::EVFILT_VNODE,
+                libc::NOTE_RENAME | libc::NOTE_DELETE,
             )
         }));
         let armed = unsafe {
@@ -64,6 +74,7 @@ impl Watch {
         let watch = Self {
             queue,
             root,
+            above,
             _others: others,
             _reader: reader,
         };
@@ -89,10 +100,11 @@ impl Watch {
                     continue;
                 }
                 if n == 1 && ev.filter == libc::EVFILT_VNODE {
-                    let moved = self.root.as_ref().filter(|f| {
-                        ev.ident == f.as_raw_fd() as usize && ev.fflags & libc::NOTE_RENAME != 0
-                    });
-                    let _ = tx.try_send(moved.and_then(place));
+                    let is = |f: &File| ev.ident == f.as_raw_fd() as usize;
+                    let moved = ev.fflags & libc::NOTE_RENAME != 0
+                        && self.root.iter().chain(&self.above).any(is);
+                    let root = self.root.as_ref().filter(|_| moved);
+                    let _ = tx.try_send(root.and_then(place));
                 }
                 break;
             }

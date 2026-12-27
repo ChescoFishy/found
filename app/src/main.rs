@@ -174,6 +174,8 @@ impl Browser {
             cx.notify()
         })
         .detach();
+        let this = cx.weak_entity();
+        cx.global_mut::<jobs::Jobs>().tell(this);
         cx.observe_global::<jobs::Jobs>(|app, cx| {
             let now = undoable(cx);
             if std::mem::replace(&mut app.undoable, now) != now || app.editing_sidebar() {

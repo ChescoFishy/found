@@ -215,6 +215,16 @@ impl Tabs {
             ..Default::default()
         }
     }
+    /// Whether a folder moved that is shown in one of them.
+    pub fn follow(&mut self, moves: &load::Moves) -> bool {
+        let closed = self.closed.iter_mut().map(|(_, t)| t);
+        let all = self.open.iter_mut().chain(closed);
+        let mut found = false;
+        for h in all.flat_map(|t| &mut t.panes) {
+            found |= h.follow(moves)
+        }
+        found
+    }
     pub fn can_reopen(&self) -> bool {
         !self.closed.is_empty()
     }

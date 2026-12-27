@@ -66,6 +66,19 @@ impl History {
             }
         }
     }
+    /// Whether the folder on show moved. How it looked is about old paths.
+    pub fn follow(&mut self, moves: &load::Moves) -> bool {
+        for stop in self.back.iter_mut().chain(&mut self.forward) {
+            if let Some(to) = moves.place(&stop.path) {
+                (stop.path, stop.seen) = (to, None)
+            }
+        }
+        let Some(to) = moves.folder(&self.path) else {
+            return false;
+        };
+        (self.path, self.here) = (to, None);
+        true
+    }
     pub fn step(&mut self, forward: bool) -> bool {
         let next = if forward {
             self.forward.pop()

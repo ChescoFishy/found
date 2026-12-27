@@ -5,6 +5,7 @@ use found_core::{
     job::State,
     ops::{Action, Conflict},
 };
+use load::Moves;
 use locale::{count, trf};
 use operations::{Outcome, Question, Work};
 use std::{sync::atomic::Ordering::Relaxed, time::Duration};
@@ -34,11 +35,17 @@ pub struct Jobs {
     /// Undo pressed again while the last one is still at work.
     waiting: std::collections::VecDeque<bool>,
     next: u64,
+    windows: Vec<WeakEntity<Browser>>,
     /// Goes up whenever undo would take back something else than before.
     turn: u64,
 }
 impl Global for Jobs {}
 impl Jobs {
+    /// Work in any window can move what this one shows.
+    pub fn tell(&mut self, window: WeakEntity<Browser>) {
+        self.windows.retain(|w| w.upgrade().is_some());
+        self.windows.push(window)
+    }
     /// Editing the sidebar or the toolbar must never undo a file operation.
     pub fn layout_edit(&self, name: &str, redo: bool) -> bool {
         let stack = if redo { &self.redo } else { &self.undo };
@@ -309,7 +316,17 @@ impl Browser {
                 }
                 ticks
             });
+            let moves = Moves::new(&out.moved, work.takes_away(&out.errors));
+            cx.update(|cx| {
+                for w in cx.global::<Jobs>().windows.clone() {
+                    if w != this {
+                        w.update(cx, |app, cx| app.changed_elsewhere(&moves, cx))
+                            .ok();
+                    }
+                }
+            });
             let next = this.update(cx, |app, cx| {
+                app.follow_moves(&moves, cx);
                 app.finished(&work, step, then, out, offer, cx);
                 let jobs = cx.global_mut::<Jobs>();
                 if step == Step::New {

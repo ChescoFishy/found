@@ -66,12 +66,66 @@ fn nearest(path: &Path) -> PathBuf {
         .unwrap_or(Path::new("/"))
         .to_owned()
 }
+/// What some work did to folders that may be on show somewhere.
+pub struct Moves {
+    to: HashMap<PathBuf, PathBuf>,
+    gone: HashSet<PathBuf>,
+}
+impl Moves {
+    pub fn new(moved: &operations::Pairs, gone: Vec<PathBuf>) -> Self {
+        Self {
+            to: moved.iter().cloned().collect(),
+            gone: gone.into_iter().collect(),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.to.is_empty() && self.gone.is_empty()
+    }
+    /// Where something is now, if it moved or a folder it is in did.
+    pub fn place(&self, path: &Path) -> Option<PathBuf> {
+        let (from, to) = path.ancestors().find_map(|p| self.to.get_key_value(p))?;
+        let rest = path.strip_prefix(from).ok()?;
+        // Joining nothing would add a slash at the end.
+        Some(if rest.as_os_str().is_empty() {
+            to.clone()
+        } else {
+            to.join(rest)
+        })
+    }
+    /// The same for a folder on show, which cannot stay where nothing is.
+    pub fn folder(&self, path: &Path) -> Option<PathBuf> {
+        self.place(path).or_else(|| {
+            let lost = path.ancestors().any(|p| self.gone.contains(p));
+            lost.then(|| nearest(path)).filter(|p| p != path)
+        })
+    }
+}
 /// Which row comes where the one at `i` was, or after it.
 fn after(old: &[Entry], i: usize, index: &Index) -> usize {
     let next = old.iter().skip(i).find_map(|e| index.get(&e.path));
     next.copied().unwrap_or(index.len())
 }
 impl Pane {
+    fn follow(&mut self, moves: &Moves) -> bool {
+        let shown = self.history.path.clone();
+        let above = self.before.iter().any(|l| moves.folder(&l.path).is_some());
+        let went = self.history.follow(moves) || above;
+        if went {
+            self.back = None;
+            self.before.clear();
+            self.after = None
+        }
+        let inside = |p: &PathBuf| moves.place(p).unwrap_or_else(|| p.clone());
+        if went || self.expanded.iter().any(|p| moves.place(p).is_some()) {
+            self.expanded = self.expanded.iter().map(inside).collect()
+        }
+        if went || self.selected.iter().any(|p| moves.place(p).is_some()) {
+            let left = self.selected.iter().map(inside);
+            let left = left.filter(|p| !p.starts_with(&shown) || *shown == self.history.path);
+            self.selected = left.collect::<HashSet<_>>().into()
+        }
+        went
+    }
     /// Show other rows and keep to the same files: selection, cursor and the
     /// other end of a range stay with their paths.
     pub fn show(&mut self, rows: Arc<Vec<Entry>>, index: &Index, cx: &mut Cx) {
@@ -135,6 +189,39 @@ struct Reading {
     unseen: usize,
 }
 impl Browser {
+    /// Folders were moved, renamed or thrown away, here or in another window.
+    /// Every tab that shows one goes with it, and says whether one did.
+    pub fn follow_moves(&mut self, moves: &Moves, cx: &mut Cx) -> Vec<usize> {
+        if moves.is_empty() {
+            return vec![];
+        }
+        let mut found = self.tabs.follow(moves);
+        let mut panes = vec![];
+        for (i, p) in self.panes.iter_mut().enumerate() {
+            if p.follow(moves) {
+                panes.push(i)
+            }
+        }
+        found |= !panes.is_empty();
+        if found {
+            self.persist(cx);
+            cx.notify()
+        }
+        panes
+    }
+    /// The same after work in another window. What was found by a search can be
+    /// anywhere, and is not watched.
+    pub fn changed_elsewhere(&mut self, moves: &Moves, cx: &mut Cx) {
+        if self.page.is_some() {
+            return;
+        }
+        let went = self.follow_moves(moves, cx);
+        for i in 0..self.panes.len() {
+            if went.contains(&i) || !self.panes[i].query.is_empty() {
+                self.load(i, cx)
+            }
+        }
+    }
     pub fn load(&mut self, i: usize, cx: &mut Cx) {
         if !self.panes[i].query.is_empty() {
             return self.refresh_search(i, cx);
@@ -337,6 +424,9 @@ async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
     cx.background_executor()
         .timer(Duration::from_millis(70))
         .await;
+    // Into the Trash nobody wants to go with it, and it can't always be read.
+    let bin = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".Trash");
+    let moved = moved.filter(|p| !bin(p));
     let renamed = moved.is_some();
     let Ok(Some(path)) = this.update(cx, |app, _| {
         let p = app.panes.iter().find(|p| p.ticket == ticket)?;
