@@ -433,7 +433,7 @@ impl Browser {
             self.load(i, cx)
         }
         if !out.errors.is_empty() {
-            self.report(work, out.errors)
+            self.report(work, out.errors, !out.cancelled)
         } else if then.rename
             && let Some(path) = out.made.into_iter().next()
         {
@@ -442,10 +442,12 @@ impl Browser {
         self.scan_places(cx);
         cx.notify()
     }
-    pub fn report(&mut self, work: &Work, errors: Vec<(PathBuf, String)>) {
+    /// `whole` is false if it was stopped, so that nothing is said to be done
+    /// that is not.
+    pub fn report(&mut self, work: &Work, errors: Vec<(PathBuf, String)>, whole: bool) {
         let mut detail = operations::reasons(&errors);
         // A batch rename goes back to the start instead of stopping halfway.
-        if errors.len() < work.len() && !matches!(work.operation(), Work::Rename(_)) {
+        if whole && errors.len() < work.len() && !matches!(work.operation(), Work::Rename(_)) {
             detail = format!("{detail}\n\n{}", tr("Everything else is done."))
         }
         self.fail(work.failed(&errors), detail)

@@ -543,7 +543,7 @@ fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
         "trouble" => {
             let file = inside("orbit-0.4.1.dmg");
             let work = operations::Work::Compress(vec![file.clone()]);
-            app.report(&work, vec![(file, platform::error(28))])
+            app.report(&work, vec![(file, platform::error(28))], true)
         }
         "many" => {
             let names = ["assets", "docs", "scripts", "src", "tests"];
@@ -551,7 +551,7 @@ fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
             let all = names.map(str::to_owned).into_iter().chain(more);
             let errors: Vec<_> = all.map(|n| (inside(&n), platform::error(13))).collect();
             let more = (0..20).map(|n| inside(&n.to_string())).collect();
-            app.report(&operations::Work::Trash(more), errors)
+            app.report(&operations::Work::Trash(more), errors, true)
         }
         _ => {
             update::pretend(what, cx);
