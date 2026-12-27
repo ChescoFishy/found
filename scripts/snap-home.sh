@@ -145,3 +145,15 @@ find . -depth -mindepth 1 -not -path './Library*' | LC_ALL=C sort -r | while IFS
     i=$((i + 1))
     touch -t "2026$(printf '%02d%02d%02d%02d' $((12 - i % 7)) $((1 + i * 7 % 27)) $((8 + i % 12)) $((i * 13 % 60)))" "$f"
 done
+# An older download of a project, for comparing two panes.
+cp -cpR "$home/Projects/orbit" "$home/Downloads/orbit-main"
+(
+    cd "$home/Downloads/orbit-main"
+    rm telemetry.csv orbit-0.4.1.dmg
+    file CHANGELOG.md 2100
+    touch -t 202611021200 README.md
+    touch -t 202612241200 notes.txt
+    truncate -s 90 config.json
+    touch -r "$home/Projects/orbit/config.json" config.json
+    touch -t 202610101200 CHANGELOG.md . ..
+)

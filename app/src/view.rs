@@ -242,6 +242,10 @@ impl Browser {
                 let columns = self.pane().opts.columns;
                 self.change_view(cx, |o| o.columns = columns)
             }
+            Some(Grab::Split) => {
+                self.settings.split = self.split;
+                self.save(cx)
+            }
             Some(Grab::Marquee(_)) => self.follow(cx),
             _ => {}
         }
@@ -300,8 +304,13 @@ impl Browser {
             .cursor_ew_resize()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |app, _, _, cx| {
+                cx.listener(move |app, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    if matches!(grab, Grab::Split) && e.click_count == 2 {
+                        app.split = 0.5;
+                        app.grab = Some(Grab::Split);
+                        return app.let_go(cx);
+                    }
                     app.grab = Some(grab.clone())
                 }),
             )
@@ -379,6 +388,7 @@ impl Render for Browser {
         if self.inspects(w) {
             self.inspect(self.active, inspector::Place::Panel, cx)
         }
+        self.compare(cx);
         for i in 0..self.panes.len() {
             if self.shows_sheet(i) {
                 self.inspect(i, inspector::Place::Column, cx)
@@ -571,7 +581,7 @@ impl Browser {
             );
         }
         match self.panel {
-            "" | "Find" | "Rename" | "Go to Folder" => {}
+            "" | "Find" | "Rename" | "Go to Folder" | beside::PANEL => {}
             "Sidebar Name" | "Edit Sidebar" => {}
             "Command Palette" => {
                 let card = theme::arrive(
@@ -699,7 +709,8 @@ impl Browser {
     /// back for as long as it has something to ask or to say.
     pub fn shows_bar(&self, i: usize) -> bool {
         look().bar_shown
-            || self.active == i && (self.panel == "Go to Folder" || self.message.is_some())
+            || self.active == i
+                && (matches!(self.panel, "Go to Folder" | beside::PANEL) || self.message.is_some())
     }
     /// One pane: its files and, below or above them, its bar.
     fn pane_view(&mut self, i: usize, w: &mut Window, cx: &mut Cx) -> AnyElement {

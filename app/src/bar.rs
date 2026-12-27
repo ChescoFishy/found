@@ -37,6 +37,10 @@ fn steps(path: &Path) -> Vec<Step> {
     steps.reverse();
     steps
 }
+/// The folders of the path as it is shown, the outermost first.
+pub fn way(path: &Path) -> Vec<PathBuf> {
+    steps(path).into_iter().map(|s| s.path).collect()
+}
 const CHEVRON: f32 = 9.;
 const MORE: f32 = 24.;
 /// At either side of the word on the button that takes back what is said.
@@ -101,6 +105,11 @@ impl Browser {
         let stacked = extra > 0.;
         let active = self.active == i;
         let two = self.panes.len() == 2;
+        let soft = if two && active {
+            t.active_soft()
+        } else {
+            t.soft
+        };
         let editing = active && self.panel == "Go to Folder";
         let message = active && self.message.is_some();
         let paste =
@@ -186,6 +195,12 @@ impl Browser {
         let bar = row()
             .id(("bar", i))
             .relative()
+            // Which of the two has the keyboard has to be seen from the corner
+            // of an eye.
+            .when(two && active, |d| {
+                let tint = div().absolute().inset_0().rounded(px(b.corner));
+                d.child(tint.bg(t.active_tint()))
+            })
             .h(px(b.height + extra))
             .when(stacked, |d| d.pb(px(extra + 1.)).group("path-bar"))
             .flex_shrink_0()
@@ -196,7 +211,7 @@ impl Browser {
             .bg(t.bar_fill())
             .font_family(t.theme.details)
             .text_size(px(b.size))
-            .text_color(t.soft)
+            .text_color(soft)
             .when(b.outlined, |d| d.border_1().border_color(t.line))
             .when(b.line && b.top, |d| d.border_b_1().border_color(t.divider))
             .when(b.line && !b.top, |d| d.border_t_1().border_color(t.divider))
@@ -224,11 +239,23 @@ impl Browser {
                 .id("status")
                 .role(Role::Status)
                 .aria_label(text.clone())
-                .tooltip(tip(text.clone()))
+                .map(|d| {
+                    let compared = !message && self.compares(i);
+                    if !compared || !self.panes[i].selected.is_empty() {
+                        return d.tooltip(tip(text.clone()));
+                    }
+                    let said = self.compared_words(i);
+                    let said = if said.is_empty() { text.clone() } else { said };
+                    d.tooltip(tip(said))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            app.activate(i, cx);
+                            app.run("Select Differences", w, cx)
+                        }))
+                })
                 .flex_shrink_0()
                 .max_w(px(words + 2.))
                 .gap(px(5.))
-                .when(!icon.is_empty(), |d| d.child(symbol(icon, 11., t.soft)))
+                .when(!icon.is_empty(), |d| d.child(symbol(icon, 11., soft)))
                 .child(div().truncate().child(text));
             if message {
                 theme::arrive(status, ("news", self.news), point(0., 3.), t.theme.quick)
@@ -789,6 +816,9 @@ impl Browser {
         }
         let n = p.rows.len();
         let mut parts = vec![];
+        if p.selected.is_empty() && self.compares(i) {
+            return (self.compared(i), "");
+        }
         if p.selected.is_empty() {
             parts.push(if p.loading && !p.query.is_empty() {
                 trf("Searching… %@", &[&locale::count(n)])
@@ -818,9 +848,14 @@ impl Browser {
         )
     }
     fn trail(&mut self, i: usize, room: f32, w: &Window, cx: &mut Cx) -> AnyElement {
-        let p = &self.panes[i];
         let t = look();
         let b = t.path_bar();
+        let two = self.panes.len() == 2;
+        let soft = if two && self.active == i {
+            t.active_soft()
+        } else {
+            t.soft
+        };
         let target = self.target(i);
         let strong = self.active == i || self.panes.len() == 1;
         let steps = steps(&target);
@@ -860,19 +895,25 @@ impl Browser {
             .map(|s| s.path.clone())
             .collect();
         let hover = t.hover;
-        let mark = || {
+        let above = !b.top;
+        // What is open over the path, until an arrow it hangs on is drawn.
+        let mut list = (self.panel == beside::PANEL && self.beside_in(i))
+            .then(|| self.beside_list(above, cx))
+            .flatten();
+        let sign_between = || {
             if b.slash {
                 row()
                     .w(px(CHEVRON))
                     .flex_shrink_0()
                     .justify_center()
-                    .text_color(t.soft)
+                    .text_color(soft)
                     .child("/")
             } else {
-                symbol_in(CHEVRON, "chevron.right", 7.5, t.soft)
+                symbol_in(CHEVRON, "chevron.right", 7.5, soft)
             }
         };
-        let base = p.path().to_owned();
+        let base = self.panes[i].path().to_owned();
+        let mut before = PathBuf::new();
         let mut line = row()
             .id("trail")
             .role(Role::Navigation)
@@ -888,14 +929,53 @@ impl Browser {
                 continue;
             }
             if started {
-                line = line.child(mark())
+                let inside = std::mem::take(&mut before);
+                let open = self.is_beside(i, &inside);
+                line = line.child(
+                    row()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(sign_between())
+                        .child(
+                            div()
+                                .id(("beside", j))
+                                .role(Role::Button)
+                                .aria_label(tr(beside::PANEL))
+                                .aria_expanded(open)
+                                .absolute()
+                                .left(px(1. - pad))
+                                .right_0()
+                                .top(relative(0.5))
+                                .mt(px(-10.))
+                                .h(px(20.))
+                                .occlude()
+                                .rounded(px(b.step_corner))
+                                .when(open, |d| d.bg(t.pressed))
+                                .hover(move |s| s.bg(hover))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |app, e: &MouseDownEvent, w, cx| {
+                                        cx.stop_propagation();
+                                        app.press_beside(i, inside.clone(), e.position, w, cx)
+                                    }),
+                                ),
+                        )
+                        .children(if open { list.take() } else { None }),
+                )
             }
             started = true;
+            before = step.path.clone();
             if is_hidden {
+                // The arrow behind all of these is that of the last.
+                before = hidden.last().cloned().unwrap_or_default();
+                let inner = hidden.iter().rev().skip(1);
+                let open = inner.into_iter().any(|p| self.is_beside(i, p));
                 let inside = hidden.clone();
                 line = line.child(
                     row()
                         .id("more")
+                        .relative()
+                        .when(open, |d| d.bg(t.pressed))
                         .role(Role::Button)
                         .aria_label(tr("Enclosing folders"))
                         .w(px(MORE))
@@ -920,7 +1000,8 @@ impl Browser {
                                 });
                             }
                             m.open(w, cx)
-                        })),
+                        }))
+                        .children(if open { list.take() } else { None }),
                 );
                 continue;
             }
@@ -929,7 +1010,7 @@ impl Browser {
             let color = if is_last && strong && !pictures {
                 t.ink
             } else {
-                t.soft
+                soft
             };
             let (path, tab, menu) = (step.path.clone(), step.path.clone(), step.path.clone());
             let folder = base.clone();

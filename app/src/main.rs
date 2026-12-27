@@ -1,6 +1,7 @@
 mod access;
 mod actions;
 mod bar;
+mod beside;
 mod browser;
 mod columns;
 mod context;
@@ -8,6 +9,7 @@ mod customize;
 mod dialog;
 mod drag;
 mod files;
+mod history;
 mod icons;
 mod input;
 mod inspector;
@@ -18,6 +20,7 @@ mod locale;
 mod menu;
 mod operations;
 mod palette;
+mod panes;
 mod paths;
 mod platform;
 mod search;
@@ -89,6 +92,10 @@ struct Browser {
     /// Where the line between two panes is, as a part of the whole.
     split: f32,
     grab: Option<view::Grab>,
+    beside: beside::Beside,
+    compare: panes::Compare,
+    /// Back or Forward is kept down, until its list opens.
+    held: Option<(bool, Task<()>)>,
     /// Slider currently receiving arrow-key adjustments.
     active_slider: Option<view::Slider>,
     /// Accumulator while a two-finger trackpad pinch gesture is active.
@@ -189,6 +196,7 @@ impl Browser {
             custom: customize::Editor::new(&settings.layout),
             hotkeys: Default::default(),
             intro: Default::default(),
+            split: settings.split,
             settings,
             panes: vec![Pane::new(path)],
             active: 0,
@@ -218,8 +226,10 @@ impl Browser {
             sidebar: true,
             side_open: 1.,
             info_open: 0.,
-            split: 0.5,
             grab: None,
+            beside: Default::default(),
+            compare: Default::default(),
+            held: None,
             active_slider: None,
             pinch: None,
             zoom_bar: None,

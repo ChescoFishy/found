@@ -200,8 +200,11 @@ impl Browser {
         }
         m.commands(self, &["Copy Path", "Add to Shelf"]).rule();
         if self.panes.len() == 2 {
-            m.commands(self, &["Copy to Other Pane", "Move to Other Pane"])
-                .rule();
+            m.commands(self, &["Copy to Other Pane", "Move to Other Pane"]);
+            if self.enabled("Open in Other Pane") {
+                m.command(self, "Open in Other Pane");
+            }
+            m.rule();
         }
         if folders > 0 {
             m.command(self, "Add to Sidebar");

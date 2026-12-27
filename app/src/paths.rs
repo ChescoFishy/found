@@ -209,6 +209,73 @@ pub fn short(path: &Path) -> String {
         Err(_) => path.display().to_string(),
     }
 }
+/// From one folder to a file, as in `../src/main.rs`.
+pub fn between(from: &Path, to: &Path) -> String {
+    let same = from.components().zip(to.components());
+    let same = same.take_while(|(a, b)| a == b).count();
+    let up = from.components().skip(same).map(|_| "..".as_ref());
+    let down = to.components().skip(same).map(|c| c.as_os_str());
+    let path: PathBuf = up.chain(down).collect();
+    if path.as_os_str().is_empty() {
+        ".".into()
+    } else {
+        path.display().to_string()
+    }
+}
+/// The project a file is in: the nearest folder around it with a repository,
+/// or else with what a language keeps at the top of one. Asks the disk.
+pub fn project(path: &Path) -> Option<PathBuf> {
+    const TOPS: [&str; 8] = [
+        "Cargo.toml",
+        "package.json",
+        "go.mod",
+        "pyproject.toml",
+        "Package.swift",
+        "Gemfile",
+        "pom.xml",
+        "CMakeLists.txt",
+    ];
+    let around = || {
+        let outer = path.ancestors().skip(1).chain([path]);
+        outer.filter(|p| *p != home() && p.parent().is_some())
+    };
+    let found = around().find(|p| p.join(".git").exists());
+    let found = found.or_else(|| around().find(|p| TOPS.iter().any(|t| p.join(t).exists())));
+    found.map(Path::to_owned)
+}
+/// The names of these folders, and for those called the same the nearest folder
+/// around them that is not the same too.
+pub fn told_apart(all: &[&Path]) -> Vec<(String, Option<String>)> {
+    let names: Vec<_> = all.iter().map(|p| shown(p)).collect();
+    let mut known: HashMap<&str, Vec<&Path>> = HashMap::new();
+    for (name, path) in names.iter().zip(all) {
+        let same = known.entry(name).or_default();
+        if !same.contains(path) {
+            same.push(path)
+        }
+    }
+    let inside = |name: &str, path: &Path| {
+        let others = &known[name];
+        if others.len() < 2 {
+            return None;
+        }
+        let mut around = path.ancestors().enumerate().skip(1);
+        let apart = around.find(|(n, folder)| {
+            let mut others = others.iter().filter(|p| **p != path);
+            others.all(|p| p.ancestors().nth(*n).and_then(Path::file_name) != folder.file_name())
+        });
+        Some(shown(apart.map_or(path.parent()?, |(_, folder)| folder)))
+    };
+    let each = names.iter().zip(all);
+    each.map(|(name, path)| (name.clone(), inside(name, path)))
+        .collect()
+}
+pub fn titled(name: String, inside: Option<String>) -> String {
+    match inside {
+        Some(inside) => format!("{name} — {inside}"),
+        None => name,
+    }
+}
 /// The name of a folder as macOS shows it, in the language of the system.
 pub fn shown(path: &Path) -> String {
     let title = name(path);
@@ -303,4 +370,50 @@ fn a_few_letters_of_each_step_are_enough() {
     assert!(!lost.exact && lost.places.is_empty());
     assert_eq!(lost.gone, Some(("zzz".into(), root.join("Projects/orbit"))));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn same_names_are_told_apart_by_what_is_around() {
+        let all = ["/w/orbit/src", "/w/tide/src", "/w/docs"].map(Path::new);
+        let told = |all: &[&Path]| -> Vec<String> {
+            let told = told_apart(all).into_iter();
+            told.map(|(name, inside)| titled(name, inside)).collect()
+        };
+        assert_eq!(told(&all), ["src — orbit", "src — tide", "docs"]);
+        let all = ["/w/a/app/src", "/w/b/app/src", "/w/b/app/src"].map(Path::new);
+        assert_eq!(told(&all), ["src — a", "src — b", "src — b"]);
+        // Twice the same one is nothing to tell apart.
+        assert_eq!(told(&[Path::new("/w/x"); 2]), ["x", "x"]);
+    }
+    #[::core::prelude::v1::test]
+    fn a_path_from_another_folder_climbs_only_as_far_as_needed() {
+        let from = |a: &str, b: &str| between(a.as_ref(), b.as_ref());
+        assert_eq!(from("/w/orbit", "/w/orbit/src/main.rs"), "src/main.rs");
+        assert_eq!(from("/w/orbit/docs", "/w/orbit/src"), "../src");
+        assert_eq!(from("/w/orbit", "/w/orbit"), ".");
+        assert_eq!(from("/w/orbit", "/w"), "..");
+    }
+    #[::core::prelude::v1::test]
+    fn a_project_is_the_repository_around() {
+        let top = std::env::temp_dir().join(format!("found-project-{}", std::process::id()));
+        let inner = top.join("repo/crates/one/src");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir_all(top.join("repo/.git")).unwrap();
+        std::fs::write(top.join("repo/crates/one/Cargo.toml"), "").unwrap();
+        std::fs::create_dir_all(top.join("plain/src")).unwrap();
+        std::fs::write(top.join("plain/package.json"), "").unwrap();
+        let of = |p: PathBuf| project(&p);
+        let found = [
+            of(inner.join("lib.rs")),
+            of(top.join("plain/src")),
+            of(top.join("repo")),
+        ];
+        std::fs::remove_dir_all(&top).unwrap();
+        assert_eq!(found[0], Some(top.join("repo")));
+        assert_eq!(found[1], Some(top.join("plain")));
+        assert_eq!(found[2], Some(top.join("repo")));
+    }
 }

@@ -237,6 +237,7 @@ impl Browser {
         };
         let picture = self.picture(e, side, cx);
         let dots = self.dots(e, dot_bg, cx);
+        let mark = self.mark_of(i, &e.path, whole && shade == Shade::Chosen);
         let plate = div()
             .absolute()
             .when_else(
@@ -274,6 +275,7 @@ impl Browser {
                 .items_start()
                 .gap(px(4.))
                 .children(dots.map(|d| d.pt(px((line_of(size) - 8.) / 2.))))
+                .children(mark.map(|d| d.pt(px((line_of(size) - 8.) / 2.))))
                 .child(
                     div()
                         // A little more, or rounding would break the line again.

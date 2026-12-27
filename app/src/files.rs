@@ -356,6 +356,7 @@ impl Browser {
                         ),
                 )
                 .children(dots)
+                .children(self.mark_of(i, &e.path, shade == Shade::Chosen))
                 .into_any_element()
         };
         let name_part = row()

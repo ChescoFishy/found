@@ -23,6 +23,14 @@ shot columns "${orbit[@]}" --view columns --do click:400,200
 shot columns-file "${orbit[@]}" --view columns --do select:README.md
 shot inspector "${orbit[@]}" --do select:README.md --do "run:Get Info"
 shot panes "${orbit[@]}" --do "run:Two Panes"
+panes=("${orbit[@]}" --do "run:Two Panes" --do go:Downloads/orbit-main --do "run:Compare Panes" --do "run:Switch Pane")
+shot panes-compared "${panes[@]}"
+shot panes-differences "${panes[@]}" --do "run:Select Differences"
+shot panes-small "${panes[@]}" --size 640x380
+shot panes-icons "${panes[@]}" --view icons
+shot path-list --folder Projects/orbit/src "${both[@]}" --do "run:Neighboring Folders"
+shot path-list-small --folder Projects/orbit/src/engine "${both[@]}" --size 640x380 --do "run:Two Panes" --do "run:Neighboring Folders" --do type:r
+shot tabs-same-name --folder Projects/orbit/src "${both[@]}" --do "run:New Tab" --do go:Downloads/orbit-main/src --do "run:New Tab" --do go:Projects/orbit/docs
 shot tabs "${orbit[@]}" --do "run:New Tab" --do "run:New Tab"
 shot search "${orbit[@]}" --do key:cmd-f --do type:main
 shot nothing-found "${orbit[@]}" --do key:cmd-f --do type:zzqx
