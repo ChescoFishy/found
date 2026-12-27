@@ -41,6 +41,40 @@ pub struct Touches {
     pub tools: Option<ToolStyle>,
 }
 impl Touches {
+    /// How many things were changed.
+    pub fn count(&self) -> usize {
+        [
+            self.no_bar,
+            self.pill_path.is_some(),
+            self.accent.is_some(),
+            self.selection.is_some(),
+            self.sidebar_tint.is_some(),
+            self.rows.is_some(),
+            self.contrast.is_some(),
+            self.dividers.is_some(),
+            self.gradient.is_some(),
+            self.tabs.is_some(),
+            self.tools.is_some(),
+        ]
+        .into_iter()
+        .filter(|changed| *changed)
+        .count()
+    }
+    /// Forget what is as all of these themes have it anyway.
+    pub(super) fn settle(&mut self, own: &[Rc<Look>]) {
+        fn same<T: PartialEq>(field: &mut Option<T>, own: &[Rc<Look>], of: fn(&Look) -> T) {
+            if own.iter().all(|t| *field == Some(of(t))) {
+                *field = None
+            }
+        }
+        same(&mut self.pill_path, own, |t| t.pill_path);
+        same(&mut self.rows, own, |t| t.rows);
+        same(&mut self.contrast, own, |t| t.row_contrast);
+        same(&mut self.dividers, own, |t| t.dividers);
+        same(&mut self.gradient, own, |t| t.gradient);
+        same(&mut self.tabs, own, |t| t.tabs);
+        same(&mut self.tools, own, |t| t.tools);
+    }
     pub fn normalize(&mut self) {
         for color in [
             &mut self.accent,
@@ -320,10 +354,32 @@ mod tests {
         }
     }
     #[::core::prelude::v1::test]
+    fn what_a_theme_has_anyway_is_no_change() {
+        let own = Rc::new(with(0, |_| {}));
+        let mut touches = Touches {
+            rows: Some(own.rows),
+            tabs: Some(own.tabs),
+            gradient: Some(own.gradient + 1),
+            accent: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(touches.count(), 4);
+        touches.settle(std::slice::from_ref(&own));
+        assert_eq!((touches.rows, touches.tabs), (None, None));
+        assert_eq!(touches.count(), 2);
+        // One of two themes would look different without it.
+        let lined = Rc::new(with(0, |o| o.rows = Some(Rows::Lines)));
+        touches.rows = Some(own.rows);
+        touches.settle(&[own, lined]);
+        assert_eq!(touches.count(), 3);
+    }
+    #[::core::prelude::v1::test]
     fn options_are_saved_and_kept_in_range() {
         let mut touches = Touches {
             contrast: Some(200),
             rows: Some(Rows::Lines),
+            tabs: Some(TabStyle::Flat),
+            tools: Some(ToolStyle::Outline),
             ..Default::default()
         };
         touches.normalize();

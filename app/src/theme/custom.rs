@@ -18,10 +18,10 @@ pub const COLORS: [(&str, ColorField); 3] = [
 
 /// The colors at hand, for each of them.
 pub const SWATCHES: [u32; 8] = [
-    0x1474df, 0x7254cf, 0xc23876, 0xd14b3a, 0xe89421, 0x20895b, 0x098993, 0x636976,
+    0x1474df, 0x7254cf, 0xc23876, 0xd14b3a, 0xe5bd1f, 0x20895b, 0x098993, 0x636976,
 ];
 
-fn hex(text: &str) -> Option<u32> {
+pub(super) fn hex(text: &str) -> Option<u32> {
     let digits = text.strip_prefix('#').unwrap_or(text);
     (digits.len() == 6 && digits.bytes().all(|c| c.is_ascii_hexdigit()))
         .then(|| u32::from_str_radix(digits, 16).ok())
@@ -29,118 +29,11 @@ fn hex(text: &str) -> Option<u32> {
 }
 
 impl Browser {
-    pub(super) fn custom_themes(&self, cx: &mut Cx) -> settings::Form {
-        let t = look();
-        let mut form = settings::Form::default().section(tr("Custom themes"));
-        let mut options = self.settings.touches;
-        for (index, (title, field)) in COLORS.into_iter().enumerate() {
-            let current = *field(&mut options);
-            let mut controls = row().gap(px(6.));
-            for color in SWATCHES {
-                let label = format!("#{color:06X}");
-                let on = current == Some(color);
-                controls = controls.child(
-                    row()
-                        .id((title, color as usize))
-                        .role(Role::RadioButton)
-                        .aria_label(label.clone())
-                        .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                        .tooltip(view::tip(label))
-                        .size(px(20.))
-                        .rounded_full()
-                        .bg(rgb(color))
-                        .justify_center()
-                        .border_1()
-                        .border_color(t.line)
-                        .when(on, |d| {
-                            d.child(view::symbol("checkmark", 10., foreground(rgb(color))))
-                        })
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.touch(cx, |o| *field(o) = Some(color))
-                        })),
-                );
-            }
-            let label = current.map_or_else(|| tr("Custom…"), |c| format!("#{c:06X}"));
-            controls = controls.child(
-                row()
-                    .id(title)
-                    .role(Role::Button)
-                    .aria_label(tr(title))
-                    .min_w(px(82.))
-                    .h(px(22.))
-                    .px(px(8.))
-                    .justify_center()
-                    .rounded(round(6.))
-                    .text_size(px(12.))
-                    .child(label)
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        app.prompt(
-                            title,
-                            current.map_or_else(|| "#".into(), |c| format!("#{c:06X}")),
-                            w,
-                            cx,
-                        )
-                    }))
-                    .highlight(t.button, t.pressed, false),
-            );
-            form = form.row(tr(title), controls).with_reset(current.map(|_| {
-                settings::reset_button(
-                    ("reset-color", index),
-                    tr("Reset to default"),
-                    cx,
-                    move |app, _, cx| app.touch(cx, |o| *field(o) = None),
-                )
-            }));
-        }
-        form = form.row(
-            tr("Current theme"),
-            row().gap(px(8.)).child(t.theme.name).child(view::button(
-                tr("Save Theme…"),
-                "Save Theme",
-                cx,
-            )),
-        );
-        for (index, preset) in self.settings.saved_themes.iter().enumerate() {
-            let active =
-                preset.theme == self.settings.theme && preset.touches == self.settings.touches;
-            let (theme, touches) = (preset.theme, preset.touches);
-            let name = preset.name.clone();
-            let apply = row()
-                .id(("apply-theme", index))
-                .role(Role::Button)
-                .aria_label(name.clone())
-                .h(px(22.))
-                .px(px(10.))
-                .rounded(round(6.))
-                .child(if active { tr("In use") } else { tr("Apply") })
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if app.settings.theme != theme || app.settings.touches != touches {
-                        app.settings.theme = theme;
-                        app.touch(cx, |o| *o = touches);
-                    }
-                }))
-                .highlight(if active { t.pressed } else { t.button }, t.pressed, active);
-            let remove = row()
-                .id(("remove-theme", index))
-                .role(Role::Button)
-                .aria_label(tr("Remove"))
-                .size(px(22.))
-                .justify_center()
-                .rounded(round(6.))
-                .child(view::symbol("trash", 12., t.soft))
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    app.panel = "Remove theme";
-                    app.input.update(cx, |input, _| input.fill(name.clone()));
-                    w.focus(&app.focus, cx);
-                    cx.notify()
-                }))
-                .highlight(rgba(0), t.pressed, false);
-            form = form.row(
-                preset.name.clone(),
-                row().gap(px(8.)).child(apply).child(remove),
-            );
-        }
-        form
+    pub(super) fn ask_to_remove(&mut self, name: String, w: &mut Window, cx: &mut Cx) {
+        self.panel = "Remove theme";
+        self.input.update(cx, |input, _| input.fill(name));
+        w.focus(&self.focus, cx);
+        cx.notify()
     }
 
     pub fn theme_prompt_open(&self) -> bool {
@@ -227,11 +120,14 @@ impl Browser {
             return;
         }
         match self.panel {
-            "Save Theme" => self.settings.saved_themes.push(Preset {
-                name: text,
-                theme: self.settings.theme,
-                touches: self.settings.touches,
-            }),
+            "Save Theme" => {
+                let theme = self.settings.theme_in(self.choosing_dark());
+                self.settings.saved_themes.push(Preset {
+                    name: text,
+                    theme,
+                    touches: self.settings.touches,
+                })
+            }
             "Remove theme" => self.settings.saved_themes.retain(|p| p.name != text),
             _ => {
                 let Some((_, field)) = COLORS.iter().find(|(title, _)| *title == self.panel) else {
@@ -303,7 +199,8 @@ mod tests {
                     assert_eq!(t.side_selection, rgb(color));
                     assert!(contrast(t.chosen, t.selection) >= 4.5);
                     assert!(contrast(t.side_chosen, t.side_selection) >= 4.5);
-                    assert!(contrast(t.on_accent, t.accent) >= 4.5);
+                    assert!(contrast(t.on_accent, t.accent_fill) >= 4.5);
+                    assert!(contrast(t.on_accent, t.accent) >= 3.);
                     assert!(contrast(t.side_mark, t.side_selection) >= 3.);
                     let window = over(t.window, if dark { rgb(0xffffff) } else { rgb(0) });
                     let list = over(t.list, window);

@@ -64,7 +64,7 @@ VoiceOver itself was never used, only the tree it reads. Pinching, scrolling,
 swiping back and forward and force clicks were only tried with made-up events,
 not on a trackpad.
 
-## Missing or different (13)
+## Missing or different (12)
 
 1. Files dropped from other apps: gpui does not say which operations the other
    app allows. The rule is Found's own: move on one disk, copy across disks or
@@ -78,14 +78,12 @@ not on a trackpad.
 5. Closed tabs belong to their window. After the window closes, Reopen Closed
    Tab can't bring them back.
 6. VoiceOver can step the icon size slider, but not set a value directly.
-7. Themes in Settings are chosen by click or from the View menu, not with the
-   arrow keys.
-8. A shortcut taken out of the sidebar, whose folder is moved elsewhere before
+7. A shortcut taken out of the sidebar, whose folder is moved elsewhere before
    the removal is undone, comes back at the old place.
-9. In full screen a frame can still wait for the display inside gpui when input
+8. In full screen a frame can still wait for the display inside gpui when input
    comes faster than the display hands back its buffers. In a window it no
    longer does.
-10. Memory is higher: 79 MB after launch, 33 MB of it window buffers, and about
+9. Memory is higher: 79 MB after launch, 33 MB of it window buffers, and about
     240 MB in a folder of 1,200 photos at the largest size, where it stays.
     Found was measured at 62 to 80 MB, without such a folder.
 11. Apps that hide `.app` in a name with letters that look alike are shown with

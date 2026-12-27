@@ -401,7 +401,7 @@ impl Browser {
                 }
                 return;
             }
-            if self.slider_key(k, cx) {
+            if self.slider_key(k, cx) || self.picker_key(k, cx) {
                 return;
             }
             if self.page == Some("Sidebar") {

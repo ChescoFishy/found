@@ -832,7 +832,7 @@ impl Browser {
                                                 .h(px(15.))
                                                 .px(px(3.))
                                                 .rounded_full()
-                                                .bg(t.accent)
+                                                .bg(t.accent_fill)
                                                 .text_color(t.on_accent)
                                                 .text_size(px(10.))
                                                 .font_weight(FontWeight::SEMIBOLD)

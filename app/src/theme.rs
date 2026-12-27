@@ -8,18 +8,22 @@ use std::{
     rc::Rc,
 };
 
+mod adjust;
 mod custom;
 pub use custom::{COLORS, Preset, SWATCHES};
 mod folders;
 mod motion;
 mod options;
 mod picker;
+mod sample;
 mod sets;
 mod shapes;
+mod share;
 mod table;
 pub use folders::folder;
 pub use motion::*;
 pub use options::{Dividers, Rows, STEPS, Touches, level_at, raised, round};
+pub use picker::Picker;
 pub use shapes::*;
 
 const SYSTEM: &str = ".SystemUIFont";
@@ -413,6 +417,9 @@ pub struct Look {
     pub divider: Rgba,
     pub accent: Rgba,
     pub accent_text: Rgba,
+    /// The accent as the ground of words, and those words. It is a shade darker
+    /// where white is almost readable on the accent, as on the blue of macOS.
+    pub accent_fill: Rgba,
     pub on_accent: Rgba,
     pub accent_hover: Rgba,
     pub danger: Rgba,
@@ -508,6 +515,7 @@ fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
         divider: rgba(0),
         accent: rgba(c.accent),
         accent_text: rgba(c.accent),
+        accent_fill: rgba(c.accent),
         on_accent: rgba(c.ink),
         accent_hover: rgba(c.accent),
         danger: if dark { rgb(0xFF8989) } else { rgb(0xBA202B) },
@@ -684,14 +692,23 @@ impl Look {
             self.mark = self.accent;
         }
         self.side_mark = readable(self.side_mark, &side_selected, 3.);
-        self.on_accent = foreground(self.accent);
+        let white = rgb(0xFFFFFF);
+        let darker = |step: u8| over(part(rgb(0), f32::from(step) / 50.), self.accent);
+        // Black on a strong color looks out of place, so it is only for those
+        // that are light.
+        (self.accent_fill, self.on_accent) = if contrast(white, self.accent) >= 3. {
+            let fill = (0..50).map(darker).find(|&c| contrast(white, c) >= 4.5);
+            (fill.unwrap_or(self.accent), white)
+        } else {
+            (self.accent, rgb(0))
+        };
         // Move the fill away from its label so hovering never dims the text.
         let tint = if self.on_accent == rgb(0) {
             rgb(0xFFFFFF)
         } else {
             rgb(0)
         };
-        self.accent_hover = over(part(tint, 0.12), self.accent);
+        self.accent_hover = over(part(tint, 0.12), self.accent_fill);
         self.accent_text = readable(
             self.accent,
             &[
@@ -1056,7 +1073,9 @@ mod tests {
                     (t.danger, bar, 4.5),
                     (t.danger, over(t.button, t.panel), 4.5),
                     (t.danger, over(t.pressed, t.panel), 4.5),
-                    (t.on_accent, t.accent, 4.5),
+                    (t.on_accent, t.accent_fill, 4.5),
+                    // Only checkmarks and symbols stand on the accent itself.
+                    (t.on_accent, t.accent, 3.),
                     (t.switch_thumb(), t.accent, 3.),
                     (t.on_accent, t.accent_hover, 4.5),
                     (t.soft, over(t.idle, list), 4.5),
@@ -1092,6 +1111,31 @@ mod tests {
                 assert!(contrast(t.on_accent, t.accent_hover) >= 4.5);
             }
         }
+    }
+    #[::core::prelude::v1::test]
+    fn words_on_the_accent_are_white_unless_it_is_light() {
+        let with = |color: u32| {
+            let mut t = resolve(0, false, false, Touches::default());
+            t.accent = rgb(color);
+            t.balance_contrast(true);
+            t
+        };
+        let blue = with(0x007AFF);
+        assert_eq!(blue.on_accent, rgb(0xFFFFFF));
+        // Darker, but not by more than it takes.
+        assert!((4.5..4.8).contains(&contrast(blue.on_accent, blue.accent_fill)));
+        let navy = with(0x001144);
+        assert_eq!(
+            (navy.accent_fill, navy.on_accent),
+            (navy.accent, rgb(0xFFFFFF))
+        );
+        let mut yellow = resolve(0, true, false, Touches::default());
+        yellow.accent = rgb(0xFFDD00);
+        yellow.balance_contrast(true);
+        assert_eq!(
+            (yellow.accent_fill, yellow.on_accent),
+            (yellow.accent, rgb(0))
+        );
     }
     #[::core::prelude::v1::test]
     fn a_picked_color_gives_way_only_when_it_has_to() {

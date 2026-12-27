@@ -76,11 +76,11 @@ pub fn main_button(
     cx: &mut Cx,
 ) -> theme::Highlight {
     let t = look();
-    let accent = t.accent;
+    let accent = t.accent_fill;
     push(label.into(), cmd, cx)
         .active(move |s| s.bg(accent))
         .text_color(t.on_accent)
-        .highlight(t.accent, t.accent_hover, false)
+        .highlight(accent, t.accent_hover, false)
 }
 /// White or black, whichever reads better on the accent.
 pub fn on_accent(t: &theme::Look) -> Rgba {

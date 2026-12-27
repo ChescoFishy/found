@@ -55,7 +55,7 @@ impl Render for DragPreview {
             .px(px(12.))
             .py(px(5.))
             .max_w(px(260.))
-            .bg(t.accent)
+            .bg(t.accent_fill)
             .text_size(px(12.))
             .text_color(view::on_accent(&t))
             .child(match &drag.files[..] {

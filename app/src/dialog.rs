@@ -515,7 +515,7 @@ impl Browser {
                 .h(px(22.))
                 .px(px(14.))
                 .rounded(theme::round(6.))
-                .when(on, |d| d.bg(t.accent).text_color(on_accent(&t)))
+                .when(on, |d| d.bg(t.accent_fill).text_color(on_accent(&t)))
                 .child(tr(cmd))
                 .on_click(cx.listener(move |app, _, w, cx| {
                     app.edit.mode = i;

@@ -1,160 +1,473 @@
-//! Small windows in each theme's own colors, to choose one by looking.
+//! Settings > Themes: whether Found is light or dark, what it wears then, and
+//! every theme as a window in small.
 use super::*;
+use locale::trf;
 use view::{col, row};
 
-/// Four in a row of the settings window.
+/// Tiles in a row of the settings window.
+const ACROSS: usize = 4;
 const WIDTH: f32 = 135.;
+const TILE: Size<Pixels> = size(px(125.), px(80.));
+/// The two at the top, one for the light and one for the dark.
+const LARGE: Size<Pixels> = size(px(168.), px(108.));
+
+/// What the page remembers while it is open.
+#[derive(Default)]
+pub struct Picker {
+    adjusting: bool,
+    /// Whether themes are chosen for the dark, once there is one for each.
+    /// Until that is said it is what shows.
+    dark: Option<bool>,
+    /// The chosen tile has to scroll into view.
+    reveal: Rc<Cell<bool>>,
+    pub scroll: ScrollHandle,
+}
+/// A theme, or one of those that were saved.
+#[derive(Clone)]
+struct Tile {
+    theme: usize,
+    saved: Option<Preset>,
+}
+impl Tile {
+    fn name(&self) -> SharedString {
+        match &self.saved {
+            Some(p) => p.name.clone().into(),
+            None => theme_at(self.theme).name.into(),
+        }
+    }
+}
+fn theme_at(id: usize) -> &'static Theme {
+    all().nth(id).unwrap_or(&FOUND)
+}
+/// Where an arrow key leads from a tile. Every group begins a row of its own,
+/// and the last one is seldom full.
+fn step(groups: &[usize], at: usize, key: &str) -> usize {
+    let mut rows = vec![];
+    let mut first = 0;
+    for &count in groups {
+        rows.extend(
+            (0..count)
+                .step_by(ACROSS)
+                .map(|i| (first + i, ACROSS.min(count - i))),
+        );
+        first += count;
+    }
+    let last = first.saturating_sub(1);
+    let line = rows.iter().rposition(|r| r.0 <= at).unwrap_or(0);
+    let column = at - rows.get(line).map_or(at, |r| r.0);
+    let on = |line: usize| rows.get(line).map_or(at, |r| r.0 + column.min(r.1 - 1));
+    match key {
+        "left" => at.saturating_sub(1),
+        "right" => (at + 1).min(last),
+        "up" if line > 0 => on(line - 1),
+        "down" => on(line + 1),
+        "home" => 0,
+        "end" => last,
+        _ => at,
+    }
+}
 
 impl Browser {
+    /// Whether what is chosen now is for the dark.
+    pub(super) fn choosing_dark(&self) -> bool {
+        let shown = look().dark;
+        self.looks
+            .dark
+            .filter(|_| self.settings.night.is_some())
+            .unwrap_or(shown)
+    }
+    /// The look the page is about, which need not be the one of the window.
+    pub fn chosen_look(&self) -> Rc<Look> {
+        let dark = self.choosing_dark();
+        let id = self.settings.theme_in(dark);
+        get_with_contrast(id, dark, look().contrast, self.settings.touches)
+    }
+    /// The saved theme that is worn as it was saved.
+    pub(super) fn worn_preset(&self) -> Option<&Preset> {
+        let now = (
+            self.settings.theme_in(self.choosing_dark()),
+            self.settings.touches,
+        );
+        self.settings
+            .saved_themes
+            .iter()
+            .find(|p| (p.theme, p.touches) == now)
+    }
+    fn tiles(&self) -> Vec<(&'static str, Vec<Tile>)> {
+        let saved = self.settings.saved_themes.iter().map(|p| Tile {
+            theme: p.theme,
+            saved: Some(p.clone()),
+        });
+        let mut all = vec![("Yours", saved.collect::<Vec<_>>())];
+        all.extend(groups().map(|(group, themes)| {
+            let plain = |(theme, _)| Tile { theme, saved: None };
+            (group.title(), themes.into_iter().map(plain).collect())
+        }));
+        all.retain(|(_, tiles)| !tiles.is_empty());
+        all
+    }
+    fn is_worn(&self, tile: &Tile) -> bool {
+        match (&tile.saved, self.worn_preset()) {
+            (Some(p), Some(worn)) => p.name == worn.name,
+            (None, None) => tile.theme == self.settings.theme_in(self.choosing_dark()),
+            _ => false,
+        }
+    }
+    fn choose_tile(&mut self, tile: Tile, cx: &mut Cx) {
+        if let Some(p) = tile.saved {
+            return self.put_on(p, cx);
+        }
+        let dark = self.choosing_dark();
+        self.set(cx, |s| s.wear(tile.theme, dark))
+    }
+    /// Wear a theme with its changes, and none of those made before.
+    pub(super) fn put_on(&mut self, p: Preset, cx: &mut Cx) {
+        let dark = self.choosing_dark();
+        self.set(cx, |s| {
+            s.set_theme(p.theme, dark);
+            s.touches = p.touches
+        })
+    }
+    /// The arrow keys go from tile to tile, and Tab from light to dark.
+    pub fn picker_key(&mut self, k: &Keystroke, cx: &mut Cx) -> bool {
+        if self.page != Some("Themes") || !self.panel.is_empty() || k.modifiers.modified() {
+            return false;
+        }
+        let key = k.key.as_str();
+        if key == "tab" && self.settings.night.is_some() {
+            self.looks.dark = Some(!self.choosing_dark());
+            cx.notify();
+            return true;
+        }
+        if !matches!(key, "left" | "right" | "up" | "down" | "home" | "end") {
+            return false;
+        }
+        let groups = self.tiles();
+        let counts: Vec<_> = groups.iter().map(|g| g.1.len()).collect();
+        let tiles: Vec<_> = groups.into_iter().flat_map(|g| g.1).collect();
+        let at = tiles.iter().position(|t| self.is_worn(t)).unwrap_or(0);
+        let to = step(&counts, at, key);
+        if to != at {
+            self.looks.reveal.set(true);
+            self.choose_tile(tiles[to].clone(), cx)
+        }
+        true
+    }
+    /// Whether the sliders of the page are there to be reached with Tab.
+    pub fn adjusts_theme(&self) -> bool {
+        self.page == Some("Themes") && self.looks.adjusting
+    }
     pub fn theme_picker(&mut self, cx: &mut Cx) -> Div {
         let folder = self.sample_folder(16., cx);
-        let shown = look();
+        let own_dark = self.settings.night.is_some();
+        let appearance = Appearance::ALL.map(|(a, cmd, _)| (cmd, a == self.settings.appearance));
+        let form = settings::Form::default()
+            .row(tr("Appearance"), settings::words(appearance.into(), cx))
+            .toggle(
+                "night",
+                tr("Use another theme in the dark"),
+                own_dark,
+                cx,
+                |app, _, cx| {
+                    app.looks.dark = app.settings.night.is_none().then_some(true);
+                    app.set(cx, |s| s.night = s.night.xor(Some(s.theme)))
+                },
+            );
+        col()
+            .gap(px(18.))
+            .child(form)
+            .child(self.worn_theme(folder.as_ref(), cx))
+            .when(self.looks.adjusting, |d| {
+                d.child(arrive(
+                    div().relative().child(self.theme_options(cx)),
+                    "adjust",
+                    point(0., -4.),
+                    look().theme.quick,
+                ))
+            })
+            .children(self.gallery(folder.as_ref(), cx))
+    }
+    /// What Found wears in the light and in the dark, and what that is called.
+    fn worn_theme(&self, folder: Option<&platform::Picture>, cx: &mut Cx) -> Div {
+        let t = look();
+        let own_dark = self.settings.night.is_some();
+        let choosing = self.choosing_dark();
         let touches = self.settings.touches;
-        let tiles = listed().map(|(id, _)| {
-            let t = get_with_contrast(id, shown.dark, shown.contrast, touches);
-            let name = t.theme.name;
-            let on = self.settings.theme == id;
+        let samples = [(false, "Light"), (true, "Dark")].map(|(dark, title)| {
+            let id = self.settings.theme_in(dark);
+            let worn = get_with_contrast(id, dark, t.contrast, touches);
+            let on = own_dark && choosing == dark;
+            let ring = if on { t.accent } else { rgba(0) };
+            let caption = if own_dark {
+                format!("{}: {}", tr(title), worn.theme.name)
+            } else {
+                tr(title)
+            };
             col()
-                .id(("theme", id))
-                .role(Role::RadioButton)
-                .aria_label(name)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .w(px(WIDTH))
-                .gap(px(5.))
+                .id(title)
                 .items_center()
+                .gap(px(4.))
                 .child(
                     div()
                         .p(px(2.))
                         .rounded(px(10.))
                         .border_2()
-                        .border_color(if on { shown.accent } else { rgba(0) })
-                        .child(sample(&t, folder.as_ref())),
+                        .border_color(ring)
+                        .child(sample::sample(&worn, folder, LARGE)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(if on { t.ink } else { t.soft })
+                        .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(caption.clone()),
+                )
+                .when(own_dark, |d| {
+                    d.role(Role::RadioButton)
+                        .aria_label(caption)
+                        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.looks.dark = Some(dark);
+                            cx.notify()
+                        }))
+                })
+        });
+        let theme = theme_at(self.settings.theme_in(choosing));
+        let preset = self.worn_preset();
+        let (name, idea) = match preset {
+            Some(p) => (p.name.clone(), trf("Made from %@", &[&theme.name])),
+            None => (theme.name.to_owned(), tr(theme.idea)),
+        };
+        let changes = touches.count();
+        let changed = match changes {
+            _ if preset.is_some() => None,
+            0 => None,
+            1 => Some(tr("1 change of yours")),
+            n => Some(trf("%d changes of yours", &[&n])),
+        };
+        let more = row()
+            .id("theme-more")
+            .role(Role::Button)
+            .aria_label(tr("More"))
+            .size(px(24.))
+            .justify_center()
+            .rounded(round(6.))
+            .child(view::symbol("ellipsis", 12., t.ink))
+            .on_click(cx.listener(|app, _, w, cx| app.theme_menu(w, cx)))
+            .highlight(t.button, t.pressed, false);
+        row().items_start().gap(px(8.)).children(samples).child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .min_h(LARGE.height + px(8.))
+                .py(px(4.))
+                .pl(px(8.))
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(name),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
-                        .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(name),
+                        .text_color(t.soft)
+                        .flex_shrink_0()
+                        .child(idea),
                 )
-                .on_click(cx.listener(move |app, _, w, cx| app.run(name, w, cx)))
-        });
-        col()
-            .gap_3()
-            .child(
-                row()
-                    .id("themes")
-                    .role(Role::RadioGroup)
-                    .aria_label(tr("Themes"))
-                    .flex_wrap()
-                    .gap_2()
-                    .children(tiles),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(shown.soft)
-                    .child(tr(shown.theme.idea)),
-            )
-            .child(self.custom_themes(cx))
-            .child(self.theme_options(cx))
+                .children(changed.map(|text| {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.accent_text)
+                        .child(text)
+                }))
+                .child(div().flex_1())
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .child(view::button(
+                            if self.looks.adjusting {
+                                tr("Done")
+                            } else {
+                                tr("Adjust")
+                            },
+                            "Adjust Theme",
+                            cx,
+                        ))
+                        .when(changes > 0 && preset.is_none(), |d| {
+                            d.child(view::button(tr("Save…"), "Save Theme", cx))
+                        })
+                        .child(more),
+                ),
+        )
     }
-    /// What can be changed about every theme. It shows what is in force, the
-    /// theme's own choice included.
-    fn theme_options(&self, cx: &mut Cx) -> settings::Form {
+    /// What can be done with the theme that is worn.
+    fn theme_menu(&mut self, w: &mut Window, cx: &mut Cx) {
+        let touched = self.settings.touches != Touches::default();
+        let preset = self.worn_preset().cloned();
+        let mut menu = context::Choices::default();
+        menu.line(
+            tr("Save Theme…"),
+            touched && preset.is_none(),
+            None,
+            None,
+            |app, w, cx| app.run("Save Theme", w, cx),
+        )
+        .line(
+            tr("Use Theme’s Own"),
+            touched,
+            None,
+            None,
+            |app, w, cx| app.run("Use Theme’s Own", w, cx),
+        )
+        .rule()
+        .add(tr("Copy as Text"), |app, _, cx| app.copy_theme(None, cx))
+        .add(tr("Paste Theme"), |app, _, cx| app.paste_theme(cx));
+        if let Some(p) = preset {
+            menu.rule().add(tr("Remove…"), move |app, w, cx| {
+                app.ask_to_remove(p.name, w, cx)
+            });
+        }
+        menu.open(w, cx)
+    }
+    /// Every theme there is, in groups.
+    fn gallery(&self, folder: Option<&platform::Picture>, cx: &mut Cx) -> Vec<AnyElement> {
         let t = look();
-        let pill_path = t.pill_path;
-        let rows = |_: &Browser| {
-            let now = look().rows;
-            [
-                ("Plain", Rows::Plain),
-                ("Lines", Rows::Lines),
-                ("Alternating", Rows::Alternating),
-            ]
-            .map(|(title, value)| {
-                settings::choice(tr(title), now == value, move |app, _, cx| {
-                    app.touch(cx, |o| o.rows = Some(value))
-                })
-            })
-            .into()
-        };
-        let dividers = |_: &Browser| {
-            let now = look().dividers;
-            [
-                ("Hidden", Dividers::Hidden),
-                ("Soft", Dividers::Soft),
-                ("Strong", Dividers::Strong),
-            ]
-            .map(|(title, value)| {
-                settings::choice(tr(title), now == value, move |app, _, cx| {
-                    app.touch(cx, |o| o.dividers = Some(value))
-                })
-            })
-            .into()
-        };
-        let mut level = |kind, label: &str, level: u8| {
-            row()
+        let dark = self.choosing_dark();
+        let touches = self.settings.touches;
+        let worn_preset = self.worn_preset().is_some();
+        let groups = self.tiles().into_iter().map(|(title, tiles)| {
+            let shown = tiles.into_iter().map(|tile| {
+                let on = self.is_worn(&tile);
+                // What was changed goes on to the next theme, unless it was
+                // saved: then it stays behind.
+                let touches = match &tile.saved {
+                    Some(p) => p.touches,
+                    None if worn_preset => Touches::default(),
+                    None => touches,
+                };
+                let drawn = get_with_contrast(tile.theme, dark, t.contrast, touches);
+                self.tile(tile, &drawn, on, folder, cx)
+            });
+            col()
+                .id(title)
+                .role(Role::RadioGroup)
+                .aria_label(tr(title))
                 .gap(px(8.))
-                .child(self.level_slider(kind, tr(label), level, 130., cx))
                 .child(
                     div()
-                        .w(px(36.))
-                        .flex_shrink_0()
+                        .px(px(5.))
                         .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.soft)
-                        .child(if level == 0 && kind == view::Slider::Gradient {
-                            tr("Off")
-                        } else {
-                            format!("{}%", u32::from(level) * 100 / u32::from(STEPS))
-                        }),
+                        .child(tr(title)),
                 )
+                .child(row().items_start().flex_wrap().gap(px(9.)).children(shown))
+                .into_any_element()
+        });
+        groups.collect()
+    }
+    fn tile(
+        &self,
+        tile: Tile,
+        drawn: &Look,
+        on: bool,
+        folder: Option<&platform::Picture>,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let t = look();
+        let name = tile.name();
+        let idea = match &tile.saved {
+            Some(_) => trf("Made from %@", &[&theme_at(tile.theme).name]),
+            None => tr(theme_at(tile.theme).idea),
         };
-        let contrast = level(view::Slider::RowContrast, "Row contrast", t.row_contrast);
-        let gradient = level(view::Slider::Gradient, "Gradients", t.gradient);
-        settings::Form::default()
-            .section(tr("Adjust the Theme"))
-            .toggle(
-                "path-bar",
-                tr("Show the bar with the path and status"),
-                t.bar_shown,
-                cx,
-                |app, _, cx| app.touch(cx, |o| o.no_bar = !o.no_bar),
+        let edge = part(t.ink, 0.2);
+        let saved = tile.saved.clone();
+        col()
+            .id(SharedString::from(format!(
+                "theme {name} {}",
+                saved.is_some()
+            )))
+            .role(Role::RadioButton)
+            .aria_label(name.clone())
+            .aria_description(idea.clone())
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .group("theme")
+            .relative()
+            .w(px(WIDTH))
+            .gap(px(4.))
+            .items_center()
+            .tooltip(view::tip(idea))
+            .child(
+                div()
+                    .p(px(2.))
+                    .rounded(px(10.))
+                    .border_2()
+                    .border_color(if on { t.accent } else { rgba(0) })
+                    .when(!on, |d| d.group_hover("theme", |s| s.border_color(edge)))
+                    .child(sample::sample(drawn, folder, TILE)),
             )
-            .toggle(
-                "pill-path",
-                tr("Pill-shaped path bar"),
-                t.pill_path,
-                cx,
-                move |app, _, cx| app.touch(cx, |o| o.pill_path = Some(!pill_path)),
-            )
-            .row(
-                tr("Rows:"),
-                row().child(settings::menu_button("rows", rows, self, cx)),
-            )
-            .when(t.rows != Rows::Plain, |f| {
-                f.row(tr("Row contrast:"), contrast)
-            })
-            .row(
-                tr("Dividers:"),
-                row().child(settings::menu_button("dividers", dividers, self, cx)),
-            )
-            .row(tr("Gradients:"), gradient)
-            .note(
+            .child(
                 row()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(tr("These stay as they are when you choose another theme.")),
-                    )
-                    .when(self.settings.touches != Touches::default(), |d| {
-                        d.child(
-                            view::button(tr("Use Theme’s Own"), "Use Theme’s Own", cx)
-                                .h(px(21.))
-                                .text_color(t.ink),
-                        )
-                    }),
+                    .max_w_full()
+                    .gap(px(4.))
+                    .text_size(px(12.))
+                    .when(on, |d| {
+                        d.font_weight(FontWeight::SEMIBOLD).child(view::symbol(
+                            "checkmark",
+                            9.,
+                            t.accent_text,
+                        ))
+                    })
+                    .child(div().min_w_0().truncate().child(name)),
             )
+            .when(on, |d| d.child(self.reveal_tile()))
+            .on_click(cx.listener(move |app, _, _, cx| app.choose_tile(tile.clone(), cx)))
+            .when_some(saved, |d, p| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |_, _, w, cx| {
+                        cx.stop_propagation();
+                        let (copied, removed) = (p.clone(), p.name.clone());
+                        let mut menu = context::Choices::default();
+                        menu.add(tr("Copy as Text"), |app, _, cx| {
+                            app.copy_theme(Some(copied), cx)
+                        })
+                        .rule()
+                        .add(tr("Remove…"), |app, w, cx| {
+                            app.ask_to_remove(removed, w, cx)
+                        });
+                        menu.open(w, cx)
+                    }),
+                )
+            })
+    }
+    /// Lies over the chosen tile and brings it into view when it was chosen
+    /// with a key.
+    fn reveal_tile(&self) -> impl IntoElement {
+        const SPACE: Pixels = px(16.);
+        let (reveal, scroll) = (self.looks.reveal.clone(), self.looks.scroll.clone());
+        let look_after = move |b: Bounds<Pixels>, w: &mut Window, cx: &mut App| {
+            if !reveal.take() {
+                return;
+            }
+            let room = scroll.bounds();
+            let above = room.top() + SPACE - b.top();
+            let below = b.bottom() + SPACE - room.bottom();
+            let by = if above > px(0.) {
+                above
+            } else if below > px(0.) {
+                -below
+            } else {
+                return;
+            };
+            let at = scroll.offset();
+            scroll.set_offset(point(at.x, (at.y + by).min(px(0.))));
+            w.defer(cx, |w, _| w.refresh())
+        };
+        canvas(look_after, |_, _, _, _| {}).absolute().size_full()
     }
     /// Choose a theme or an appearance by name. Whether it was one.
     pub fn theme_command(&mut self, cmd: &str, cx: &mut Cx) -> bool {
@@ -162,139 +475,39 @@ impl Browser {
             self.set(cx, |s| s.wear(id, look().dark))
         } else if let Some(appearance) = Appearance::named(cmd) {
             self.set(cx, |s| s.appearance = appearance)
+        } else if cmd == "Adjust Theme" && self.page == Some("Themes") {
+            self.looks.adjusting ^= true;
+            self.active_slider = None;
+            cx.notify()
         } else {
             return false;
         }
         true
     }
-    pub(super) fn touch(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Touches)) {
-        change(&mut self.settings.touches);
-        self.save(cx);
-        cx.notify()
-    }
 }
-/// How a chosen row is marked, at the size of a sample.
-fn small(mark: Mark) -> Mark {
-    match mark {
-        Mark::Fill { corner, inset } => Mark::Fill {
-            corner: corner.min(5.),
-            inset: inset.min(4.),
-        },
-        Mark::Outline { corner, inset, .. } => Mark::Outline {
-            corner: corner.min(5.),
-            inset: inset.min(4.),
-            width: 1.,
-        },
-        Mark::Underline { inset, .. } => Mark::Underline {
-            inset: inset.min(4.),
-            width: 1.,
-        },
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn arrow_keys_go_through_groups_as_they_are_drawn() {
+        // 0 1 2 | 3 4 5 6 / 7 8 | 9
+        let go = |at, key| step(&[3, 6, 1], at, key);
+        assert_eq!((go(0, "left"), go(9, "right")), (0, 9));
+        assert_eq!((go(2, "right"), go(3, "left")), (3, 2));
+        assert_eq!((go(1, "down"), go(4, "down"), go(6, "down")), (4, 8, 8));
+        assert_eq!((go(8, "down"), go(9, "down")), (9, 9));
+        assert_eq!(
+            (go(9, "up"), go(8, "up"), go(6, "up"), go(1, "up")),
+            (7, 4, 2, 1)
+        );
+        assert_eq!((go(5, "home"), go(5, "end")), (0, 9));
+        // Down and right reach every theme there is.
+        let groups: Vec<_> = groups().map(|g| g.1.len()).collect();
+        let mut at = 0;
+        for i in 0..all().count() {
+            assert_eq!(at, i);
+            at = step(&groups, at, "right");
+        }
     }
-}
-/// A window in small: places at the left, a chosen file among others.
-fn sample(t: &Look, native: Option<&platform::Picture>) -> Div {
-    let solid = |c: Rgba| over(c, part(t.window, 1.));
-    let line = |w: f32, c: Rgba| div().h(px(3.)).w(px(w)).rounded_full().bg(c);
-    let places = col()
-        .w(px(36.))
-        .h_full()
-        .overflow_hidden()
-        .px(px(6.))
-        .pt(px(12.))
-        .gap(px(6.))
-        .bg(t.side_fill())
-        .children([18., 22., 14., 20.].map(|w| {
-            row()
-                .gap(px(2.))
-                .child(div().size(px(3.)).rounded_full().bg(t.side_icon))
-                .child(line(w, part(t.side_ink, 0.6)))
-        }));
-    let files = [("Paper", true), ("Sketches", false), ("Notes.txt", false)];
-    let rows = files.into_iter().enumerate().map(|(i, (name, chosen))| {
-        row()
-            .relative()
-            .h(px(19.))
-            .px(px(7.))
-            .gap(px(4.))
-            .when_some(t.stripe.filter(|_| i % 2 == 1), |d, stripe| {
-                d.child(plate(
-                    small(t.theme.list.mark),
-                    0.,
-                    stripe,
-                    None,
-                    [false; 2],
-                ))
-            })
-            .when_some(t.row_line, |d, line| {
-                let line = div().absolute().left_0().right_0().bottom_0().bg(line);
-                d.child(line.h(px(1.)))
-            })
-            .when(chosen, |d| {
-                d.child(plate(
-                    small(t.theme.list.mark),
-                    0.,
-                    t.chosen_fill(),
-                    Some(t.mark),
-                    [false; 2],
-                ))
-            })
-            .child(match (i < 2, folder(t, 16.), native) {
-                (true, Some(art), _) => div().relative().child(img(art).size(px(13.))),
-                (true, None, Some(p)) => div().relative().child(img(p.image.clone()).size(px(13.))),
-                (true, None, None) => div().relative().size(px(13.)),
-                _ => div().relative().size(px(11.)).rounded(px(2.)).bg(t.faint),
-            })
-            .child(
-                div()
-                    .relative()
-                    .font_family(t.theme.family)
-                    .font_weight(t.weight(i < 2))
-                    .text_size(px((t.theme.name_size * 0.68).min(11.)))
-                    .text_color(if chosen { t.chosen } else { t.ink })
-                    .child(name),
-            )
-    });
-    let b = t.path_bar();
-    let bar = || {
-        div()
-            .flex_shrink_0()
-            .h(px(7.))
-            .bg(t.bar_fill())
-            .when(b.margin > 0., |d| {
-                d.mx(px(3.))
-                    .my(px(1.))
-                    .rounded(px((b.corner * 0.28).min(3.5)))
-            })
-            .when(b.outlined, |d| d.border_1().border_color(t.line))
-            .when(b.line, |d| {
-                d.border_color(t.divider)
-                    .when_else(b.top, |d| d.border_b_1(), |d| d.border_t_1())
-            })
-    };
-    row()
-        .w(px(WIDTH - 10.))
-        .h(px(78.))
-        .rounded(px(7.))
-        .overflow_hidden()
-        .border_1()
-        .border_color(look().line)
-        .bg(part(t.window, 1.))
-        .child(places)
-        .child(
-            col()
-                .flex_1()
-                .h_full()
-                .when(t.theme.modern, |d| d.bg(t.toolbar_base()))
-                .child(div().h(px(12.)).flex_shrink_0().bg(t.head_fill()))
-                .when(t.bar_shown && b.top, |d| d.child(bar()))
-                .child(
-                    col()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .bg(solid(t.list))
-                        .children(rows),
-                )
-                .when(t.bar_shown && !b.top, |d| d.child(bar())),
-        )
 }

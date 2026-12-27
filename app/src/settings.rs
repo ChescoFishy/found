@@ -802,6 +802,7 @@ impl Browser {
             _ => return,
         }
         if save {
+            self.settle_touches();
             self.save(cx)
         } else {
             cx.set_global(self.settings.clone())

@@ -122,6 +122,7 @@ impl Browser {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .when(page == "Themes", |d| d.track_scroll(&self.looks.scroll))
                     .px(px(26.))
                     .py(px(20.))
                     .child(theme::arrive(
