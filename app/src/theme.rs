@@ -9,6 +9,8 @@ use std::{
 };
 
 mod adjust;
+#[cfg(test)]
+mod checks;
 mod custom;
 pub use custom::{COLORS, Preset, SWATCHES};
 mod folders;
