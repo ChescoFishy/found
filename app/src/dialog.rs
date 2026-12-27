@@ -274,7 +274,7 @@ impl Browser {
         }
     }
     /// Go where a text says. In the editor it stays open if that is nowhere.
-    pub fn visit_text(&mut self, text: String, typed: bool, cx: &mut Cx) {
+    pub fn visit_text(&mut self, text: String, typed: bool, tab: bool, cx: &mut Cx) {
         let base = self.pane().path().to_owned();
         let ticket = self.pane().ticket;
         let version = self.edit.version;
@@ -300,7 +300,7 @@ impl Browser {
                             app.panel = "";
                             app.edit.options.clear()
                         }
-                        app.show_file(e.path, e.is_dir && !e.is_package, cx)
+                        app.show_file(e.path, e.is_dir && !e.is_package, tab, cx)
                     }
                     None if typed => app.edit.missing = true,
                     None => app.announce(
@@ -316,27 +316,31 @@ impl Browser {
         .detach()
     }
     /// Open a folder, or the folder of a file with the file chosen.
-    pub fn show_file(&mut self, path: PathBuf, folder: bool, cx: &mut Cx) {
+    pub fn show_file(&mut self, path: PathBuf, folder: bool, tab: bool, cx: &mut Cx) {
+        let open = if tab { Self::new_tab } else { Self::go };
         if folder {
-            return self.go(path, cx);
+            return open(self, path, cx);
         }
         let Some(parent) = path.parent() else { return };
-        self.go(parent.to_owned(), cx);
+        open(self, parent.to_owned(), cx);
         let p = self.current();
         p.selected = HashSet::from([path]).into();
         p.reveal = true
     }
+    /// Go to the chosen place, or to what is typed.
+    fn accept_place(&mut self, tab: bool, w: &mut Window, cx: &mut Cx) {
+        if let Some(path) = self.edit.option.and_then(|n| self.edit.options.get(n)) {
+            let path = path.path.clone();
+            self.dismiss(w, cx);
+            return self.show_file(path, true, tab, cx);
+        }
+        let text = self.input.read(cx).content.to_string();
+        self.visit_text(text, true, tab, cx)
+    }
     pub fn accept(&mut self, w: &mut Window, cx: &mut Cx) {
         let text = self.input.read(cx).content.to_string();
         let work = match self.panel {
-            "Go to Folder" => {
-                if let Some(path) = self.edit.option.and_then(|n| self.edit.options.get(n)) {
-                    let path = path.path.clone();
-                    self.dismiss(w, cx);
-                    return self.go(path, cx);
-                }
-                return self.visit_text(text, true, cx);
-            }
+            "Go to Folder" => return self.accept_place(false, w, cx),
             "Rename" => {
                 let path = self.edit.paths[0].0.clone();
                 let to = path.with_file_name(text.replace('/', ":"));
@@ -372,6 +376,10 @@ impl Browser {
         }
         match k.key.as_str() {
             "escape" => self.run("Dismiss", w, cx),
+            // As in the palette.
+            "enter" if path && k.modifiers == Modifiers::command() => {
+                self.accept_place(true, w, cx)
+            }
             "enter" if k.modifiers.modified() => {}
             "enter" => match self.panel {
                 // Deleting for good takes a click.

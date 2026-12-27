@@ -50,5 +50,7 @@ task "space closes quick look" Downloads key:down key:space "expect:preview true
 task "compare and copy what differs" Downloads/orbit-main key:shift-cmd-2 go:$orbit \
     key:ctrl-cmd-c wait:100 "run:Select Differences" "expect:chosen 4"
 task "right starts at the first" $orbit key:cmd-1 key:right 'expect:cursor "assets"'
+task "a typed place in a new tab" $orbit "run:Go to Folder" "type:~/Downloads/invoice-0093.pdf" \
+    key:cmd-enter wait:300 'expect:tab 2/2' 'expect:cursor "invoice-0093.pdf"' 'expect:panel ""'
 wait
 [[ ! -e "$said/failed" ]]

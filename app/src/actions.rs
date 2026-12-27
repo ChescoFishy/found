@@ -232,7 +232,7 @@ impl Browser {
                     if self.panel == "Go to Folder" {
                         self.dismiss(w, cx)
                     }
-                    self.visit_text(text, false, cx)
+                    self.visit_text(text, false, false, cx)
                 }
                 return;
             }

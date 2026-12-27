@@ -827,7 +827,7 @@ impl Browser {
                     p.reveal = true;
                     return self.follow(cx);
                 }
-                self.show_file(path, false, cx)
+                self.show_file(path, false, false, cx)
             }
             Target::File(path) => cx
                 .background_executor()
