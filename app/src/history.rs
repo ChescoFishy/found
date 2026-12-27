@@ -75,10 +75,16 @@ impl History {
                 .filter(|s| !s.columns.is_empty())
                 .map_or(path, |s| &s.folder)
         }
-        for stop in self.back.iter_mut().chain(&mut self.forward) {
-            if let Some(to) = moves.place(shown(&stop.path, &stop.seen)) {
-                (stop.path, stop.seen) = (to, None)
-            }
+        for stops in [&mut self.back, &mut self.forward] {
+            stops.retain_mut(|stop| {
+                let path = shown(&stop.path, &stop.seen);
+                if let Some(to) = moves.place(path) {
+                    (stop.path, stop.seen) = (to, None);
+                    true
+                } else {
+                    moves.removed(path).is_none()
+                }
+            });
         }
         let Some(to) = moves.folder(shown(&self.path, &self.here)) else {
             return false;

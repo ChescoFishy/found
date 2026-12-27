@@ -71,6 +71,8 @@ task "redo leaves the trash" $orbit key:shift-cmd-2 go: select:Projects key:cmd-
 task "a saved column goes with its folder" Projects "menu:as Columns" select:orbit wait:300 key:right \
     wait:300 key:cmd-t go:Projects select:orbit menu:Rename type:sun key:enter wait:500 \
     key:ctrl-tab wait:300 'expect:* "Projects/sun" of 16'
+task "back skips a deleted folder" $orbit go: select:Projects key:cmd-backspace wait:500 \
+    key:cmd-[ wait:300 'expect:!Projects/orbit'
 task "another window goes with its folder" $orbit window:new go: select:Projects menu:Rename type:sun \
     key:enter wait:500 window:0 wait:300 'expect:* "sun/orbit" of 16'
 task "found in another window" $orbit key:cmd-f type:notes wait:900 window:new go:$orbit \

@@ -100,17 +100,6 @@ impl Work {
             Self::Empty | Self::Layout(_) | Self::Views(_) => vec![],
         }
     }
-    /// What is not there any more once it is done, and nowhere to follow to.
-    pub fn takes_away(&self, errors: &[(PathBuf, String)]) -> Vec<PathBuf> {
-        match self.operation() {
-            Self::Trash(paths) | Self::Delete(paths, _) => {
-                let failed: HashSet<_> = errors.iter().map(|(p, _)| p).collect();
-                let gone = paths.iter().filter(|p| !failed.contains(p));
-                gone.cloned().collect()
-            }
-            _ => vec![],
-        }
-    }
     /// How many items it is about.
     pub fn len(&self) -> usize {
         match self {
@@ -267,6 +256,8 @@ pub struct Outcome {
     pub errors: Vec<(PathBuf, String)>,
     /// Old and new places, for the sidebar and folder settings to follow.
     pub moved: Pairs,
+    /// Only the items actually trashed or deleted before a cancellation.
+    pub gone: Vec<PathBuf>,
     pub cancelled: bool,
 }
 impl Outcome {
@@ -629,9 +620,12 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
         Work::Trash(paths) => {
             for path in paths {
                 match platform::trash(&path) {
-                    Ok(Some(to)) => out.moved.push((to, path)),
-                    // Gone, but macOS does not say where to.
-                    Ok(None) => {}
+                    Ok(to) => {
+                        if let Some(to) = to {
+                            out.moved.push((to, path.clone()))
+                        }
+                        out.gone.push(path)
+                    }
                     Err(e) => out.fail(&path, e),
                 }
             }
@@ -666,7 +660,7 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
         }
         Work::ConfirmDelete(paths) => out.ask = Some(delete_question(paths)),
         Work::Delete(paths, ids) => {
-            let job = ops::delete_if(paths, move |path| {
+            let job = ops::delete_if(paths.clone(), move |path| {
                 let was = ids.get(path).zip(identity(path));
                 if was.is_some_and(|(was, now)| was.same_item(&now)) {
                     Ok(())
@@ -674,7 +668,15 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
                     Err(job::ERROR_CHANGED)
                 }
             });
+            let state = job.0.clone();
             out.follow(job, tx);
+            let done = state.items_done.load(std::sync::atomic::Ordering::Relaxed) as usize;
+            let failed: HashSet<_> = out.errors.iter().map(|(p, _)| p).collect();
+            out.gone = paths
+                .into_iter()
+                .take(done)
+                .filter(|p| !failed.contains(p))
+                .collect();
             out.moved.clear()
         }
         Work::Rename(items) => {

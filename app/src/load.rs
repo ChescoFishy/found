@@ -103,12 +103,18 @@ impl Moves {
             to.join(rest)
         })
     }
+    pub fn removed<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        if self.gone.is_empty() {
+            return None;
+        }
+        // The job knows which folders went away. No need to ask a
+        // possibly remote disk on the main thread for every tab.
+        path.ancestors().filter(|p| self.gone.contains(*p)).last()
+    }
     /// The same for a folder on show, which cannot stay where nothing is.
     pub fn folder(&self, path: &Path) -> Option<PathBuf> {
-        self.place(path).or_else(|| {
-            let lost = path.ancestors().any(|p| self.gone.contains(p));
-            lost.then(|| nearest(path)).filter(|p| p != path)
-        })
+        self.place(path)
+            .or_else(|| self.removed(path)?.parent().map(Path::to_owned))
     }
 }
 /// Which row comes where the one at `i` was, or after it.

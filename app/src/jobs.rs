@@ -316,7 +316,7 @@ impl Browser {
                 }
                 ticks
             });
-            let moves = Moves::new(&out.moved, work.takes_away(&out.errors));
+            let moves = Moves::new(&out.moved, std::mem::take(&mut out.gone));
             cx.update(|cx| {
                 for w in cx.global::<Jobs>().windows.clone() {
                     if w != this {
