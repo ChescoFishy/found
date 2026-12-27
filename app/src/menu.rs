@@ -98,7 +98,7 @@ const BAR: &[(&str, &[Line])] = &[
             Rule,
             Item("Get Info", "cmd-i"),
             Item("Rename", ""),
-            Item("Duplicate", "cmd-d"),
+            Item("Duplicate", "cmd-u"),
             Item("Compress", ""),
             Item("Quick Look", "cmd-y"),
             Sub("Tags", TAGS),

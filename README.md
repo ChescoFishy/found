@@ -44,6 +44,7 @@ The installer is for Apple silicon and macOS 14 or later. It is not notarized, w
 - Cut and paste files with ⌘X and ⌘V
 - Search as you type that ignores accents and word order
 - Folder sizes in the list (View menu)
+- Duplicate is ⌘U, not ⌘D as in Finder; any shortcut can be changed in Settings > Shortcuts
 - New file (⌥⌘N), copy path (⌥⌘C), open in Terminal (⌥⌘T)
 - Go to Folder (⇧⌘G, or click the path) with Tab completion; paste a copied path to go there
 - Paste copied files with the button that appears next to the path, or by right-clicking a folder
