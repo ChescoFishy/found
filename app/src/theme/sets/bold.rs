@@ -455,12 +455,12 @@ pub(super) static THEMES: &[Theme] = &[
 ];
 
 /// A folder with an edge in the color of the page, which is seen only once the
-/// row or the cell behind it is filled with the color of the folder. The wash
-/// under it is too thin to see: gpui blends the edge with what lies next to it,
-/// and next to nothing at all it would leave a dark line.
+/// row or the cell behind it is filled with the color of the folder. gpui blends
+/// the edge with what lies next to it, and next to nothing at all it would leave
+/// a dark line, so a rim too thin to see goes around it.
 fn edged(page: u32, shapes: &str) -> String {
     format!(
-        r##"<path fill="#{page:06x}" fill-opacity=".02" d="M0 0H100V100H0Z"/><g stroke="#{page:06x}" stroke-width="6" stroke-linejoin="round">{shapes}</g>"##
+        r##"<g stroke="#{page:06x}" stroke-width="10" stroke-linejoin="round" opacity=".02">{shapes}</g><g stroke="#{page:06x}" stroke-width="6" stroke-linejoin="round">{shapes}</g>"##
     )
 }
 /// The back with its tab, and a front in another color.
