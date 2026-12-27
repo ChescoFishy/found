@@ -43,7 +43,7 @@ args=()
 while (($#)); do
     case "$1" in
         --folder) args+=("$1" "$([[ "$2" == /* ]] && echo "$2" || echo "$HOME/$2")"); shift 2 ;;
-        --out) args+=("$1" "$([[ "$2" == /* ]] && echo "$2" || echo "$where/$2")"); shift 2 ;;
+        --out) args+=("$1" "$([[ "$2" == /* || "$2" == - ]] && echo "$2" || echo "$where/$2")"); shift 2 ;;
         *) args+=("$1"); shift ;;
     esac
 done

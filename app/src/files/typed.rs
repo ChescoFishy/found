@@ -75,6 +75,10 @@ impl Browser {
     pub fn is_typing(&self) -> bool {
         !self.typed.text.is_empty()
     }
+    #[cfg(feature = "snapshots")]
+    pub fn typed_text(&self) -> &str {
+        &self.typed.text
+    }
     pub fn end_typing(&mut self) {
         self.typed = Typed::default()
     }

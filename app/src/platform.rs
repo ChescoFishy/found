@@ -48,6 +48,7 @@ pub mod menubar;
 pub mod pacing;
 mod pictures;
 mod popup;
+#[cfg_attr(feature = "snapshots", allow(dead_code))]
 mod preview;
 mod services;
 pub mod tags;
@@ -58,8 +59,12 @@ mod words;
 pub use kinds::*;
 pub use pictures::*;
 pub use popup::*;
+#[cfg(not(feature = "snapshots"))]
 pub use preview::*;
 pub use services::*;
+// Pictures are drawn while someone uses the Mac: no panel may open on it.
+#[cfg(feature = "snapshots")]
+pub use snap::{end_preview, preview, previewing};
 pub use trackpad::*;
 pub use words::*;
 pub type Cancellation = std::os::unix::net::UnixStream;

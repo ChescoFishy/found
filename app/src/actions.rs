@@ -53,6 +53,11 @@ impl Browser {
         })
         .detach()
     }
+    #[cfg(feature = "snapshots")]
+    pub fn copied_elsewhere(&mut self, text: String, cx: &mut Cx) {
+        self.put_text(text, cx);
+        self.clip.text = true
+    }
     fn put_text(&mut self, text: String, cx: &mut Cx) {
         platform::claim();
         cx.write_to_clipboard(ClipboardItem::new_string(text));

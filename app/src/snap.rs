@@ -39,6 +39,41 @@ pub fn contrast() -> bool {
     CONTRAST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+thread_local! {
+    static PREVIEWED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(vec![]) };
+}
+/// Said in place of what would leave the picture and reach the desktop.
+pub fn instead(what: &str, files: &[&Path]) {
+    let files: Vec<_> = files.iter().map(|p| named(p)).collect();
+    println!("  ({what} {files:?})")
+}
+pub fn previewing() -> bool {
+    PREVIEWED.with_borrow(|files| !files.is_empty())
+}
+pub fn preview(files: Vec<PathBuf>) {
+    let all: Vec<_> = files.iter().map(PathBuf::as_path).collect();
+    instead("preview", &all);
+    PREVIEWED.set(files)
+}
+pub fn end_preview() {
+    preview(vec![])
+}
+/// Into the one of the made-up home; macOS only knows the real one.
+pub fn trash(path: &Path) -> Result<Option<PathBuf>, String> {
+    let bin = customize::trash();
+    let mut to = bin.join(path.file_name().unwrap_or_default());
+    while to.symlink_metadata().is_ok() {
+        to.as_mut_os_string().push(" 2")
+    }
+    std::fs::create_dir_all(&bin)
+        .and_then(|()| std::fs::rename(path, &to))
+        .map_err(|e| e.to_string())?;
+    Ok(Some(to))
+}
+fn named(path: &Path) -> &Path {
+    path.strip_prefix(home()).unwrap_or(path)
+}
+
 struct Shot {
     out: PathBuf,
     size: Size<Pixels>,
@@ -55,6 +90,7 @@ struct Shot {
 }
 const HELP: &str = "\
 FoundGpui (built with --features snapshots) --out FILE.png [options]
+  --out -                    no picture, only what tell and expect say
   --theme NAME[,NAME…]|all   which themes (default Found)
   --dark | --light | --both  appearance (default light)
   --contrast                 as with Increase Contrast
@@ -70,7 +106,10 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
       run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
       move:X,Y  drag:X1,Y1,X2,Y2  hold:X1,Y1,X2,Y2 (a drag not let go)
       select:NAME[,NAME…]  wait:MS  go:FOLDER (in the home)
-      wheel:X,Y,BY  tell:WORD  prints where each pane is and what is chosen
+      wheel:X,Y,BY  clip:TEXT (\\n is a new line) as if copied in another app
+      tell:WORD  prints where each pane is, what is chosen, what is open and
+      what has the keyboard;  expect:TEXT  stops if none of that has TEXT in it
+      (expect:!TEXT if it has);  files:FOLDER  prints what is on the disk
       show:WHAT, for what cannot be reached with a click: progress, done,
       update, loading, ready, failed, card, trouble, many
 FoundGpui --compare BEFORE AFTER   two pictures, or two folders of them:
@@ -248,6 +287,9 @@ pub fn main() {
     std::process::exit(0)
 }
 fn save(picture: &RgbaImage, file: &Path) {
+    if file == Path::new("-") {
+        return;
+    }
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -539,23 +581,25 @@ impl Stage {
                     ..Default::default()
                 }))
             }
-            "tell" => self.with(|app, _, _| {
-                for p in &app.panes {
-                    let top = |s: &UniformListScrollHandle| s.0.borrow().base_handle.offset().y;
-                    let named = |p: &Path| p.strip_prefix(home()).unwrap_or(p).to_owned();
-                    let mut chosen: Vec<_> = p.selected.iter().map(|p| named(p)).collect();
-                    chosen.sort();
-                    let before: Vec<_> = p.before.iter().map(|l| top(&l.scroll)).collect();
-                    let cursor = p.cursor.and_then(|j| p.rows.get(j)).map(|e| &e.name);
-                    println!(
-                        "{rest} {:?} of {} at {:?} columns {before:?} chosen {chosen:?} cursor {cursor:?} query {:?}",
-                        named(p.path()),
-                        p.rows.len(),
-                        top(&p.scroll),
-                        p.query
-                    )
+            "tell" => println!("{rest}: {}", self.told()),
+            "expect" => {
+                let told = self.told();
+                let (text, wanted) = rest.strip_prefix('!').map_or((rest, true), |t| (t, false));
+                if told.contains(text) != wanted {
+                    println!("NOT {rest}: {told}");
+                    std::process::exit(3)
                 }
-            }),
+            }
+            "files" => {
+                let inside = std::fs::read_dir(home().join(rest)).into_iter().flatten();
+                let mut all: Vec<_> = inside.flatten().map(|f| name(&f.path())).collect();
+                all.sort();
+                println!("  {rest}/ {all:?}")
+            }
+            "clip" => {
+                let text = rest.replace("\\n", "\n");
+                self.with(|app, _, cx| app.copied_elsewhere(text, cx))
+            }
             "show" => self.with(|app, w, cx| pretend(app, rest, w, cx)),
             "wait" => {
                 let ms = numbers.first().copied().unwrap_or(100.) as u64;
@@ -565,6 +609,73 @@ impl Stage {
             _ => panic!("unknown step {step}\n{HELP}"),
         }
     }
+}
+
+impl Stage {
+    /// All that matters of the state, a line for each pane.
+    fn told(&mut self) -> String {
+        let mut out = String::new();
+        self.with(|app, w, cx| out = told(app, w, cx));
+        out
+    }
+}
+fn told(app: &Browser, w: &Window, cx: &App) -> String {
+    let field = [&app.input, &app.other].into_iter();
+    let field = field
+        .enumerate()
+        .find(|(_, f)| f.focus_handle(cx).is_focused(w));
+    let keys = match field {
+        Some((n, f)) => format!("field {n} {:?}", &*f.read(cx).content),
+        None if app.focus.is_focused(w) => "files".into(),
+        None => "nothing".into(),
+    };
+    let said = app.message.as_ref().map(|m| &*m.0).unwrap_or_default();
+    let undo = if app.offers_undo(cx) {
+        " with undo"
+    } else {
+        ""
+    };
+    let theme = theme::all().nth(app.settings.worn()).map_or("", |t| t.name);
+    let trouble = if app.panel == "Error" {
+        &*app.trouble.0
+    } else {
+        ""
+    };
+    let mut lines = vec![format!(
+        "panel {:?} {trouble} keys {keys} says {said:?}{undo} tab {}/{} shelf {} typed {:?} theme {theme} info {} compare {}",
+        app.panel,
+        app.tabs.index + 1,
+        app.tabs.open.len(),
+        app.shelf,
+        app.typed_text(),
+        app.inspector,
+        app.compare.on,
+    )];
+    let text = cx.read_from_clipboard().and_then(|c| c.text());
+    if let Some(text) = text.filter(|_| app.clip.files == 0) {
+        lines.push(format!("clipboard {text:?}"))
+    } else if app.clip.files > 0 {
+        lines.push(format!("clipboard {} files", app.clip.files))
+    }
+    for (i, p) in app.panes.iter().enumerate() {
+        let top = |s: &UniformListScrollHandle| f32::from(s.0.borrow().base_handle.offset().y);
+        let mut chosen: Vec<_> = p.selected.iter().map(|p| named(p)).collect();
+        chosen.sort();
+        chosen.truncate(12);
+        let cursor = p.cursor.and_then(|j| p.rows.get(j)).map(|e| &*e.name);
+        lines.push(format!(
+            "{} {:?} of {} at {} chosen {} {chosen:?} cursor {:?} query {:?} columns {:?}",
+            if app.active == i { "*" } else { " " },
+            named(p.path()),
+            p.rows.len(),
+            top(&p.scroll),
+            p.selected.len(),
+            cursor.unwrap_or_default(),
+            p.query,
+            p.before.iter().map(|l| top(&l.scroll)).collect::<Vec<_>>(),
+        ))
+    }
+    lines.join("\n  ")
 }
 
 /// States that take a slow disk, a broken one or a new release to see.
