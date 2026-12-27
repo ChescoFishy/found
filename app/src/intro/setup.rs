@@ -1,78 +1,8 @@
-//! The last three steps: how Found looks, how it shows folders, and being let
-//! in by macOS. Everything chosen holds at once and can be seen right there.
+//! The last two steps: how Found shows folders, and being let in by macOS. Everything chosen holds at once and can be seen right there.
 use super::*;
 use settings::{AlwaysHidden, FolderSizes, MODES};
 
 impl Browser {
-    pub(super) fn theme_step(&mut self, t: f32, cx: &mut Cx) -> Div {
-        let folder = self.sample_folder(16., cx);
-        let tiles = theme::listed().enumerate().map(|(i, (id, theme))| {
-            let on = self.settings.theme == id;
-            let name = theme.name;
-            // They arrive one after the other, from the top left.
-            let since = 0.08 + 0.035 * i as f32;
-            let part = land(span(t, since, since + 0.4));
-            let (x, y) = ((i % 3) as f32 * 151., (i / 3) as f32 * 104.);
-            at(x, y + 14. * (1. - part), 140., 98.)
-                .id(("look", id))
-                .role(Role::RadioButton)
-                .aria_label(name)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .opacity(part)
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(3.))
-                .child(
-                    div()
-                        .p(px(2.))
-                        .rounded(px(10.))
-                        .border_2()
-                        .border_color(if on { rgb(EMBER) } else { rgba(0) })
-                        .hover(move |s| if on { s } else { s.border_color(chalk(0.35)) })
-                        .child(theme::miniature(id, self.settings.touches, folder.as_ref())),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(chalk(if on { 1. } else { 0.72 }))
-                        .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(name),
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.set(cx, |s| s.theme = id);
-                }))
-        });
-        let tiles: Vec<_> = tiles.collect();
-        let idea = theme::look().theme.idea;
-        div()
-            .size_full()
-            .child(
-                column(tr("Pick a look"))
-                    .child(words(tr(
-                        "A theme changes folders, type and spacing, not only colors. Each one has a light and a dark side and follows your Mac.",
-                    )))
-                    .child(theme::arrive(
-                        div()
-                            .pt(px(10.))
-                            .text_size(px(13.))
-                            .line_height(px(19.))
-                            .text_color(chalk(0.94))
-                            .child(tr(idea)),
-                        ("idea", self.settings.theme),
-                        point(0., 4.),
-                        200,
-                    )),
-            )
-            .child(
-                stage()
-                    .top(px(64.))
-                    .id("looks")
-                    .role(Role::RadioGroup)
-                    .aria_label(tr("Themes"))
-                    .children(tiles),
-            )
-    }
     pub(super) fn folders_step(&mut self, t: f32, cx: &mut Cx) -> Div {
         let mode = self.settings.base.mode;
         let icons = ["square.grid.2x2", "list.bullet", "rectangle.split.3x1"];
@@ -533,7 +463,7 @@ impl Browser {
         }))
     }
 }
-fn words(text: String) -> Div {
+pub(super) fn words(text: String) -> Div {
     div()
         .text_size(px(14.))
         .line_height(px(20.))

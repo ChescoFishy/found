@@ -162,12 +162,6 @@ impl Browser {
         cx.notify()
     }
 }
-/// The small window of one theme, in the appearance that is on.
-pub fn miniature(id: usize, touches: Touches, native: Option<&platform::Picture>) -> Div {
-    let shown = look();
-    let t = get_with_contrast(id, shown.dark, shown.contrast, touches);
-    sample(&t, native)
-}
 /// How a chosen row is marked, at the size of a sample.
 fn small(mark: Mark) -> Mark {
     match mark {

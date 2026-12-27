@@ -10,11 +10,16 @@ pub struct Preset {
     pub touches: Touches,
 }
 
-type ColorField = fn(&mut Touches) -> &mut Option<u32>;
-const COLORS: [(&str, ColorField); 3] = [
+pub type ColorField = fn(&mut Touches) -> &mut Option<u32>;
+pub const COLORS: [(&str, ColorField); 3] = [
     ("Accent color", |o| &mut o.accent),
     ("Selection color", |o| &mut o.selection),
     ("Sidebar tint", |o| &mut o.sidebar_tint),
+];
+
+/// The colors at hand, for each of them.
+pub const SWATCHES: [u32; 8] = [
+    0x1474df, 0x7254cf, 0xc23876, 0xd14b3a, 0xe89421, 0x20895b, 0x098993, 0x636976,
 ];
 
 fn hex(text: &str) -> Option<u32> {
@@ -31,11 +36,8 @@ impl Browser {
         let mut options = self.settings.touches;
         for (index, (title, field)) in COLORS.into_iter().enumerate() {
             let current = *field(&mut options);
-            let swatches = [
-                0x1474df, 0x7254cf, 0xc23876, 0xd14b3a, 0xe89421, 0x20895b, 0x098993, 0x636976,
-            ];
             let mut controls = row().gap(px(6.));
-            for color in swatches {
+            for color in SWATCHES {
                 let label = format!("#{color:06X}");
                 let on = current == Some(color);
                 controls = controls.child(

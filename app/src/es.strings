@@ -613,7 +613,14 @@
 "Presentation" = "Presentación";
 "new" = "nuev";
 "Pick a look" = "Elige un aspecto";
-"A theme changes folders, type and spacing, not only colors. Each one has a light and a dark side and follows your Mac." = "Un tema cambia las carpetas, la letra y los espacios, no solo los colores. Cada uno tiene una versión clara y otra oscura y sigue a tu Mac.";
+"Each one has a light and a dark side and follows your Mac." = "Cada uno tiene una versión clara y otra oscura, y sigue a tu Mac.";
+"Make it yours" = "Hazlo tuyo";
+"Mix any theme with any colors. Go wild: Found and Finder-like stay one click away." = "Mezcla temas y colores sin miedo: Found y Finder-like siguen a un clic.";
+"Everything where you expect it." = "Todo donde lo esperas.";
+"Quiet, so the files stand out." = "Discreto: lucen los archivos.";
+"Do whatever you like with it." = "Haz con él lo que quieras.";
+"The theme’s own" = "El del tema";
+"Surprise me" = "Sorpréndeme";
 "Set up your folders" = "Prepara tus carpetas";
 "Everything here is also in Settings (⌘,)." = "Todo esto también está en Ajustes (⌘,).";
 "Let Found in" = "Deja entrar a Found";

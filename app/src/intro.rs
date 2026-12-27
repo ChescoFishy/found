@@ -7,9 +7,13 @@ use std::time::Duration;
 use view::{col, row, symbol};
 
 mod art;
+mod look;
+mod portrait;
 mod scenes;
 mod setup;
 use art::*;
+use portrait::portrait;
+use setup::words;
 
 pub const PAGE: &str = "Welcome";
 const WIDTH: f32 = 880.;
@@ -47,6 +51,7 @@ pub struct Intro {
     closing: Option<Instant>,
     /// Whether macOS lets Found read everything, once that is known.
     access: Option<bool>,
+    studio: look::Studio,
     watch: Option<Task<()>>,
 }
 impl Default for Intro {
@@ -59,6 +64,7 @@ impl Default for Intro {
             moved: now,
             closing: None,
             access: None,
+            studio: Default::default(),
             watch: None,
         }
     }
@@ -205,6 +211,8 @@ impl Browser {
         match k.key.as_str() {
             "enter" | "right" | "space" => self.intro_next(w, cx),
             "left" => self.intro_back(cx),
+            "up" if self.intro.step == THEME => self.choose_next(-1, cx),
+            "down" if self.intro.step == THEME => self.choose_next(1, cx),
             _ => {}
         }
     }
@@ -213,7 +221,7 @@ impl Browser {
         let i = &self.intro;
         let (step, t) = (i.step, i.time());
         let closing = i.closing.map(|since| since.elapsed().as_secs_f32());
-        if t < i.length() || i.since_moved() < 1. || closing.is_some() {
+        if t < i.length() || i.since_moved() < 1. || closing.is_some() || i.studio.moving() {
             w.request_animation_frame()
         }
         let emblem = self.emblem(t, closing);
@@ -221,7 +229,7 @@ impl Browser {
         let there = 1. - land(span(closing.unwrap_or(0.), 0., 0.25));
         let content = match step {
             HELLO => self.hello(t, cx).into_any_element(),
-            THEME => self.theme_step(t, cx).into_any_element(),
+            THEME => self.theme_step(t, w, cx).into_any_element(),
             FOLDERS => self.folders_step(t, cx).into_any_element(),
             ACCESS => self.access_step(t, cx).into_any_element(),
             _ => self.difference(step, t, cx).into_any_element(),
@@ -276,9 +284,12 @@ impl Browser {
             ),
             0.33,
         );
+        // The file goes down into the folder and throws paint coming up.
+        let ducks = i.studio.ducks();
         let small = Emblem {
             center: point(MARGIN + 26., 116.),
-            scale: 0.092,
+            scale: 0.092 * (1. + 0.1 * ducks),
+            out: 1. - 0.8 * ducks,
             ..Emblem::opening(OPENED, point(0., 0.), 1.)
         };
         let between = |a: Emblem, b: Emblem, part: f32| Emblem {
@@ -512,7 +523,7 @@ impl Browser {
     }
 }
 /// The words at the left, under the small folder.
-fn column(title: String) -> Div {
+fn column(title: impl IntoElement) -> Div {
     col()
         .absolute()
         .left(px(MARGIN))
