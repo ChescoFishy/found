@@ -579,12 +579,15 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
         out.fail(path, "Not in the made-up home");
         return out;
     }
+    // A folder that was merged into another comes back as a new one, without
+    // tags. A name in the Trash can be taken by what undo throws away.
     #[cfg(feature = "snapshots")]
-    // A folder that was merged into another comes back as a new one, without tags.
-    if matches!(
-        work.operation(),
-        Work::Delete(..) | Work::Replace(..) | Work::Transfer(_, _, Some(Conflict::Merge))
-    ) {
+    if match work.operation() {
+        Work::Delete(..) | Work::Replace(..) => true,
+        Work::Transfer(_, _, Some(Conflict::Merge)) => true,
+        Work::Rename(_) => work.paths()[0].starts_with(customize::trash()),
+        _ => false,
+    } {
         snap::lose()
     }
     match work {

@@ -72,6 +72,14 @@ task "found in another window" $orbit key:cmd-f type:notes wait:900 window:new g
     select:notes.txt key:cmd-backspace wait:900 window:0 'expect:!notes.txt'
 task "no name for what moved away" $orbit select:notes.txt key:cmd-backspace "+run:Rename" wait:500 \
     'expect:panel ""'
+task "a question is not covered by a name" $orbit select:notes.txt "run:Delete Immediately…" \
+    "+run:New Folder" wait:500 'expect:panel "Confirm"' key:escape 'expect:panel ""'
+task "the palette is not covered by a name" $orbit "run:New Folder" +key:alt-cmd-k wait:500 \
+    'expect:panel "Command Palette"'
+task "the last path is the one copied" $orbit select:notes.txt "run:Copy Path from Project" \
+    +select:benchmark.py "+run:Copy Path from Project" wait:500 'expect:clipboard "benchmark.py"'
+task "tab and return before the list" $orbit "run:Go to Folder" "type:~/Pic" +key:tab +key:enter \
+    wait:500 'expect:* "Pictures"'
 # What comes before the answer to what was typed.
 task "nothing found is not everything" $orbit type:zq key:cmd-a 'expect:chosen 0'
 task "return before the results" $orbit key:cmd-f type:main wait:600 key:cmd-a "type:config" \
