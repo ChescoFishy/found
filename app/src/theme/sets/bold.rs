@@ -23,7 +23,7 @@ const fn weight(w: f32) -> FontWeight {
 pub(super) static THEMES: &[Theme] = &[
     Theme {
         name: "Inkwell",
-        idea: "A sidebar dipped in ultramarine, beside plain white paper.",
+        idea: "A sidebar dipped in ultramarine, beside a plain page.",
         colors: [
             Colors {
                 window: 0xFFFFFF_FF,
@@ -270,7 +270,7 @@ pub(super) static THEMES: &[Theme] = &[
                 stripe: 0,
                 card: 0,
                 ink: 0xFFE14A_FF,
-                ink_soft: 0xBDAA54_FF,
+                ink_soft: 0xC2B05A_FF,
                 ink_faint: 0x978B50_FF,
                 line: 0xFFE14A_24,
                 accent: 0xFFE14A_FF,
@@ -342,7 +342,7 @@ pub(super) static THEMES: &[Theme] = &[
     },
     Theme {
         name: "Folio",
-        idea: "Tall rows, wide margins and one weight of type, like a page in a book.",
+        idea: "Tall rows and one weight of type, like a page in a book.",
         colors: [
             Colors {
                 window: 0xF5EEF1_FF,
