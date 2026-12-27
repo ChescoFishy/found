@@ -836,3 +836,6 @@
 "Copied “%@”" = "“%@” copiado";
 "Paths copied" = "Rutas copiadas";
 "This is not inside a project" = "Esto no está dentro de un proyecto";
+
+/* The first day: what was missing when using all of it */
+"No room for Info" = "Sin espacio para Información";

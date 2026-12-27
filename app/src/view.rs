@@ -164,7 +164,16 @@ impl Browser {
         (self.full_info_width(w) * self.info_open).round()
     }
     fn inspects(&self, w: &Window) -> bool {
-        self.inspector && f32::from(w.viewport_size().width) > 720.
+        self.inspector && self.fits_info(w)
+    }
+    /// The files come first where there is not enough room for both.
+    pub fn fits_info(&self, w: &Window) -> bool {
+        let side = if self.sidebar {
+            self.full_side_width()
+        } else {
+            0.
+        };
+        f32::from(w.viewport_size().width) - side > 290. + INFO.start()
     }
     /// How wide each pane is. Everything in a pane is laid out from this.
     fn pane_widths(&self, w: &Window) -> [f32; 2] {

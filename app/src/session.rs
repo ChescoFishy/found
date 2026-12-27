@@ -988,6 +988,10 @@ impl Browser {
             }
             "Get Info" => {
                 self.inspector = !self.inspector;
+                if self.inspector && !self.fits_info(w) {
+                    let text = tr("No room for Info");
+                    self.announce(text, "sidebar.trailing", cx)
+                }
                 self.persist(cx)
             }
             "Add to Shelf" => keep(p.chosen().map(|e| (e.path.clone(), e.is_dir)).collect(), cx),
