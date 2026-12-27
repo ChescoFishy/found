@@ -362,6 +362,14 @@ impl Stage {
         self.stroke(stroke)
     }
     fn stroke(&mut self, stroke: Keystroke) {
+        if matches!(stroke.key.as_str(), "enter" | "tab") {
+            // These are never text on macOS, but would be here.
+            return self.event(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: stroke,
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        }
         let any = self.any;
         self.cx
             .update_window(any, |_, w, cx| w.dispatch_keystroke(stroke, cx))

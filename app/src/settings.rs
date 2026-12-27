@@ -687,7 +687,11 @@ impl Browser {
             }
             let turned = before.mode != next.mode;
             let reordered = before.by() != next.by();
-            let next_hidden = self.settings.hidden_for(next);
+            let next_hidden = if p.find.hidden {
+                listing::Hidden::All
+            } else {
+                self.settings.hidden_for(next)
+            };
             let next_sizes = self.settings.folder_sizes();
             let other = p.hidden != next_hidden || p.sizes != next_sizes || access_cleared;
             let whole = p.is_whole();

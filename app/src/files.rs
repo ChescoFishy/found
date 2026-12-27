@@ -111,7 +111,7 @@ impl Browser {
     fn title(&self, e: &Entry, shade: Shade) -> StyledText {
         self.styled(self.shown_name(e).into(), e, shade)
     }
-    fn shown_name(&self, e: &Entry) -> String {
+    pub fn shown_name(&self, e: &Entry) -> String {
         let mut full = name(&e.path);
         // Apps are known by their icon, as everywhere in macOS.
         let hides = e.is_package && full.to_lowercase().ends_with(".app")
@@ -296,7 +296,10 @@ impl Browser {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_middle()
-                        .child(self.title(e, shade)),
+                        .child(
+                            self.found_title(i, e, shade == Shade::Chosen)
+                                .unwrap_or_else(|| self.title(e, shade)),
+                        ),
                 )
                 .children(dots)
                 .into_any_element()
@@ -634,6 +637,7 @@ impl Browser {
             );
         col()
             .size_full()
+            .children(self.search_bar(i, cx))
             .when(p.opts.mode == 1 && p.error.is_none(), |d| {
                 d.child(self.header(i, cx))
             })

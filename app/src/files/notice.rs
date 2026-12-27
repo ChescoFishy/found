@@ -52,7 +52,10 @@ impl Browser {
         if loading && error.is_none() {
             return self.loading_placeholder(i, searching);
         }
-        if t.theme.chrome.table && !searching && error.is_none() {
+        if searching && error.is_none() {
+            return self.nothing_found(i, cx);
+        }
+        if t.theme.chrome.table && error.is_none() {
             return div().size_full().child(
                 div()
                     .id("empty")
@@ -61,12 +64,6 @@ impl Browser {
             );
         }
         let (icon, title, detail, action) = match error {
-            None if searching => (
-                "magnifyingglass",
-                locale::trf("No results for “%@”", &[&self.panes[i].query]),
-                String::new(),
-                None,
-            ),
             None => ("folder", tr("This folder is empty"), String::new(), None),
             Some(libc::EPERM) => (
                 "lock",

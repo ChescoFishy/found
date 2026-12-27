@@ -117,6 +117,7 @@ impl Browser {
         };
         self.input.update(cx, |input, cx| {
             input.hint(hint);
+            input.has_list = matches!(cmd, "Command Palette" | "Find" | "Go to Folder");
             input.set(value, end, w, cx)
         });
         self.changed(cx);
