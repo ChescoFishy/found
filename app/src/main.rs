@@ -344,6 +344,7 @@ fn main() {
     #[cfg(feature = "snapshots")]
     snap::main();
     platform::timing::start();
+    platform::watch::allow_many();
     let explicit = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)

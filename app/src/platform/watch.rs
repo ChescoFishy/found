@@ -19,6 +19,25 @@ pub struct Watch {
     _others: Vec<File>,
     _reader: UnixStream,
 }
+/// Each folder that is watched is a file that stays open. A list with more of
+/// them open than this is watched for the first ones.
+const MOST: usize = 1000;
+/// An app may have 256 files open unless it asks for more, and a list with a
+/// lot of open folders would leave none to copy with.
+pub fn allow_many() {
+    const WANTED: libc::rlim_t = 10_240;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls only use the structure above. Failing changes nothing.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < WANTED {
+            limit.rlim_cur = WANTED.min(limit.rlim_max);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
 impl Watch {
     pub fn new(
         root: &Path,
@@ -42,7 +61,11 @@ impl Watch {
         };
         let above: Vec<File> = root.ancestors().skip(1).filter_map(open).collect();
         let root = open(root);
-        let others: Vec<File> = others.into_iter().filter_map(|p| open(&p)).collect();
+        let others: Vec<File> = others
+            .into_iter()
+            .take(MOST)
+            .filter_map(|p| open(&p))
+            .collect();
         let mut changes = vec![event(reader.as_raw_fd(), libc::EVFILT_READ, 0)];
         changes.extend(root.iter().chain(&others).map(|file| {
             event(
@@ -157,6 +180,30 @@ mod tests {
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::create_dir_all(dir.join("other")).unwrap();
         dir.canonicalize().unwrap()
+    }
+    #[::core::prelude::v1::test]
+    fn many_open_folders_leave_files_to_work_with() {
+        let limit = || {
+            let mut l = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) };
+            l.rlim_cur
+        };
+        allow_many();
+        assert!(limit() >= 10_240, "{}", limit());
+        let dir = folder("many");
+        let all: Vec<_> = (0..MOST + 50).map(|i| dir.join(format!("{i}"))).collect();
+        for path in &all {
+            std::fs::create_dir(path).unwrap()
+        }
+        let (watch, _stop) = Watch::new(&dir, all).unwrap();
+        assert_eq!(watch._others.len(), MOST);
+        let news = watch.wait();
+        std::fs::write(dir.join("7/new"), "").unwrap();
+        assert_eq!(within(&news), Some(Some(None)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[::core::prelude::v1::test]
     fn all_the_folders_are_watched_until_it_is_stopped() {
