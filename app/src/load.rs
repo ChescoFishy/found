@@ -66,6 +66,11 @@ fn nearest(path: &Path) -> PathBuf {
         .unwrap_or(Path::new("/"))
         .to_owned()
 }
+/// A move into the Trash takes a folder away, even on a different disk.
+pub fn in_trash(path: &Path) -> bool {
+    path.components()
+        .any(|c| c.as_os_str() == ".Trash" || c.as_os_str() == ".Trashes")
+}
 /// What some work did to folders that may be on show somewhere.
 pub struct Moves {
     to: HashMap<PathBuf, PathBuf>,
@@ -73,10 +78,16 @@ pub struct Moves {
 }
 impl Moves {
     pub fn new(moved: &operations::Pairs, gone: Vec<PathBuf>) -> Self {
-        Self {
-            to: moved.iter().cloned().collect(),
-            gone: gone.into_iter().collect(),
+        let mut gone: HashSet<_> = gone.into_iter().collect();
+        let mut to = HashMap::with_capacity(moved.len());
+        for (from, dest) in moved {
+            if in_trash(dest) && !in_trash(from) {
+                gone.insert(from.clone());
+            } else {
+                to.insert(from.clone(), dest.clone());
+            }
         }
+        Self { to, gone }
     }
     pub fn is_empty(&self) -> bool {
         self.to.is_empty() && self.gone.is_empty()
@@ -438,8 +449,7 @@ async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
         return;
     };
     // Into the Trash nobody wants to go with it, and it can't always be read.
-    let bin = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".Trash");
-    let moved = moved.filter(|p| !bin(p));
+    let moved = moved.filter(|p| !in_trash(p));
     let renamed = moved.is_some();
     let Ok(Some(path)) = this.update(cx, |app, _| {
         let p = app.panes.iter().find(|p| p.ticket == ticket)?;

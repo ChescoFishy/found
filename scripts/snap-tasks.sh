@@ -66,6 +66,8 @@ task "another tab goes with its folder" $orbit key:cmd-t go: select:Projects men
     key:enter wait:500 key:ctrl-tab wait:300 'expect:* "sun/orbit" of 16'
 task "a pane leaves what is in the trash" $orbit key:shift-cmd-2 go: select:Projects key:cmd-backspace \
     wait:500 'expect:!Projects' key:cmd-z wait:500 'expect:!panel "Error"'
+task "redo leaves the trash" $orbit key:shift-cmd-2 go: select:Projects key:cmd-backspace \
+    wait:400 key:cmd-z wait:400 go:$orbit key:shift-cmd-z wait:500 'expect:!.Trash'
 task "another window goes with its folder" $orbit window:new go: select:Projects menu:Rename type:sun \
     key:enter wait:500 window:0 wait:300 'expect:* "sun/orbit" of 16'
 task "found in another window" $orbit key:cmd-f type:notes wait:900 window:new go:$orbit \
