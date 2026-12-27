@@ -2,7 +2,7 @@ use super::*;
 use browser::History;
 use serde::{Deserialize, Serialize};
 use settings::ShelfAction;
-use theme::look;
+use theme::{TabStyle, look};
 use view::*;
 #[derive(Default)]
 pub struct Shelf(pub Vec<(PathBuf, bool)>);
@@ -333,6 +333,7 @@ impl Browser {
             return;
         }
         self.tabs.index = index;
+        self.tab_scroll.scroll_to_item(index);
         let t = self.tabs.open[index].clone();
         self.active = t.active;
         self.inspector = t.inspector;
@@ -390,29 +391,53 @@ impl Browser {
     }
     pub fn tab_bar(&self, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
+        let style = t.tabs;
+        let corner = px(t.theme.chrome.corner);
         let (accent, pressed) = (t.accent, t.pressed);
+        // The names begin where the names in a list do, and the button to
+        // close stands before them.
+        let edge = if style == TabStyle::Flat { 11. } else { 4. };
         let many = self.tabs.open.len() > 1;
         let tabs = self.tabs.open.iter().enumerate().map(|(i, tab)| {
             let on = self.tabs.index == i;
             let path = if on { self.pane().base() } else { tab.path() };
             let title = paths::shown(path);
             let ink = if on { t.ink } else { t.soft };
+            let symbol_of = customize::tab_symbol(path);
+            let lit = if self.front { accent } else { t.faint };
             drag::target(row().id(("tab", i)), path.to_owned(), cx)
                 .group("tab")
                 .role(Role::Tab)
                 .aria_label(title.clone())
                 .aria_selected(on)
                 .relative()
-                .flex_1()
-                .min_w_0()
+                // With more than fit, the strip scrolls.
+                .min_w(px(96.))
                 .h_full()
-                .px(px(24.))
-                .rounded_full()
+                .map(|d| match style {
+                    TabStyle::Capsule => d.flex_1().px(px(24.)).rounded_full(),
+                    TabStyle::Flat => d
+                        .w(px(180.))
+                        .pl(px(32.))
+                        .pr(px(12.))
+                        .border_r_1()
+                        .border_color(t.divider),
+                    TabStyle::Underline => d
+                        .max_w(px(220.))
+                        .px(px(24.))
+                        .when(!on, |d| d.hover(|s| s.text_color(t.ink))),
+                })
                 .text_color(ink)
                 .on_drag(TabDrag(i, title.clone()), |d, _, _, cx| {
                     cx.new(|_| d.clone())
                 })
-                .drag_over::<TabDrag>(move |s, _, _, _| s.border_1().border_color(accent))
+                .drag_over::<TabDrag>(move |s, _, _, _| {
+                    if style == TabStyle::Capsule {
+                        s.border_1().border_color(accent)
+                    } else {
+                        s.bg(pressed)
+                    }
+                })
                 .on_drop(cx.listener(move |app, from: &TabDrag, _, cx| app.move_tab(from.0, i, cx)))
                 // Files held over a tab for a moment open it, to go on inside.
                 .on_drag_move(
@@ -444,7 +469,30 @@ impl Browser {
                         }
                     }),
                 )
-                .child(div().flex_1().text_center().truncate().child(title))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(style != TabStyle::Flat, |d| d.text_center())
+                        .truncate()
+                        .child(title),
+                )
+                .when(style == TabStyle::Flat, |d| {
+                    d.child(
+                        row()
+                            .absolute()
+                            .left(px(edge))
+                            .size(px(16.))
+                            .top(px(9.))
+                            .justify_center()
+                            .when(many, |d| d.group_hover("tab", |s| s.invisible()))
+                            .child(symbol(symbol_of, 11., ink)),
+                    )
+                })
+                .when(style == TabStyle::Underline && on, |d| {
+                    let line = div().absolute().left(px(24.)).right(px(24.)).bottom_0();
+                    d.child(line.h(px(2.)).bg(lit))
+                })
                 .when(many, |d| {
                     d.child(
                         row()
@@ -452,11 +500,12 @@ impl Browser {
                             .role(Role::Button)
                             .aria_label(tr("Close Tab"))
                             .absolute()
-                            .left(px(5.))
-                            .top(px(5.))
+                            .map(|d| match style {
+                                TabStyle::Capsule => d.left(px(5.)).top(px(5.)).rounded_full(),
+                                _ => d.left(px(edge)).top(px(9.)).rounded(corner.min(px(4.))),
+                            })
                             .size(px(16.))
                             .justify_center()
-                            .rounded_full()
                             .invisible()
                             .group_hover("tab", |s| s.visible())
                             .hover(move |s| s.bg(pressed))
@@ -470,17 +519,59 @@ impl Browser {
                             ),
                     )
                 })
-                .when(on && t.theme.modern, theme::raised)
+                .when(
+                    on && t.theme.modern && style == TabStyle::Capsule,
+                    theme::raised,
+                )
                 .highlight(
                     rgba(0),
-                    match on {
-                        true if t.theme.modern => t.tool,
-                        true => t.pressed,
-                        false => t.hover,
+                    match style {
+                        TabStyle::Underline => rgba(0),
+                        _ if !on => t.hover,
+                        TabStyle::Flat => t.tab_ground(),
+                        TabStyle::Capsule if t.theme.modern => t.tool,
+                        TabStyle::Capsule => t.pressed,
                     },
                     on,
                 )
         });
+        let tabs = tabs.collect::<Vec<_>>();
+        let list = row()
+            .id("tab-list")
+            .role(Role::TabList)
+            .track_scroll(&self.tab_scroll)
+            .overflow_x_scroll()
+            .min_w_0()
+            .h_full()
+            .children(tabs);
+        let new = row()
+            .id("new-tab")
+            .role(Role::Button)
+            .aria_label(tr("New Tab"))
+            .flex_shrink_0()
+            .justify_center()
+            .child(symbol("plus", 12., t.ink))
+            .tooltip(tip(tr("New Tab")))
+            .on_click(cx.listener(|app, _, w, cx| app.run("New Tab", w, cx)));
+        if style != TabStyle::Capsule {
+            let line = div().absolute().left_0().right_0().bottom_0();
+            return row()
+                .id("tabs")
+                .relative()
+                .h(px(34.))
+                .flex_shrink_0()
+                .pr(px(8.))
+                .gap(px(4.))
+                .text_size(px(12.))
+                .child(line.h(px(1.)).bg(t.divider))
+                .when(style == TabStyle::Underline, |d| d.pl(px(8.)))
+                .child(list)
+                .child(
+                    new.size(px(24.))
+                        .rounded(corner)
+                        .highlight(rgba(0), t.hover, false),
+                );
+        }
         row()
             .id("tabs")
             .h(px(34.))
@@ -490,29 +581,26 @@ impl Browser {
             .gap(px(5.))
             .text_size(px(12.))
             .child(
-                row()
-                    .id("tab-list")
-                    .role(Role::TabList)
+                div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .p(px(1.))
-                    .gap(px(1.))
                     .rounded_full()
                     .bg(t.button)
-                    .children(tabs.collect::<Vec<_>>()),
+                    // What scrolls is cut off at its edge, and the open tab
+                    // has a shadow around it.
+                    .child(
+                        list.absolute()
+                            .inset(px(-6.))
+                            .h_auto()
+                            .p(px(7.))
+                            .gap(px(1.)),
+                    ),
             )
             .child(
-                row()
-                    .id("new-tab")
-                    .role(Role::Button)
-                    .aria_label(tr("New Tab"))
-                    .size(px(28.))
-                    .justify_center()
+                new.size(px(28.))
                     .rounded_full()
-                    .child(symbol("plus", 12., t.ink))
-                    .tooltip(tip(tr("New Tab")))
-                    .on_click(cx.listener(|app, _, w, cx| app.run("New Tab", w, cx)))
                     .highlight(t.button, t.pressed, false),
             )
     }
@@ -932,7 +1020,11 @@ impl Render for TabDrag {
         div()
             .px(px(16.))
             .py(px(5.))
-            .rounded_full()
+            .when_else(
+                t.tabs == TabStyle::Capsule,
+                |d| d.rounded_full(),
+                |d| d.rounded(px(t.theme.chrome.corner)),
+            )
             .bg(t.panel)
             .text_color(t.ink)
             .text_size(px(12.))

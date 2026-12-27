@@ -203,20 +203,19 @@ impl Browser {
         let t = look();
         let p = self.pane();
         let typing = self.panel == "Find";
-        row()
+        theme::tool_field(row())
             .id("find")
             .role(Role::SearchInput)
             .aria_label(tr("Search this folder"))
             .w(px(width))
-            .h(px(if t.theme.compact { 28. } else { 36. }))
+            .h(px(t.tool_height()))
             .flex_shrink_0()
-            .px(px(11.))
+            .px(px(if t.tools == theme::ToolStyle::Tray {
+                11.
+            } else {
+                8.
+            }))
             .gap(px(7.))
-            .rounded_full()
-            .bg(t.tool_fill())
-            .border_1()
-            .border_color(rgba(0))
-            .when(t.theme.modern, theme::raised)
             .when(typing, |d| d.border_color(t.accent))
             .cursor_text()
             .tooltip(tip(tr("Search this folder")))

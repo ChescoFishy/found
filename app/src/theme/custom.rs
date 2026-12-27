@@ -1,6 +1,5 @@
 //! Named snapshots of a base theme and its overrides.
 use super::*;
-use serde::{Deserialize, Serialize};
 use view::row;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

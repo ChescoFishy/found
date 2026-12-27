@@ -452,9 +452,7 @@ impl Render for Browser {
                 div()
                     .absolute()
                     .left(px(if w.is_fullscreen() { 12. } else { 95. }))
-                    .top(px(
-                        (self.top() - if t.theme.compact { 28. } else { 36. }) / 2.
-                    ))
+                    .top(px((self.top() - t.tool_height()) / 2.))
                     .group("toggle-sidebar")
                     .child(
                         self.side_button(cx)

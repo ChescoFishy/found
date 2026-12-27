@@ -86,6 +86,10 @@ fn standard_symbol(path: &Path) -> Option<&'static str> {
         _ => None,
     }
 }
+/// What stands before the name of a folder in a tab.
+pub fn tab_symbol(path: &Path) -> &'static str {
+    standard_symbol(path).unwrap_or("folder")
+}
 pub fn trash() -> PathBuf {
     home().join(".Trash")
 }

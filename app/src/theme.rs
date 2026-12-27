@@ -2,6 +2,7 @@
 //! for light or for dark, ready for a row to read while it is drawn. Files
 //! carry the color, everything around them stays quiet.
 use super::*;
+use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -14,10 +15,12 @@ mod motion;
 mod options;
 mod picker;
 mod sets;
+mod shapes;
 mod table;
 pub use folders::folder;
 pub use motion::*;
 pub use options::{Dividers, Rows, STEPS, Touches, level_at, raised, round};
+pub use shapes::*;
 
 const SYSTEM: &str = ".SystemUIFont";
 const ROUNDED: &str = ".AppleSystemUIFontRounded";
@@ -138,7 +141,7 @@ pub enum Group {
     /// With a world of its own.
     Crafted,
 }
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum TabStyle {
     /// Round, in a round tray.
     Capsule,
@@ -147,7 +150,7 @@ pub enum TabStyle {
     /// Only names, the open one with a line under it.
     Underline,
 }
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum ToolStyle {
     /// Raised where the theme is `modern`, and otherwise on a soft tray.
     Tray,
@@ -169,6 +172,9 @@ pub struct Chrome {
     pub tabs: TabStyle,
     pub tools: ToolStyle,
     pub heads: HeadStyle,
+    /// How round tabs, tool groups and the search field are, in the styles that
+    /// are not all round.
+    pub corner: f32,
     /// The theme's own folder for dark or not, and small or not: what goes into
     /// an SVG of 100 by 100. Without it macOS's folders stay.
     pub folder: Option<fn(bool, bool) -> String>,
@@ -227,6 +233,7 @@ const FOUND: Theme = Theme {
         tabs: TabStyle::Capsule,
         tools: ToolStyle::Tray,
         heads: HeadStyle::Plain,
+        corner: 6.,
         folder: None,
         sidebar_width: settings::DEFAULT_SIDEBAR,
         glass_tools: false,
@@ -424,6 +431,8 @@ pub struct Look {
     pub row_contrast: u8,
     pub dividers: Dividers,
     pub gradient: u8,
+    pub tabs: TabStyle,
+    pub tools: ToolStyle,
 }
 fn part(color: Rgba, alpha: f32) -> Rgba {
     Rgba { a: alpha, ..color }
@@ -530,6 +539,8 @@ fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
         row_contrast: 0,
         dividers: Dividers::Soft,
         gradient: 0,
+        tabs: touches.tabs.unwrap_or(theme.chrome.tabs),
+        tools: touches.tools.unwrap_or(theme.chrome.tools),
     };
     if list.a < 0.01 {
         look.panel = part(window, 1.)
@@ -617,7 +628,7 @@ impl Look {
             },
         );
         let selected = over(self.selection, list);
-        let surfaces = [
+        let mut surfaces = smallvec::SmallVec::<[Rgba; 16]>::from_iter([
             list,
             window,
             bar,
@@ -630,8 +641,18 @@ impl Look {
             over(self.hover, self.panel),
             self.stripe.map_or(list, |c| over(c, list)),
             self.card.map_or(list, |c| over(c, list)),
-        ];
+        ]);
+        // Without a plate under them, tabs and tools stand on the window itself.
+        let plain = self.tabs != TabStyle::Capsule || self.tools != ToolStyle::Tray;
+        if plain {
+            for ground in [window, head] {
+                surfaces.extend([self.hover, self.button].map(|c| over(c, ground)))
+            }
+        }
         self.ink = readable(self.ink, &surfaces, 4.5);
+        if plain {
+            self.ink = readable(self.ink, &[over(self.pressed, head)], 4.5)
+        }
         self.side_chosen = readable(self.side_chosen, &side_selected, 4.5);
         self.soft = readable(self.soft, &surfaces, 4.5);
         self.faint = readable(self.faint, &surfaces, 3.);

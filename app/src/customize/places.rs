@@ -511,12 +511,13 @@ impl Browser {
             .px(px(6.))
             .when(t.theme.chrome.large_places, |d| d.pt(px(2.)))
             .gap(px(4.))
-            .text_size(px(side.header))
+            .text_size(px(theme::heading_size(side.header)))
             .font_weight(side.header_weight)
             .text_color(t.side_soft)
             .child(if naming {
                 self.name_field()
             } else {
+                let title = theme::heading(title, t.theme.details);
                 div().flex_1().min_w_0().truncate().child(title)
             })
             .when(!naming, |d| {

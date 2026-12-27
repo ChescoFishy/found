@@ -2,7 +2,6 @@
 //! apart, the lines between parts, and gradients. Until one of these is
 //! touched the theme decides.
 use super::*;
-use serde::{Deserialize, Serialize};
 
 /// The sliders have this many steps, so few looks are ever worked out.
 pub const STEPS: u8 = 10;
@@ -38,6 +37,8 @@ pub struct Touches {
     pub contrast: Option<u8>,
     pub dividers: Option<Dividers>,
     pub gradient: Option<u8>,
+    pub tabs: Option<TabStyle>,
+    pub tools: Option<ToolStyle>,
 }
 impl Touches {
     pub fn normalize(&mut self) {
