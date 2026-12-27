@@ -185,8 +185,6 @@
 /* Command palette */
 "Command Palette…" = "Paleta de comandos…";
 "Jump to folder, item, or command…" = "Ir a una carpeta, ítem o comando…";
-"⌘Return opens in a new tab" = "⌘Intro abre en una pestaña nueva";
-"In this folder" = "En esta carpeta";
 
 /* Batch rename */
 "Rename %d Items" = "Renombrar %d ítems";
@@ -702,3 +700,9 @@
 "Looked in “%@” and everything inside it, except hidden files." = "Se buscó en “%@” y en todo lo que contiene, salvo archivos ocultos.";
 "There is no “%1$@” in %2$@" = "No hay “%1$@” en %2$@";
 "Recent" = "Recientes";
+"Search for “%@”" = "Buscar “%@”";
+"in “%@”" = "en “%@”";
+"Run" = "Ejecutar";
+"Preview" = "Vista previa";
+"Use This Theme" = "Usar este tema";
+"Go Back" = "Volver";

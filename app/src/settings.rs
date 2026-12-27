@@ -246,6 +246,8 @@ pub struct Settings {
     pub side_resized: bool,
     /// User-customized command shortcuts (command name -> GPUI keystroke or "" for unbound).
     pub shortcuts: HashMap<String, String>,
+    /// The last commands that were run from the palette, which offers them first.
+    pub lately: Vec<String>,
     /// Do not look for updates without being asked.
     pub no_updates: bool,
     /// When Found last looked, in seconds since 1970.
@@ -286,6 +288,7 @@ impl Default for Settings {
             side_width: DEFAULT_SIDEBAR,
             side_resized: false,
             shortcuts: Default::default(),
+            lately: Vec::new(),
             no_updates: false,
             looked: 0,
             skipped: String::new(),

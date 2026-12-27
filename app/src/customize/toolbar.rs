@@ -90,6 +90,10 @@ type Entry = &'static (&'static str, &'static str, &'static str, &'static str);
 fn command(name: &str) -> Option<Entry> {
     COMMANDS.iter().find(|c| c.0 == name)
 }
+pub(super) fn command_symbol(name: &str) -> Option<&'static str> {
+    let mode = MODES.iter().find(|m| m.0 == name).map(|m| m.1);
+    command(name).map(|c| c.1).or(mode)
+}
 fn menu(name: &str) -> Option<&'static (&'static str, &'static str)> {
     MENUS.iter().find(|m| m.0 == name)
 }
