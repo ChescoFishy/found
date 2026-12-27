@@ -305,6 +305,9 @@ pub fn original(path: &Path) -> Option<PathBuf> {
 }
 /// The name of a user, or the number if it has none.
 pub fn owner(uid: u32) -> String {
+    if cfg!(feature = "snapshots") {
+        return "robin".into();
+    }
     let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut text = [0; 4096];
     let mut found = std::ptr::null_mut();
