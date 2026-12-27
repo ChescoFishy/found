@@ -10,6 +10,8 @@ use view::*;
 #[derive(Default)]
 pub struct Edit {
     paths: Vec<(PathBuf, bool)>,
+    /// The rows that what is renamed was last seen in.
+    seen: u64,
     /// Goes up with every keystroke, so an answer for old text is dropped.
     pub version: u64,
     mode: usize,
@@ -167,6 +169,17 @@ impl Browser {
             self.other.update(cx, |other, _| other.fill(String::new()))
         }
         self.prompt(if one { "Rename" } else { "Batch Rename" }, text, w, cx)
+    }
+    /// What gets a name in its row can go away meanwhile, and the field with it.
+    pub fn keep_renaming(&mut self) {
+        let shown = self.pane().revision;
+        if self.panel != "Rename" || self.edit.seen == shown {
+            return;
+        }
+        self.edit.seen = shown;
+        if !self.pane().rows.iter().any(|e| self.edit.is_about(&e.path)) {
+            self.panel = ""
+        }
     }
     /// The text changed, or an option next to it.
     pub fn changed(&mut self, cx: &mut Cx) {

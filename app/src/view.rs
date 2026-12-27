@@ -368,6 +368,7 @@ impl Render for Browser {
             .child(self.grab_events(cx));
         let typing_filter =
             self.page == Some("Shortcuts") && self.input.focus_handle(cx).is_focused(w);
+        self.keep_renaming();
         if self.panel.is_empty() && !typing_filter && !self.focus.is_focused(w) {
             w.focus(&self.focus, cx)
         }
