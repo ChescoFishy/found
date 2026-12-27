@@ -150,7 +150,7 @@ impl Browser {
         let [only, newer, older, other] = self.counts(i);
         let other = newer + older + other;
         // Some themes give it a line of its own.
-        let tight = self.panes[i].width < 340. && look().theme.chrome.status_height == 0.;
+        let tight = self.panes[i].width < bar::NARROW && look().theme.chrome.status_height == 0.;
         if tight && only + other > 0 {
             let said = [(only, '+'), (other, '≠')].into_iter();
             let said = said.filter(|(n, _)| *n > 0);
