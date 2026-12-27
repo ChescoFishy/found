@@ -249,6 +249,120 @@ pub(super) static THEMES: &[Theme] = &[
         travel: 0.,
         ..QUIET
     },
+    Theme {
+        name: "Reed",
+        idea: "Room between rows and soft green folds.",
+        colors: [
+            Colors {
+                window: 0xF4F9F6_FF,
+                sidebar: 0xF4F9F6_FF,
+                list: 0xF4F9F6_FF,
+                bar: 0xF4F9F6_FF,
+                stripe: 0,
+                card: 0,
+                ink: 0x142F27_FF,
+                ink_soft: 0x455F55_FF,
+                ink_faint: 0x60796F_FF,
+                line: 0,
+                accent: 0x106551_FF,
+                selection: 0xBBE5D3_FF,
+                selection_ink: 0x093A2E_FF,
+                selection_ink_soft: 0x255240_FF,
+                selection_mark: 0x106551_FF,
+                selection_idle: 0xDBE6E1_FF,
+                hover: 0x145840_0C,
+                sidebar_ink: 0x2E4C40_FF,
+                sidebar_ink_soft: 0x526C61_FF,
+                sidebar_icon: 0x34735F_FF,
+                sidebar_selection: 0xD0EDDE_FF,
+                sidebar_selection_ink: 0x094937_FF,
+            },
+            Colors {
+                window: 0x14211F_FF,
+                sidebar: 0x14211F_FF,
+                list: 0x14211F_FF,
+                bar: 0x14211F_FF,
+                stripe: 0,
+                card: 0,
+                ink: 0xE0F3EA_FF,
+                ink_soft: 0xACC7BA_FF,
+                ink_faint: 0x89A69C_FF,
+                line: 0,
+                accent: 0x8BDEC0_FF,
+                selection: 0x205B4D_FF,
+                selection_ink: 0xF1FFFA_FF,
+                selection_ink_soft: 0xCBEFE0_FF,
+                selection_mark: 0x8BDEC0_FF,
+                selection_idle: 0x293B36_FF,
+                hover: 0x8BDEBB_10,
+                sidebar_ink: 0xD2E8DF_FF,
+                sidebar_ink_soft: 0xA5C2B6_FF,
+                sidebar_icon: 0x85CEB2_FF,
+                sidebar_selection: 0x25483D_FF,
+                sidebar_selection_ink: 0xB4F6D9_FF,
+            },
+        ],
+        family: "Avenir Next",
+        details: SYSTEM,
+        name_size: 15.,
+        name_weight: FontWeight(400.),
+        folder_weight: FontWeight(600.),
+        detail_size: 12.,
+        compact: false,
+        chrome: Chrome {
+            tabs: TabStyle::Underline,
+            heads: HeadStyle::Plain,
+            corner: 8.,
+            folder: Some(reed),
+            sidebar_width: 210.,
+            ..QUIET.chrome
+        },
+        side: Side {
+            icons: Icons::Filled,
+            icon: 15.,
+            row: 36.,
+            size: 14.,
+            weight: FontWeight(500.),
+            header: 12.,
+            header_weight: FontWeight(600.),
+            mark: Mark::Fill {
+                inset: 0.,
+                corner: 11.,
+            },
+        },
+        list: List {
+            row: 34.,
+            gap: 2.,
+            icon: 24.,
+            lines: false,
+            mark: Mark::Fill {
+                inset: 9.,
+                corner: 10.,
+            },
+        },
+        grid: Grid {
+            mark: GridMark::Cell,
+            size: 13.5,
+            padding: 52.,
+            narrowest: 126.,
+            gap: 9.,
+            margin: 15.,
+            corner: 14.,
+            label_corner: 8.,
+        },
+        bar: Bar {
+            top: false,
+            height: 36.,
+            slash: false,
+            size: 12.,
+            step_corner: 6.,
+            ..QUIET.bar
+        },
+        quick: 120,
+        standard: 200,
+        travel: 14.,
+        ..QUIET
+    },
 ];
 
 /// At 20 points the one-point stroke sits on whole pixels, even at 1×.
@@ -265,6 +379,19 @@ fn index_card(dark: bool, _: bool) -> String {
     let ink = if dark { "B4CDE4" } else { "6B829A" };
     format!(
         r##"<path fill="#{ink}" d="M6.25 87.5V12.5H37.5L50 25H93.75V31.25H18.75V37.5H93.75V87.5Z"/>"##
+    )
+}
+
+/// The curved lip dips below the tab so the two greens still meet at 16 points.
+fn reed(dark: bool, _: bool) -> String {
+    let [back, front] = if dark {
+        ["64AA90", "A5E1C3"]
+    } else {
+        ["56977E", "20694F"]
+    };
+    format!(
+        r##"<path fill="#{back}" d="M5 67V27Q5 13 19 13H33C46 13 44 25 57 25H81Q95 25 95 39V67Z"/>
+    <path fill="#{front}" d="M5 40H30C54 40 62 25 81 25Q95 25 95 39V73Q95 87 81 87H19Q5 87 5 73Z"/>"##
     )
 }
 

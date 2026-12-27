@@ -843,3 +843,4 @@
 /* Quiet themes */
 "A single line marks the selected row." = "Una sola línea marca la fila seleccionada.";
 "Short rows with the path just above them." = "Filas compactas con la ruta justo encima.";
+"Room between rows and soft green folds." = "Espacio entre filas y pliegues en verde suave.";
