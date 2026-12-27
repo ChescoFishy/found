@@ -847,7 +847,7 @@ async fn attend(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
             return;
         };
         cx.background_executor()
-            .timer(Duration::from_millis(300))
+            .timer(Duration::from_millis(230))
             .await;
         let state = this.update(cx, |app, cx| {
             let i = app.panes.iter().position(|p| p.ticket == ticket)?;

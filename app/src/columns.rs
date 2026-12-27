@@ -191,9 +191,6 @@ impl Browser {
             if watch.wait().recv().await.is_err() {
                 return;
             }
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(70))
-                .await;
             this.update(cx, |app, cx| {
                 let Some(i) = app.panes.iter().position(|p| p.ticket == ticket) else {
                     return;

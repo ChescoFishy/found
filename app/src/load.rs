@@ -437,9 +437,6 @@ async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
     let Ok(moved) = watch.wait().recv().await else {
         return;
     };
-    cx.background_executor()
-        .timer(Duration::from_millis(70))
-        .await;
     // Into the Trash nobody wants to go with it, and it can't always be read.
     let bin = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".Trash");
     let moved = moved.filter(|p| !bin(p));
