@@ -267,11 +267,7 @@ impl Browser {
             div().w_full().child(field(&self.input)).into_any_element()
         } else {
             let text = self.shown_name(e);
-            let room = (g.width
-                - 12.
-                - dots.as_ref().map_or(0., |_| 24.)
-               )
-            .max(1.);
+            let room = (g.width - 12. - dots.as_ref().map_or(0., |_| 24.)).max(1.);
             let (text, wide) = two_lines(text, room, size, t.weight(e.is_folder()), w);
             row()
                 .max_w_full()

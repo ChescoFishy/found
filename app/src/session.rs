@@ -202,7 +202,8 @@ pub struct Tabs {
     #[serde(default)]
     pub place: Option<[f32; 4]>,
     #[serde(skip)]
-    closed: Vec<Tab>,
+    /// With where each of them was.
+    closed: Vec<(usize, Tab)>,
     /// The tab files are being held over.
     #[serde(skip)]
     over: Option<usize>,
@@ -367,6 +368,9 @@ impl Browser {
         self.persist(cx)
     }
     pub fn switch_tab(&mut self, index: usize, cx: &mut Cx) {
+        if index == self.tabs.index {
+            return;
+        }
         self.snapshot();
         self.load_tab(index, cx)
     }
@@ -387,13 +391,14 @@ impl Browser {
             return;
         }
         self.snapshot();
-        self.tabs.closed.push(self.tabs.open.remove(i));
-        let next = if i < self.tabs.index {
-            self.tabs.index - 1
-        } else {
-            self.tabs.index.min(self.tabs.open.len() - 1)
-        };
-        self.load_tab(next, cx)
+        self.tabs.closed.push((i, self.tabs.open.remove(i)));
+        if i == self.tabs.index {
+            return self.load_tab(i.min(self.tabs.open.len() - 1), cx);
+        }
+        // One behind: what is in front stays as it is.
+        self.tabs.index -= usize::from(i < self.tabs.index);
+        self.persist(cx);
+        cx.notify()
     }
     pub fn tab_bar(&self, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
@@ -404,10 +409,17 @@ impl Browser {
         // close stands before them.
         let edge = if style == TabStyle::Flat { 11. } else { 4. };
         let many = self.tabs.open.len() > 1;
-        let tabs = self.tabs.open.iter().enumerate().map(|(i, tab)| {
+        let folder = |(i, tab): (usize, &'_ Tab)| -> PathBuf {
             let on = self.tabs.index == i;
-            let path = if on { self.pane().base() } else { tab.path() };
-            let title = paths::shown(path);
+            (if on { self.pane().base() } else { tab.path() }).to_owned()
+        };
+        let folders: Vec<_> = self.tabs.open.iter().enumerate().map(folder).collect();
+        let named: Vec<_> = folders.iter().map(|p| p.as_path()).collect();
+        let named = paths::told_apart(&named).into_iter();
+        let tabs = named.zip(&folders).enumerate().map(|(i, (named, path))| {
+            let on = self.tabs.index == i;
+            let own = named.0.len();
+            let title = paths::titled(named.0, named.1);
             let ink = if on { t.ink } else { t.soft };
             let symbol_of = customize::tab_symbol(path);
             let lit = if self.front { accent } else { t.faint };
@@ -418,7 +430,11 @@ impl Browser {
                 .aria_selected(on)
                 .relative()
                 // With more than fit, the strip scrolls.
-                .min_w(px(96.))
+                .min_w(px(if style == TabStyle::Capsule {
+                    112.
+                } else {
+                    96.
+                }))
                 .h_full()
                 .map(|d| match style {
                     TabStyle::Capsule => d.flex_1().px(px(24.)).rounded_full(),
@@ -481,8 +497,18 @@ impl Browser {
                         .min_w_0()
                         .when(style != TabStyle::Flat, |d| d.text_center())
                         .truncate()
-                        .child(title),
+                        .child(if on && own < title.len() {
+                            // The folder around only tells it from another tab.
+                            let quiet = HighlightStyle::color(t.soft.into());
+                            let rest = own..title.len();
+                            StyledText::new(title)
+                                .with_highlights([(rest, quiet)])
+                                .into_any_element()
+                        } else {
+                            title.into_any_element()
+                        }),
                 )
+                .tooltip(tip(paths::short(path)))
                 .when(style == TabStyle::Flat, |d| {
                     d.child(
                         row()
@@ -602,8 +628,13 @@ impl Browser {
                     .child(
                         list.absolute()
                             .inset(px(-6.))
+                            // Less at the sides, or a name that is scrolled
+                            // away would still end in a dot there.
+                            .left(px(-2.))
+                            .right(px(-2.))
                             .h_auto()
                             .p(px(7.))
+                            .px(px(3.))
                             .gap(px(1.)),
                     ),
             )
@@ -890,16 +921,22 @@ impl Browser {
                 self.load_tab(n, cx)
             }
             "Reopen Closed Tab" => {
-                if let Some(t) = self.tabs.closed.pop() {
+                if let Some((at, t)) = self.tabs.closed.pop() {
                     self.snapshot();
-                    self.tabs.open.push(t);
-                    self.load_tab(n, cx)
+                    let at = at.min(n);
+                    self.tabs.open.insert(at, t);
+                    self.load_tab(at, cx)
                 }
             }
             "Close Other Tabs" if n > 1 => {
                 self.snapshot();
                 let keep = self.tabs.open.remove(i);
-                self.tabs.closed.append(&mut self.tabs.open);
+                let mut rest: Vec<_> = self.tabs.open.drain(..).enumerate().collect();
+                // The last to go comes back first, to where it was.
+                rest.iter_mut()
+                    .for_each(|(n, _)| *n += usize::from(*n >= i));
+                rest.reverse();
+                self.tabs.closed.append(&mut rest);
                 self.tabs.open.push(keep);
                 self.tabs.index = 0;
                 self.persist(cx)
