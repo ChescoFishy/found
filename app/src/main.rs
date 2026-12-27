@@ -367,6 +367,7 @@ fn main() {
         cx.spawn(async move |cx| {
             let (settings, windows, greet) = data.await;
             cx.update(|cx| {
+                settings.appearance.tell(cx);
                 cx.set_global(settings);
                 menu::install(cx);
                 update::start(cx);

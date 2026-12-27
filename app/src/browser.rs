@@ -340,10 +340,7 @@ impl Browser {
         {
             return;
         }
-        if let Some(theme) = theme::index(cmd) {
-            self.settings.theme = theme;
-            self.save(cx);
-            cx.notify();
+        if self.theme_command(cmd, cx) {
             return;
         }
         let p = self.pane();

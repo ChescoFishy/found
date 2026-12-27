@@ -71,6 +71,23 @@ pub fn check(i: usize, on: bool) {
 pub fn rename(i: usize, title: &str) {
     with(i, |item| item.setTitle(&NSString::from_str(title)))
 }
+/// Put a heading over an item.
+pub fn head(i: usize, title: &str) {
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    with(i, |item| {
+        // SAFETY: the menu an item is in; it is only asked for its place.
+        let Some(menu) = (unsafe { item.menu() }) else {
+            return;
+        };
+        let at = menu.indexOfItem(item);
+        if at >= 0 {
+            let title = NSString::from_str(title);
+            menu.insertItem_atIndex(&NSMenuItem::sectionHeaderWithTitle(&title, main), at)
+        }
+    })
+}
 fn menu_equivalent(key: &str) -> Cow<'_, str> {
     let code = match key {
         "space" => b' ' as u32,

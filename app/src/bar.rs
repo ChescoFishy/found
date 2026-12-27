@@ -492,8 +492,7 @@ impl Browser {
             return true;
         }
         if self.page == Some("Themes") && key == "tab" {
-            let rows = theme::get(self.settings.theme, look().dark, self.settings.touches).rows
-                != theme::Rows::Plain;
+            let rows = look().rows != theme::Rows::Plain;
             self.active_slider = Some(match self.active_slider {
                 Some(Slider::Gradient) if rows => Slider::RowContrast,
                 Some(Slider::RowContrast) => Slider::Gradient,
@@ -519,9 +518,7 @@ impl Browser {
                             .is_some_and(|p| p.opts.mode == 0 && p.query.is_empty())
                 }
                 Slider::RowContrast => {
-                    self.page == Some("Themes")
-                        && theme::get(self.settings.theme, look().dark, self.settings.touches).rows
-                            != theme::Rows::Plain
+                    self.page == Some("Themes") && look().rows != theme::Rows::Plain
                 }
                 Slider::Gradient => self.page == Some("Themes"),
                 Slider::Zoom => {
@@ -578,7 +575,7 @@ impl Browser {
                         self.resize_icons(next.round(), cx);
                     }
                     Slider::RowContrast | Slider::Gradient => {
-                        let t = theme::get(self.settings.theme, look().dark, self.settings.touches);
+                        let t = look();
                         let now = if slider == Slider::Gradient {
                             t.gradient
                         } else {

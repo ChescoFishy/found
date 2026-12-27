@@ -565,6 +565,9 @@ impl Browser {
                 .text_size(px(12.))
                 .child(line.h(px(1.)).bg(t.divider))
                 .when(style == TabStyle::Underline, |d| d.pl(px(8.)))
+                // The strip is a shade off, so that the open tab stands out
+                // where everything has one color.
+                .when(style == TabStyle::Flat, |d| d.bg(t.button))
                 .child(list)
                 .child(
                     new.size(px(24.))

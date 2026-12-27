@@ -214,6 +214,9 @@ pub struct Settings {
     #[serde(default)]
     pub welcome: Option<usize>,
     pub theme: usize,
+    /// Another one for the dark. Without it `theme` is for both.
+    pub night: Option<usize>,
+    pub appearance: theme::Appearance,
     /// What was changed about whichever theme is on.
     pub touches: theme::Touches,
     pub saved_themes: Vec<theme::Preset>,
@@ -261,6 +264,8 @@ impl Default for Settings {
         Self {
             welcome: Some(0),
             theme: 0,
+            night: None,
+            appearance: Default::default(),
             touches: Default::default(),
             saved_themes: Vec::new(),
             layout: Default::default(),
@@ -340,10 +345,38 @@ fn relocate(folders: &mut HashMap<PathBuf, Patch>, from: &Path, to: &Path) {
     }
 }
 impl Settings {
+    pub fn theme_in(&self, dark: bool) -> usize {
+        self.night.filter(|_| dark).unwrap_or(self.theme)
+    }
+    /// The theme on show now.
+    pub fn worn(&self) -> usize {
+        self.theme_in(theme::look().dark)
+    }
+    /// Choose a theme for the light or for the dark, or for both while they
+    /// have the same.
+    pub fn set_theme(&mut self, id: usize, dark: bool) {
+        match &mut self.night {
+            Some(night) if dark => *night = id,
+            _ => self.theme = id,
+        }
+    }
+    /// What was changed is kept from one theme to the next. But what is saved
+    /// under a name stays with it when that one is left.
+    pub fn wear(&mut self, id: usize, dark: bool) {
+        let now = (self.theme_in(dark), self.touches);
+        if self
+            .saved_themes
+            .iter()
+            .any(|p| (p.theme, p.touches) == now)
+        {
+            self.touches = Default::default()
+        }
+        self.set_theme(id, dark)
+    }
     pub fn sidebar_width(&self) -> f32 {
         if !self.side_resized
             && self.side_width == DEFAULT_SIDEBAR
-            && let Some(t) = theme::all().nth(self.theme)
+            && let Some(t) = theme::all().nth(self.worn())
         {
             return t.chrome.sidebar_width;
         }
@@ -353,7 +386,7 @@ impl Settings {
         !self.hide_tabs
             && (self.tabs_customized
                 || theme::all()
-                    .nth(self.theme)
+                    .nth(self.worn())
                     .is_none_or(|t| t.chrome.single_tab))
     }
     pub fn toggle_tab_bar(&mut self) {
@@ -530,6 +563,7 @@ impl Settings {
         if self.theme >= theme::all().count() {
             self.theme = 0;
         }
+        self.night = self.night.filter(|&id| id < theme::all().count());
         self.saved_themes.retain_mut(|p| {
             p.touches.normalize();
             p.name = p.name.trim().to_owned();
@@ -667,6 +701,7 @@ impl Browser {
     pub fn save(&self, cx: &mut Cx) {
         self.settings.store();
         cx.set_global(self.settings.clone());
+        self.settings.appearance.tell(cx);
         menu::sync_dock(cx);
         menu::sync_shortcuts(cx);
     }
@@ -1000,6 +1035,43 @@ mod tests {
         saved.toggle_tab_bar();
         saved.theme = 0;
         assert!(!saved.always_show_tabs());
+    }
+    #[::core::prelude::v1::test]
+    fn another_theme_is_for_the_dark_only_when_asked_for() {
+        let [found, departures] = ["Found", "Departures"].map(|n| theme::index(n).unwrap());
+        // From before there was a choice: one theme, and what macOS is set to.
+        let mut s: Settings = serde_json::from_str(r#"{"theme":3}"#).unwrap();
+        s.normalize();
+        assert_eq!((s.night, s.appearance), (None, theme::Appearance::System));
+        assert_eq!((s.theme_in(false), s.theme_in(true)), (3, 3));
+        s.set_theme(found, true);
+        assert_eq!((s.theme, s.night), (found, None));
+        s.night = Some(found);
+        s.set_theme(departures, true);
+        assert_eq!((s.theme_in(false), s.theme_in(true)), (found, departures));
+        s.appearance = theme::Appearance::Dark;
+        let mut read: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        read.normalize();
+        assert_eq!((read.theme, read.night), (found, Some(departures)));
+        assert_eq!(read.appearance, theme::Appearance::Dark);
+        // A theme of a later version.
+        read.night = Some(9999);
+        read.normalize();
+        assert_eq!(read.night, None);
+    }
+    #[::core::prelude::v1::test]
+    fn what_a_saved_theme_changed_stays_with_it() {
+        let mut s = Settings::default();
+        s.touches.accent = Some(0x20895b);
+        s.wear(2, false);
+        assert_eq!((s.theme, s.touches.accent), (2, Some(0x20895b)));
+        s.saved_themes.push(theme::Preset {
+            name: "Fern".into(),
+            theme: 2,
+            touches: s.touches,
+        });
+        s.wear(3, false);
+        assert_eq!((s.theme, s.touches), (3, Default::default()));
     }
     #[::core::prelude::v1::test]
     fn a_cleared_history_stays_cleared() {

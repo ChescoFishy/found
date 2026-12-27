@@ -132,7 +132,7 @@ impl Studio {
 
 impl Browser {
     fn dress_now(&self) -> Dress {
-        (self.settings.theme, self.settings.touches)
+        (self.settings.worn(), self.settings.touches)
     }
     /// Change the look, with a throw of paint in that color if things may move.
     fn try_on(&mut self, color: Option<Rgba>, dress: Dress, cx: &mut Cx) {
@@ -145,7 +145,14 @@ impl Browser {
             );
             studio.throw(0.12, color, hit, before);
         }
-        self.set(cx, |s| (s.theme, s.touches) = dress);
+        self.wear(dress, cx);
+    }
+    fn wear(&mut self, (id, touches): Dress, cx: &mut Cx) {
+        let dark = theme::look().dark;
+        self.set(cx, |s| {
+            s.set_theme(id, dark);
+            s.touches = touches
+        })
     }
     fn choose(&mut self, choice: Choice, cx: &mut Cx) {
         let before = self.dress_now();
@@ -177,7 +184,7 @@ impl Browser {
         } else {
             studio.throw(0.12, rgb(EMBER), LAST, before);
         }
-        self.set(cx, |s| (s.theme, s.touches) = dress);
+        self.wear(dress, cx);
     }
     /// With the arrow keys up and down.
     pub(super) fn choose_next(&mut self, by: isize, cx: &mut Cx) {

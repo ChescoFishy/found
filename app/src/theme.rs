@@ -141,6 +141,16 @@ pub enum Group {
     /// With a world of its own.
     Crafted,
 }
+impl Group {
+    pub const ALL: [Self; 3] = [Self::System, Self::Minimal, Self::Crafted];
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Minimal => "Minimal",
+            Self::Crafted => "Crafted",
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum TabStyle {
     /// Round, in a round tray.
@@ -364,10 +374,17 @@ pub fn all() -> impl Iterator<Item = &'static Theme> {
 }
 /// In the order they are offered. An index is saved, so new ones go last in `all`.
 pub fn listed() -> impl Iterator<Item = (usize, &'static Theme)> {
-    all()
-        .enumerate()
-        .filter(|t| t.1.modern)
-        .chain(all().enumerate().filter(|t| !t.1.modern))
+    groups().flat_map(|(_, themes)| themes)
+}
+/// The themes of each group that has any.
+pub fn groups() -> impl Iterator<Item = (Group, Vec<(usize, &'static Theme)>)> {
+    Group::ALL
+        .into_iter()
+        .map(|group| {
+            let of = |t: &(usize, &'static Theme)| t.1.chrome.group == group;
+            (group, all().enumerate().filter(of).collect::<Vec<_>>())
+        })
+        .filter(|(_, themes)| !themes.is_empty())
 }
 pub fn index(name: &str) -> Option<usize> {
     all().position(|t| t.name.eq_ignore_ascii_case(name))
@@ -646,7 +663,8 @@ impl Look {
         let plain = self.tabs != TabStyle::Capsule || self.tools != ToolStyle::Tray;
         if plain {
             for ground in [window, head] {
-                surfaces.extend([self.hover, self.button].map(|c| over(c, ground)))
+                let strip = over(self.button, ground);
+                surfaces.extend([over(self.hover, ground), strip, over(self.hover, strip)])
             }
         }
         self.ink = readable(self.ink, &surfaces, 4.5);
@@ -793,7 +811,45 @@ pub fn look() -> Rc<Look> {
         .with_borrow(Clone::clone)
         .unwrap_or_else(|| get(0, false, Touches::default()))
 }
-pub fn is_dark(w: &Window) -> bool {
+/// Whether everything of Found is light or dark, whatever macOS is set to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+impl Appearance {
+    /// These are commands too.
+    pub const ALL: [(Self, &str, &str); 3] = [
+        (Self::System, "System", "circle.lefthalf.filled"),
+        (Self::Light, "Light", "sun.max"),
+        (Self::Dark, "Dark", "moon"),
+    ];
+    pub fn named(cmd: &str) -> Option<Self> {
+        Self::ALL.iter().find(|a| a.1 == cmd).map(|a| a.0)
+    }
+    pub fn dark(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+    /// Menus, Quick Look and the buttons of a window are drawn by macOS, which
+    /// has to be told. This is about the app, so it needs no window.
+    pub fn tell(self, cx: &App) {
+        thread_local!(static TOLD: Cell<Appearance> = const { Cell::new(Appearance::System) });
+        if TOLD.replace(self) != self {
+            cx.set_window_appearance(match self {
+                Self::System => None,
+                Self::Light => Some(WindowAppearance::Light),
+                Self::Dark => Some(WindowAppearance::Dark),
+            })
+        }
+    }
+}
+fn system_is_dark(w: &Window) -> bool {
     #[cfg(feature = "snapshots")]
     if snap::dark() {
         return true;
@@ -804,8 +860,9 @@ pub fn is_dark(w: &Window) -> bool {
     )
 }
 /// Choose the look before drawing a window. Returns it.
-pub fn apply(id: usize, touches: Touches, w: &Window) -> Rc<Look> {
-    let look = get(id, is_dark(w), touches);
+pub fn apply(s: &Settings, w: &Window) -> Rc<Look> {
+    let dark = s.appearance.dark(system_is_dark(w));
+    let look = get(s.theme_in(dark), dark, s.touches);
     CURRENT.replace(Some(look.clone()));
     look
 }
@@ -900,6 +957,23 @@ mod tests {
             [(false, false), (false, true), (true, false), (true, true)]
                 .map(|(dark, strong)| resolve(id, dark, strong, touches))
         })
+    }
+    #[::core::prelude::v1::test]
+    fn an_appearance_wins_over_the_system() {
+        for system in [false, true] {
+            assert_eq!(Appearance::System.dark(system), system);
+            assert!(!Appearance::Light.dark(system) && Appearance::Dark.dark(system));
+        }
+        for (appearance, cmd, _) in Appearance::ALL {
+            assert_eq!(Appearance::named(cmd), Some(appearance));
+            assert_eq!(index(cmd), None, "a theme has the name of an appearance");
+        }
+    }
+    #[::core::prelude::v1::test]
+    fn every_theme_is_listed_once() {
+        let mut ids: Vec<_> = listed().map(|(id, _)| id).collect();
+        ids.sort();
+        assert_eq!(ids, (0..all().count()).collect::<Vec<_>>());
     }
     #[::core::prelude::v1::test]
     fn saved_theme_numbers_are_stable() {

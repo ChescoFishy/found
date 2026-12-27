@@ -888,7 +888,7 @@ impl Browser {
                 let start = self.settings.start.clone().unwrap_or_else(home);
                 launch(Tabs::new(start), cx)
             }
-            _ if let Some(theme) = theme::index(cmd) => self.set(cx, |s| s.theme = theme),
+            _ if self.theme_command(cmd, cx) => {}
             _ if MODES.contains(&cmd) => self.option(cmd, cx),
             "Forget All" | "Show Folder Sizes" | "Clear Open History" => self.option(cmd, cx),
             "Edit Sidebar" => {

@@ -156,6 +156,17 @@ impl Browser {
                     }),
             )
     }
+    /// Choose a theme or an appearance by name. Whether it was one.
+    pub fn theme_command(&mut self, cmd: &str, cx: &mut Cx) -> bool {
+        if let Some(id) = index(cmd) {
+            self.set(cx, |s| s.wear(id, look().dark))
+        } else if let Some(appearance) = Appearance::named(cmd) {
+            self.set(cx, |s| s.appearance = appearance)
+        } else {
+            return false;
+        }
+        true
+    }
     pub(super) fn touch(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Touches)) {
         change(&mut self.settings.touches);
         self.save(cx);
