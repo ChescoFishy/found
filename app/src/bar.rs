@@ -39,6 +39,8 @@ fn steps(path: &Path) -> Vec<Step> {
 }
 const CHEVRON: f32 = 9.;
 const MORE: f32 = 24.;
+/// At either side of the word on the button that takes back what is said.
+const UNDO_PAD: f32 = 8.;
 /// Which steps fit: how many after the first are folded away, and whether the
 /// first is folded with them. The nearer a folder, the more it says.
 fn fold(widths: &[f32], room: f32) -> (usize, bool) {
@@ -105,6 +107,7 @@ impl Browser {
             (self.clip.files > 0 && !editing && p.width >= if message { 300. } else { 180. })
                 .then(|| self.paste_title());
         let slider = p.opts.mode == 0 && p.query.is_empty() && p.width >= 400. && !editing;
+        let undo = (message && !editing && self.offers_undo(cx)).then(|| tr("Undo"));
         let status = if editing { None } else { Some(self.status(i)) };
         let words = status.as_ref().map_or(0., |(text, symbol)| {
             text_width(text, b.size, FontWeight::NORMAL, &t, w)
@@ -126,10 +129,17 @@ impl Browser {
                 38.
             }
         });
-        let fixed = 32. + paste_width + if slider { 100. } else { 0. };
+        let undo_width = undo.as_ref().map_or(0., |title| {
+            text_width(title, b.size, FontWeight::MEDIUM, &t, w) + UNDO_PAD * 2. + 10.
+        });
+        let fixed = 32.
+            + paste_width
+            + if stacked { 0. } else { undo_width }
+            + if slider { 100. } else { 0. };
         let available = inner - fixed - 12.;
         let words = if stacked {
-            words.min(inner - if slider { 200. } else { 0. }).max(0.)
+            let sides = if slider { 200. } else { 0. };
+            words.min(inner - sides - undo_width).max(0.)
         } else {
             words
                 .min(available * 0.6)
@@ -226,6 +236,28 @@ impl Browser {
                 status.into_any_element()
             }
         });
+        let undo = undo.map(|title| {
+            let pressed = t.pressed;
+            row()
+                .id("undo-this")
+                .role(Role::Button)
+                .aria_label(title.clone())
+                .flex_shrink_0()
+                .h(px(if stacked { 17. } else { 20. }))
+                .px(px(UNDO_PAD))
+                .rounded_full()
+                .bg(t.button)
+                .text_color(t.ink)
+                .font_weight(FontWeight::MEDIUM)
+                .hover(move |s| s.bg(pressed))
+                .child(title)
+                .tooltip(tip(format!(
+                    "{} {}",
+                    tr("Undo"),
+                    menu::shortcut("Undo", &self.settings.shortcuts)
+                )))
+                .on_click(cx.listener(|app, _, _, cx| app.take_offer(cx)))
+        });
         let slider = slider
             .then(|| self.size_slider(("size", i), self.panes[i].opts.size, 90., Some(i), cx));
         let bar = if stacked {
@@ -252,13 +284,18 @@ impl Browser {
                             },
                         )
                     })
+                    .gap(px(8.))
                     .children(status)
+                    .children(undo)
                     .when_some(slider, |d, slider| {
                         d.child(div().absolute().right(px(12.)).child(slider))
                     }),
             )
         } else {
-            bar.children(status).child(options).children(slider)
+            bar.children(status)
+                .children(undo)
+                .child(options)
+                .children(slider)
         };
         // What is dropped here is kept at hand, not moved.
         let tint = theme::over(t.pressed, t.bar);
@@ -765,10 +802,7 @@ impl Browser {
             })
         } else {
             parts.push(trf("%1$d of %2$d selected", &[&p.selected.len(), &n]));
-            if p.picked.sized {
-                parts
-                    .push(platform::size_text(Some(p.picked.bytes), p.picked.estimated).to_string())
-            }
+            parts.extend(chosen_size(&p.picked, p.selected.len()))
         }
         if p.width >= 640.
             && let Some(free) = self.free
@@ -1092,8 +1126,20 @@ impl Browser {
         }
     }
 }
-/// Converts a window-space pointer X into a normalized `0.0..=1.0` position
-/// along a slider whose 12 px thumb travels inside `track`.
+/// How much is chosen. Folders that nobody measured are named, or a sum of
+/// the files alone would pass for all of it.
+fn chosen_size(picked: &browser::Picked, chosen: usize) -> Option<String> {
+    let left_out = picked.unmeasured;
+    if left_out >= chosen {
+        return None;
+    }
+    let size = platform::size_text(Some(picked.bytes), picked.estimated);
+    Some(match left_out {
+        0 => size.to_string(),
+        1 => trf("%@ + 1 folder", &[&size]),
+        n => trf("%1$@ + %2$d folders", &[&size, &n]),
+    })
+}
 /// What a slider looks like: the way, how much of it is used, and the thumb.
 fn track(part: f32, width: f32, focused: bool) -> [Div; 3] {
     let t = look();
@@ -1121,6 +1167,8 @@ fn track(part: f32, width: f32, focused: bool) -> [Div; 3] {
             ),
     ]
 }
+/// Converts a window-space pointer X into a normalized `0.0..=1.0` position
+/// along a slider whose 12 px thumb travels inside `track`.
 pub fn slider_part(x: Pixels, track: Bounds<Pixels>) -> f32 {
     let thumb = px(12.);
     let usable = track.size.width - thumb;
@@ -1176,6 +1224,19 @@ mod tests {
                 }
             }
         }
+    }
+    #[::core::prelude::v1::test]
+    fn a_sum_says_which_folders_it_leaves_out() {
+        let of = |unmeasured| {
+            let mut picked = browser::Picked::default();
+            (picked.bytes, picked.unmeasured) = (47, unmeasured);
+            picked
+        };
+        assert!(!chosen_size(&of(0), 3).unwrap().contains('+'));
+        assert!(chosen_size(&of(1), 3).unwrap().contains("+ 1"));
+        assert!(chosen_size(&of(2), 3).unwrap().contains("+ 2"));
+        // Nothing but folders: there is no sum to speak of.
+        assert_eq!(chosen_size(&of(3), 3), None);
     }
     #[::core::prelude::v1::test]
     fn a_path_starts_close_to_you() {

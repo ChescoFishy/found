@@ -714,6 +714,7 @@ impl Browser {
 
         row()
             .id(SharedString::from(format!("shortcut-{cmd}")))
+            .group("shortcut")
             .role(Role::ListItem)
             .aria_label(title.clone())
             .flex_shrink_0()
@@ -773,6 +774,9 @@ impl Browser {
                                 .aria_label(tr("Clear shortcut"))
                                 .justify_center()
                                 .size(px(20.))
+                                // One on every line would be all there is to see.
+                                .invisible()
+                                .group_hover("shortcut", |s| s.visible())
                                 .rounded(theme::round(5.))
                                 .child(symbol("xmark", 9., t.soft))
                                 .tooltip(tip(tr("Clear shortcut")))

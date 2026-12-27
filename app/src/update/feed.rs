@@ -38,6 +38,19 @@ impl Release {
             .map_or("", String::as_str)
     }
 }
+#[cfg(feature = "snapshots")]
+pub fn pretend() -> Release {
+    let news = "- Twelve new themes\n- Undo is offered right after a file operation\n- The sidebar says how full a disk is";
+    Release {
+        version: "0.3.0".into(),
+        macos: "14.0".into(),
+        notes: HashMap::from([("en".into(), news.into())]),
+        url: String::new(),
+        size: 14_200_000,
+        sha256: String::new(),
+        signature: String::new(),
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Trouble {
     /// No answer, with what curl says about it.

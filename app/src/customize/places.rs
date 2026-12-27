@@ -122,6 +122,7 @@ impl Layout {
 }
 struct Found {
     disks: Vec<Disk>,
+    room: HashMap<PathBuf, (u64, u64)>,
     missing: HashSet<PathBuf>,
     /// Folders that another app renamed or moved.
     moved: operations::Pairs,
@@ -145,6 +146,7 @@ fn look_for(paths: HashSet<PathBuf>, before: HashMap<PathBuf, Identity>) -> Foun
             },
         )
     }
+    let room = measure(&disks);
     let trash = trash();
     let (mut missing, mut moved, mut known) = (HashSet::new(), vec![], HashMap::new());
     for path in paths {
@@ -166,11 +168,23 @@ fn look_for(paths: HashSet<PathBuf>, before: HashMap<PathBuf, Identity>) -> Foun
     }
     Found {
         disks,
+        room,
         missing,
         moved,
         known,
         watch,
     }
+}
+/// Ask each disk how much is free. A server may take its time to answer, so
+/// those are left alone.
+fn measure(disks: &[Disk]) -> HashMap<PathBuf, (u64, u64)> {
+    let near = disks.iter().filter(|d| d.symbol.ends_with("drive"));
+    let room = near.filter_map(|d| Some((d.path.clone(), platform::room(&d.path)?)));
+    room.collect()
+}
+/// Less than a tenth left is worth saying without being asked.
+fn is_nearly_full((free, all): (u64, u64)) -> bool {
+    free < all / 10
 }
 impl Browser {
     pub fn scan_places(&mut self, cx: &mut Cx) {
@@ -200,6 +214,7 @@ impl Browser {
                     app.custom.disks = found.disks;
                     cx.notify()
                 }
+                app.set_room(found.room, cx);
                 app.place_disks(cx);
                 for (from, to) in &found.moved {
                     app.settings.moved(from, to)
@@ -223,6 +238,31 @@ impl Browser {
             }
         })
         .detach();
+    }
+    fn set_room(&mut self, room: HashMap<PathBuf, (u64, u64)>, cx: &mut Cx) {
+        if self.custom.room != room {
+            self.custom.room = room;
+            cx.notify()
+        }
+    }
+    /// Other apps fill disks too, so ask again when someone comes to look.
+    fn measure_disks(&self, cx: &mut Cx) {
+        let disks = self.custom.disks.clone();
+        let task = cx.background_executor().spawn(async move {
+            let room = measure(&disks);
+            (disks, room)
+        });
+        cx.spawn(async move |this, cx| {
+            let (disks, room) = task.await;
+            this.update(cx, |app, cx| {
+                // Disks that came or went meanwhile were measured on the way.
+                if app.custom.disks == disks {
+                    app.set_room(room, cx)
+                }
+            })
+            .ok();
+        })
+        .detach()
     }
     /// New disks go into Locations; those unplugged go, unless someone gave
     /// them a name or a color to come back to.
@@ -277,7 +317,7 @@ impl Browser {
             if fixed && d.0.path.is_some() {
                 return s;
             }
-            s.border_t_2().border_color(accent)
+            s.border_t_2().rounded_none().border_color(accent)
         })
         .on_drop(cx.listener(move |app, drag: &Shortcut, _, cx| {
             cx.stop_propagation();
@@ -335,7 +375,14 @@ impl Browser {
         .w(px(self.settings.layout.icon_width(side)))
         .flex_shrink_0()
     }
-    fn sidebar_row(&self, id: u64, place: &Place, height: f32, cx: &mut Cx) -> Stateful<Div> {
+    fn sidebar_row(
+        &self,
+        id: u64,
+        place: &Place,
+        height: f32,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let t = look();
         let side = &t.theme.side;
         let selection = Selection::place(id, &place.path);
@@ -347,18 +394,38 @@ impl Browser {
         let naming = self.is_naming(&selection, false);
         let ink = if chosen { t.side_chosen } else { t.side_ink };
         let (menu, tab, eject) = (selection.clone(), path.clone(), path.clone());
+        let room = self.custom.room.get(&path).copied();
+        let free = room.map(|(free, _)| platform::bytes(Some(free)));
+        let available = free.as_ref().map(|free| trf("%@ available", &[free]));
+        let hint = match &available {
+            Some(available) => format!("{}\n{available}", paths::short(&path)),
+            None => paths::short(&path).to_string(),
+        };
         let ejectable = disks.iter().any(|d| d.path == path && d.ejectable);
+        // The name comes first: where both do not fit, the tooltip tells the rest.
+        let size = side.size + step * 2.;
+        let fits = |free: &SharedString| {
+            let edges = if t.theme.compact { 8. } else { 10. } + 10.;
+            let icon = self.settings.layout.icon_width(side);
+            let eject = if ejectable { 22. + 8. } else { 0. };
+            let words = bar::text_width(&title, size, side.weight, &t, w)
+                + bar::text_width(free, size - 2., FontWeight::NORMAL, &t, w);
+            edges * 2. + icon + 8. * 2. + words + eject <= self.full_side_width()
+        };
+        let free = free.filter(|free| !naming && fits(free));
         let cell = row()
             .id(SharedString::from(format!("{id}-{}", path.display())))
             .role(Role::ListItem)
             .aria_label(title.clone())
             .aria_selected(chosen)
+            .when_some(available, |d, words| d.aria_description(words))
+            .group("place")
             .relative()
             .h(px(height))
             .flex_shrink_0()
             .px(px(10.))
             .gap(px(if t.theme.chrome.large_places { 8. } else { 6. }))
-            .text_size(px(side.size + step * 2.))
+            .text_size(px(size))
             .font_weight(side.weight)
             .text_color(ink)
             .when(chosen, |d| d.child(sidebar_selection()))
@@ -367,6 +434,21 @@ impl Browser {
                 self.name_field()
             } else {
                 div().relative().flex_1().min_w_0().truncate().child(title)
+            })
+            .when_some(free, |d, free| {
+                let quiet = !room.is_some_and(is_nearly_full);
+                d.child(
+                    div()
+                        .relative()
+                        .flex_shrink_0()
+                        .text_size(px(size - 2.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(if chosen { ink } else { t.side_soft })
+                        .when(quiet, |d| {
+                            d.invisible().group_hover("place", |s| s.visible())
+                        })
+                        .child(free),
+                )
             })
             .when(ejectable && !naming, |d| {
                 d.child(
@@ -395,7 +477,7 @@ impl Browser {
         }
         let cell = self
             .shortcut(cell, selection, cx)
-            .tooltip(tip(paths::short(&path)))
+            .tooltip(tip(hint))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |app, e: &MouseDownEvent, w, cx| {
@@ -590,7 +672,7 @@ impl Browser {
                 .h(px(height * open))
                 .opacity(open)
                 .children(places.iter().map(|p| {
-                    self.sidebar_row(s.id, p, row_height, cx)
+                    self.sidebar_row(s.id, p, row_height, w, cx)
                         .rounded(sidebar_corner())
                         .highlight(
                             rgba(0),
@@ -611,7 +693,7 @@ impl Browser {
                     .flex_shrink_0()
                     .drag_over::<Shortcut>(move |s, d, _, _| {
                         if d.0.path.is_some() {
-                            s.border_t_2().border_color(accent)
+                            s.border_t_2().rounded_none().border_color(accent)
                         } else {
                             s
                         }
@@ -639,7 +721,9 @@ impl Browser {
             .border_color(t.divider)
             .on_hover(cx.listener(|app, inside: &bool, _, cx| {
                 app.custom.hovered = *inside;
-                if !inside {
+                if *inside {
+                    app.measure_disks(cx)
+                } else {
                     cx.notify()
                 }
             }))
@@ -658,15 +742,28 @@ impl Browser {
             .child(list)
     }
     pub(super) fn eject(&mut self, path: PathBuf, cx: &mut Cx) {
+        let disk = self.custom.disks.iter().find(|d| d.path == path);
+        let plugged = disk.is_none_or(|d| d.symbol != "server.rack");
+        let title = disk.map_or_else(|| name(&path), |d| d.name.clone());
         let task = cx
             .background_executor()
             .spawn(async move { platform::eject(&path) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |app, cx| {
-                if let Err(e) = result {
-                    app.fail(tr("The disk couldn’t be ejected."), e);
-                    cx.notify()
+                match result {
+                    Ok(()) => {
+                        let words = if plugged {
+                            trf("“%@” can be unplugged now", &[&title])
+                        } else {
+                            trf("“%@” is disconnected", &[&title])
+                        };
+                        app.announce(words, "eject.fill", cx)
+                    }
+                    Err(e) => {
+                        app.fail(trf("“%@” couldn’t be ejected.", &[&title]), e);
+                        cx.notify()
+                    }
                 }
                 app.scan_places(cx);
             })
@@ -971,6 +1068,12 @@ mod tests {
                 }
             }
         }
+    }
+    #[::core::prelude::v1::test]
+    fn only_a_nearly_full_disk_speaks_up() {
+        assert!(!is_nearly_full((274, 994)));
+        assert!(is_nearly_full((38, 994)));
+        assert!(is_nearly_full((0, 994)));
     }
     #[::core::prelude::v1::test]
     fn dropping_goes_in_front_or_last() {

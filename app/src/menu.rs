@@ -855,6 +855,11 @@ impl Browser {
     }
     pub fn dispatch(&mut self, run: &Run, w: &mut Window, cx: &mut Cx) {
         let cmd = run.0;
+        if matches!(cmd, "Show Next Tab" | "Show Previous Tab")
+            && self.turn_page(cmd == "Show Previous Tab", w, cx)
+        {
+            return;
+        }
         if !self.allows(cmd, w, cx) {
             return;
         }

@@ -236,7 +236,6 @@
 "Filter with kind:image, ext:pdf, size:>10mb, date:week" = "Filtra con tipo:imagen, ext:pdf, tamaño:>10mb, fecha:semana";
 
 /* Shelf */
-"Select Everything" = "Seleccionar todo";
 "Drag all shelf items" = "Arrastrar todos los elementos del estante";
 "Ask Every Time" = "Preguntar siempre";
 "Transfer files:" = "Transferir archivos:";
@@ -503,7 +502,6 @@
 "Sidebar Name" = "Nombre en la barra lateral";
 "Space" = "Espacio";
 "Text Only" = "Solo texto";
-"The disk couldn’t be ejected." = "No se pudo expulsar el disco.";
 "This folder can’t be opened" = "No se puede abrir esta carpeta";
 "Toolbar" = "Barra de herramientas";
 "Unavailable" = "No disponible";
@@ -676,3 +674,57 @@
 "A Swiss poster: a strict grid of hairlines, and one red." = "Un cartel suizo: una retícula estricta de líneas finas y un solo rojo.";
 "A timetable on yellow: small narrow type, so hundreds of files fit." = "Un horario sobre amarillo: letra pequeña y estrecha, para que quepan cientos de archivos.";
 "Tall rows, wide margins and one weight of type, like a page in a book." = "Filas altas, márgenes anchos y un solo grosor de letra, como una página de un libro.";
+
+/* Dialogs, sidebar and settings */
+"Moving %1$@ to “%2$@”" = "Moviendo %1$@ a “%2$@”";
+"Copying %1$@ to “%2$@”" = "Copiando %1$@ a “%2$@”";
+"Compressing %@" = "Comprimiendo %@";
+"Moving %@ to the Trash" = "Moviendo %@ a la papelera";
+"“%@” couldn’t be moved." = "No se pudo mover “%@”.";
+"%d items couldn’t be moved." = "No se pudieron mover %d ítems.";
+"“%@” couldn’t be copied." = "No se pudo copiar “%@”.";
+"%d items couldn’t be copied." = "No se pudieron copiar %d ítems.";
+"“%@” couldn’t be moved to the Trash." = "No se pudo mover “%@” a la papelera.";
+"%d items couldn’t be moved to the Trash." = "No se pudieron mover %d ítems a la papelera.";
+"“%@” couldn’t be deleted." = "No se pudo eliminar “%@”.";
+"%d items couldn’t be deleted." = "No se pudieron eliminar %d ítems.";
+"“%@” couldn’t be renamed." = "No se pudo renombrar “%@”.";
+"%d items couldn’t be renamed." = "No se pudieron renombrar %d ítems.";
+"Nothing could be created here." = "No se pudo crear nada aquí.";
+"The archive couldn’t be made." = "No se pudo crear el archivo comprimido.";
+"Everything else is done." = "Todo lo demás está hecho.";
+"%1$@ and %2$d more" = "%1$@ y %2$d más";
+"“%1$@” already exists in “%2$@”." = "“%1$@” ya existe en “%2$@”.";
+"%1$d items already exist in “%2$@”." = "%1$d ítems ya existen en “%2$@”.";
+"%1$d of %2$d items already exist in “%3$@”." = "%1$d de %2$d ítems ya existen en “%3$@”.";
+"What arrives gets a new name." = "Lo que llega recibe otro nombre.";
+"What arrives gets new names." = "Lo que llega recibe otros nombres.";
+"Folders are joined. Files that clash are both kept." = "Las carpetas se juntan. Si dos archivos coinciden, quedan ambos.";
+"This one stays where it is, the rest goes on." = "Este se queda donde está y el resto sigue.";
+"These stay where they are, the rest goes on." = "Estos se quedan donde están y el resto sigue.";
+"The one already here is deleted. This can’t be undone." = "Se elimina el que ya estaba. No se puede deshacer.";
+"The ones already here are deleted. This can’t be undone." = "Se eliminan los que ya estaban. No se puede deshacer.";
+"%@, newer" = "%@, más nuevo";
+"%@, larger" = "%@, más grande";
+"Folders go with everything inside. You can’t undo this." = "Las carpetas se van con todo su contenido. No se puede deshacer.";
+"Permanently delete %@ in the Trash?" = "¿Eliminar definitivamente %@ de la papelera?";
+"Stopped after %@" = "Detenido tras %@";
+"Stopped" = "Detenido";
+"Stopping…" = "Deteniendo…";
+"Stop" = "Detener";
+"Stop. What is done stays done." = "Detener. Lo que ya está hecho queda hecho.";
+"This can take a moment." = "Esto puede tardar un momento.";
+"Renamed %@" = "Renombrado: %@";
+"Deleted %@" = "Eliminado: %@";
+"%@ + 1 folder" = "%@ + 1 carpeta";
+"%1$@ + %2$d folders" = "%1$@ + %2$d carpetas";
+"1 item will be renamed. You can undo it." = "Se renombrará 1 ítem. Puedes deshacerlo.";
+"%d items will be renamed. You can undo it." = "Se renombrarán %d ítems. Puedes deshacerlo.";
+"not a name" = "no es un nombre";
+"twice" = "repetido";
+"already exists" = "ya existe";
+"Use for All Folders" = "Usar en todas las carpetas";
+"Reset This Folder" = "Restablecer esta carpeta";
+"“%@” couldn’t be ejected." = "No se pudo expulsar “%@”.";
+"“%@” can be unplugged now" = "Ya se puede desconectar “%@”";
+"“%@” is disconnected" = "“%@” está desconectado";

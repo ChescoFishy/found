@@ -46,7 +46,7 @@ pub fn sheet(width: f32) -> Div {
     col()
         .w(px(width))
         .max_w(relative(0.95))
-        .max_h(relative(0.92))
+        .max_h_full()
         .p(px(20.))
         .gap(px(14.))
         .bg(t.panel)
@@ -196,6 +196,13 @@ impl Browser {
                     let preview = task.await;
                     this.update(cx, |app, cx| {
                         if app.edit.version == version {
+                            // Among hundreds nobody finds the one in the way.
+                            let bad = |p: &PlannedRename| p.conflict != RenameConflict::None;
+                            if let Some(i) = preview.iter().position(bad) {
+                                app.edit
+                                    .preview_scroll
+                                    .scroll_to_item(i, ScrollStrategy::Nearest)
+                            }
                             app.edit.preview = preview;
                             app.edit.planned = version;
                             cx.notify()
@@ -208,6 +215,23 @@ impl Browser {
             _ => {}
         }
         cx.notify()
+    }
+    /// Another way of renaming several items, chosen with a click or ⌃⇥.
+    fn rename_by(&mut self, mode: usize, w: &mut Window, cx: &mut Cx) {
+        self.edit.mode = mode;
+        let start = if mode == 2 { "1" } else { "" };
+        self.other
+            .update(cx, |other, _| other.fill(start.to_owned()));
+        self.prompt("Batch Rename", String::new(), w, cx)
+    }
+    /// Where the window has tabs of another kind in front, the keys for tabs go
+    /// through those.
+    pub fn turn_page(&mut self, back: bool, w: &mut Window, cx: &mut Cx) -> bool {
+        if self.panel == "Batch Rename" {
+            self.rename_by((self.edit.mode + if back { 2 } else { 1 }) % 3, w, cx);
+            return true;
+        }
+        self.page.is_some() && self.panel.is_empty() && self.turn_settings(back, w, cx)
     }
     fn batch(&self, text: String, other: String) -> BatchMode {
         // Finder shows a slash where the disk has a colon.
@@ -314,7 +338,7 @@ impl Browser {
     }
     pub fn panel_key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Cx) {
         let path = self.panel == "Go to Folder";
-        if self.customize_key(k, w, cx) {
+        if self.customize_key(k, w, cx) || self.question_key(k, w, cx) {
             return;
         }
         if self.panel == "View Options" && self.slider_key(k, cx) {
@@ -435,9 +459,49 @@ impl Browser {
             row()
                 .items_start()
                 .gap(px(14.))
-                .child(symbol(icon, 30., color))
+                .child(symbol(icon, 30., color).w(px(34.)))
                 .child(words),
         )
+    }
+    /// The buttons of the question in front, the one that destroys something
+    /// apart from the others and the one Return presses last.
+    fn answers(&self) -> Vec<&'static str> {
+        let Some((q, _)) = self.questions.front() else {
+            return vec![];
+        };
+        if self.asks_to_delete() {
+            return vec!["Cancel", "Delete Permanently"];
+        }
+        let mut all = vec!["Replace", "Cancel"];
+        all.extend(q.skip.then_some("Skip"));
+        all.extend(q.merge.then_some("Merge"));
+        all.push("Keep Both");
+        all
+    }
+    /// Tab and the arrows go from button to button and Space presses one, as in
+    /// macOS. Return stays with the one that harms nothing, and deleting for
+    /// good stays with the mouse.
+    fn question_key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Cx) -> bool {
+        let m = k.modifiers;
+        if self.panel != "Confirm" || self.asks_to_delete() || m.platform || m.control || m.alt {
+            return false;
+        }
+        let all = self.answers();
+        let back = match k.key.as_str() {
+            "tab" => m.shift,
+            "left" => true,
+            "right" => false,
+            "space" => {
+                if let Some(cmd) = self.answering.and_then(|i| all.get(i)) {
+                    self.run(cmd, w, cx)
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.answering = Some(next_answer(self.answering, all.len(), back));
+        cx.notify();
+        true
     }
     fn question(&self, cx: &mut Cx) -> Div {
         let Some((q, _)) = self.questions.front() else {
@@ -457,41 +521,90 @@ impl Browser {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(s.title.clone()),
                 )
-                .children(
-                    s.facts
-                        .iter()
-                        .map(|f| div().text_color(t.soft).child(f.clone())),
+                .children(s.facts.iter().map(|(fact, stands_out)| {
+                    div()
+                        .text_color(if *stands_out { t.ink } else { t.soft })
+                        .when(*stands_out, |d| d.font_weight(FontWeight::MEDIUM))
+                        .child(fact.clone())
+                }))
+        };
+        let choice = |(cmd, what): &(&'static str, String)| {
+            row()
+                .items_start()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .w(px(116.))
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(tr(cmd)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(t.soft)
+                        .child(what.clone()),
                 )
         };
-        let mut buttons = vec![];
-        if self.asks_to_delete() {
-            buttons.push(button(tr("Cancel"), "Cancel", cx));
-            buttons.push(risky(button(tr(q.yes), "Delete Permanently", cx)))
-        } else {
-            if q.skip {
-                buttons.push(button(tr("Skip"), "Skip", cx))
-            }
-            buttons.push(risky(button(tr("Replace"), "Replace", cx)));
-            buttons.push(button(tr("Cancel"), "Cancel", cx));
-            if q.merge {
-                buttons.push(button(tr("Merge"), "Merge", cx))
-            }
-            buttons.push(main_button(tr("Keep Both"), "Keep Both", cx))
+        let answers = self.answers();
+        let several = answers.len();
+        let buttons = answers.into_iter().enumerate().flat_map(|(i, cmd)| {
+            let label = match cmd {
+                "Delete Permanently" => tr(q.yes),
+                _ => tr(cmd),
+            };
+            let button = match cmd {
+                "Keep Both" => main_button(label, cmd, cx),
+                "Replace" | "Delete Permanently" => risky(button(label, cmd, cx)),
+                _ => button(label, cmd, cx),
+            };
+            let on = self.answering == Some(i);
+            // The ring keeps its distance, or a dark button would swallow it.
+            let button = div()
+                .flex_shrink_0()
+                .m(px(-4.))
+                .p(px(2.))
+                .border_2()
+                .rounded(theme::round(18.))
+                .border_color(if on { t.ink } else { rgba(0) })
+                .child(button)
+                .into_any_element();
+            // Far from the rest, so that nobody hits it on the way to them.
+            let apart = (cmd == "Replace").then(|| div().flex_1().into_any_element());
+            [Some(button), apart].into_iter().flatten()
+        });
+        let buttons: Vec<_> = buttons.collect();
+        let mut detail = q.names.clone();
+        if !detail.is_empty() && !q.detail.is_empty() {
+            detail.push('\n')
         }
-        self.message_box(
-            "exclamationmark.triangle.fill",
-            q.title.clone(),
-            q.detail.clone(),
-        )
-        .when(!q.sides.is_empty(), |d| {
-            d.child(
-                row()
-                    .items_start()
-                    .gap(px(12.))
-                    .children(q.sides.iter().map(side)),
-            )
-        })
-        .child(row().justify_end().gap(px(8.)).children(buttons))
+        detail.push_str(&q.detail);
+        self.message_box("exclamationmark.triangle.fill", q.title.clone(), detail)
+            // All of them have to fit next to each other, in any language.
+            .w(px(match several {
+                5.. => 600.,
+                4 => 480.,
+                _ => 430.,
+            }))
+            .when(!q.sides.is_empty(), |d| {
+                d.child(
+                    row()
+                        .items_start()
+                        .gap(px(12.))
+                        .children(q.sides.iter().map(side)),
+                )
+            })
+            .when(!q.choices.is_empty(), |d| {
+                d.child(
+                    col()
+                        .pl(px(48.))
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .children(q.choices.iter().map(choice)),
+                )
+            })
+            .child(row().justify_end().gap(px(8.)).children(buttons))
     }
     fn batch_sheet(&self, w: &Window, cx: &mut Cx) -> Div {
         let t = look();
@@ -517,13 +630,7 @@ impl Browser {
                 .rounded(theme::round(6.))
                 .when(on, |d| d.bg(t.accent).text_color(on_accent(&t)))
                 .child(tr(cmd))
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    app.edit.mode = i;
-                    let start = if i == 2 { "1" } else { "" };
-                    app.other
-                        .update(cx, |other, _| other.fill(start.to_owned()));
-                    app.prompt("Batch Rename", String::new(), w, cx)
-                }))
+                .on_click(cx.listener(move |app, _, w, cx| app.rename_by(i, w, cx)))
         });
         let tabs: Vec<_> = tabs.collect();
         let places = |app: &Browser| {
@@ -554,8 +661,13 @@ impl Browser {
                 .child(input.clone())
                 .into_any_element()
         };
-        // Reserve four rows so switching modes leaves the preview and buttons in place.
-        let mut form = col().min_h(px(120.)).gap(px(8.));
+        // Reserve four rows so switching modes leaves the preview and buttons in
+        // place, unless there is hardly room for the preview.
+        let high = f32::from(w.viewport_size().height);
+        let mut form = col()
+            .flex_shrink_0()
+            .when(high >= 520., |d| d.min_h(px(120.)))
+            .gap(px(8.));
         let first = focused(&self.input, cx);
         let second = focused(&self.other, cx);
         form = match e.mode {
@@ -611,20 +723,39 @@ impl Browser {
         let status = match (conflicts, changes) {
             (1, _) => tr("1 name conflict must be resolved before renaming."),
             (0, 0) => tr("No items will change."),
-            (0, 1) => tr("1 item will be renamed."),
-            (0, n) => trf("%d items will be renamed.", &[&n]),
+            (0, 1) => tr("1 item will be renamed. You can undo it."),
+            (0, n) => trf("%d items will be renamed. You can undo it.", &[&n]),
             (n, _) => trf("%d name conflicts must be resolved before renaming.", &[&n]),
         };
         let count = e.preview.len();
+        // With nothing put in there is nothing new to point at.
+        let adds = e.mode != 0 || !self.other.read(cx).content.is_empty();
         let list = uniform_list(
             "preview",
             count,
-            cx.processor(|app, range: std::ops::Range<usize>, _, _| {
+            cx.processor(move |app, range: std::ops::Range<usize>, _, _| {
                 let t = look();
                 range
                     .filter_map(|i| app.edit.preview.get(i))
                     .map(|p| {
                         let bad = p.conflict != RenameConflict::None;
+                        let why = match p.conflict {
+                            RenameConflict::None => String::new(),
+                            RenameConflict::InvalidName => tr("not a name"),
+                            RenameConflict::DuplicateTarget => tr("twice"),
+                            RenameConflict::AlreadyExists => tr("already exists"),
+                        };
+                        let old = name(&p.from);
+                        let new = p.new_name.replace(':', "/");
+                        // What is new in a name catches the eye.
+                        let fresh = HighlightStyle {
+                            color: Some(t.accent_text.into()),
+                            font_weight: Some(FontWeight::MEDIUM),
+                            ..Default::default()
+                        };
+                        let marks = (adds && !bad && !p.unchanged)
+                            .then(|| (new_part(&old, &new), fresh))
+                            .filter(|(part, _)| !part.is_empty());
                         let side = || {
                             div()
                                 .flex_1()
@@ -640,19 +771,36 @@ impl Browser {
                             .pr(px(14.))
                             .gap(px(8.))
                             .text_size(px(13.))
-                            .child(side().child(name(&p.from)))
+                            .child(side().child(old))
                             .child(
-                                side()
-                                    .when(bad, |d| d.text_color(t.danger))
-                                    .when(p.unchanged, |d| d.text_color(t.soft))
+                                row()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(5.))
                                     .when(bad, |d| {
-                                        d.flex().items_center().gap(px(4.)).child(symbol(
+                                        d.text_color(t.danger).child(symbol(
                                             "exclamationmark.triangle.fill",
                                             11.,
                                             t.danger,
                                         ))
                                     })
-                                    .child(p.new_name.replace(':', "/")),
+                                    .when(p.unchanged, |d| d.text_color(t.soft))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis_middle()
+                                            .child(StyledText::new(new).with_highlights(marks)),
+                                    )
+                                    .when(bad, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(11.))
+                                                .child(format!("({why})")),
+                                        )
+                                    }),
                             )
                     })
                     .collect::<Vec<_>>()
@@ -695,7 +843,10 @@ impl Browser {
             .child(form)
             .child(
                 col()
-                    .h(px(196.))
+                    // As much as there is to see, if the window has room for it.
+                    .h(px(
+                        (count as f32 * 22. + 26.).clamp(196., (high - 400.).clamp(196., 420.))
+                    ))
                     .rounded(theme::round(8.))
                     .border_1()
                     .border_color(t.line)
@@ -722,6 +873,55 @@ impl Browser {
             )
     }
 }
+/// From one button to the next. The first Tab lands on the one that harms
+/// nothing, and going round never begins with the one that destroys.
+fn next_answer(now: Option<usize>, all: usize, back: bool) -> usize {
+    match now {
+        None => all - 1,
+        Some(i) if back => (i + all - 1) % all,
+        Some(i) => (i + 1) % all,
+    }
+}
+/// The part of a new name that is not in the old one, between what both begin
+/// and end with.
+fn new_part(old: &str, new: &str) -> std::ops::Range<usize> {
+    let same = |a: &mut dyn Iterator<Item = char>, b: &mut dyn Iterator<Item = char>| {
+        a.zip(b)
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum::<usize>()
+    };
+    let start = same(&mut old.chars(), &mut new.chars());
+    let end = same(
+        &mut old[start..].chars().rev(),
+        &mut new[start..].chars().rev(),
+    );
+    start..new.len() - end
+}
 pub fn risky(button: theme::Highlight) -> theme::Highlight {
     button.text_color(look().danger)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn what_is_new_in_a_name() {
+        let part = |old: &str, new: &str| new[new_part(old, new)].to_owned();
+        assert_eq!(part("notes.txt", "notes draft.txt"), " draft");
+        assert_eq!(part("LICENSE", "shot02"), "shot02");
+        assert_eq!(part("año.md", "áño.md"), "á");
+        // Only something left out: nothing to mark.
+        assert_eq!(part("a copy.md", "a.md"), "");
+        assert_eq!(part("aa", "aaa"), "a");
+        assert_eq!(part("same", "same"), "");
+    }
+    #[::core::prelude::v1::test]
+    fn the_first_tab_never_lands_on_replace() {
+        assert_eq!(next_answer(None, 5, false), 4);
+        assert_eq!(next_answer(None, 5, true), 4);
+        assert_eq!(next_answer(Some(4), 5, true), 3);
+        assert_eq!(next_answer(Some(4), 5, false), 0);
+        assert_eq!(next_answer(Some(0), 5, true), 4);
+    }
 }

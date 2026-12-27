@@ -32,7 +32,12 @@ pub fn error(code: i32) -> String {
     // The domain is a constant of the system.
     let e =
         unsafe { NSError::errorWithDomain_code_userInfo(NSPOSIXErrorDomain, code as isize, None) };
-    e.localizedDescription().to_string()
+    // The description begins with a sentence that only says it did not work,
+    // which whatever shows this has said already.
+    match e.localizedFailureReason() {
+        Some(why) => format!("{why}."),
+        None => e.localizedDescription().to_string(),
+    }
 }
 /// The one everybody shares, except in a test: that must not take away what
 /// someone copied.
@@ -549,6 +554,24 @@ pub fn free_space(path: &Path) -> Option<u64> {
                 .or_else(|| read(NSURLVolumeAvailableCapacityKey))
         }
     })
+}
+/// How much room a disk has left, and how much there is in all.
+pub fn room(disk: &Path) -> Option<(u64, u64)> {
+    if cfg!(feature = "snapshots") {
+        let free = if disk == Path::new("/") { 274 } else { 38 };
+        return Some((free * 1_000_000_000, 994_000_000_000));
+    }
+    use objc2_foundation::{NSNumber, NSURLVolumeTotalCapacityKey};
+    let all = autoreleasepool(|_| {
+        let key = unsafe { NSURLVolumeTotalCapacityKey };
+        let values = file_url(disk, true)?
+            .resourceValuesForKeys_error(&NSArray::from_slice(&[key]))
+            .ok()?;
+        let n = values.objectForKey(key)?;
+        Some(n.downcast_ref::<NSNumber>()?.as_u64()).filter(|n| *n > 0)
+    })?;
+    // A full disk answers nothing at all.
+    Some((free_space(disk).unwrap_or(0), all))
 }
 
 #[::core::prelude::v1::test]

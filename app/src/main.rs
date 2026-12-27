@@ -115,6 +115,10 @@ struct Browser {
     /// What just happened and its symbol; `news` tells it from the next one.
     message: Option<(String, &'static str)>,
     news: u64,
+    /// What undo has to be at for the message to have a button for it.
+    offer: Option<u64>,
+    /// The button of a question that Tab went to.
+    answering: Option<usize>,
     /// What is left on the disk of the folder on show.
     free: Option<u64>,
     /// Whether undo and redo have something to work on.
@@ -226,6 +230,8 @@ impl Browser {
             typing: (Instant::now(), String::new()),
             message: None,
             news: 0,
+            offer: None,
+            answering: None,
             free: None,
             undoable: undoable(cx),
         };

@@ -60,8 +60,9 @@ pub struct Form {
     compact: bool,
 }
 enum Part {
-    Heading(AnyElement),
+    Heading(AnyElement, Option<AnyElement>),
     Row(AnyElement, Option<AnyElement>),
+    Pair(AnyElement),
     Note(AnyElement),
     Gap,
 }
@@ -103,9 +104,24 @@ impl Form {
         self.rows.push(Part::Row(line.into_any_element(), None));
         self
     }
-    /// Appends a small reset button to the trailing edge of the previous row.
+    /// Two controls of the same width, for short choices that belong together.
+    /// Nothing separates one pair from the next.
+    pub fn pair(mut self, left: AnyElement, right: AnyElement) -> Self {
+        let half = |control| div().flex_1().min_w_0().child(control);
+        let line = row()
+            .min_h(px(if self.compact { 27. } else { 32. }))
+            .px(px(12.))
+            .gap(px(6.))
+            .when(self.compact, |d| d.text_size(px(12.)))
+            .child(half(left))
+            .child(half(right));
+        self.rows.push(Part::Pair(line.into_any_element()));
+        self
+    }
+    /// Appends a small reset button to the trailing edge of the previous row
+    /// or heading.
     pub fn with_reset(mut self, reset: Option<theme::Highlight>) -> Self {
-        if let Some(Part::Row(_, button)) = self.rows.last_mut() {
+        if let Some(Part::Row(_, button) | Part::Heading(_, button)) = self.rows.last_mut() {
             *button = reset.map(IntoElement::into_any_element);
         }
         self
@@ -123,7 +139,8 @@ impl Form {
                 .text_color(t.soft)
                 .child(title),
         );
-        self.rows.push(Part::Heading(heading.into_any_element()));
+        self.rows
+            .push(Part::Heading(heading.into_any_element(), None));
         self
     }
     pub fn note(mut self, text: impl IntoElement) -> Self {
@@ -175,14 +192,19 @@ impl RenderOnce for Form {
         };
         for part in self.rows {
             match part {
-                Part::Heading(element) => {
+                Part::Heading(element, reset) => {
                     end(&mut card, &mut groups);
                     let first = groups.is_empty();
-                    let heading = div().when(!first, |d| d.mt(px(8.))).child(element);
+                    let heading = row()
+                        .when(!first, |d| d.mt(px(8.)))
+                        .h(px(16.))
+                        .pr(px(8.))
+                        .child(div().flex_1().child(element))
+                        .children(reset);
                     groups.push(heading.into_any_element())
                 }
                 Part::Gap => end(&mut card, &mut groups),
-                Part::Note(element) => card.push(element),
+                Part::Note(element) | Part::Pair(element) => card.push(element),
                 Part::Row(element, reset) => {
                     if !card.is_empty() {
                         let rule = div().h(px(1.)).mx(px(12.)).flex_shrink_0().bg(t.line);

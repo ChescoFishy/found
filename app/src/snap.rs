@@ -69,7 +69,9 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
   --do STEP                  repeatable, in order:
       run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
       move:X,Y  drag:X1,Y1,X2,Y2  hold:X1,Y1,X2,Y2 (a drag not let go)
-      select:NAME[,NAME…]  wait:MS
+      select:NAME[,NAME…]  wait:MS  go:FOLDER (in the home)
+      show:WHAT, for what cannot be reached with a click: progress, done,
+      update, loading, ready, failed, card, trouble, many
 FoundGpui --compare BEFORE AFTER   two pictures, or two folders of them:
   how much of each is different; it ends with 1 if anything is";
 
@@ -515,6 +517,11 @@ impl Stage {
                     cx.notify()
                 })
             }
+            "go" => {
+                let to = home().join(rest);
+                self.with(|app, _, cx| app.go(to, cx))
+            }
+            "show" => self.with(|app, w, cx| pretend(app, rest, w, cx)),
             "wait" => {
                 let ms = numbers.first().copied().unwrap_or(100.) as u64;
                 std::thread::sleep(Duration::from_millis(ms));
@@ -525,6 +532,36 @@ impl Stage {
     }
 }
 
+/// States that take a slow disk, a broken one or a new release to see.
+fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
+    let inside = |name: &str| home().join("Projects/orbit").join(name);
+    match what {
+        "progress" | "done" => {
+            let id = app.window_id;
+            cx.global_mut::<jobs::Jobs>().pretend(id, what == "done")
+        }
+        "trouble" => {
+            let file = inside("orbit-0.4.1.dmg");
+            let work = operations::Work::Compress(vec![file.clone()]);
+            app.report(&work, vec![(file, platform::error(28))])
+        }
+        "many" => {
+            let names = ["assets", "docs", "scripts", "src", "tests"];
+            let more = (1..=12).map(|n| format!("render-{n:03}.png"));
+            let all = names.map(str::to_owned).into_iter().chain(more);
+            let errors: Vec<_> = all.map(|n| (inside(&n), platform::error(13))).collect();
+            let more = (0..20).map(|n| inside(&n.to_string())).collect();
+            app.report(&operations::Work::Trash(more), errors)
+        }
+        _ => {
+            update::pretend(what, cx);
+            if what != "card" {
+                app.panel = update::PANEL
+            }
+        }
+    }
+    cx.notify()
+}
 /// Add the buttons that macOS draws itself.
 fn finish(mut picture: RgbaImage, scale: f32, lights: Option<Point<Pixels>>) -> RgbaImage {
     let lights = lights.unwrap_or_default();

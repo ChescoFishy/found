@@ -44,6 +44,22 @@ pub struct Updates {
 }
 impl Global for Updates {}
 
+/// A state of an update that nobody released, for pictures.
+#[cfg(feature = "snapshots")]
+pub fn pretend(what: &str, cx: &mut App) {
+    let release = feed::pretend();
+    let half = release.size / 2;
+    let all = cx.global_mut::<Updates>();
+    all.card = what == "card";
+    all.state = match what {
+        "update" | "card" => State::Found(release),
+        "loading" => State::Loading(release, half),
+        "ready" => State::Ready(release, PathBuf::new(), PathBuf::new()),
+        "failed" => State::Failed(Trouble::Silence(String::new()), Some(release)),
+        _ => State::Newest,
+    }
+}
+
 fn now() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_secs())

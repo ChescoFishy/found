@@ -42,12 +42,51 @@ fn as_high_as_needed() -> impl IntoElement {
     canvas(measure, |_, _, _, _| {}).absolute().size_full()
 }
 
+/// Which columns the list has, two next to each other.
+fn column_rows(form: Form, o: Options, cx: &mut Cx) -> Form {
+    let ids = ["", "modified", "created", "size", "kind", "opened", "opens"];
+    let check = |field: usize, cx: &mut Cx| {
+        let on = o.columns.iter().any(|c| c.field == field && c.on);
+        let change = move |app: &mut Browser, _: &mut Window, cx: &mut Cx| {
+            app.change_view(cx, |o| o.toggle(field))
+        };
+        checkbox(ids[field], tr(FIELDS[field]), on, cx, change).into_any_element()
+    };
+    [(1, 2), (5, 6), (3, 4)]
+        .into_iter()
+        .fold(form, |form, (left, right)| {
+            form.pair(check(left, cx), check(right, cx))
+        })
+}
+
 impl Browser {
     /// Change one of the settings that hold everywhere.
     pub fn set(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings);
         self.save(cx);
         cx.notify()
+    }
+    fn show_page(&mut self, name: &'static str, w: &mut Window, cx: &mut Cx) {
+        self.leave_field(w, cx);
+        self.hotkeys.cancel();
+        self.active_slider = None;
+        self.page = Some(name);
+        if name == "Shortcuts" {
+            self.prepare_shortcuts_page(cx);
+        }
+        w.focus(&self.focus, cx);
+        w.set_window_title(&tr(name));
+        cx.notify()
+    }
+    /// The page beside this one, with the keys that go through tabs elsewhere.
+    pub fn turn_settings(&mut self, back: bool, w: &mut Window, cx: &mut Cx) -> bool {
+        let Some(i) = PAGES.iter().position(|(name, _)| self.page == Some(name)) else {
+            return false;
+        };
+        let n = PAGES.len();
+        let next = (i + if back { n - 1 } else { 1 }) % n;
+        self.show_page(PAGES[next].0, w, cx);
+        true
     }
     pub fn settings_window(&mut self, page: &'static str, w: &Window, cx: &mut Cx) -> AnyElement {
         let t = theme::look();
@@ -68,19 +107,10 @@ impl Browser {
                 .rounded(theme::round(8.))
                 .text_size(px(11.))
                 .text_color(color)
-                .child(symbol(icon, 17., color))
+                // Symbols differ in height; the words under them must not.
+                .child(symbol(icon, 17., color).h(px(20.)))
                 .child(tr(name))
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    app.leave_field(w, cx);
-                    app.hotkeys.cancel();
-                    app.active_slider = None;
-                    app.page = Some(name);
-                    if name == "Shortcuts" {
-                        app.prepare_shortcuts_page(cx);
-                    }
-                    w.set_window_title(&tr(name));
-                    cx.notify()
-                }))
+                .on_click(cx.listener(move |app, _, w, cx| app.show_page(name, w, cx)))
                 .highlight(rgba(0), if on { t.pressed } else { t.hover }, on)
         });
         let body = match page {
@@ -193,10 +223,6 @@ impl Browser {
         Form::default()
             .section(tr("Startup & Windows"))
             .row(
-                tr("Welcome to Found"),
-                row().child(button(tr("Replay Introduction…"), "Welcome to Found", cx)),
-            )
-            .row(
                 tr("New windows open:"),
                 row().child(menu_button("start", Browser::start_choices, self, cx)),
             )
@@ -246,6 +272,10 @@ impl Browser {
             .row(
                 tr("Toolbar:"),
                 row().child(button(tr("Customize Toolbar…"), "Customize Toolbar…", cx)),
+            )
+            .row(
+                tr("Welcome to Found"),
+                row().child(button(tr("Replay Introduction…"), "Welcome to Found", cx)),
             )
             .section(tr("Updates"))
             .toggle(
@@ -301,19 +331,7 @@ impl Browser {
                 })
                 .into()
         };
-        let ids = ["", "modified", "created", "size", "kind", "opened", "opens"];
-        let col_check = |field: usize, cx: &mut Cx| {
-            let on = o.columns.iter().any(|c| c.field == field && c.on);
-            div().w(px(170.)).flex_shrink_0().child(checkbox(
-                ids[field],
-                tr(FIELDS[field]),
-                on,
-                cx,
-                move |app, _, cx| app.change_view(cx, |o| o.toggle(field)),
-            ))
-        };
-        let pairs = [(1, 2), (5, 6), (3, 4)];
-        let mut form = Form::default()
+        let form = Form::default()
             .section(tr("Layout"))
             .row(tr("View:"), segments(modes, cx))
             .row(
@@ -377,21 +395,7 @@ impl Browser {
                 app.change_view(cx, |o| o.first = !o.first)
             })
             .section(tr("List Columns"));
-        for (i, (left, right)) in pairs.into_iter().enumerate() {
-            let label = if i == 0 {
-                tr("Show columns:")
-            } else {
-                String::new()
-            };
-            form = form.row(
-                label,
-                row()
-                    .gap(px(12.))
-                    .child(col_check(left, cx))
-                    .child(col_check(right, cx)),
-            );
-        }
-        form.note(tr("For all folders without their own settings."))
+        column_rows(form, o, cx).note(tr("For all folders without their own settings."))
     }
     fn files_page(&self, cx: &mut Cx) -> Form {
         let s = &self.settings;
@@ -700,36 +704,29 @@ impl Browser {
                     .children(reset_zoom),
             )
         };
-        let mut form = form
+        let shown = |o: &Options| {
+            let on = o.columns.iter().filter(|c| c.on).map(|c| c.field);
+            on.collect::<std::collections::BTreeSet<_>>()
+        };
+        let reset_columns = (shown(&o) != shown(&b)).then(|| {
+            reset_button(
+                "reset-columns",
+                tr("Reset to default"),
+                cx,
+                move |app, _, cx| {
+                    app.change_view(cx, |o| {
+                        for c in &mut o.columns {
+                            c.on = b.columns.iter().any(|d| d.field == c.field && d.on)
+                        }
+                    })
+                },
+            )
+        });
+        let form = form
             .row(slider_label, slider_control)
-            .section(tr("List Columns"));
-        for field in 1..FIELDS.len() {
-            let on = o.columns.iter().any(|c| c.field == field && c.on);
-            let default_on = b.columns.iter().any(|c| c.field == field && c.on);
-            let ids = ["", "modified", "created", "size", "kind", "opened", "opens"];
-            let reset_col = (on != default_on).then(|| {
-                reset_button(
-                    ("reset-col", field),
-                    tr("Reset to default"),
-                    cx,
-                    move |app, _, cx| {
-                        app.change_view(cx, |o| {
-                            for c in &mut o.columns {
-                                if c.field == field {
-                                    c.on = default_on;
-                                }
-                            }
-                        })
-                    },
-                )
-            });
-            form = form
-                .toggle(ids[field], tr(FIELDS[field]), on, cx, move |app, _, cx| {
-                    app.change_view(cx, |o| o.toggle(field))
-                })
-                .with_reset(reset_col)
-        }
-        form
+            .section(tr("List Columns"))
+            .with_reset(reset_columns);
+        column_rows(form, o, cx)
     }
     /// How one folder is shown. What is changed here holds for this folder,
     /// also when changing the view elsewhere means all folders.
@@ -772,10 +769,19 @@ impl Browser {
             } else {
                 view::disabled_button(tr(title), cmd)
             }
-            .w_full()
+            .flex_1()
+            .px(px(6.))
+            .text_size(px(12.))
         };
-        // In a low window it scrolls, so its title stays in reach.
-        let most = w.viewport_size().height - px(self.view_options_offset(w) + 8.);
+        // It leaves the toolbar alone. In a low window it scrolls, so its
+        // title stays in reach.
+        let taken = self.view_options_offset(w)
+            + if theme::look().theme.bar.top {
+                8.
+            } else {
+                self.top() + 4.
+            };
+        let most = w.viewport_size().height - px(taken);
         col()
             .id("view-options-panel")
             .max_h(most)
@@ -807,16 +813,17 @@ impl Browser {
             )
             .child(form)
             .child(
-                col()
-                    .gap(px(6.))
+                row()
+                    .flex_shrink_0()
+                    .gap(px(8.))
                     .child(wide(
-                        "Use as Default for All Folders",
+                        "Use for All Folders",
                         "Use as Default",
                         o != s.base,
                         cx,
                     ))
                     .child(wide(
-                        "Use Default View",
+                        "Reset This Folder",
                         "Use Global",
                         source != Source::Global,
                         cx,
