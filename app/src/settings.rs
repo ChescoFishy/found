@@ -618,10 +618,25 @@ impl Settings {
     }
     pub fn read() -> Self {
         let path = data_dir().join("settings.json");
-        std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_else(platform::import_settings)
+        let Ok(kept) = std::fs::read(&path) else {
+            return platform::import_settings();
+        };
+        serde_json::from_slice(&kept).unwrap_or_else(|_| {
+            // The next change writes over it, so what is lost here stays in a copy.
+            let _ = std::fs::copy(&path, path.with_extension("unread.json"));
+            Self::rescue(&kept).unwrap_or_else(platform::import_settings)
+        })
+    }
+    /// Everything that can be read on its own, so that one value of a later
+    /// version doesn't cost the favorites and the shortcuts.
+    fn rescue(kept: &[u8]) -> Option<Self> {
+        type Fields = serde_json::Map<String, serde_json::Value>;
+        let mut fields: Fields = serde_json::from_slice(kept).ok()?;
+        fields.retain(|key, value| {
+            let alone = Fields::from_iter([(key.clone(), value.clone())]);
+            serde_json::from_value::<Self>(alone.into()).is_ok()
+        });
+        serde_json::from_value(fields.into()).ok()
     }
 }
 pub fn data_dir() -> PathBuf {
@@ -1058,6 +1073,20 @@ mod tests {
         saved.toggle_tab_bar();
         saved.theme = 0;
         assert!(!saved.always_show_tabs());
+    }
+    #[::core::prelude::v1::test]
+    fn a_value_nobody_knows_costs_only_itself() {
+        // A later version, or a hand, wrote what this one can't read.
+        let text = br#"{"theme":3,"appearance":"Sepia","side_width":"wide",
+            "shortcuts":{"New Tab":"cmd-y"},"later":[1]}"#;
+        assert!(serde_json::from_slice::<Settings>(text).is_err());
+        let s = Settings::rescue(text).unwrap();
+        assert_eq!((s.theme, s.appearance), (3, theme::Appearance::System));
+        assert_eq!(s.side_width, DEFAULT_SIDEBAR);
+        assert_eq!(s.shortcuts["New Tab"], "cmd-y");
+        for text in ["", "[]", "{\"theme\":3"] {
+            assert!(Settings::rescue(text.as_bytes()).is_none(), "{text}");
+        }
     }
     #[::core::prelude::v1::test]
     fn another_theme_is_for_the_dark_only_when_asked_for() {
