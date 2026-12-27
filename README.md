@@ -35,6 +35,8 @@ scripts/snap.sh                       # says what it can do
 scripts/snap.sh --out build/snaps/find.png --folder Projects/orbit --both --sheet 2 --do key:cmd-f --do type:main
 scripts/snap-all.sh build/snaps/now   # every important view
 scripts/snap.sh --compare build/snaps/before build/snaps/now
+scripts/snap-tasks.sh                 # things to do with the keyboard, each checked
+scripts/snap-random.sh 1 40           # 40 people who do a bit of everything
 ```
 
 These draw the real app offscreen, in a made-up home folder and with settings of its own, so nothing on the screen moves and nothing of yours is in the picture. `--time 200` says how long a frame takes. What macOS draws itself, such as menus, is missing. The code is in `app/src/snap.rs`, behind the `snapshots` feature, and is not in the app that is released.
