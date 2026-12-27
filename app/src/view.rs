@@ -553,6 +553,11 @@ impl Browser {
         let Some(path) = &self.rename_after else {
             return;
         };
+        // A question or anything else that was opened meanwhile comes first.
+        if !self.panel.is_empty() {
+            self.rename_after = None;
+            return;
+        }
         let row = self.pane().rows.iter().find(|e| e.path == *path);
         let Some(made) = row.map(|e| (e.path.clone(), e.is_dir)) else {
             return;
