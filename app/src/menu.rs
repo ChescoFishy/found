@@ -251,9 +251,16 @@ pub struct Entry {
     pub cmd: &'static str,
     pub key: &'static str,
     pub menu: &'static str,
-    sub: &'static str,
+    pub sub: &'static str,
 }
 impl Entry {
+    pub fn title_in_english(&self) -> String {
+        if self.sub.is_empty() {
+            self.cmd.into()
+        } else {
+            format!("{} › {}", self.sub, self.cmd)
+        }
+    }
     /// Out of its menu "Name" says little; "Sort By › Name" does.
     pub fn title(&self) -> String {
         if self.sub.is_empty() {

@@ -52,17 +52,24 @@ impl Place {
         if let Some(disk) = disks.iter().find(|d| d.path == self.path) {
             return disk.symbol;
         }
-        standard_symbol(&self.path).unwrap_or(if is_volume(&self.path) {
-            "externaldrive"
-        } else {
-            "folder"
-        })
+        place_symbol(&self.path)
     }
     /// The color someone gave it, or none for the theme's own.
     fn color(&self) -> Option<Rgba> {
         let color = platform::tags::COLORS.get(self.color)?;
         (self.color > 0).then(|| rgb(*color))
     }
+}
+/// The symbol of a command in the toolbar, or of a way to view a folder.
+pub fn command_symbol(cmd: &str) -> Option<&'static str> {
+    toolbar::command_symbol(cmd)
+}
+pub fn place_symbol(path: &Path) -> &'static str {
+    standard_symbol(path).unwrap_or(if is_volume(path) {
+        "externaldrive"
+    } else {
+        "folder"
+    })
 }
 /// Folders that macOS makes have a symbol of their own.
 fn standard_symbol(path: &Path) -> Option<&'static str> {
@@ -406,6 +413,9 @@ impl Layout {
                 (p, score)
             })
             .collect()
+    }
+    pub fn was_visited(&self, path: &Path) -> bool {
+        self.visits.contains_key(path)
     }
     fn count_in(&mut self, visits: impl IntoIterator<Item = (PathBuf, Visits)>) {
         for (p, v) in visits {

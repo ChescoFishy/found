@@ -11,7 +11,7 @@ impl Browser {
         let compact = p.room() < COMPACT;
         let cells: Vec<_> = titles
             .map(|(field, width)| {
-                let sorted = p.opts.sort.0 == field;
+                let sorted = p.opts.sort.0 == field && !p.shows_best_first();
                 let up = p.opts.sort.1;
                 let ends = !table && (field == 3 || field == 6 || compact && field != 0);
                 let title = tr(match field {

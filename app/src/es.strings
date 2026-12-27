@@ -185,8 +185,6 @@
 /* Command palette */
 "Command Palette…" = "Paleta de comandos…";
 "Jump to folder, item, or command…" = "Ir a una carpeta, ítem o comando…";
-"⌘Return opens in a new tab" = "⌘Intro abre en una pestaña nueva";
-"In this folder" = "En esta carpeta";
 
 /* Batch rename */
 "Rename %d Items" = "Renombrar %d ítems";
@@ -772,3 +770,42 @@
 "Tabs" = "Pestañas";
 "There is no theme to paste" = "No hay ningún tema que pegar";
 "Choose Copy as Text for a theme first, or copy the text someone sent you." = "Elige antes Copiar como texto en un tema, o copia el texto que te enviaron.";
+
+/* Finding: palette, search and Go to Folder */
+"Images" = "Imágenes";
+"Videos" = "Videos";
+"Audio" = "Audio";
+"Archives" = "Comprimidos";
+"Code" = "Código";
+"Last 24 hours" = "Últimas 24 horas";
+"Last %d days" = "Últimos %d días";
+"Last 12 months" = "Últimos 12 meses";
+"Opened: %@" = "Abiertos: %@";
+"Opened before" = "Ya abiertos";
+"Opened %d times or more" = "Abiertos %d veces o más";
+"Inside “%@”" = "Dentro de “%@”";
+"kind:" = "tipo:";
+"folder:" = "carpeta:";
+"today" = "hoy";
+"week" = "semana";
+"image" = "imagen";
+"video" = "video";
+"audio" = "audio";
+"document" = "documento";
+"folder" = "carpeta";
+"archive" = "comprimido";
+"code" = "código";
+"Remove filter %@" = "Quitar el filtro %@";
+"Add filter %@" = "Añadir el filtro %@";
+"Where to search" = "Dónde buscar";
+"Search Home Folder" = "Buscar en la carpeta de inicio";
+"Include Hidden Files" = "Incluir archivos ocultos";
+"Looked in “%@” and everything inside it, except hidden files." = "Se buscó en “%@” y en todo lo que contiene, salvo archivos ocultos.";
+"There is no “%1$@” in %2$@" = "No hay “%1$@” en %2$@";
+"Recent" = "Recientes";
+"Search for “%@”" = "Buscar “%@”";
+"in “%@”" = "en “%@”";
+"Run" = "Ejecutar";
+"Preview" = "Vista previa";
+"Use This Theme" = "Usar este tema";
+"Go Back" = "Volver";

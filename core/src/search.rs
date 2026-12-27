@@ -1,8 +1,10 @@
 //! Finding files below a folder with word search and structured filters
-//! (`kind:`, `ext:`, `size:`, `date:`, plus Spanish equivalents), using bulk
-//! directory reads and parallel workers.
+//! (`kind:`, `ext:`, `size:`, `date:`, `folder:`, plus Spanish equivalents and
+//! the short forms `*.rs`, `>10mb`, `today` and `week`), using bulk directory
+//! reads and parallel workers.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
@@ -168,6 +170,115 @@ impl SizeFilter {
     }
 }
 
+/// One filter as it was typed, before it is known what time it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Filter {
+    /// Any of these kinds.
+    Kinds(Vec<FileKind>),
+    Exts(Vec<String>),
+    Size(SizeFilter),
+    /// Changed, or opened, at most this many milliseconds ago.
+    Modified(i64),
+    Opened(i64),
+    /// Opened in Found at least this often.
+    Opens(u32),
+    /// Below a folder with this in its name, already folded.
+    Within(String),
+}
+
+/// A word or a filter and where it is in what was typed, so that it can be
+/// shown, and taken out again, on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub range: Range<usize>,
+    pub filter: Option<Filter>,
+    /// What to look for in names, folded; empty for most filters. "today" is
+    /// both: a date, and what a file could be called.
+    pub word: String,
+}
+
+/// Split a query. Quotes keep words together and always mean plain text; what
+/// is not clearly a filter is plain text too.
+pub fn parts(raw: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut at = 0;
+    while let Some(skip) = raw[at..].find(|c: char| !c.is_whitespace()) {
+        let start = at + skip;
+        let (inner, end, quoted) = match raw[start..].strip_prefix('"') {
+            // One that is not closed yet goes on to the end.
+            Some(rest) => match rest.find('"') {
+                Some(n) => (&rest[..n], start + n + 2, true),
+                None => (rest, raw.len(), true),
+            },
+            None => {
+                let n = raw[start..].find(char::is_whitespace).unwrap_or(raw.len() - start);
+                (&raw[start..start + n], start + n, false)
+            }
+        };
+        at = end;
+        let filter = if quoted { None } else { Filter::parse(inner) };
+        let is_name = filter.is_none() || !inner.contains([':', '<', '>', '*']);
+        let word = if is_name { name::fold(inner) } else { String::new() };
+        if filter.is_some() || !word.trim().is_empty() {
+            parts.push(Part { range: start..end, filter, word });
+        }
+    }
+    parts
+}
+
+impl Filter {
+    fn parse(token: &str) -> Option<Filter> {
+        if let Some((key, val)) = token.split_once(':') {
+            return Self::keyed(&name::fold(key), val.trim());
+        }
+        // As in a shell. No file has such a name.
+        if let Some(ext) = token.strip_prefix("*.") {
+            return extensions(ext).map(Filter::Exts);
+        }
+        // Without a unit it could be anything.
+        if token.starts_with(['<', '>']) {
+            let unit = token.ends_with(|c: char| c.is_ascii_alphabetic());
+            return SizeFilter::parse(token).filter(|_| unit).map(Filter::Size);
+        }
+        match name::fold(token).as_str() {
+            word @ ("today" | "hoy" | "week" | "semana") => span(word).map(Filter::Modified),
+            _ => None,
+        }
+    }
+
+    fn keyed(key: &str, val: &str) -> Option<Filter> {
+        if val.is_empty() {
+            // All by itself it asks for folders and nothing else.
+            return matches!(key, "folder" | "carpeta")
+                .then(|| Filter::Kinds(vec![FileKind::Folder]));
+        }
+        match key {
+            "kind" | "tipo" | "clase" => {
+                let kinds = val.split(',').map(|part| FileKind::parse(&name::fold(part.trim())));
+                kinds.collect::<Option<_>>().map(Filter::Kinds)
+            }
+            "ext" | "extension" => extensions(val).map(Filter::Exts),
+            "size" | "tamano" => SizeFilter::parse(val).map(Filter::Size),
+            "date" | "fecha" => span(&name::fold(val)).map(Filter::Modified),
+            "folder" | "carpeta" | "in" | "en" => Some(Filter::Within(name::fold(val))),
+            "opened" | "accessed" | "abierto" | "accedido" => match name::fold(val).as_str() {
+                "most" | "mas" => Some(Filter::Opens(1)),
+                other => span(other).map(Filter::Opened),
+            },
+            "opens" | "aperturas" | "visitas" => parse_min_count(val).map(Filter::Opens),
+            _ => None,
+        }
+    }
+}
+
+fn extensions(list: &str) -> Option<Vec<String>> {
+    let one = |part: &str| {
+        let ext = part.trim().trim_start_matches('.').to_ascii_lowercase();
+        (!ext.is_empty() && !ext.contains('*')).then_some(ext)
+    };
+    list.split(',').map(one).collect()
+}
+
 /// Parsed search query combining plain words with optional filters.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
@@ -178,93 +289,40 @@ pub struct Query {
     pub min_modified_ms: Option<i64>,
     pub min_accessed_ms: Option<i64>,
     pub min_opens: Option<u32>,
+    /// Changed since then, or called like this.
+    pub dated: Vec<(String, i64)>,
+    pub within: Vec<String>,
 }
 
 impl Query {
     pub fn parse(raw: &str, now_ms: i64) -> Query {
         let mut q = Query::default();
-        for token in raw.split_whitespace() {
-            if let Some((raw_key, raw_val)) = token.split_once(':') {
-                let key = name::fold(raw_key);
-                let val = raw_val.trim();
-                if !val.is_empty() && q.try_add_filter(&key, val, now_ms) {
-                    continue;
-                }
-            }
-            let word = name::fold(token);
-            if !word.is_empty() {
-                q.words.push(word);
+        for Part { filter, word, .. } in parts(raw) {
+            match filter {
+                None => q.words.push(word),
+                Some(filter) => q.add(filter, word, now_ms),
             }
         }
         q
     }
 
-    fn try_add_filter(&mut self, key: &str, val: &str, now_ms: i64) -> bool {
-        match key {
-            "kind" | "tipo" | "clase" => {
-                let mut parsed = Vec::new();
-                for part in val.split(',') {
-                    let f = name::fold(part.trim());
-                    match FileKind::parse(&f) {
-                        Some(k) => parsed.push(k),
-                        None => return false,
-                    }
-                }
-                if parsed.is_empty() {
-                    return false;
-                }
-                self.kinds.extend(parsed);
-                true
+    fn add(&mut self, filter: Filter, word: String, now_ms: i64) {
+        fn raise<T: Ord>(least: &mut Option<T>, to: T) {
+            if least.as_ref().map_or(true, |old| *old < to) {
+                *least = Some(to);
             }
-            "ext" | "extension" => {
-                let mut parsed = Vec::new();
-                for part in val.split(',') {
-                    let ext = part.trim().trim_start_matches('.').to_ascii_lowercase();
-                    if ext.is_empty() {
-                        return false;
-                    }
-                    parsed.push(ext);
-                }
-                if parsed.is_empty() {
-                    return false;
-                }
-                self.exts.extend(parsed);
-                true
+        }
+        match filter {
+            Filter::Kinds(kinds) => self.kinds.extend(kinds),
+            Filter::Exts(exts) => self.exts.extend(exts),
+            Filter::Size(size) => self.sizes.push(size),
+            Filter::Modified(span) if !word.is_empty() => {
+                self.dated.push((word, now_ms.saturating_sub(span)))
             }
-            "size" | "tamano" => match SizeFilter::parse(val) {
-                Some(filter) => {
-                    self.sizes.push(filter);
-                    true
-                }
-                None => false,
-            },
-            "date" | "fecha" => {
-                let Some(cutoff) = parse_date_cutoff(val, now_ms) else {
-                    return false;
-                };
-                self.min_modified_ms = Some(self.min_modified_ms.map_or(cutoff, |prev| prev.max(cutoff)));
-                true
-            }
-            "opened" | "accessed" | "abierto" | "accedido" => {
-                let folded = name::fold(val);
-                if matches!(folded.as_str(), "most" | "mas") {
-                    self.min_opens = Some(self.min_opens.map_or(1, |prev| prev.max(1)));
-                    return true;
-                }
-                let Some(cutoff) = parse_date_cutoff(val, now_ms) else {
-                    return false;
-                };
-                self.min_accessed_ms = Some(self.min_accessed_ms.map_or(cutoff, |prev| prev.max(cutoff)));
-                true
-            }
-            "opens" | "aperturas" | "visitas" => {
-                let Some(min) = parse_min_count(val) else {
-                    return false;
-                };
-                self.min_opens = Some(self.min_opens.map_or(min, |prev| prev.max(min)));
-                true
-            }
-            _ => false,
+            Filter::Modified(span) => raise(&mut self.min_modified_ms, now_ms.saturating_sub(span)),
+            Filter::Opened(span) => raise(&mut self.min_accessed_ms, now_ms.saturating_sub(span)),
+            Filter::Opens(least) => raise(&mut self.min_opens, least),
+            Filter::Within(folder) => self.within.push(folder),
         }
     }
 
@@ -276,6 +334,19 @@ impl Query {
             && self.min_modified_ms.is_none()
             && self.min_accessed_ms.is_none()
             && self.min_opens.is_none()
+            && self.dated.is_empty()
+            && self.within.is_empty()
+    }
+
+    /// Whether what is directly in this folder can match at all.
+    fn allows_folder(&self, root: &Path, folder: &Path) -> bool {
+        if self.within.is_empty() {
+            return true;
+        }
+        let below = folder.strip_prefix(root).unwrap_or(folder);
+        let steps: Vec<_> =
+            below.components().map(|c| name::fold(&c.as_os_str().to_string_lossy())).collect();
+        self.within.iter().all(|w| steps.iter().any(|step| step.contains(w.as_str())))
     }
 
     fn matches_item(
@@ -286,6 +357,12 @@ impl Query {
         prefix: &[u8],
     ) -> bool {
         if !self.words.is_empty() && !self.words.iter().all(|w| folded_name.contains(w.as_str())) {
+            return false;
+        }
+        let dated = |(word, since): &(String, i64)| {
+            item.modified >= *since || folded_name.contains(word.as_str())
+        };
+        if !self.dated.iter().all(dated) {
             return false;
         }
         if let Some(min_mod) = self.min_modified_ms {
@@ -336,16 +413,16 @@ impl Query {
     }
 }
 
-fn parse_date_cutoff(val: &str, now_ms: i64) -> Option<i64> {
-    let folded = name::fold(val);
-    let span = match folded.as_str() {
-        "today" | "hoy" => DAY_MS,
-        "week" | "semana" => 7 * DAY_MS,
-        "month" | "mes" => 30 * DAY_MS,
-        "year" | "ano" => 365 * DAY_MS,
+/// How long ago the oldest can be, from a folded word.
+fn span(word: &str) -> Option<i64> {
+    let days = match word {
+        "today" | "hoy" => 1,
+        "week" | "semana" => 7,
+        "month" | "mes" => 30,
+        "year" | "ano" => 365,
         _ => return None,
     };
-    Some(now_ms.saturating_sub(span))
+    Some(days * DAY_MS)
 }
 
 fn parse_min_count(raw: &str) -> Option<u32> {
@@ -359,6 +436,49 @@ fn parse_min_count(raw: &str) -> Option<u32> {
     }
 }
 
+/// Folders full of what a program put there. What is in them comes last.
+const GENERATED: &[&str] = &[
+    "node_modules", "target", "__pycache__", "venv", ".venv", ".git", ".build", ".next", "dist",
+    "Pods", "DerivedData",
+];
+
+/// The best matches first: names that are the word, then those that begin with
+/// it, then those with a word that does, and the nearest of each. What is
+/// equally good stays in the order it has.
+pub fn best_first(entries: &mut [Entry], root: &Path, words: &[String]) {
+    let mut folded = String::new();
+    entries.sort_by_cached_key(|e| {
+        name::fold_into(&e.name, &mut folded);
+        let far: u32 = words.iter().map(|w| u32::from(distance(&folded, w))).sum();
+        let above = e.path.parent().unwrap_or(root);
+        let above = above.strip_prefix(root).unwrap_or(above);
+        let (mut depth, mut generated) = (0u32, false);
+        for step in above.components() {
+            depth += 1;
+            generated |= GENERATED.iter().any(|g| step.as_os_str() == *g);
+        }
+        (generated, far, depth)
+    });
+}
+
+/// How far a folded name is from being the word.
+fn distance(name: &str, word: &str) -> u8 {
+    match name.strip_prefix(word) {
+        Some("") => return 0,
+        // Only the extension is left.
+        Some(rest) if rest.rfind('.') == Some(0) => return 0,
+        Some(rest) if !rest.starts_with(char::is_alphanumeric) => return 1,
+        Some(_) => return 2,
+        None => {}
+    }
+    let begins = |(at, _): (usize, &str)| !name[..at].ends_with(char::is_alphanumeric);
+    if name.match_indices(word).any(begins) {
+        3
+    } else {
+        4
+    }
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -366,6 +486,7 @@ fn now_millis() -> i64 {
 }
 
 struct Shared {
+    root: PathBuf,
     query: Query,
     hidden: Hidden,
     stop: AtomicBool,
@@ -399,6 +520,7 @@ impl Search {
             folders.push_back(root.to_owned());
         }
         let shared = Arc::new(Shared {
+            root: root.to_owned(),
             query: parsed,
             hidden,
             stop: AtomicBool::new(false),
@@ -495,7 +617,8 @@ impl Shared {
         let mut inside = Vec::new();
         let mut found = Vec::new();
         let prefix = dir_prefix(folder);
-        let need_fold = !self.query.words.is_empty();
+        let need_fold = !self.query.words.is_empty() || !self.query.dated.is_empty();
+        let allowed = self.query.allows_folder(&self.root, folder);
 
         let _ = sys::read_dir_bulk(folder, sys::ScanMode::Search, |item| {
             if self.stop.load(Relaxed) {
@@ -513,10 +636,10 @@ impl Shared {
                 }
             };
 
-            if need_fold {
+            if allowed && need_fold {
                 name::fold_into(name_str, folded);
             }
-            if self.query.matches_item(item, name_str, folded, &prefix) {
+            if allowed && self.query.matches_item(item, name_str, folded, &prefix) {
                 let path = join_bytes(&prefix, item.name);
                 found.push(Entry::from_bulk(path, item));
             }
@@ -600,6 +723,110 @@ mod tests {
         // Unknown filter key stays a normal word.
         let fallback = Query::parse("foo:bar size:nope", now);
         assert_eq!(fallback.words, ["foo:bar", "size:nope"]);
+    }
+
+    #[test]
+    fn short_filters_are_filters_only_when_they_are_clear() {
+        let one = |raw: &str| {
+            let mut all = parts(raw);
+            assert_eq!(all.len(), 1, "{raw}");
+            all.remove(0)
+        };
+        let size = |op, bytes| Some(Filter::Size(SizeFilter { op, bytes }));
+        assert_eq!(one(">10mb").filter, size(SizeOp::Gt, 10_000_000));
+        assert_eq!(one("<=1.5k").filter, size(SizeOp::Le, 1_500));
+        assert_eq!(one("*.rs,TS").filter, Some(Filter::Exts(vec!["rs".into(), "ts".into()])));
+        assert_eq!(one("today").filter, Some(Filter::Modified(DAY_MS)));
+        assert_eq!(one("Semana").filter, Some(Filter::Modified(7 * DAY_MS)));
+        assert_eq!(one("folder:").filter, Some(Filter::Kinds(vec![FileKind::Folder])));
+        assert_eq!(one("folder:Código").filter, Some(Filter::Within("codigo".into())));
+        for plain in [
+            "10mb", ">10", ">", "<html>", "->", "a>b", "weekly", "todays", "month", "\"today\"",
+            "\"ext:rs\"", "ext:", "kind:", "kind:im", "*.", "*", "*.*", "size:big", "http://x.y",
+            ".rs", "date:tomorrow",
+        ] {
+            assert_eq!(one(plain).filter, None, "{plain}");
+            assert!(!one(plain).word.is_empty(), "{plain}");
+        }
+    }
+
+    #[test]
+    fn parts_know_their_place_and_quotes_keep_words_together() {
+        let raw = "  Año ext:rs \"two words\"  \"open en";
+        let all = parts(raw);
+        let texts: Vec<_> = all.iter().map(|p| &raw[p.range.clone()]).collect();
+        assert_eq!(texts, ["Año", "ext:rs", "\"two words\"", "\"open en"]);
+        let words: Vec<_> = all.iter().map(|p| p.word.as_str()).collect();
+        assert_eq!(words, ["ano", "", "two words", "open en"]);
+        assert!(parts("  \"\" \" ").is_empty());
+    }
+
+    #[test]
+    fn a_date_that_is_also_a_name_finds_both() {
+        let dir = sys::test_dir("search-dated");
+        let old = SystemTime::now() - Duration::from_secs(40 * 86_400);
+        for name in ["today.md", "old.md", "new.md"] {
+            let file = fs::File::create(dir.join(name)).unwrap();
+            if name != "new.md" {
+                file.set_modified(old).unwrap();
+            }
+        }
+        assert_eq!(find(&dir, "today", false), ["new.md", "today.md"]);
+        assert_eq!(find(&dir, "\"today\"", false), ["today.md"]);
+        assert_eq!(find(&dir, "date:today", false), ["new.md"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folder_looks_only_below_folders_called_like_that() {
+        let dir = sys::test_dir("search-within");
+        fs::create_dir_all(dir.join("app/Src/ui")).unwrap();
+        fs::create_dir_all(dir.join("docs")).unwrap();
+        for file in ["app/Src/ui/main.rs", "app/Src/main.rs", "docs/main.rs", "main.rs"] {
+            fs::write(dir.join(file), file).unwrap();
+        }
+        assert_eq!(find(&dir, "folder:src main", false).len(), 2);
+        assert_eq!(find(&dir, "folder:src in:ui", false), ["main.rs"]);
+        // The folder that is searched is not below itself.
+        assert!(find(&dir, "folder:search-within main", false).is_empty());
+        assert_eq!(find(&dir, "folder:", false), ["Src", "app", "docs", "ui"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_best_match_comes_first() {
+        let dir = sys::test_dir("search-best");
+        for folder in ["src/ui", "node_modules/main"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        for file in [
+            "node_modules/main/main.js", "domain.rs", "src/ui/main.rs", "src/main.rs", "the main thing.txt",
+            "maintenance.md", "main-window.rs", "README.md",
+        ] {
+            fs::write(dir.join(file), "").unwrap();
+        }
+        let best = |text: &str| {
+            let search = Search::start(&dir, text, false);
+            while !search.is_finished() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut found = search.results();
+            let by = crate::listing::SortBy::Name;
+            let order = crate::listing::Order { by, ascending: true, folders_first: true };
+            crate::listing::sort(&mut found, order);
+            best_first(&mut found, &dir, &Query::parse(text, 0).words);
+            let below = |e: &Entry| e.path.strip_prefix(&dir).unwrap().display().to_string();
+            found.iter().map(below).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            best("main"),
+            [
+                "src/main.rs", "src/ui/main.rs", "main-window.rs", "maintenance.md",
+                "the main thing.txt", "domain.rs", "node_modules/main", "node_modules/main/main.js",
+            ]
+        );
+        assert_eq!(best("main rs")[..2], ["src/main.rs", "src/ui/main.rs"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

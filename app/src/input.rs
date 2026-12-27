@@ -58,6 +58,8 @@ pub struct TextInput {
     future: Vec<(SharedString, usize)>,
     /// Whether the last change was typing, which is undone together.
     was_typing: bool,
+    /// The keys up and down belong to a list that goes with the field.
+    pub has_list: bool,
 }
 
 impl TextInput {
@@ -343,6 +345,7 @@ impl TextInput {
             past: vec![],
             future: vec![],
             was_typing: false,
+            has_list: false,
         }
     }
     /// What an empty field asks for.
@@ -748,7 +751,11 @@ impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
-            .key_context("TextInput")
+            .key_context(if self.has_list {
+                "TextInput HasList"
+            } else {
+                "TextInput"
+            })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::go))
@@ -811,8 +818,6 @@ pub fn bind(cx: &mut App) {
         ("alt-right", "shift-alt-right", Word, false),
         ("cmd-left", "shift-cmd-left", Line, true),
         ("cmd-right", "shift-cmd-right", Line, false),
-        ("up", "shift-up", Line, true),
-        ("down", "shift-down", Line, false),
         ("home", "shift-home", Line, true),
         ("end", "shift-end", Line, false),
         ("ctrl-b", "shift-ctrl-b", Letter, true),
@@ -824,6 +829,11 @@ pub fn bind(cx: &mut App) {
             KeyBinding::new(key, go(reach, back, false), context),
             KeyBinding::new(shifted, go(reach, back, true), context),
         ])
+    }
+    for (key, shifted, back) in [("up", "shift-up", true), ("down", "shift-down", false)] {
+        let alone = Some("TextInput && !HasList");
+        cx.bind_keys([KeyBinding::new(key, go(Line, back, false), alone)]);
+        cx.bind_keys([KeyBinding::new(shifted, go(Line, back, true), context)])
     }
     for (key, reach, back) in [
         ("backspace", Letter, true),

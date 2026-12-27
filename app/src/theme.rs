@@ -877,9 +877,10 @@ fn system_is_dark(w: &Window) -> bool {
     )
 }
 /// Choose the look before drawing a window. Returns it.
-pub fn apply(s: &Settings, w: &Window) -> Rc<Look> {
+pub fn apply(s: &Settings, trying: Option<usize>, w: &Window) -> Rc<Look> {
     let dark = s.appearance.dark(system_is_dark(w));
-    let look = get(s.theme_in(dark), dark, s.touches);
+    let theme = trying.unwrap_or_else(|| s.theme_in(dark));
+    let look = get(theme, dark, s.touches);
     CURRENT.replace(Some(look.clone()));
     look
 }

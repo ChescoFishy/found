@@ -1,6 +1,8 @@
 //! Accent-insensitive fuzzy matching, highlight positions and frecency ranking
 //! for the command palette.
 
+use std::ops::Range;
+
 use crate::name;
 
 /// One ranked match returned by [`rank`].
@@ -382,6 +384,42 @@ pub fn rank(
     out
 }
 
+/// Where each of these folded words is in `text`, as whole letters with their
+/// accents: what a search that looks for words found in a name.
+pub fn occurrences(text: &str, words: &[String]) -> Vec<Range<usize>> {
+    let mut s = Scratch::default();
+    fold_with_offsets_into(text, &mut s);
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for word in words {
+        let word: Vec<char> = word.chars().collect();
+        if word.is_empty() {
+            continue;
+        }
+        let mut at = 0;
+        while at + word.len() <= s.chars.len() {
+            at += 1;
+            let hit = at - 1..at - 1 + word.len();
+            if s.chars[hit.clone()] != word[..] {
+                continue;
+            }
+            let last = s.offsets[hit.end - 1];
+            // One letter can stand for two, as ß does.
+            let next = s.offsets[hit.end..].iter().find(|o| **o > last);
+            let end = next.map_or(text.len(), |o| *o as usize);
+            found.push(s.offsets[hit.start] as usize..end);
+        }
+    }
+    found.sort_unstable_by_key(|r| (r.start, r.end));
+    found.dedup_by(|next, kept| {
+        let joins = next.start <= kept.end;
+        if joins {
+            kept.end = kept.end.max(next.end);
+        }
+        joins
+    });
+    found
+}
+
 /// Combine visit count and age in seconds into a bounded frecency priority
 /// (`0..=400`) suitable as a `base_score` for [`rank`].
 pub fn frecency_score(visits: u32, age_seconds: i64) -> i32 {
@@ -445,6 +483,19 @@ mod tests {
         assert_eq!(multi.len(), 1);
         assert_eq!(candidates[multi[0].index], "Open in New Tab");
         assert!(!multi[0].positions.is_empty());
+    }
+
+    #[test]
+    fn occurrences_are_whole_letters_and_never_overlap() {
+        let all = |text: &str, words: &[&str]| {
+            let words: Vec<_> = words.iter().map(|w| name::fold(w)).collect();
+            occurrences(text, &words).into_iter().map(|r| text[r].to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(all("Main domain.rs", &["main"]), ["Main", "main"]);
+        assert_eq!(all("Cafe\u{301} x", &["cafe"]), ["Cafe\u{301}"]);
+        assert_eq!(all("Straße", &["ss"]), ["ß"]);
+        assert_eq!(all("banana", &["bana", "ana"]), ["banana"]);
+        assert_eq!(all("a b", &["b", "a", "", "zz"]), ["a", "b"]);
     }
 
     #[test]
