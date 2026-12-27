@@ -8,6 +8,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 /// How much is read, how many lines are kept and how long one may get. What
 /// is beyond nobody reads in a preview.
@@ -154,13 +155,27 @@ fn hits(line: &str, wanted: &[Needle]) -> Vec<Range<usize>> {
 /// Breaks a line between words, or inside one that is longer than the room.
 fn flow(text: &str, room: usize, mut row: impl FnMut(Range<usize>, usize)) {
     let room = room.max(8);
+    if text.len() <= room {
+        return row(0..text.len(), 0);
+    }
+    let ascii = text.is_ascii();
+    let hanging = hang(text).min(room / 2);
     let mut start = 0;
     let mut inset = 0;
     loop {
         let rest = &text[start..];
-        let Some((end, _)) = rest.char_indices().nth(room - inset) else {
-            return row(start..text.len(), inset);
+        let width = room - inset;
+        let end = if ascii {
+            width
+        } else {
+            // A combining mark belongs to the letter on the preceding row.
+            rest.grapheme_indices(true)
+                .nth(width)
+                .map_or(rest.len(), |(i, _)| i)
         };
+        if end >= rest.len() {
+            return row(start..text.len(), inset);
+        }
         // The gap may be right after the last letter that fits.
         let begins = rest.len() - rest.trim_start().len();
         let gap = rest[begins..]
@@ -176,7 +191,7 @@ fn flow(text: &str, room: usize, mut row: impl FnMut(Range<usize>, usize)) {
         if start == text.len() {
             return;
         }
-        inset = hang(text).min(room / 2);
+        inset = hanging;
     }
 }
 /// How far in the words of a line start, after the mark of a list or a quote.
@@ -462,6 +477,16 @@ mod tests {
         // Code and tables in Markdown stay as they are.
         let code = "```\nlet a = 1 + 2;\n```\n| a | b | c |";
         assert_eq!(rows(code, "a.md", 9), code.split('\n').collect::<Vec<_>>());
+    }
+    #[::core::prelude::v1::test]
+    fn a_wrap_keeps_accents_and_joined_emoji_together() {
+        for letter in ["e\u{301}", "👩‍💻"] {
+            let line = format!("1234567{letter}abc");
+            assert_eq!(
+                rows(&line, "a.txt", 8),
+                [format!("1234567{letter}"), "abc".into()]
+            );
+        }
     }
     #[::core::prelude::v1::test]
     fn no_width_loses_a_word() {

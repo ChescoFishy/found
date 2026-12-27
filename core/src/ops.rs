@@ -226,6 +226,8 @@ fn transfer_one(
                         // remove_dir (not remove_dir_all) only succeeds when empty, so nothing can be lost.
                         if let Err(error) = fs::remove_dir(from) {
                             job.fail(from, &error);
+                        } else {
+                            job.merged.lock().unwrap().push((from.to_owned(), to));
                         }
                     }
                     return;
@@ -328,6 +330,8 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
                     if let Err(error) = fs::remove_dir(&child_src) {
                         job.fail(&child_src, &error);
                         complete = false;
+                    } else {
+                        job.merged.lock().unwrap().push((child_src, child_dst));
                     }
                 } else {
                     complete &= sub_ok;

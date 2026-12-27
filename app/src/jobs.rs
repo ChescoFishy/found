@@ -125,14 +125,12 @@ impl Jobs {
         }
     }
     /// Something moved. Layouts to go back to have to know where it is now.
-    pub fn follow(&mut self, moved: &operations::Pairs) {
+    pub fn follow(&mut self, moves: &Moves) {
         for (work, _) in self.undo.iter_mut().chain(&mut self.redo) {
-            for (from, to) in moved {
-                match work {
-                    Work::Layout(kept) => kept.moved(from, to),
-                    Work::Views(views) => views.moved(from, to),
-                    _ => {}
-                }
+            match work {
+                Work::Layout(kept) => kept.moved(moves),
+                Work::Views(views) => views.moved(moves),
+                _ => {}
             }
         }
     }
@@ -288,6 +286,7 @@ impl Browser {
                 return;
             };
             drop(card);
+            let moves = Moves::new(&out.moved, std::mem::take(&mut out.gone));
             let mut offer = None;
             let shown = cx.update(|cx| {
                 let shown = running(id, cx).is_some_and(|j| j.since.elapsed().as_millis() > 600);
@@ -301,11 +300,8 @@ impl Browser {
                     jobs.redo.clear()
                 }
                 if !out.moved.is_empty() {
-                    jobs.follow(&out.moved);
-                    let settings = cx.global_mut::<Settings>();
-                    for (from, to) in &out.moved {
-                        settings.moved(from, to)
-                    }
+                    jobs.follow(&moves);
+                    cx.global_mut::<Settings>().moved(&moves)
                 }
                 let ticks = shown && out.errors.is_empty() && !out.cancelled && out.ask.is_none();
                 if let Some(job) = running(id, cx) {
@@ -316,7 +312,6 @@ impl Browser {
                 }
                 ticks
             });
-            let moves = Moves::new(&out.moved, work.takes_away(&out.errors));
             cx.update(|cx| {
                 for w in cx.global::<Jobs>().windows.clone() {
                     if w != this {

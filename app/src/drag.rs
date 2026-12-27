@@ -405,14 +405,29 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
                 file_drag::accept_drop();
                 app.place_shelf(d.paths(), drop.clone(), action, w, cx);
             }
-        } else if app.receive(d.paths(), drop.clone(), w, cx) {
+        } else if app.receive(d.paths(), drop.clone(), copy_requested(w), cx) {
             file_drag::accept_drop();
         }
     }))
     .on_drop(cx.listener(move |app, d: &ExternalPaths, w, cx| {
         cx.stop_propagation();
-        let files: Vec<_> = d.0.iter().cloned().map(platform::stored).collect();
-        let from_shelf = file_drag::active_drag_for_external().is_some_and(|(_, shelf)| shelf);
+        let copy = copy_requested(w);
+        let Some((known, from_shelf)) = file_drag::active_drag_for_external() else {
+            if fits(
+                d.0.iter().map(PathBuf::as_path),
+                &path,
+                copy && path != customize::trash(),
+            ) {
+                file_drag::accept_drop();
+                let into = path.clone();
+                platform::with_stored(d.0.to_vec(), app, cx, move |app, files, cx| {
+                    // Check again with the names as the disk has them.
+                    app.receive(files, into, copy, cx);
+                });
+            }
+            return;
+        };
+        let files: Vec<_> = known.iter().map(|(path, _)| path.clone()).collect();
         if from_shelf && path != customize::trash() {
             let action = if copy_requested(w) {
                 settings::ShelfAction::Copy
@@ -427,16 +442,16 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
                 file_drag::accept_drop();
                 app.place_shelf(files, path.clone(), action, w, cx);
             }
-        } else if app.receive(files, path.clone(), w, cx) {
+        } else if app.receive(files, path.clone(), copy, cx) {
             file_drag::accept_drop();
         }
     }))
 }
 
 impl Browser {
-    pub fn receive(&mut self, files: Vec<PathBuf>, into: PathBuf, w: &Window, cx: &mut Cx) -> bool {
+    fn receive(&mut self, files: Vec<PathBuf>, into: PathBuf, copy: bool, cx: &mut Cx) -> bool {
         let bin = into == customize::trash();
-        let copy = copy_requested(w) && !bin;
+        let copy = copy && !bin;
         if !fits(files.iter().map(PathBuf::as_path), &into, copy) {
             return false;
         }

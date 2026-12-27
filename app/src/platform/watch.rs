@@ -9,6 +9,7 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::{ffi::OsStringExt, fs::OpenOptionsExt, net::UnixStream},
     },
+    time::{Duration, Instant},
 };
 pub struct Watch {
     queue: File,
@@ -16,8 +17,9 @@ pub struct Watch {
     root: Option<File>,
     /// Those it is in: with one of them it moves too, which says nothing to it.
     above: Vec<File>,
-    _others: Vec<File>,
-    _reader: UnixStream,
+    others: Vec<File>,
+    reader: UnixStream,
+    armed: Instant,
 }
 /// Each folder that is watched is a file that stays open. A list with more of
 /// them open than this is watched for the first ones.
@@ -98,17 +100,20 @@ impl Watch {
             queue,
             root,
             above,
-            _others: others,
-            _reader: reader,
+            others,
+            reader,
+            armed: Instant::now(),
         };
         Ok((watch, writer))
     }
     /// One answer: the new path of the first folder if that is what happened.
     pub fn wait(self) -> async_channel::Receiver<Option<PathBuf>> {
+        let ready = Instant::now();
+        let reading = ready.duration_since(self.armed);
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             // All of it, or what is not used below would be closed right away.
-            let watch = self;
+            let mut watch = self;
             let mut ev = event(0, 0, 0);
             loop {
                 let n = unsafe {
@@ -125,9 +130,52 @@ impl Watch {
                     continue;
                 }
                 if n == 1 && ev.filter == libc::EVFILT_VNODE {
-                    let is = |f: &File| ev.ident == f.as_raw_fd() as usize;
-                    let moved = ev.fflags & libc::NOTE_RENAME != 0
-                        && watch.root.iter().chain(&watch.above).any(is);
+                    // Keep the root and its parents through the pause. A write
+                    // can arrive before a rename, or a name can change twice.
+                    watch.others.clear();
+                    // If an expensive listing is already stale, give a
+                    // build writing into it more time between readings.
+                    let busy = ready.elapsed() < Duration::from_millis(500)
+                        && ev.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME) == 0;
+                    let delay = if busy {
+                        (reading.as_millis() * 8).clamp(70, 350)
+                    } else {
+                        70
+                    };
+                    let mut stop = libc::pollfd {
+                        fd: watch.reader.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    // SAFETY: one live socket. Closing the writer ends the pause.
+                    if unsafe { libc::poll(&mut stop, 1, delay as i32) } > 0 {
+                        break;
+                    }
+                    let mut pending = vec![event(0, 0, 0); watch.above.len() + 2];
+                    let now = libc::timespec {
+                        tv_sec: 0,
+                        tv_nsec: 0,
+                    };
+                    // SAFETY: one slot for each descriptor still registered.
+                    let n = unsafe {
+                        libc::kevent(
+                            watch.queue.as_raw_fd(),
+                            std::ptr::null(),
+                            0,
+                            pending.as_mut_ptr(),
+                            pending.len() as i32,
+                            &now,
+                        )
+                    };
+                    let more = &pending[..n.max(0) as usize];
+                    if more.iter().any(|e| e.filter == libc::EVFILT_READ) {
+                        break;
+                    }
+                    let moved = std::iter::once(&ev).chain(more).any(|e| {
+                        let is = |f: &File| e.ident == f.as_raw_fd() as usize;
+                        e.fflags & libc::NOTE_RENAME != 0
+                            && watch.root.iter().chain(&watch.above).any(is)
+                    });
                     let root = watch.root.as_ref().filter(|_| moved);
                     let _ = tx.try_send(root.and_then(place));
                 }
@@ -151,7 +199,7 @@ fn event(fd: i32, filter: i16, fflags: u32) -> libc::kevent {
     libc::kevent {
         ident: fd as usize,
         filter,
-        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        flags: libc::EV_ADD | libc::EV_CLEAR,
         fflags,
         data: 0,
         udata: std::ptr::null_mut(),
@@ -182,6 +230,42 @@ mod tests {
         dir.canonicalize().unwrap()
     }
     #[::core::prelude::v1::test]
+    fn a_reload_can_be_cancelled_even_after_a_write() {
+        let dir = folder("stop-write");
+        let (watch, stop) = Watch::new(&dir, []).unwrap();
+        std::fs::write(dir.join("new"), "").unwrap();
+        drop(stop);
+        assert_eq!(within(&watch.wait()), Some(None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[::core::prelude::v1::test]
+    fn a_write_does_not_hide_a_move_of_the_parent() {
+        let dir = folder("busy-move");
+        let root = dir.join("a/b");
+        let (watch, _stop) = Watch::new(&root, []).unwrap();
+        std::fs::write(root.join("new"), "").unwrap();
+        std::fs::rename(dir.join("a"), dir.join("z")).unwrap();
+        let news = within(&watch.wait());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(news, Some(Some(Some(dir.join("z/b")))));
+    }
+    #[::core::prelude::v1::test]
+    fn reading_and_sizing_do_not_request_another_reading() {
+        let dir = folder("reads");
+        let (watch, stop) = Watch::new(&dir, [dir.join("a")]).unwrap();
+        let news = watch.wait();
+        let order = settings::Options::default().order();
+        for _ in 0..10 {
+            listing::list(&dir, true, order).unwrap();
+            found_core::size::measure(&dir, &found_core::job::State::default()).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(news.is_empty());
+        drop(stop);
+        assert_eq!(within(&news), Some(None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[::core::prelude::v1::test]
     fn many_open_folders_leave_files_to_work_with() {
         let limit = || {
             let mut l = libc::rlimit {
@@ -199,7 +283,7 @@ mod tests {
             std::fs::create_dir(path).unwrap()
         }
         let (watch, _stop) = Watch::new(&dir, all).unwrap();
-        assert_eq!(watch._others.len(), MOST);
+        assert_eq!(watch.others.len(), MOST);
         let news = watch.wait();
         std::fs::write(dir.join("7/new"), "").unwrap();
         assert_eq!(within(&news), Some(Some(None)));

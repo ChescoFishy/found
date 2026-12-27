@@ -988,12 +988,12 @@ async fn attend(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
             return;
         };
         cx.background_executor()
-            .timer(Duration::from_millis(300))
+            .timer(Duration::from_millis(230))
             .await;
         let state = this.update(cx, |app, cx| {
             let i = app.panes.iter().position(|p| p.ticket == ticket)?;
             let p = &mut app.panes[i];
-            if let Some(path) = moved.filter(|_| !p.find.home) {
+            if let Some(path) = moved.filter(|path| !p.find.home && !load::in_trash(path)) {
                 p.history.path = path;
                 app.persist(cx);
                 app.refresh_search(i, cx);

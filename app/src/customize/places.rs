@@ -216,10 +216,11 @@ impl Browser {
                 }
                 app.set_room(found.room, cx);
                 app.place_disks(cx);
-                for (from, to) in &found.moved {
-                    app.settings.moved(from, to)
+                if !found.moved.is_empty() {
+                    let moves = load::Moves::new(&found.moved, vec![]);
+                    app.settings.moved(&moves);
+                    cx.global_mut::<jobs::Jobs>().follow(&moves);
                 }
-                cx.global_mut::<jobs::Jobs>().follow(&found.moved);
                 if app.settings.known != found.known || !found.moved.is_empty() {
                     app.settings.known = found.known;
                     app.save(cx);
@@ -542,7 +543,9 @@ impl Browser {
             cx.stop_propagation();
             if drag::external_may_have_dir(d) {
                 platform::file_drag::accept_drop();
-                app.pin(d.0.iter().cloned().map(platform::stored).collect(), id, cx)
+                platform::with_stored(d.0.to_vec(), app, cx, move |app, paths, cx| {
+                    app.pin(paths, id, cx)
+                })
             }
         }))
     }

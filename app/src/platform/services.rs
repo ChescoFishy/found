@@ -22,18 +22,40 @@ pub fn stored(path: PathBuf) -> PathBuf {
     let apart = |s: &std::ffi::OsStr| {
         NSString::from_str(&s.to_string_lossy()).decomposedStringWithCanonicalMapping()
     };
-    let mut out = PathBuf::new();
-    for part in &path {
-        out.push(part);
-        // A file can have another name elsewhere, which would be the wrong one.
-        if !part.is_ascii()
-            && let Some(name) = found_core::sys::stored_name(&out)
-            && apart(&name) == apart(part)
-        {
-            out.set_file_name(name)
+    autoreleasepool(|_| {
+        let mut out = PathBuf::new();
+        for part in &path {
+            out.push(part);
+            // A file can have another name elsewhere, which would be the wrong one.
+            if !part.is_ascii()
+                && let Some(name) = found_core::sys::stored_name(&out)
+                && apart(&name) == apart(part)
+            {
+                out.set_file_name(name)
+            }
         }
+        out
+    })
+}
+/// Looking up even one name can wait on a server. Only plain paths can
+/// go straight from the pasteboard to the operation.
+pub fn with_stored(
+    paths: Vec<PathBuf>,
+    app: &mut Browser,
+    cx: &mut Cx,
+    take: impl FnOnce(&mut Browser, Vec<PathBuf>, &mut Cx) + 'static,
+) {
+    if paths.iter().all(|p| p.as_os_str().is_ascii()) {
+        return take(app, paths, cx);
     }
-    out
+    let task = cx
+        .background_executor()
+        .spawn(async move { paths.into_iter().map(stored).collect() });
+    cx.spawn(async move |this, cx| {
+        let paths = task.await;
+        this.update(cx, |app, cx| take(app, paths, cx)).ok();
+    })
+    .detach()
 }
 /// Where it went, if macOS says so.
 pub fn trash(path: &Path) -> Result<Option<PathBuf>, String> {
@@ -231,7 +253,7 @@ impl Reading {
                 let text = item.stringForType(&NSString::from_str("public.file-url"))?;
                 // Some apps name a file by its number instead of its path.
                 let url = NSURL::URLWithString(&text)?.filePathURL()?;
-                Some(stored(PathBuf::from(url.path()?.to_string())))
+                Some(PathBuf::from(url.path()?.to_string()))
             });
             self.files.extend(file);
             if begun.elapsed() > STEP {

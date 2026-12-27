@@ -334,27 +334,23 @@ pub struct Views {
     folders: HashMap<PathBuf, Patch>,
 }
 impl Views {
-    pub fn moved(&mut self, from: &Path, to: &Path) {
-        relocate(&mut self.folders, from, to)
+    pub fn moved(&mut self, moves: &load::Moves) {
+        relocate(&mut self.folders, moves)
     }
 }
-fn relocate(folders: &mut HashMap<PathBuf, Patch>, from: &Path, to: &Path) {
-    let inside: Vec<_> = folders
-        .keys()
-        .filter(|p| p.starts_with(from))
-        .cloned()
-        .collect();
-    for old in inside {
-        let rest = old.strip_prefix(from).unwrap();
-        // Joining nothing would add a slash at the end.
-        let new = if rest.as_os_str().is_empty() {
-            to.to_owned()
+fn relocate(folders: &mut HashMap<PathBuf, Patch>, moves: &load::Moves) {
+    // A destination in a swap is itself moving out of the way.
+    let mut changed = vec![];
+    folders.retain(|path, patch| {
+        if let Some(to) = moves.place(path) {
+            changed.push((to, std::mem::take(patch)));
+            false
         } else {
-            to.join(rest)
-        };
-        if let Some(p) = folders.remove(&old) {
-            folders.entry(new).or_insert(p);
+            true
         }
+    });
+    for (to, patch) in changed {
+        folders.entry(to).or_insert(patch);
     }
 }
 impl Settings {
@@ -475,10 +471,10 @@ impl Settings {
         }
         o
     }
-    pub fn moved(&mut self, from: &Path, to: &Path) {
-        self.layout.moved(from, to);
-        relocate(&mut self.folders, from, to);
-        found_core::access::moved(from, to);
+    pub fn moved(&mut self, moves: &load::Moves) {
+        self.layout.moved(moves);
+        relocate(&mut self.folders, moves);
+        found_core::access::relocate(|path| moves.place(path));
         save_access();
     }
     /// The folders that have a view of their own.

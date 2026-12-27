@@ -66,6 +66,11 @@ fn nearest(path: &Path) -> PathBuf {
         .unwrap_or(Path::new("/"))
         .to_owned()
 }
+/// A move into the Trash takes a folder away, even on a different disk.
+pub fn in_trash(path: &Path) -> bool {
+    path.components()
+        .any(|c| c.as_os_str() == ".Trash" || c.as_os_str() == ".Trashes")
+}
 /// What some work did to folders that may be on show somewhere.
 pub struct Moves {
     to: HashMap<PathBuf, PathBuf>,
@@ -73,10 +78,16 @@ pub struct Moves {
 }
 impl Moves {
     pub fn new(moved: &operations::Pairs, gone: Vec<PathBuf>) -> Self {
-        Self {
-            to: moved.iter().cloned().collect(),
-            gone: gone.into_iter().collect(),
+        let mut gone: HashSet<_> = gone.into_iter().collect();
+        let mut to = HashMap::with_capacity(moved.len());
+        for (from, dest) in moved {
+            if in_trash(dest) && !in_trash(from) {
+                gone.insert(from.clone());
+            } else {
+                to.insert(from.clone(), dest.clone());
+            }
         }
+        Self { to, gone }
     }
     pub fn is_empty(&self) -> bool {
         self.to.is_empty() && self.gone.is_empty()
@@ -92,12 +103,18 @@ impl Moves {
             to.join(rest)
         })
     }
+    pub fn removed<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        if self.gone.is_empty() {
+            return None;
+        }
+        // The job knows which folders went away. No need to ask a
+        // possibly remote disk on the main thread for every tab.
+        path.ancestors().filter(|p| self.gone.contains(*p)).last()
+    }
     /// The same for a folder on show, which cannot stay where nothing is.
     pub fn folder(&self, path: &Path) -> Option<PathBuf> {
-        self.place(path).or_else(|| {
-            let lost = path.ancestors().any(|p| self.gone.contains(p));
-            lost.then(|| nearest(path)).filter(|p| p != path)
-        })
+        self.place(path)
+            .or_else(|| self.removed(path)?.parent().map(Path::to_owned))
     }
 }
 /// Which row comes where the one at `i` was, or after it.
@@ -173,6 +190,12 @@ impl Pane {
     /// Stop following the folder and measuring what is in it.
     pub fn stop(&mut self) {
         self.watch = None;
+        self.after_watch = None;
+        self.here_watch = None;
+        // The next reading watches the earlier columns together.
+        for level in &mut self.before {
+            level.watch = None;
+        }
         self.search_task = None;
         self.size_task = None;
     }
@@ -239,8 +262,6 @@ impl Browser {
             p.before.clear();
             p.after = None
         }
-        p.after_watch = None;
-        p.here_watch = None;
         p.opts = o;
         p.hidden = self.settings.hidden_for(o);
         p.sizes = self.settings.folder_sizes();
@@ -391,8 +412,12 @@ impl Browser {
             let Ok(Some(watch)) = watch else { return };
             if let Some(watch) = watch {
                 let this = this.clone();
-                cx.spawn(async move |cx| follow(this, watch, ticket, cx).await)
-                    .detach();
+                cx.spawn(async move |cx| {
+                    if let Ok(moved) = watch.wait().recv().await {
+                        follow(this, root, moved, ticket, cx).await
+                    }
+                })
+                .detach();
             }
         })
         .detach();
@@ -429,23 +454,31 @@ impl Browser {
     }
 }
 /// Read again after a change, once what caused it had a moment to finish.
-async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut AsyncApp) {
-    let Ok(moved) = watch.wait().recv().await else {
-        return;
-    };
-    cx.background_executor()
-        .timer(Duration::from_millis(70))
-        .await;
-    // Into the Trash nobody wants to go with it, and it can't always be read.
-    let bin = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".Trash");
-    let moved = moved.filter(|p| !bin(p));
-    let renamed = moved.is_some();
-    let Ok(Some(path)) = this.update(cx, |app, _| {
+pub async fn follow(
+    this: WeakEntity<Browser>,
+    watched: PathBuf,
+    moved: Option<PathBuf>,
+    ticket: u64,
+    cx: &mut AsyncApp,
+) {
+    let Ok(Some(old)) = this.update(cx, |app, _| {
         let p = app.panes.iter().find(|p| p.ticket == ticket)?;
-        Some(moved.unwrap_or_else(|| p.path().to_owned()))
+        Some(p.path().to_owned())
     }) else {
         return;
     };
+    // The keyboard can have moved on to another column since this
+    // watch began. Follow the folder on show relative to the one watched.
+    let moved = moved.filter(|p| !in_trash(p)).and_then(|to| {
+        let rest = old.strip_prefix(&watched).ok()?;
+        Some(if rest.as_os_str().is_empty() {
+            to
+        } else {
+            to.join(rest)
+        })
+    });
+    let renamed = moved.is_some();
+    let path = moved.unwrap_or_else(|| old.clone());
     // Its disk may be gone, or the folder deleted.
     let (place, followed) = cx
         .background_executor()
@@ -460,7 +493,9 @@ async fn follow(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
             return;
         };
         let p = &mut app.panes[i];
-        let old = p.path().to_owned();
+        if p.path() != old {
+            return app.load(i, cx);
+        }
         if place != old {
             // A surviving parent can contain unrelated items of the same name.
             let there = |path: &Path| {

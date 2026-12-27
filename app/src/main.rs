@@ -355,8 +355,7 @@ fn main() {
     app.on_open_urls(move |urls| {
         let paths = urls
             .iter()
-            .filter_map(|u| url::Url::parse(u).ok()?.to_file_path().ok())
-            .map(platform::stored);
+            .filter_map(|u| url::Url::parse(u).ok()?.to_file_path().ok());
         paths.for_each(|path| drop(asked.try_send(path)))
     });
     app.on_reopen(|cx| {
@@ -410,6 +409,10 @@ fn main() {
                 }
             });
             while let Ok(path) = asks.recv().await {
+                let path = cx
+                    .background_executor()
+                    .spawn(async move { platform::stored(path) })
+                    .await;
                 cx.update(|cx| {
                     let tabs = Tabs::new(path);
                     if let Some(waiting) = &mut cx.global_mut::<session::Windows>().waiting {

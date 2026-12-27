@@ -142,7 +142,7 @@ impl Browser {
         if coming.is_none() {
             reading = platform::Reading::new();
             if let Some(paths) = reading.as_mut().and_then(|r| r.step()) {
-                return take(self, paths, cx);
+                return platform::with_stored(paths, self, cx, take);
             }
         }
         cx.spawn(async move |this, cx| {
@@ -157,7 +157,8 @@ impl Browser {
                 }
                 pause(cx).await
             };
-            this.update(cx, |app, cx| take(app, paths, cx)).ok();
+            this.update(cx, |app, cx| platform::with_stored(paths, app, cx, take))
+                .ok();
         })
         .detach()
     }

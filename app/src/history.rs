@@ -68,12 +68,25 @@ impl History {
     }
     /// Whether the folder on show moved. How it looked is about old paths.
     pub fn follow(&mut self, moves: &load::Moves) -> bool {
-        for stop in self.back.iter_mut().chain(&mut self.forward) {
-            if let Some(to) = moves.place(&stop.path) {
-                (stop.path, stop.seen) = (to, None)
-            }
+        // A saved column view is filed under its first folder. The
+        // folder one went into can move independently of that one.
+        fn shown<'a>(path: &'a Path, seen: &'a Option<Arc<Seen>>) -> &'a Path {
+            seen.as_ref()
+                .filter(|s| !s.columns.is_empty())
+                .map_or(path, |s| &s.folder)
         }
-        let Some(to) = moves.folder(&self.path) else {
+        for stops in [&mut self.back, &mut self.forward] {
+            stops.retain_mut(|stop| {
+                let path = shown(&stop.path, &stop.seen);
+                if let Some(to) = moves.place(path) {
+                    (stop.path, stop.seen) = (to, None);
+                    true
+                } else {
+                    moves.removed(path).is_none()
+                }
+            });
+        }
+        let Some(to) = moves.folder(shown(&self.path, &self.here)) else {
             return false;
         };
         (self.path, self.here) = (to, None);
@@ -249,6 +262,19 @@ mod tests {
         // The same place again is no step.
         h.visit("/a/b/c".into());
         assert_eq!(h.along(false).count(), 2);
+    }
+    #[::core::prelude::v1::test]
+    fn history_follows_each_original_name_once() {
+        let mut h = at("/a/child");
+        h.visit("/b".into());
+        h.visit("/c".into());
+        h.step(false);
+        let pairs = [("/a", "/b"), ("/b", "/a"), ("/c", "/C")].map(|(a, b)| (a.into(), b.into()));
+        let moves = load::Moves::new(&pairs.into(), vec![]);
+        assert!(h.follow(&moves));
+        assert_eq!(h.path, Path::new("/a"));
+        assert_eq!(h.along(false).next().unwrap(), Path::new("/b/child"));
+        assert_eq!(h.along(true).next().unwrap(), Path::new("/C"));
     }
     #[::core::prelude::v1::test]
     fn it_is_saved_as_before() {

@@ -108,6 +108,23 @@ fn image(shape: &str, pixels: u32) -> Arc<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn the_icon_slider_reuses_drawings_across_display_scales() {
+        let look = resolve(1, false, false, Touches::default());
+        let mut sizes = HashMap::new();
+        for scale in [1., 2., 1., 2.] {
+            SCALE.set(scale);
+            for step in 400..=2000 {
+                let side = step as f32 / 10.;
+                let pic = folder(&look, side).unwrap();
+                let pixels = raster(side * scale);
+                let prior = sizes.entry(pixels).or_insert_with(|| pic.clone());
+                assert!(Arc::ptr_eq(&pic, prior));
+            }
+        }
+        let bytes = sizes.keys().map(|s| s * s * 4).sum::<u32>();
+        assert!(bytes < 3 * 1024 * 1024);
+    }
     /// Neither blurred nor so large that lines get lost.
     #[::core::prelude::v1::test]
     fn folders_are_drawn_near_the_size_they_have() {

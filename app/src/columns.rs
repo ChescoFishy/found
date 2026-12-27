@@ -188,25 +188,21 @@ impl Browser {
                 Some(watch)
             });
             let Ok(Some(watch)) = watch else { return };
-            if watch.wait().recv().await.is_err() {
+            let Ok(moved) = watch.wait().recv().await else {
                 return;
-            }
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(70))
-                .await;
-            this.update(cx, |app, cx| {
-                let Some(i) = app.panes.iter().position(|p| p.ticket == ticket) else {
-                    return;
-                };
+            };
+            let entered = this.update(cx, |app, cx| {
+                let i = app.panes.iter().position(|p| p.ticket == ticket)?;
                 let p = &mut app.panes[i];
                 if p.after.as_ref().is_some_and(|l| l.path == path) {
-                    app.follow_in(i, cx)
-                } else if p.path() == path || p.level(&path).is_some() {
-                    // One went on into it.
-                    app.load(i, cx)
+                    app.follow_in(i, cx);
+                    return None;
                 }
-            })
-            .ok();
+                (p.path() == path || p.level(&path).is_some()).then_some(())
+            });
+            if let Ok(Some(())) = entered {
+                load::follow(this, path, moved, ticket, cx).await
+            }
         })
         .detach()
     }
@@ -358,6 +354,29 @@ mod tests {
         std::fs::create_dir_all(dir.join("in/deep")).unwrap();
         let o = settings::Options::default();
         Arc::new(listing::list(&dir, true, o.order()).unwrap())
+    }
+    #[::core::prelude::v1::test]
+    fn a_new_reading_stops_the_watches_passed_between_columns() {
+        use std::io::Read;
+        let mut p = Pane::new("/a".into());
+        let mut readers = Vec::new();
+        for (n, path) in ["/a/b", "/a/b/c", "/a/b/c/d"].into_iter().enumerate() {
+            let (reader, stop) = platform::Cancellation::pair().unwrap();
+            reader.set_nonblocking(true).unwrap();
+            readers.push(reader);
+            p.after_watch = Some(stop);
+            p.after = Some(Level {
+                path: path.into(),
+                ..Default::default()
+            });
+            if n < 2 {
+                p.enter(n + 1);
+            }
+        }
+        p.stop();
+        for mut reader in readers {
+            assert_eq!(reader.read(&mut [0]).unwrap(), 0)
+        }
     }
     #[::core::prelude::v1::test]
     fn columns_lead_in_and_back_out() {
