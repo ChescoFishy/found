@@ -558,11 +558,22 @@ struct AccessEntry {
     last: i64,
 }
 pub fn load_access(layout: &customize::Layout) {
-    let path = data_dir().join("access.json");
-    if let Ok(bytes) = std::fs::read(path)
-        && let Ok(entries) = serde_json::from_slice::<Vec<AccessEntry>>(&bytes)
-    {
-        found_core::access::seed(entries.into_iter().map(|e| {
+    let saved = std::fs::read(data_dir().join("access.json")).ok();
+    found_core::access::seed(remembered(saved.as_deref(), layout));
+}
+/// The visits the sidebar counted stand in only until there is a file. After
+/// that it has them too, and one that was cleared has to stay empty.
+fn remembered(
+    saved: Option<&[u8]>,
+    layout: &customize::Layout,
+) -> Vec<(PathBuf, found_core::access::Stats)> {
+    let Some(saved) = saved else {
+        return layout.visit_stats().collect();
+    };
+    let entries = serde_json::from_slice::<Vec<AccessEntry>>(saved).unwrap_or_default();
+    entries
+        .into_iter()
+        .map(|e| {
             (
                 e.path,
                 found_core::access::Stats {
@@ -570,9 +581,8 @@ pub fn load_access(layout: &customize::Layout) {
                     last_ms: e.last,
                 },
             )
-        }));
-    }
-    found_core::access::seed(layout.visit_stats());
+        })
+        .collect()
 }
 pub fn record_access(paths: &[PathBuf]) {
     let now_ms = std::time::SystemTime::now()
@@ -924,6 +934,17 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn a_cleared_history_stays_cleared() {
+        let mut layout = customize::Layout::default();
+        layout.visit(Path::new("/projects"));
+        // The first launch with a history takes over what the sidebar knows.
+        assert_eq!(remembered(None, &layout).len(), 1);
+        assert!(remembered(Some(b"[]"), &layout).is_empty());
+        let saved = br#"[{"path": "/a", "count": 2, "last": 5}]"#;
+        let all = remembered(Some(saved), &layout);
+        assert_eq!((all.len(), all[0].1.count), (1, 2));
+    }
     #[::core::prelude::v1::test]
     fn a_folder_says_where_its_view_comes_from() {
         let mut s = Settings::default();
