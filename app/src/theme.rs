@@ -18,6 +18,7 @@ mod table;
 pub use folders::folder;
 pub use motion::*;
 pub use options::{Dividers, Rows, STEPS, Touches, level_at, raised, round};
+pub use picker::miniature;
 
 const SYSTEM: &str = ".SystemUIFont";
 const ROUNDED: &str = ".AppleSystemUIFontRounded";

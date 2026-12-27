@@ -137,6 +137,9 @@ impl Tabs {
 pub struct Windows {
     windows: Vec<(WindowId, Tabs)>,
     pub settings: Option<AnyWindowHandle>,
+    pub intro: Option<AnyWindowHandle>,
+    /// To open once the introduction is over.
+    pub waiting: Option<Vec<Tabs>>,
     pub quitting: bool,
 }
 impl Global for Windows {}
@@ -162,6 +165,12 @@ impl Windows {
         let all = cx.global_mut::<Self>();
         if all.settings.is_some_and(|w| w.window_id() == id) {
             all.settings = None
+        } else if all.intro.is_some_and(|w| w.window_id() == id) {
+            all.intro = None;
+            // Quitting in the middle of it, it is there again next time.
+            if !all.quitting {
+                intro::closed(cx)
+            }
         } else if !all.quitting {
             all.windows.retain(|(known, _)| *known != id);
             Self::save_all(cx)

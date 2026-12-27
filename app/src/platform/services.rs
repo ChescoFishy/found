@@ -227,6 +227,18 @@ pub fn privacy_settings() {
     let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
     launch(vec![page.into()])
 }
+/// The list of apps that may read everything.
+pub fn full_access_settings() {
+    let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+    launch(vec![page.into()])
+}
+/// Whether Found is on that list. macOS has no question for it, but opens its
+/// own record of permissions only to those that are. Trying it also puts Found
+/// on the list, switched off, where it can then be found.
+pub fn has_full_access() -> bool {
+    let record = home().join("Library/Application Support/com.apple.TCC/TCC.db");
+    std::fs::File::open(record).is_ok()
+}
 /// What a Finder alias stands for, or nothing for any other file. Reads the
 /// disk, and never asks to mount one that is not there.
 pub fn original(path: &Path) -> Option<PathBuf> {

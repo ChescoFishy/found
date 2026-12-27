@@ -10,6 +10,7 @@ mod files;
 mod icons;
 mod input;
 mod inspector;
+mod intro;
 mod jobs;
 mod load;
 mod locale;
@@ -63,6 +64,7 @@ struct Browser {
     details: inspector::Details,
     custom: customize::Editor,
     hotkeys: settings::HotkeyEditor,
+    intro: intro::Intro,
     shelf: usize,
     shelf_preview: Option<Bounds<Pixels>>,
     shelf_scroll: ScrollHandle,
@@ -172,6 +174,7 @@ impl Browser {
             page,
             custom: customize::Editor::new(&settings.layout),
             hotkeys: Default::default(),
+            intro: Default::default(),
             settings,
             panes: vec![Pane::new(path)],
             active: 0,
@@ -315,8 +318,11 @@ fn main() {
     });
     app.on_reopen(|cx| {
         // The Dock can ask before the settings are read.
-        if let Some(settings) = cx.try_global::<Settings>() {
-            launch(Tabs::new(settings.first_folder()), cx)
+        if let Some(first) = cx.try_global::<Settings>().map(Settings::first_folder) {
+            if cx.global::<session::Windows>().intro.is_some() {
+                return intro::open(None, cx);
+            }
+            launch(Tabs::new(first), cx)
         }
     });
     app.run(move |cx| {
@@ -334,18 +340,23 @@ fn main() {
             } else {
                 Tabs::read()
             };
-            if windows.is_empty() {
+            // The welcome comes first, and opens them when it is over.
+            let greet = settings.welcome.is_some() && explicit.is_none();
+            if windows.is_empty() && !greet {
                 windows.push(Tabs::new(
                     explicit.unwrap_or_else(|| settings.first_folder()),
                 ))
             }
-            (settings, windows)
+            (settings, windows, greet)
         });
         cx.spawn(async move |cx| {
-            let (settings, windows) = data.await;
+            let (settings, windows, greet) = data.await;
             cx.update(|cx| {
                 cx.set_global(settings);
                 menu::install(cx);
+                if greet {
+                    return intro::open(Some(windows), cx);
+                }
                 for tabs in windows {
                     launch(tabs, cx)
                 }

@@ -68,6 +68,7 @@ const BAR: &[(&str, &[Line])] = &[
         "Found",
         &[
             Item("About Found", ""),
+            Item("Welcome to Found", ""),
             Rule,
             Item("Settings…", "cmd-,"),
             Rule,
@@ -202,6 +203,7 @@ const BAR: &[(&str, &[Line])] = &[
 /// What still means something with settings in front.
 const ALWAYS: &[&str] = &[
     "About Found",
+    "Welcome to Found",
     "Settings…",
     "Hide Found",
     "Hide Others",
@@ -217,6 +219,15 @@ const ALWAYS: &[&str] = &[
     "Show Folder Sizes",
     "Always Show Tab Bar",
     "Show Path Bar",
+];
+/// What does with the introduction in front, which has nothing else to act on.
+const GREETING: &[&str] = &[
+    "Hide Found",
+    "Hide Others",
+    "Show All",
+    "Quit Found",
+    "Close",
+    "Minimize",
 ];
 /// Second shortcuts the menus do not mention, for keyboards and habits.
 const ALSO: &[(&str, &str)] = &[
@@ -562,6 +573,7 @@ pub fn install(cx: &mut App) {
             launch(Tabs::new(folder), cx)
         }
         "Settings…" => Browser::open_settings("General", cx),
+        "Welcome to Found" => intro::open(None, cx),
         "Hide Found" => cx.hide(),
         "Hide Others" => cx.hide_other_apps(),
         "Show All" => cx.unhide_other_apps(),
@@ -686,6 +698,9 @@ impl Browser {
     /// Whether a command would do anything now. Menus, toolbar, palette and
     /// shortcuts all ask here.
     pub fn enabled(&self, cmd: &str) -> bool {
+        if self.page == Some(intro::PAGE) {
+            return GREETING.contains(&cmd);
+        }
         if self.page.is_some() {
             // Settings have no files; what is about those goes elsewhere.
             return ALWAYS.contains(&cmd) || theme::index(cmd).is_some();

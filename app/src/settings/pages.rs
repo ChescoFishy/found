@@ -44,7 +44,7 @@ fn as_high_as_needed() -> impl IntoElement {
 
 impl Browser {
     /// Change one of the settings that hold everywhere.
-    fn set(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Settings)) {
+    pub fn set(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings);
         self.save(cx);
         cx.notify()
@@ -133,38 +133,39 @@ impl Browser {
             )
             .into_any_element()
     }
+    /// Where new windows can begin.
+    pub fn start_choices(&self) -> Vec<Choice> {
+        let home = home();
+        let now = self.settings.start.clone();
+        let mut folders = vec![
+            (tr("Last used folder"), None),
+            (tr("Home"), Some(home.clone())),
+        ];
+        for place in ["Desktop", "Documents", "Downloads"] {
+            folders.push((tr(place), Some(home.join(place))))
+        }
+        if let Some(chosen) = &now
+            && !folders.iter().any(|(_, p)| p.as_ref() == Some(chosen))
+        {
+            folders.push((paths::shown(chosen), now.clone()))
+        }
+        let mut all: Vec<_> = folders
+            .into_iter()
+            .map(|(title, path)| {
+                choice(title, path == now, move |app, _, cx| {
+                    app.set(cx, |s| s.start = path)
+                })
+            })
+            .collect();
+        all.push(choice(tr("Other…"), false, |app, w, cx| {
+            app.choose_folders(false, w, cx, |app, paths, cx| {
+                app.set(cx, |s| s.start = paths.into_iter().next())
+            })
+        }));
+        all
+    }
     fn general(&self, cx: &mut Cx) -> Form {
         let s = &self.settings;
-        let start = |app: &Browser| {
-            let home = home();
-            let now = app.settings.start.clone();
-            let mut folders = vec![
-                (tr("Last used folder"), None),
-                (tr("Home"), Some(home.clone())),
-            ];
-            for place in ["Desktop", "Documents", "Downloads"] {
-                folders.push((tr(place), Some(home.join(place))))
-            }
-            if let Some(chosen) = &now
-                && !folders.iter().any(|(_, p)| p.as_ref() == Some(chosen))
-            {
-                folders.push((paths::shown(chosen), now.clone()))
-            }
-            let mut all: Vec<_> = folders
-                .into_iter()
-                .map(|(title, path)| {
-                    choice(title, path == now, move |app, _, cx| {
-                        app.set(cx, |s| s.start = path)
-                    })
-                })
-                .collect();
-            all.push(choice(tr("Other…"), false, |app, w, cx| {
-                app.choose_folders(false, w, cx, |app, paths, cx| {
-                    app.set(cx, |s| s.start = paths.into_iter().next())
-                })
-            }));
-            all
-        };
         let tabs = |app: &Browser| {
             let fresh = app.settings.fresh_tabs;
             [("Current folder", false), ("Same as new windows", true)]
@@ -193,7 +194,7 @@ impl Browser {
             .section(tr("Startup & Windows"))
             .row(
                 tr("New windows open:"),
-                row().child(menu_button("start", start, self, cx)),
+                row().child(menu_button("start", Browser::start_choices, self, cx)),
             )
             .row(
                 tr("New tabs open:"),
@@ -845,6 +846,7 @@ impl Browser {
             }
             "Dismiss" => self.dismiss(w, cx),
             "Close" => w.remove_window(),
+            "Welcome to Found" => cx.defer(|cx| intro::open(None, cx)),
             "Minimize" => w.minimize_window(),
             "Zoom" => w.zoom_window(),
             "Hide Found" => cx.hide(),

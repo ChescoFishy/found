@@ -24,6 +24,11 @@ pub fn begin_frame(still: bool, cx: &App) {
     });
 }
 
+/// Whether things may travel across the window at all.
+pub fn moves() -> bool {
+    MOTION.get() == Motion::Full
+}
+
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Heading {
     #[default]

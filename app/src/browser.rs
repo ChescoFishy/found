@@ -377,6 +377,7 @@ impl Browser {
                 self.persist(cx)
             }
             "Quit Found" => menu::quit(cx),
+            "Welcome to Found" => cx.defer(|cx| intro::open(None, cx)),
             "Settings" => cx.defer(|cx| Browser::open_settings("General", cx)),
             "Themes" => cx.defer(|cx| Browser::open_settings("Themes", cx)),
             "View Options" => self.panel = if self.panel == cmd { "" } else { cmd },
@@ -389,6 +390,9 @@ impl Browser {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
+        if self.page == Some(intro::PAGE) {
+            return self.intro_key(k, w, cx);
+        }
         if self.page.is_some() {
             if self.theme_prompt_open() {
                 match key {

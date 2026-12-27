@@ -208,6 +208,10 @@ pub enum ShelfAction {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The step of the introduction to begin with, or nothing once it was seen.
+    /// Whoever has settings from before it existed knows Found already.
+    #[serde(default)]
+    pub welcome: Option<usize>,
     pub theme: usize,
     /// What was changed about whichever theme is on.
     pub touches: theme::Touches,
@@ -244,6 +248,7 @@ impl Global for Settings {}
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            welcome: Some(0),
             theme: 0,
             touches: Default::default(),
             saved_themes: Vec::new(),
@@ -517,6 +522,12 @@ impl Settings {
             patch.columns = patch.columns.and_then(columns);
         }
     }
+    /// Written in the background, in the order it was asked for.
+    pub fn store(&self) {
+        static WRITER: std::sync::LazyLock<std::sync::mpsc::Sender<Settings>> =
+            std::sync::LazyLock::new(|| writer("settings.json"));
+        let _ = WRITER.send(self.clone());
+    }
     pub fn read() -> Self {
         let path = data_dir().join("settings.json");
         std::fs::read(path)
@@ -618,9 +629,7 @@ pub fn clear_access() {
 }
 impl Browser {
     pub fn save(&self, cx: &mut Cx) {
-        static WRITER: std::sync::LazyLock<std::sync::mpsc::Sender<Settings>> =
-            std::sync::LazyLock::new(|| writer("settings.json"));
-        let _ = WRITER.send(self.settings.clone());
+        self.settings.store();
         cx.set_global(self.settings.clone());
         menu::sync_dock(cx);
         menu::sync_shortcuts(cx);
@@ -629,6 +638,10 @@ impl Browser {
         let prev_epoch = self.settings.access_epoch;
         self.settings = cx.global::<Settings>().clone();
         let access_cleared = prev_epoch != self.settings.access_epoch;
+        if self.page.is_some() {
+            // No files are on show there, so there are none to read again.
+            return cx.notify();
+        }
         for i in 0..self.panes.len() {
             let p = &mut self.panes[i];
             let before = p.opts;
@@ -944,6 +957,16 @@ mod tests {
         let saved = br#"[{"path": "/a", "count": 2, "last": 5}]"#;
         let all = remembered(Some(saved), &layout);
         assert_eq!((all.len(), all[0].1.count), (1, 2));
+    }
+    #[::core::prelude::v1::test]
+    fn only_a_first_launch_is_welcomed() {
+        assert_eq!(Settings::default().welcome, Some(0));
+        // From a version that had no introduction yet.
+        let old: Settings = serde_json::from_str(r#"{"theme": 3}"#).unwrap();
+        assert_eq!((old.welcome, old.theme), (None, 3));
+        let midway = serde_json::to_string(&Settings::default()).unwrap();
+        let midway: Settings = serde_json::from_str(&midway).unwrap();
+        assert_eq!(midway.welcome, Some(0));
     }
     #[::core::prelude::v1::test]
     fn a_folder_says_where_its_view_comes_from() {

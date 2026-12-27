@@ -47,6 +47,12 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 - Customize the sidebar in Settings > Sidebar or View > Edit Sidebar. Drag folders and sections or use the arrows to reorder them. Choose icon style, size, row spacing and how many folders appear in Most Used. Select a folder to change its sidebar name, symbol or color.
 - A command palette (⌘K) for folders, files and every menu command
 
+## The first launch
+
+The first time Found opens, a short animated introduction shows four things it does differently from Finder, then sets up the theme, how folders look and Full Disk Access. It can be skipped at any point, and Found > Welcome to Found plays it again. It never shows by itself to someone who already has settings. If Found quits halfway, as macOS asks after giving Full Disk Access, the introduction goes on from the same page.
+
+`app/src/intro.rs` holds the window and its steps, `intro/scenes.rs` the four comparisons, `intro/art.rs` what they are drawn with and `intro/setup.rs` the setup pages. With Reduce Motion on, or Animate changes off, each scene shows its last picture.
+
 ## Settings
 
 `app/src/settings.rs` holds how folders are shown: the global settings, and by path only what single folders do differently. They are saved in `~/Library/Application Support/app.found.Found.gpui`, never in your folders. The first launch takes over the theme and the general settings of the Swift app, but not its sidebar, toolbar or single folders. The pages of the Settings window are in `app/src/settings/pages.rs`.

@@ -340,6 +340,9 @@ impl Render for Browser {
         }
         platform::timing::part("Menus", || self.sync_menus(w, cx));
         self.prepare_editor();
+        if self.page == Some(intro::PAGE) {
+            return base.child(self.intro_window(w, cx));
+        }
         if let Some(page) = self.page {
             return base
                 .child(self.settings_window(page, w, cx))
