@@ -23,7 +23,7 @@ const fn weight(w: f32) -> FontWeight {
 pub(super) static THEMES: &[Theme] = &[
     Theme {
         name: "Inkwell",
-        idea: "A sidebar dipped in ultramarine, beside plain white paper.",
+        idea: "A sidebar dipped in ultramarine, beside a plain page.",
         colors: [
             Colors {
                 window: 0xFFFFFF_FF,
@@ -43,54 +43,55 @@ pub(super) static THEMES: &[Theme] = &[
                 selection_mark: 0x1B2FD0_FF,
                 selection_idle: 0xDDE1FA_FF,
                 hover: 0x1B2FD0_10,
-                sidebar_ink: 0xFFFFFF_FF,
-                sidebar_ink_soft: 0xC9CFFF_FF,
-                sidebar_icon: 0xFFFFFF_FF,
+                sidebar_ink: 0xDDE1FF_FF,
+                sidebar_ink_soft: 0xC0C8FF_FF,
+                sidebar_icon: 0xDDE1FF_FF,
                 sidebar_selection: 0xFFFFFF_FF,
                 sidebar_selection_ink: 0x1B2FD0_FF,
             },
             Colors {
-                window: 0x0B0D1C_FF,
-                sidebar: 0x2236D8_FF,
-                list: 0x0B0D1C_FF,
-                bar: 0x0B0D1C_FF,
+                window: 0x0D1449_FF,
+                sidebar: 0x2539E4_FF,
+                list: 0x0D1449_FF,
+                bar: 0x0D1449_FF,
                 stripe: 0,
                 card: 0,
-                ink: 0xECEEFF_FF,
-                ink_soft: 0xA2A7C9_FF,
-                ink_faint: 0x747AA4_FF,
-                line: 0x252A4A_FF,
-                accent: 0x8E9CFF_FF,
-                selection: 0x2236D8_FF,
+                ink: 0xF1F3FF_FF,
+                ink_soft: 0xAEB6EE_FF,
+                ink_faint: 0x7F89D6_FF,
+                line: 0x2A3480_FF,
+                accent: 0xA3AEFF_FF,
+                selection: 0x2539E4_FF,
                 selection_ink: 0xFFFFFF_FF,
-                selection_ink_soft: 0xDDE1FF_FF,
-                selection_mark: 0xFFFFFF_FF,
-                selection_idle: 0x222A5C_FF,
-                hover: 0x8E9CFF_18,
-                sidebar_ink: 0xFFFFFF_FF,
-                sidebar_ink_soft: 0xCDD3FF_FF,
-                sidebar_icon: 0xFFFFFF_FF,
-                sidebar_selection: 0x0B0D1C_FF,
+                selection_ink_soft: 0xE3E7FF_FF,
+                selection_mark: 0xA3AEFF_FF,
+                selection_idle: 0x232E7C_FF,
+                hover: 0xA3AEFF_1C,
+                sidebar_ink: 0xDDE1FF_FF,
+                sidebar_ink_soft: 0xC9CFFF_FF,
+                sidebar_icon: 0xDDE1FF_FF,
+                sidebar_selection: 0x0D1449_FF,
                 sidebar_selection_ink: 0xFFFFFF_FF,
             },
         ],
         family: "Futura",
         details: SYSTEM,
-        name_size: 14.,
+        name_size: 14.5,
         name_weight: weight(500.),
         folder_weight: weight(500.),
         detail_size: 11.5,
         chrome: Chrome {
             tabs: TabStyle::Underline,
             folder: Some(dipped),
+            corner: 3.,
             sidebar_width: 200.,
             ..FLAT.chrome
         },
         side: Side {
-            icons: Icons::Filled,
+            icons: Icons::Outline,
             icon: 14.,
-            row: 32.,
-            size: 14.,
+            row: 30.,
+            size: 13.5,
             weight: weight(500.),
             header: 11.,
             header_weight: weight(500.),
@@ -100,7 +101,7 @@ pub(super) static THEMES: &[Theme] = &[
             },
         },
         list: List {
-            row: 32.,
+            row: 30.,
             gap: 0.,
             icon: 20.,
             lines: false,
@@ -139,7 +140,7 @@ pub(super) static THEMES: &[Theme] = &[
                 ink: 0x111111_FF,
                 ink_soft: 0x595959_FF,
                 ink_faint: 0x808080_FF,
-                line: 0x111111_30,
+                line: 0x111111_24,
                 accent: 0xCC001B_FF,
                 selection: 0xD8001D_FF,
                 selection_ink: 0xFFFFFF_FF,
@@ -163,7 +164,7 @@ pub(super) static THEMES: &[Theme] = &[
                 ink: 0xF4F4F4_FF,
                 ink_soft: 0xA8A8A8_FF,
                 ink_faint: 0x828282_FF,
-                line: 0xF4F4F4_33,
+                line: 0xF4F4F4_26,
                 accent: 0xFF7A82_FF,
                 selection: 0xD8001D_FF,
                 selection_ink: 0xFFFFFF_FF,
@@ -180,23 +181,24 @@ pub(super) static THEMES: &[Theme] = &[
         ],
         family: "Helvetica Neue",
         details: "Helvetica Neue",
-        name_size: 13.5,
-        name_weight: weight(400.),
+        name_size: 14.,
+        name_weight: weight(500.),
         folder_weight: weight(700.),
         detail_size: 11.5,
         chrome: Chrome {
             tabs: TabStyle::Underline,
             heads: HeadStyle::Caps,
             folder: Some(poster),
+            corner: 0.,
             sidebar_width: 184.,
             ..FLAT.chrome
         },
         side: Side {
-            icons: Icons::Filled,
-            icon: 12.,
-            row: 30.,
-            size: 13.5,
-            weight: weight(700.),
+            icons: Icons::Outline,
+            icon: 13.,
+            row: 28.,
+            size: 13.,
+            weight: weight(400.),
             header: 10.,
             header_weight: weight(400.),
             mark: Mark::Underline {
@@ -222,7 +224,6 @@ pub(super) static THEMES: &[Theme] = &[
             ..FOUND.grid
         },
         bar: Bar {
-            top: true,
             height: 30.,
             slash: true,
             step_corner: 0.,
@@ -240,20 +241,20 @@ pub(super) static THEMES: &[Theme] = &[
             Colors {
                 window: 0xFFE014_FF,
                 sidebar: 0xFFE014_FF,
-                list: 0xFFE014_FF,
+                list: 0xFFF28C_FF,
                 bar: 0xFFE014_FF,
                 stripe: 0,
                 card: 0,
                 ink: 0x111111_FF,
-                ink_soft: 0x4A4306_FF,
-                ink_faint: 0x736906_FF,
-                line: 0x111111_38,
+                ink_soft: 0x4F4710_FF,
+                ink_faint: 0x756B0A_FF,
+                line: 0x111111_24,
                 accent: 0x111111_FF,
                 selection: 0x111111_FF,
                 selection_ink: 0xFFE014_FF,
                 selection_ink_soft: 0xFFEE80_FF,
                 selection_mark: 0xFFE014_FF,
-                selection_idle: 0xDDBF00_FF,
+                selection_idle: 0xF0D640_FF,
                 hover: 0x111111_12,
                 sidebar_ink: 0x111111_FF,
                 sidebar_ink_soft: 0x4A4306_FF,
@@ -262,22 +263,22 @@ pub(super) static THEMES: &[Theme] = &[
                 sidebar_selection_ink: 0xFFE014_FF,
             },
             Colors {
-                window: 0x121212_FF,
-                sidebar: 0x121212_FF,
-                list: 0x121212_FF,
-                bar: 0x121212_FF,
+                window: 0x1F1D16_FF,
+                sidebar: 0x1F1D16_FF,
+                list: 0x0E0E0D_FF,
+                bar: 0x1F1D16_FF,
                 stripe: 0,
                 card: 0,
                 ink: 0xFFE14A_FF,
-                ink_soft: 0xB9A650_FF,
-                ink_faint: 0x8F834A_FF,
-                line: 0xFFE14A_2E,
+                ink_soft: 0xC2B05A_FF,
+                ink_faint: 0x978B50_FF,
+                line: 0xFFE14A_24,
                 accent: 0xFFE14A_FF,
                 selection: 0xFFE14A_FF,
                 selection_ink: 0x121212_FF,
                 selection_ink_soft: 0x3D3510_FF,
                 selection_mark: 0x121212_FF,
-                selection_idle: 0x3B3512_FF,
+                selection_idle: 0x3D3714_FF,
                 hover: 0xFFE14A_16,
                 sidebar_ink: 0xFFE14A_FF,
                 sidebar_ink_soft: 0xB9A650_FF,
@@ -288,7 +289,7 @@ pub(super) static THEMES: &[Theme] = &[
         ],
         family: "Arial Narrow",
         details: "Arial Narrow",
-        name_size: 12.5,
+        name_size: 13.,
         name_weight: weight(400.),
         folder_weight: weight(700.),
         detail_size: 12.,
@@ -297,6 +298,7 @@ pub(super) static THEMES: &[Theme] = &[
             tabs: TabStyle::Flat,
             heads: HeadStyle::Caps,
             folder: Some(flap),
+            corner: 0.,
             sidebar_width: 156.,
             ..FLAT.chrome
         },
@@ -305,7 +307,7 @@ pub(super) static THEMES: &[Theme] = &[
             icon: 11.5,
             row: 19.,
             size: 12.5,
-            weight: weight(700.),
+            weight: weight(400.),
             header: 10.,
             header_weight: weight(700.),
             mark: square(0.),
@@ -340,7 +342,7 @@ pub(super) static THEMES: &[Theme] = &[
     },
     Theme {
         name: "Folio",
-        idea: "Tall rows, wide margins and one weight of type, like a page in a book.",
+        idea: "Tall rows and one weight of type, like a page in a book.",
         colors: [
             Colors {
                 window: 0xF5EEF1_FF,
@@ -391,26 +393,27 @@ pub(super) static THEMES: &[Theme] = &[
                 sidebar_selection_ink: 0xFCEBF0_FF,
             },
         ],
-        family: "Baskerville",
-        details: "Baskerville",
-        name_size: 18.,
+        family: "Charter",
+        details: "Charter",
+        name_size: 17.,
         name_weight: weight(400.),
         folder_weight: weight(400.),
-        detail_size: 14.,
-        margin: 18.,
+        detail_size: 13.,
+        margin: 14.,
         chrome: Chrome {
             tabs: TabStyle::Underline,
             folder: Some(bound),
+            corner: 2.,
             sidebar_width: 204.,
             ..FLAT.chrome
         },
         side: Side {
             icons: Icons::Outline,
             icon: 14.,
-            row: 36.,
-            size: 16.,
+            row: 32.,
+            size: 14.5,
             weight: weight(400.),
-            header: 13.,
+            header: 12.,
             header_weight: weight(400.),
             mark: Mark::Fill {
                 inset: 0.,
@@ -418,9 +421,9 @@ pub(super) static THEMES: &[Theme] = &[
             },
         },
         list: List {
-            row: 48.,
+            row: 40.,
             gap: 0.,
-            icon: 24.,
+            icon: 22.,
             lines: false,
             mark: Mark::Fill {
                 inset: 0.,
@@ -429,7 +432,7 @@ pub(super) static THEMES: &[Theme] = &[
         },
         grid: Grid {
             mark: GridMark::Cell,
-            size: 15.,
+            size: 14.,
             padding: 48.,
             narrowest: 132.,
             gap: 12.,
@@ -438,8 +441,8 @@ pub(super) static THEMES: &[Theme] = &[
             label_corner: 2.,
         },
         bar: Bar {
-            height: 36.,
-            size: 13.,
+            height: 32.,
+            size: 12.,
             line: false,
             step_corner: 2.,
             ..FOUND.bar
@@ -471,29 +474,27 @@ fn plain(back: u32, front: u32, page: u32) -> String {
 }
 fn dipped(dark: bool, _: bool) -> String {
     if dark {
-        plain(0x5C6DFF, 0x8E9CFF, 0x0B0D1C)
+        plain(0x7382FF, 0xA3AEFF, 0x0D1449)
     } else {
         plain(0x1B2FD0, 0x1B2FD0, 0xFFFFFF)
     }
 }
-/// The square is as red as a chosen row, which then shows through the folder.
+/// One red square in the corner; it is only dirt at the size of a row.
 fn poster(dark: bool, small: bool) -> String {
     let body = if dark { 0xF4F4F4 } else { 0x111111 };
     let square = if small {
-        "M16 44H50V78H16Z"
+        ""
     } else {
-        "M16 52H42V78H16Z"
+        r##"<path fill="#d8001d" d="M16 52H42V78H16Z"/>"##
     };
-    format!(
-        r##"<path fill="#{body:06x}" d="M6 88V14H44V26H94V88Z"/><path fill="#d8001d" d="{square}"/>"##
-    )
+    format!(r##"<path fill="#{body:06x}" d="M6 86V14H44V26H94V86Z"/>{square}"##)
 }
 /// Split in the middle, as a flap on a departure board.
 fn flap(dark: bool, _: bool) -> String {
     let [ink, page] = if dark {
-        [0xFFE14A, 0x121212]
+        [0xFFE14A, 0x0E0E0D]
     } else {
-        [0x111111, 0xFFE014]
+        [0x111111, 0xFFF28C]
     };
     edged(
         page,
