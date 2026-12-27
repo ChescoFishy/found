@@ -943,6 +943,13 @@ impl Browser {
                 jobs::Then::default(),
                 cx,
             ),
+            beside::PANEL => {
+                let mut steps = bar::way(&self.target(self.active));
+                steps.pop();
+                if let Some(inside) = steps.pop() {
+                    self.open_beside(self.active, inside, w, cx)
+                }
+            }
             "Get Info" => {
                 self.inspector = !self.inspector;
                 self.persist(cx)

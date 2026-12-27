@@ -571,7 +571,7 @@ impl Browser {
             );
         }
         match self.panel {
-            "" | "Find" | "Rename" | "Go to Folder" => {}
+            "" | "Find" | "Rename" | "Go to Folder" | beside::PANEL => {}
             "Sidebar Name" | "Edit Sidebar" => {}
             "Command Palette" => {
                 let card = theme::arrive(
@@ -699,7 +699,8 @@ impl Browser {
     /// back for as long as it has something to ask or to say.
     pub fn shows_bar(&self, i: usize) -> bool {
         look().bar_shown
-            || self.active == i && (self.panel == "Go to Folder" || self.message.is_some())
+            || self.active == i
+                && (matches!(self.panel, "Go to Folder" | beside::PANEL) || self.message.is_some())
     }
     /// One pane: its files and, below or above them, its bar.
     fn pane_view(&mut self, i: usize, w: &mut Window, cx: &mut Cx) -> AnyElement {

@@ -181,6 +181,7 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Applications", "shift-cmd-a"),
             Rule,
             Item("Go to Folder…", "shift-cmd-g"),
+            Item("Neighboring Folders…", "alt-cmd-up"),
             Item("Go to Copied Path", ""),
             Item("Command Palette…", "alt-cmd-k"),
         ],
@@ -733,6 +734,7 @@ impl Browser {
             "Back" => p.history.can(false),
             "Forward" => p.history.can(true),
             "Enclosing Folder" => p.path().parent().is_some(),
+            beside::PANEL => bar::way(&self.target(self.active)).len() > 1,
             "Larger Icons" => {
                 if icons {
                     p.opts.size < 200.

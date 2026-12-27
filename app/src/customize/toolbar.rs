@@ -710,12 +710,14 @@ impl Browser {
                                 d.on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |app, _, w, cx| {
-                                        app.held = Some(app.hold(forward, w, cx))
+                                        app.held = Some((forward, app.hold(forward, w, cx)))
                                     }),
                                 )
                                 .on_mouse_up_out(
                                     MouseButton::Left,
-                                    cx.listener(|app, _, _, _| app.held = None),
+                                    cx.listener(move |app, _, _, _| {
+                                        app.held.take_if(|h| h.0 == forward);
+                                    }),
                                 )
                                 .on_click(cx.listener(move |app, e: &ClickEvent, w, cx| {
                                     // Held long enough, the list was the answer.

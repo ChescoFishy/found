@@ -37,6 +37,10 @@ fn steps(path: &Path) -> Vec<Step> {
     steps.reverse();
     steps
 }
+/// The folders of the path as it is shown, the outermost first.
+pub fn way(path: &Path) -> Vec<PathBuf> {
+    steps(path).into_iter().map(|s| s.path).collect()
+}
 const CHEVRON: f32 = 9.;
 const MORE: f32 = 24.;
 /// At either side of the word on the button that takes back what is said.
@@ -818,7 +822,6 @@ impl Browser {
         )
     }
     fn trail(&mut self, i: usize, room: f32, w: &Window, cx: &mut Cx) -> AnyElement {
-        let p = &self.panes[i];
         let t = look();
         let b = t.path_bar();
         let target = self.target(i);
@@ -860,7 +863,12 @@ impl Browser {
             .map(|s| s.path.clone())
             .collect();
         let hover = t.hover;
-        let mark = || {
+        let above = !b.top;
+        // What is open over the path, until an arrow it hangs on is drawn.
+        let mut list = (self.panel == beside::PANEL && self.beside_in(i))
+            .then(|| self.beside_list(above, cx))
+            .flatten();
+        let sign_between = || {
             if b.slash {
                 row()
                     .w(px(CHEVRON))
@@ -872,7 +880,8 @@ impl Browser {
                 symbol_in(CHEVRON, "chevron.right", 7.5, t.soft)
             }
         };
-        let base = p.path().to_owned();
+        let base = self.panes[i].path().to_owned();
+        let mut before = PathBuf::new();
         let mut line = row()
             .id("trail")
             .role(Role::Navigation)
@@ -888,14 +897,53 @@ impl Browser {
                 continue;
             }
             if started {
-                line = line.child(mark())
+                let inside = std::mem::take(&mut before);
+                let open = self.is_beside(i, &inside);
+                line = line.child(
+                    row()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(sign_between())
+                        .child(
+                            div()
+                                .id(("beside", j))
+                                .role(Role::Button)
+                                .aria_label(tr(beside::PANEL))
+                                .aria_expanded(open)
+                                .absolute()
+                                .left(px(1. - pad))
+                                .right_0()
+                                .top(relative(0.5))
+                                .mt(px(-10.))
+                                .h(px(20.))
+                                .occlude()
+                                .rounded(px(b.step_corner))
+                                .when(open, |d| d.bg(t.pressed))
+                                .hover(move |s| s.bg(hover))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |app, e: &MouseDownEvent, w, cx| {
+                                        cx.stop_propagation();
+                                        app.press_beside(i, inside.clone(), e.position, w, cx)
+                                    }),
+                                ),
+                        )
+                        .children(if open { list.take() } else { None }),
+                )
             }
             started = true;
+            before = step.path.clone();
             if is_hidden {
+                // The arrow behind all of these is that of the last.
+                before = hidden.last().cloned().unwrap_or_default();
+                let inner = hidden.iter().rev().skip(1);
+                let open = inner.into_iter().any(|p| self.is_beside(i, p));
                 let inside = hidden.clone();
                 line = line.child(
                     row()
                         .id("more")
+                        .relative()
+                        .when(open, |d| d.bg(t.pressed))
                         .role(Role::Button)
                         .aria_label(tr("Enclosing folders"))
                         .w(px(MORE))
@@ -920,7 +968,8 @@ impl Browser {
                                 });
                             }
                             m.open(w, cx)
-                        })),
+                        }))
+                        .children(if open { list.take() } else { None }),
                 );
                 continue;
             }

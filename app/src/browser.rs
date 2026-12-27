@@ -232,7 +232,10 @@ impl Browser {
     ) {
         self.message = None;
         self.rename_after = None;
-        if matches!(self.panel, "Find" | "Rename" | "Go to Folder") {
+        if matches!(
+            self.panel,
+            "Find" | "Rename" | "Go to Folder" | beside::PANEL
+        ) {
             self.panel = ""
         }
         let p = &mut self.panes[self.active];
@@ -417,6 +420,9 @@ impl Browser {
         }
         if matches!(self.panel, "Find" | "Command Palette") {
             return self.search_key(k, w, cx);
+        }
+        if self.panel == beside::PANEL {
+            return self.beside_key(k, w, cx);
         }
         if !self.panel.is_empty() {
             return self.panel_key(k, w, cx);

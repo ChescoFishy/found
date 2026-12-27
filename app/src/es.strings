@@ -809,3 +809,7 @@
 "Preview" = "Vista previa";
 "Use This Theme" = "Usar este tema";
 "Go Back" = "Volver";
+/* Moving around: the path, going back, two panes and tabs */
+"Neighboring Folders" = "Carpetas vecinas";
+"Neighboring Folders…" = "Carpetas vecinas…";
+"Folders in “%@”" = "Carpetas en “%@”";

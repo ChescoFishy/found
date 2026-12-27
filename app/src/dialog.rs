@@ -93,7 +93,7 @@ impl Browser {
         match self.panel {
             "Rename" => self.accept(w, cx),
             "Sidebar Name" => self.accept_name(true, w, cx),
-            "Go to Folder" | "View Options" => self.dismiss(w, cx),
+            "Go to Folder" | "View Options" | beside::PANEL => self.dismiss(w, cx),
             "Find" => {
                 self.panel = "";
                 w.focus(&self.focus, cx)
