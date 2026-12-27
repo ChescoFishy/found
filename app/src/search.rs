@@ -1,8 +1,8 @@
 //! Finding inside a folder. The results take the place of the pane's rows, so
 //! selecting, opening and every command work on them as on any other files.
 use super::*;
-use found_core::fuzzy;
 use found_core::search::{self as engine, FileKind, Filter, Search, SizeOp};
+use found_core::{fuzzy, name::fold};
 use locale::trf;
 use platform::watch::Watch;
 use std::time::Duration;
@@ -16,6 +16,9 @@ pub struct Find {
     words: Vec<String>,
     /// The filters in the text: where each is and what it means.
     chips: Vec<(std::ops::Range<usize>, SharedString)>,
+    /// Values of a filter that is still being typed.
+    choices: Vec<String>,
+    choice: usize,
     /// All of the home folder and not only this one.
     home: bool,
     /// Hidden files too, whatever the settings say.
@@ -134,32 +137,42 @@ fn chip(filter: &Filter, typed: &str) -> String {
         }
     }
 }
-/// Filters to go on with, as they are typed: the values of the one that was
-/// begun, or else those that are not there yet.
+/// Values that finish a filter. Match accents the same way the search does.
+fn completions(last: &str) -> Vec<String> {
+    let last = fold(last);
+    let kind = tr("kind:");
+    let (key, values): (&str, &[&str]) = if last.starts_with(&kind) {
+        (
+            &kind,
+            &[
+                "code", "folder", "image", "video", "audio", "document", "archive",
+            ],
+        )
+    } else if last.starts_with("ext:") {
+        ("ext:", &["rs", "ts", "py", "md", "json", "pdf", "png"])
+    } else if last.starts_with('>') {
+        (">", &["1mb", "10mb", "100mb", "1gb"])
+    } else if last.starts_with('<') {
+        ("<", &["1kb", "100kb", "1mb"])
+    } else {
+        return vec![];
+    };
+    let typed = &last[key.len()..];
+    values
+        .iter()
+        .map(|v| tr(v))
+        .filter(|v| {
+            let value = fold(v);
+            value != typed && value.starts_with(typed)
+        })
+        .map(|v| format!("{key}{v}"))
+        .collect()
+}
+/// Filters to go on with, as they are typed.
 fn suggestions(text: &str) -> Vec<String> {
     let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
-    let with = |key: String, values: Vec<String>| {
-        let typed = last.strip_prefix(key.as_str())?.to_lowercase();
-        let fits = values
-            .into_iter()
-            .filter(|v| v.starts_with(&typed) && *v != typed);
-        Some(fits.map(|v| format!("{key}{v}")).collect())
-    };
-    let kinds = [
-        "image", "video", "audio", "document", "folder", "archive", "code",
-    ];
-    let kinds = || kinds.iter().map(|k| tr(k)).collect::<Vec<_>>();
-    let list = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let known = with(tr("kind:"), kinds())
-        .or_else(|| {
-            with(
-                "ext:".into(),
-                list(&["rs", "ts", "py", "md", "json", "pdf", "png"]),
-            )
-        })
-        .or_else(|| with(">".into(), list(&["1mb", "10mb", "100mb", "1gb"])))
-        .or_else(|| with("<".into(), list(&["1kb", "100kb", "1mb"])));
-    if let Some(known) = known.filter(|k: &Vec<String>| !k.is_empty()) {
+    let known = completions(last);
+    if !known.is_empty() {
         return known;
     }
     let parts = engine::parts(text);
@@ -179,7 +192,7 @@ fn suggestions(text: &str) -> Vec<String> {
 /// The text with a suggestion in it, in place of its own beginning.
 fn suggested(text: &str, pick: &str) -> String {
     let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
-    let begun = !last.is_empty() && pick.starts_with(&last.to_lowercase());
+    let begun = !last.is_empty() && fold(pick).starts_with(&fold(last));
     let kept = if begun {
         &text[..text.len() - last.len()]
     } else {
@@ -234,7 +247,26 @@ impl Browser {
         if self.panel == "Command Palette" {
             return self.rank_palette(text, cx);
         }
-        self.search_for(text, cx)
+        self.search_for(text, cx);
+        let last = self
+            .input
+            .read(cx)
+            .content
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or("");
+        let choices = if last.contains(':')
+            && engine::parts(last)
+                .first()
+                .is_some_and(|p| p.filter.is_none())
+        {
+            completions(last)
+        } else {
+            vec![]
+        };
+        let find = &mut self.current().find;
+        find.choices = choices;
+        find.choice = 0;
     }
     fn search_for(&mut self, text: String, cx: &mut Cx) {
         if self.pane().query == text {
@@ -533,6 +565,23 @@ impl Browser {
         if self.panel == "Command Palette" {
             return self.palette_key(k, w, cx);
         }
+        if !k.modifiers.modified() && self.choosing_filter(self.active) {
+            let find = &mut self.panes[self.active].find;
+            let count = find.choices.len();
+            match k.key.as_str() {
+                "down" => find.choice = (find.choice + 1) % count,
+                "up" => find.choice = (find.choice + count - 1) % count,
+                "enter" | "tab" => {
+                    let value = &find.choices[find.choice];
+                    let text = suggested(&self.input.read(cx).content, value);
+                    return self.retype(text, w, cx);
+                }
+                _ => {}
+            }
+            if matches!(k.key.as_str(), "down" | "up") {
+                return cx.notify();
+            }
+        }
         match k.key.as_str() {
             "escape" => {
                 self.dismiss(w, cx);
@@ -556,7 +605,7 @@ impl Browser {
             "tab" if !k.modifiers.modified() => {
                 let text = self.input.read(cx).content.to_string();
                 let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
-                let begun = |s: &&String| last.len() > 1 && s.starts_with(&last.to_lowercase());
+                let begun = |s: &&String| last.len() > 1 && fold(s).starts_with(&fold(last));
                 match suggestions(&text).iter().find(begun) {
                     Some(pick) => self.retype(suggested(&text, pick), w, cx),
                     None => self.enter_results(w, cx),
@@ -644,6 +693,51 @@ impl Browser {
         let marks = fuzzy::occurrences(&text, words);
         Some(StyledText::new(text).with_highlights(marks.into_iter().map(|r| (r, style))))
     }
+    /// A partial filter is a choice, not a failed search. A real filename wins.
+    pub fn choosing_filter(&self, i: usize) -> bool {
+        let p = &self.panes[i];
+        self.active == i
+            && self.panel == "Find"
+            && !p.find.choices.is_empty()
+            && (p.rows.is_empty() || p.awaits())
+    }
+    pub fn filter_choices(&self, i: usize, cx: &mut Cx) -> Div {
+        let t = look();
+        let f = &self.panes[i].find;
+        let bar = self.search_bar(i, cx);
+        let choices = f.choices.iter().enumerate().map(|(n, value)| {
+            let label = value.rsplit(':').next().unwrap_or(value).to_owned();
+            let pick = value.clone();
+            let on = n == f.choice;
+            let hover = t.hover;
+            row()
+                .id(("filter-choice", n))
+                .role(Role::ListBoxOption)
+                .aria_selected(on)
+                .aria_label(trf("Add filter %@", &[value]))
+                .h(px(24.))
+                .px(px(10.))
+                .rounded(theme::round(5.))
+                .text_color(if on { t.chosen } else { t.ink })
+                .when(on, |d| d.bg(t.selection))
+                .when(!on, |d| d.hover(move |s| s.bg(hover)))
+                .child(label)
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    let text = suggested(&app.input.read(cx).content, &pick);
+                    app.retype(text, w, cx)
+                }))
+        });
+        col().size_full().children(bar).child(
+            col()
+                .id("filter-choices")
+                .role(Role::ListBox)
+                .aria_label(tr("Filter By"))
+                .p(px(6.))
+                .text_size(px(13.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .children(choices),
+        )
+    }
     /// Above the results: the filters as they were understood, more of them to
     /// add while typing, and how far the search goes.
     pub fn search_bar(&self, i: usize, cx: &mut Cx) -> Option<Stateful<Div>> {
@@ -658,7 +752,12 @@ impl Browser {
         } else {
             String::new()
         };
-        let more = if typing { suggestions(&text) } else { vec![] };
+        let choosing = self.choosing_filter(i);
+        let more = if typing && !choosing {
+            suggestions(&text)
+        } else {
+            vec![]
+        };
         let small = || {
             row()
                 .h(px(20.))
@@ -706,14 +805,23 @@ impl Browser {
                     app.retype(suggested(&text, &pick), w, cx)
                 }))
         });
-        let hints = (!typing && !p.rows.is_empty() && p.width >= 460.).then(|| {
-            row()
-                .gap(px(12.))
-                .px(px(4.))
-                .child(key_hint("↩", tr("Open")))
-                .child(key_hint("⌘↩", tr("Show in Its Folder")))
-        });
-        let busy = (p.loading && !p.query.is_empty() && p.width >= 520.).then(|| {
+        let hints = if choosing {
+            Some(
+                row()
+                    .gap(px(12.))
+                    .child(key_hint("↑↓", tr("Choose")))
+                    .when(p.width >= 320., |d| d.child(key_hint("↩", tr("Apply")))),
+            )
+        } else {
+            (!typing && !p.rows.is_empty() && p.width >= 460.).then(|| {
+                row()
+                    .gap(px(12.))
+                    .px(px(4.))
+                    .child(key_hint("↩", tr("Open")))
+                    .child(key_hint("⌘↩", tr("Show in Its Folder")))
+            })
+        };
+        let busy = (!choosing && p.loading && !p.query.is_empty() && p.width >= 520.).then(|| {
             // Most searches are over before anyone could read this.
             div()
                 .flex_shrink_0()
@@ -932,6 +1040,7 @@ mod tests {
             suggestions("ext:rs >10mb"),
             ["kind:", "today", "week", "folder:"]
         );
+        assert_eq!(suggested("mai TIPO:cod", "tipo:código"), "mai tipo:código ");
         assert_eq!(suggested("main ki", "kind:"), "main kind:");
         assert_eq!(suggested("kind:im", "kind:image"), "kind:image ");
         assert_eq!(suggested("main", "ext:"), "main ext:");

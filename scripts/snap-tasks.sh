@@ -35,6 +35,11 @@ task "copied path with a line number" Projects 'clip:orbit/src/main.rs:42:7' \
     "run:Go to Copied Path" wait:80 'expect:cursor "main.rs"'
 task "search keeps what was chosen" $orbit select:notes.txt key:cmd-f type:main \
     'expect:query "main"' key:escape 'expect:cursor "notes.txt"'
+task "choose a kind before leaving find" $orbit --size 640x380 key:cmd-f 'type:mai kind:' \
+    wait:400 key:down key:up key:enter 'expect:query "mai kind:code"' key:cmd-enter wait:600 \
+    'expect:cursor "main.rs"' 'expect:query ""'
+task "choose an extension with arrows" $orbit key:cmd-f type:ext: wait:300 key:down key:tab \
+    'expect:query "ext:ts"' wait:500 key:down 'expect:cursor "theme.ts"'
 task "letters end with a command" $orbit type:src key:cmd-down wait:80 key:cmd-a 'expect:chosen 6'
 task "arrows after the trash" Downloads key:down key:down key:cmd-backspace wait:300 \
     key:down 'expect:!cursor "orbit-main"'
