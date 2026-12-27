@@ -786,7 +786,7 @@ impl Browser {
                 cx,
             ),
             "Always Show Tab Bar" => {
-                self.settings.hide_tabs = !self.settings.hide_tabs;
+                self.settings.toggle_tab_bar();
                 self.save(cx)
             }
             "Show Path Bar" => {

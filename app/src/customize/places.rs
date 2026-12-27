@@ -315,9 +315,15 @@ impl Browser {
             None if chosen => theme::Look::legible(t.side_icon, under, ink),
             None => t.side_icon,
         };
+        let symbol = place.symbol(disks);
+        let size = if t.theme.chrome.large_places && symbol == "menubar.dock.rectangle" {
+            side.icon - 1.
+        } else {
+            side.icon
+        };
         place_icon(
-            place.symbol(disks),
-            side.icon + step * 2.,
+            symbol,
+            size + step * 2.,
             color,
             under,
             self.settings.layout.icons(side),
@@ -347,7 +353,7 @@ impl Browser {
             .h(px(height))
             .flex_shrink_0()
             .px(px(10.))
-            .gap(px(6.))
+            .gap(px(if t.theme.chrome.large_places { 8. } else { 6. }))
             .text_size(px(side.size + step * 2.))
             .font_weight(side.weight)
             .text_color(ink)
@@ -468,9 +474,16 @@ impl Browser {
             .aria_label(title.clone())
             .aria_expanded(!s.collapsed)
             .flex_shrink_0()
-            .h(px(22.))
-            .when(!first, |d| d.mt(px(11.)))
+            .h(px(if t.theme.chrome.large_places {
+                20.
+            } else {
+                22.
+            }))
+            .when(!first, |d| {
+                d.mt(px(if t.theme.chrome.large_places { 7. } else { 11. }))
+            })
             .px(px(6.))
+            .when(t.theme.chrome.large_places, |d| d.pt(px(2.)))
             .gap(px(4.))
             .text_size(px(side.header))
             .font_weight(side.header_weight)
@@ -596,7 +609,7 @@ impl Browser {
             .h_full()
             .bg(t.side_fill())
             .font_family(t.theme.family)
-            .border_r_1()
+            .border_r(px(if t.theme.chrome.large_places { 0.5 } else { 1. }))
             .border_color(t.divider)
             .on_hover(cx.listener(|app, inside: &bool, _, cx| {
                 app.custom.hovered = *inside;

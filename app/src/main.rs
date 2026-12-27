@@ -97,8 +97,8 @@ struct Browser {
     forced: bool,
     /// Whether the desktop shines through, as last told to the window.
     glass: bool,
-    /// How high the window's buttons were last told to stand.
-    lights: f32,
+    /// Where the window's buttons were last told to stand.
+    lights: Point<Pixels>,
     /// Whether it fills the screen, once that is known.
     full: Option<bool>,
     /// The folder the window was last named after.
@@ -212,7 +212,7 @@ impl Browser {
             pressed: None,
             forced: false,
             glass: false,
-            lights: 0.,
+            lights: Point::default(),
             full: None,
             titled: PathBuf::new(),
             placing: None,

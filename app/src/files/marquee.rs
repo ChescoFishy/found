@@ -53,8 +53,9 @@ impl Browser {
             p.grid.inside([left, top, right, bottom], p.rows.len())
         } else {
             let height = theme::row_height_at(density, zoom);
-            let first = ((top - 4.) / height).max(0.) as usize;
-            let end = ((((bottom - 4.) / height).max(0.)) as usize + 1).min(p.rows.len());
+            let margin = list_margin();
+            let first = ((top - margin) / height).max(0.) as usize;
+            let end = ((((bottom - margin) / height).max(0.)) as usize + 1).min(p.rows.len());
             (first.min(end)..end).collect()
         };
         let mut next = m.before.clone();

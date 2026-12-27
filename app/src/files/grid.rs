@@ -184,6 +184,11 @@ impl Browser {
         };
         let mut ring = (if t.card.is_some() { 1. } else { 0. }, t.line);
         match t.theme.grid.mark {
+            GridMark::NeutralPlate => {
+                if shade != Shade::Plain {
+                    back = t.idle;
+                }
+            }
             GridMark::Plate => {
                 if shade == Shade::Chosen
                     && let Mark::Outline { width, .. } = t.theme.list.mark
@@ -244,9 +249,10 @@ impl Browser {
             )
             .border(px(ring.0))
             .border_color(ring.1)
-            .when(shade == Shade::Plain, |d| {
-                d.group_hover("cell", |s| s.bg(hover_bg))
-            });
+            .when(
+                shade == Shade::Plain && t.theme.grid.mark != GridMark::NeutralPlate,
+                |d| d.group_hover("cell", |s| s.bg(hover_bg)),
+            );
         let size = t.theme.grid.size;
         let words = if renaming {
             div().w_full().child(field(&self.input)).into_any_element()

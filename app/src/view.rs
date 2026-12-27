@@ -148,7 +148,7 @@ impl Browser {
     }
     pub fn full_side_width(&self) -> f32 {
         self.settings
-            .side_width
+            .sidebar_width()
             .clamp(*SIDEBAR.start(), *SIDEBAR.end())
     }
     fn info_width(&self) -> f32 {
@@ -183,7 +183,10 @@ impl Browser {
                 }
                 return;
             }
-            Grab::Sidebar => self.settings.side_width = x.clamp(*SIDEBAR.start(), *SIDEBAR.end()),
+            Grab::Sidebar => {
+                self.settings.side_resized = true;
+                self.settings.side_width = x.clamp(*SIDEBAR.start(), *SIDEBAR.end())
+            }
             Grab::Split => {
                 let [a, b] = self.pane_widths(w);
                 self.split = ((x - self.side_width()) / (a + b)).clamp(0.2, 0.8);
@@ -401,7 +404,7 @@ impl Render for Browser {
                     .min_w_0()
                     .h_full()
                     // There only the sidebar lets the desktop through.
-                    .when(t.theme.modern, |d| d.bg(t.bar))
+                    .when(t.theme.modern, |d| d.bg(t.toolbar_base()))
                     .child(self.toolbar(w, cx))
                     .when(self.needs_strip(w), |d| {
                         d.child(theme::arrive(
@@ -451,7 +454,13 @@ impl Render for Browser {
                     .top(px(
                         (self.top() - if t.theme.compact { 28. } else { 36. }) / 2.
                     ))
-                    .child(self.side_button(cx)),
+                    .group("toggle-sidebar")
+                    .child(
+                        self.side_button(cx)
+                            .when(t.theme.chrome.glass_tools && self.sidebar, |d| {
+                                d.invisible().group_hover("toggle-sidebar", |s| s.visible())
+                            }),
+                    ),
             )
             .when(self.side_open == 1., |d| {
                 d.child(self.handle("side-edge", side, Grab::Sidebar, cx))
@@ -473,13 +482,18 @@ impl Browser {
                 WindowBackgroundAppearance::Opaque
             });
         }
-        let top = self.top();
-        if std::mem::replace(&mut self.lights, top) != top {
-            w.set_traffic_light_position(point(px(18.), px(((top - 14.) / 2.).round())))
+        let left = if look().theme.chrome.glass_tools {
+            19.
+        } else {
+            18.
+        };
+        let lights = point(px(left), px(((self.top() - 14.) / 2.).round()));
+        if std::mem::replace(&mut self.lights, lights) != lights {
+            w.set_traffic_light_position(lights)
         }
     }
     fn shows_tabs(&self) -> bool {
-        self.tabs.open.len() > 1 || !self.settings.hide_tabs
+        self.tabs.open.len() > 1 || self.settings.always_show_tabs()
     }
     /// Something new gets its name as soon as it is in the list.
     fn rename_made(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -621,7 +635,7 @@ impl Browser {
     pub fn view_options_offset(&self, w: &Window) -> f32 {
         let bar = look().path_bar();
         let height = if self.shows_bar(self.active) {
-            bar.height + 2. * bar.margin + 6.
+            bar.height + look().theme.chrome.status_height + 2. * bar.margin + 6.
         } else {
             8.
         };
@@ -669,11 +683,11 @@ impl Browser {
             self.shelf_bar(self.pane_widths(w)[i], cx)
                 .into_any_element()
         });
-        let p = &self.panes[i];
         let t = look();
         let strip = t.path_bar();
         let shows_bar = self.shows_bar(i);
         let bar = shows_bar.then(|| self.pane_bar(i, w, cx));
+        let p = &self.panes[i];
         let files = self.body(i, cx);
         let from = match p.heading {
             Heading::Inward => t.theme.travel,

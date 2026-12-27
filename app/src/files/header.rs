@@ -6,13 +6,14 @@ impl Browser {
         let p = &self.panes[i];
         let t = look();
         let accent = t.accent;
+        let table = t.theme.chrome.table;
         let titles = std::iter::once((0, 0.)).chain(p.fields.iter().copied());
         let compact = p.room() < COMPACT;
         let cells: Vec<_> = titles
             .map(|(field, width)| {
                 let sorted = p.opts.sort.0 == field;
                 let up = p.opts.sort.1;
-                let ends = field == 3 || field == 6 || compact && field != 0;
+                let ends = !table && (field == 3 || field == 6 || compact && field != 0);
                 let title = tr(match field {
                     settings::LOCATION => "Location",
                     1 if compact => "Modified",
@@ -31,6 +32,16 @@ impl Browser {
                         |d| d.flex_1().min_w_0().pl(px(4.)).pr(px(10.)),
                         |d| d.w(px(width)).flex_shrink_0().pr(px(10.)),
                     )
+                    .when(table, |d| {
+                        d.pl(px(6.)).pr(px(4.)).when_else(
+                            sorted,
+                            |d| {
+                                d.font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.tool_ink(true))
+                            },
+                            |d| d.font_weight(FontWeight::NORMAL).text_color(t.soft),
+                        )
+                    })
                     .when(ends, |d| d.justify_end())
                     .child(
                         div()
@@ -43,7 +54,7 @@ impl Browser {
                         d.child(symbol(
                             if up { "chevron.up" } else { "chevron.down" },
                             9.,
-                            t.soft,
+                            if table { t.tool_ink(true) } else { t.soft },
                         ))
                     })
                     .when(field < FIELDS.len(), |d| {
@@ -87,9 +98,9 @@ impl Browser {
                                     .child(
                                         div()
                                             .absolute()
-                                            .left(px(3.))
-                                            .top(px(7.))
-                                            .bottom(px(7.))
+                                            .left(px(if table { 6. } else { 3. }))
+                                            .top(px(if table { 6. } else { 7. }))
+                                            .bottom(px(if table { 5. } else { 7. }))
                                             .w(px(1.))
                                             .bg(t.divider),
                                     )
@@ -101,7 +112,7 @@ impl Browser {
                                             app.grab = Some(Grab::Column(
                                                 at,
                                                 f32::from(e.position.x),
-                                                width,
+                                                app.panes[i].opts.columns[at].width,
                                             ))
                                         }),
                                     ),
@@ -121,7 +132,25 @@ impl Browser {
             .font_family(t.theme.family)
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink)
+            .when(table, |d| {
+                d.h(px(28.))
+                    .pt(px(1.))
+                    .pl(px(49.))
+                    .pr(px(11.))
+                    .bg(t.toolbar_base())
+                    .text_size(px(11.))
+            })
             .children(cells)
+            .when(table, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(10.))
+                        .w(px(1.))
+                        .h(px(16.))
+                        .bg(t.divider),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |app, _, w, cx| {

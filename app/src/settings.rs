@@ -21,6 +21,7 @@ pub const FIELDS: [&str; 7] = [
 pub const LOCATION: usize = FIELDS.len();
 /// The sizes the keys and the pinch stop at.
 const STEPS: [f32; 7] = [40., 56., 72., 96., 128., 160., 200.];
+pub const DEFAULT_SIDEBAR: f32 = 210.;
 pub const ZOOM_MIN: f32 = 0.8;
 pub const ZOOM_MAX: f32 = 1.6;
 const ZOOM_STEPS: [f32; 7] = [0.8, 0.9, 1.0, 1.15, 1.3, 1.45, 1.6];
@@ -219,6 +220,8 @@ pub struct Settings {
     pub layout: customize::Layout,
     pub no_restore: bool,
     pub hide_tabs: bool,
+    /// Older settings only recorded whether the default tab bar was hidden.
+    pub tabs_customized: bool,
     pub shelf_action: ShelfAction,
     pub fresh_tabs: bool,
     pub start: Option<PathBuf>,
@@ -239,6 +242,8 @@ pub struct Settings {
     pub still: bool,
     /// How wide the sidebar is.
     pub side_width: f32,
+    /// Even a drag back to the old default width is an explicit choice.
+    pub side_resized: bool,
     /// User-customized command shortcuts (command name -> GPUI keystroke or "" for unbound).
     pub shortcuts: HashMap<String, String>,
     #[serde(skip)]
@@ -255,6 +260,7 @@ impl Default for Settings {
             layout: Default::default(),
             no_restore: false,
             hide_tabs: false,
+            tabs_customized: false,
             shelf_action: ShelfAction::default(),
             fresh_tabs: false,
             start: None,
@@ -271,7 +277,8 @@ impl Default for Settings {
             sizes: false,
             estimate_sizes: false,
             still: false,
-            side_width: 210.,
+            side_width: DEFAULT_SIDEBAR,
+            side_resized: false,
             shortcuts: Default::default(),
             access_epoch: 0,
         }
@@ -324,6 +331,26 @@ fn relocate(folders: &mut HashMap<PathBuf, Patch>, from: &Path, to: &Path) {
     }
 }
 impl Settings {
+    pub fn sidebar_width(&self) -> f32 {
+        if !self.side_resized
+            && self.side_width == DEFAULT_SIDEBAR
+            && let Some(t) = theme::all().nth(self.theme)
+        {
+            return t.chrome.sidebar_width;
+        }
+        self.side_width
+    }
+    pub fn always_show_tabs(&self) -> bool {
+        !self.hide_tabs
+            && (self.tabs_customized
+                || theme::all()
+                    .nth(self.theme)
+                    .is_none_or(|t| t.chrome.single_tab))
+    }
+    pub fn toggle_tab_bar(&mut self) {
+        self.hide_tabs = self.always_show_tabs();
+        self.tabs_customized = true;
+    }
     pub fn folder_sizes(&self) -> FolderSizes {
         if !self.sizes {
             FolderSizes::Off
@@ -947,6 +974,24 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn window_defaults_yield_to_user_choices() {
+        let mut s: Settings =
+            serde_json::from_str(r#"{"hide_tabs":false,"side_width":210}"#).unwrap();
+        assert!(s.always_show_tabs());
+        s.theme = theme::index("Finder-like").unwrap();
+        assert!(!s.always_show_tabs());
+        assert_eq!(s.sidebar_width(), 181.);
+        s.toggle_tab_bar();
+        s.side_resized = true;
+        let mut saved: Settings =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(saved.always_show_tabs());
+        assert_eq!(saved.sidebar_width(), 210.);
+        saved.toggle_tab_bar();
+        saved.theme = 0;
+        assert!(!saved.always_show_tabs());
+    }
     #[::core::prelude::v1::test]
     fn a_cleared_history_stays_cleared() {
         let mut layout = customize::Layout::default();

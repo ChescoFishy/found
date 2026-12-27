@@ -213,9 +213,9 @@ impl Browser {
             .toggle(
                 "tab-bar",
                 tr("Always show the tab bar"),
-                !s.hide_tabs,
+                s.always_show_tabs(),
                 cx,
-                |app, _, cx| app.set(cx, |s| s.hide_tabs = !s.hide_tabs),
+                |app, _, cx| app.set(cx, Settings::toggle_tab_bar),
             )
             .section(tr("Folder Settings"))
             .row(
@@ -854,7 +854,7 @@ impl Browser {
             "Show All" => cx.unhide_other_apps(),
             "Quit Found" => menu::quit(cx),
             "About Found" => self.panel = cmd,
-            "Always Show Tab Bar" => self.set(cx, |s| s.hide_tabs = !s.hide_tabs),
+            "Always Show Tab Bar" => self.set(cx, Settings::toggle_tab_bar),
             "Show Path Bar" => self.set(cx, |s| s.touches.no_bar ^= true),
             "Save Theme" => self.prompt("Save Theme", String::new(), w, cx),
             "Apply Theme Edit" if self.theme_prompt_open() => self.accept_theme(w, cx),

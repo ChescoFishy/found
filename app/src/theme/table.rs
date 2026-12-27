@@ -1,7 +1,12 @@
 //! The themes, trait by trait. Colors end in their opacity: 0xRRGGBB_AA.
 use super::*;
 
-pub(super) static THEMES: [Theme; 11] = [
+const CLASSIC: Chrome = Chrome {
+    gradient: 0,
+    ..FOUND.chrome
+};
+
+pub(super) static THEMES: [Theme; 12] = [
     Theme {
         name: "Greenbar",
         idea: "Continuous computer paper, tightly printed, and a highlighter to mark it with.",
@@ -64,6 +69,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: true,
         glass: false,
         modern: false,
+        chrome: CLASSIC,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -179,6 +185,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: false,
         glass: false,
         modern: false,
+        chrome: CLASSIC,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -295,6 +302,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: false,
         glass: true,
         modern: false,
+        chrome: CLASSIC,
         margin: 6.,
         corner: 0.,
         outlined: false,
@@ -410,6 +418,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: false,
         glass: false,
         modern: false,
+        chrome: CLASSIC,
         margin: 10.,
         corner: 8.,
         outlined: false,
@@ -527,6 +536,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: false,
         glass: false,
         modern: false,
+        chrome: CLASSIC,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -643,6 +653,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: true,
         glass: false,
         modern: false,
+        chrome: CLASSIC,
         margin: 8.,
         corner: 0.,
         outlined: true,
@@ -760,6 +771,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: true,
         glass: false,
         modern: false,
+        chrome: CLASSIC,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -875,6 +887,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: true,
         glass: false,
         modern: false,
+        chrome: CLASSIC,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -990,6 +1003,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: true,
         glass: false,
         modern: false,
+        chrome: CLASSIC,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -1105,6 +1119,7 @@ pub(super) static THEMES: [Theme; 11] = [
         compact: true,
         glass: false,
         modern: false,
+        chrome: CLASSIC,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -1211,6 +1226,80 @@ pub(super) static THEMES: [Theme; 11] = [
                 sidebar_selection_ink: 0xFFFFFF_FF,
             },
         ],
+        ..FOUND
+    },
+    Theme {
+        name: "Finder-like",
+        idea: "The familiar look and spacing of Finder on macOS.",
+        chrome: Chrome {
+            sidebar_width: 181.,
+            glass_tools: true,
+            large_places: true,
+            single_tab: false,
+            status_height: 27.,
+            table: true,
+            gradient: 0,
+        },
+        colors: [
+            Colors {
+                window: 0xF6F6F6_99,
+                sidebar: 0xF2F2F2_80,
+                bar: 0xFFFFFF_FF,
+                stripe: 0x001919_0B,
+                sidebar_ink: 0x000000_E6,
+                ..FOUND.colors[0]
+            },
+            Colors {
+                window: 0x282828_99,
+                sidebar: 0x2A2A2A_80,
+                bar: 0x222222_FF,
+                list: 0x222222_FF,
+                stripe: 0xFFFFFF_0C,
+                line: 0xFFFFFF_1F,
+                ink: 0xFFFFFF_D8,
+                sidebar_ink: 0xFFFFFF_FF,
+                sidebar_ink_soft: 0xFFFFFF_5C,
+                ..FOUND.colors[1]
+            },
+        ],
+        folder_weight: FontWeight::NORMAL,
+        detail_size: 13.,
+        side: Side {
+            icon: 20.,
+            row: 40.,
+            size: 15.,
+            mark: Mark::Fill {
+                inset: 0.,
+                corner: 12.,
+            },
+            ..FOUND.side
+        },
+        list: List {
+            row: 20.,
+            icon: 16.,
+            mark: Mark::Fill {
+                inset: 10.,
+                corner: 8.,
+            },
+            ..FOUND.list
+        },
+        grid: Grid {
+            mark: GridMark::NeutralPlate,
+            padding: 40.,
+            narrowest: 100.,
+            gap: 4.,
+            margin: 10.,
+            corner: 8.,
+            label_corner: 4.,
+            ..FOUND.grid
+        },
+        bar: Bar {
+            height: 29.,
+            ..FOUND.bar
+        },
+        quick: 60,
+        standard: 90,
+        travel: 0.,
         ..FOUND
     },
 ];

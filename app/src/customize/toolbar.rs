@@ -376,11 +376,13 @@ impl Browser {
             Space => 16.,
             Flexible | Search => 0.,
             Navigation if labels == 2 => text(&tr("Back"), 13.) + text(&tr("Forward"), 13.) + 40.,
+            Navigation if labels == 0 && look().theme.chrome.glass_tools => 73.,
             Navigation => 80.,
             Modes if labels == 2 => {
                 let all = MODES.iter().map(|m| text(&tr(m.2), 13.) + 20.);
                 all.sum()
             }
+            Modes if labels == 0 && look().theme.chrome.glass_tools => 172.,
             Modes => 120.,
             tool if labels == 2 => text(&tool.label(), 13.) + 22.,
             tool if labels == 1 => (text(&tool.label(), 10.) + 10.).max(42.),
@@ -407,7 +409,12 @@ impl Browser {
         let title = paths::shown(self.pane().base());
         let title = bar::text_width(&title, 15., FontWeight::SEMIBOLD, &look(), w);
         let room = self.toolbar_width(w) - title.min(180.) - 20.;
-        fit(&widths, search, room)
+        let (count, width) = fit(&widths, search, room);
+        let collapsed = look().theme.chrome.glass_tools
+            && self.panel != "Find"
+            && self.pane().query.is_empty()
+            && !self.customizing();
+        (count, if collapsed { 0. } else { width })
     }
     fn toolbar_width(&self, w: &Window) -> f32 {
         f32::from(w.viewport_size().width) - self.side_width() - self.lead(w) - 12.
@@ -435,8 +442,11 @@ impl Browser {
             .h(px(self.top()))
             .flex_shrink_0()
             .pl(px(self.lead(w)))
-            .pr(px(12.))
+            .pr(px(if t.theme.chrome.glass_tools { 8. } else { 12. }))
             .gap(px(8.))
+            .when(t.theme.chrome.glass_tools && t.dark, |d| {
+                d.text_color(rgb(0xE9E9E9))
+            })
             .when(t.gradient > 0, |d| d.bg(t.head_fill()))
             .on_mouse_down(
                 MouseButton::Right,
@@ -525,7 +535,13 @@ impl Browser {
     ) -> Stateful<Div> {
         let t = look();
         let labels = self.settings.layout.toolbar.labels;
-        let ink = if enabled { t.ink } else { t.faint };
+        let ink = if labels == 0 {
+            t.tool_ink(enabled)
+        } else if enabled {
+            t.ink
+        } else {
+            t.faint
+        };
         row()
             .id(id)
             .role(Role::Button)
@@ -667,7 +683,11 @@ impl Browser {
                 self.plate()
                     .id("navigation")
                     .children(sides.map(|(cmd, icon, forward)| {
-                        let way = self.press(cmd, tr(cmd), icon, self.enabled(cmd), false, cx);
+                        let way = self
+                            .press(cmd, tr(cmd), icon, self.enabled(cmd), false, cx)
+                            .when(t.theme.chrome.glass_tools && labels == 0, |d| {
+                                d.min_w(px(35.5))
+                            });
                         way.tooltip(tip(tr(cmd)))
                             .when(!editing, |d| {
                                 d.on_click(cx.listener(move |app, _, w, cx| {
@@ -691,7 +711,10 @@ impl Browser {
                                         .top(relative(0.25))
                                         .bottom(relative(0.25))
                                         .w(px(1.))
-                                        .bg(t.line),
+                                        .bg(t.line)
+                                        .when(t.theme.chrome.glass_tools, |d| {
+                                            d.top(px(7.)).bottom(px(7.)).bg(t.faint)
+                                        }),
                                 )
                             })
                             .highlight(
@@ -703,16 +726,35 @@ impl Browser {
             }
             Modes => {
                 let shown = self.settings.get(self.pane().base()).mode;
-                self.plate()
-                    .id("modes")
-                    .children(MODES.iter().enumerate().map(|(n, (cmd, icon, label))| {
-                        self.press(*cmd, tr(label), icon, true, shown == n, cx)
+                // Keep direct access to each view even with separate capsules.
+                let separate = t.theme.chrome.glass_tools && labels == 0;
+                let group = if separate {
+                    row().flex_shrink_0().gap(px(8.))
+                } else {
+                    self.plate()
+                };
+                group.id("modes").children(MODES.iter().enumerate().map(
+                    |(n, (cmd, icon, label))| {
+                        let button = self
+                            .press(*cmd, tr(label), icon, true, !separate && shown == n, cx)
+                            .when(separate, |d| d.w_full())
                             .tooltip(tip(tr(cmd)))
                             .when(!editing, |d| {
                                 d.on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
                             })
-                            .highlight(rgba(0), t.hover, false)
-                    }))
+                            .highlight(rgba(0), t.hover, false);
+                        if separate {
+                            self.plate()
+                                .w(px(52.))
+                                .justify_center()
+                                .when(shown == n, |d| d.bg(theme::over(t.pressed, t.tool)))
+                                .child(button)
+                                .into_any_element()
+                        } else {
+                            button.into_any_element()
+                        }
+                    },
+                ))
             }
             Command(c) => {
                 let Some(&(cmd, icon, lit, _)) = command(c) else {
@@ -845,6 +887,9 @@ impl Browser {
             Search if search > 0. => div().id("search").child(self.search_field(search, cx)),
             Search => self.plate().id("search").child(
                 self.press("Find", tool.label(), "magnifyingglass", true, false, cx)
+                    .when(t.theme.chrome.glass_tools && labels == 0, |d| {
+                        d.min_w(px(34.))
+                    })
                     .tooltip(tip(tr("Search this folder")))
                     .on_click(cx.listener(|app, _, w, cx| app.run("Find", w, cx))),
             ),

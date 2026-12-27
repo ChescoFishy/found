@@ -24,6 +24,10 @@ enum Shade {
 /// Room for the sort mark and the chevron.
 pub const COMPACT: f32 = 600.;
 
+fn list_margin() -> f32 {
+    if look().theme.chrome.table { 5. } else { 4. }
+}
+
 impl Pane {
     /// Settle what depends on the width. Called before every drawing.
     pub fn fit(&mut self, width: f32) {
@@ -64,9 +68,21 @@ impl Pane {
             }
             return;
         }
+        let table = look().theme.chrome.table;
         for Column { field, width, on } in self.opts.columns {
             let least =
                 [0., 340., 720., 300., 600., 720., 660.][field] + if searching { 160. } else { 0. };
+            // Leave room for the date and right-aligned size in a native table.
+            let width = if table {
+                match field {
+                    1 | 2 | 5 => width + 21.,
+                    3 => width + 17.,
+                    4 => (width - 19.).max(settings::narrowest(field)),
+                    _ => width,
+                }
+            } else {
+                width
+            };
             if on && room >= least && left >= width {
                 left -= width;
                 self.fields.push((field, width))
@@ -111,7 +127,7 @@ impl Browser {
         let ext = platform::extension(&text).len();
         let harmless =
             self.settings.hide_extensions && platform::can_hide_extension(&name(&e.path));
-        if e.is_dir || harmless || ext == 0 {
+        if t.theme.chrome.table || e.is_dir || harmless || ext == 0 {
             return StyledText::new(text);
         }
         // gpui mixes a translucent color with the one already there.
@@ -196,6 +212,7 @@ impl Browser {
         let rows = p.rows_at(n);
         let e = &rows[j];
         let list = p.opts.mode == 1;
+        let table = t.theme.chrome.table;
         let chosen = p.is_chosen(n, &e.path);
         let near = |j: Option<usize>| {
             j.and_then(|j| rows.get(j))
@@ -288,7 +305,7 @@ impl Browser {
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap(px(7.))
+            .gap(px(if table { 5. } else { 7. }))
             .pr(px(8.))
             .font_family(t.theme.family)
             .font_weight(t.weight(folder))
@@ -300,7 +317,9 @@ impl Browser {
                 1 if compact => platform::date(e.modified, 4),
                 1 => platform::date(e.modified, self.settings.dates),
                 2 => platform::date(e.created, self.settings.dates),
+                3 if e.is_dir && !show_sizes && table => "--".into(),
                 3 if e.is_dir && !show_sizes => "–".into(),
+                3 if table && e.size == Some(0) && !e.size_estimated => tr("Zero bytes").into(),
                 3 => platform::size_text(e.size, e.size_estimated),
                 4 => SharedString::from(platform::kind(e)),
                 5 => platform::date(e.accessed, self.settings.dates),
@@ -311,7 +330,7 @@ impl Browser {
             div()
                 .w(px(width))
                 .flex_shrink_0()
-                .pr(px(10.))
+                .pr(px(if table { 14. } else { 10. }))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -326,6 +345,7 @@ impl Browser {
             .w_full()
             .h(px(height))
             .px(px(if list { 14. } else { 16. }))
+            .when(table && list, |d| d.pl(px(12.)).pr(px(3.)))
             .text_color(ink)
             // In the shape a chosen row has, as in Finder.
             .when_some(back, |d, stripe| {
@@ -361,7 +381,7 @@ impl Browser {
                         } else {
                             "chevron.right"
                         },
-                        9.,
+                        if table { 9.5 } else { 9. },
                         soft,
                     )
                     .id("disclose")
@@ -494,6 +514,37 @@ impl Browser {
             }
         }))
     }
+    /// Fill the space below the files without adding selectable or scrollable rows.
+    fn empty_stripes(&self, count: usize) -> Option<Div> {
+        let t = look();
+        let color = t.stripe.filter(|_| t.theme.chrome.table)?;
+        let Mark::Fill { inset, corner } = t.theme.list.mark else {
+            return None;
+        };
+        let height = theme::row_height_at(self.settings.density, self.settings.zoom);
+        let first_stripe = count + usize::from(count.is_multiple_of(2));
+        let first = list_margin() + first_stripe as f32 * height;
+        let stripes = canvas(
+            |_, _, _| {},
+            move |bounds, _, w, _| {
+                let width = bounds.size.width - px(2. * inset);
+                let mut y = bounds.top() + px(first);
+                while y < bounds.bottom() && width > px(0.) {
+                    let rect =
+                        Bounds::new(point(bounds.left() + px(inset), y), size(width, px(height)));
+                    w.paint_quad(fill(rect, color).corner_radii(px(corner)));
+                    y += px(2. * height);
+                }
+            },
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .child(stripes.size_full()),
+        )
+    }
     /// What a pane shows, without its bar.
     pub fn body(&self, i: usize, cx: &mut Cx) -> Div {
         let p = &self.panes[i];
@@ -503,7 +554,11 @@ impl Browser {
             mode => {
                 let cols = p.columns;
                 let n = p.rows.len();
-                let margin = if mode == 0 { p.grid.margin } else { 4. };
+                let margin = if mode == 0 {
+                    p.grid.margin
+                } else {
+                    list_margin()
+                };
                 let rows = uniform_list(
                     ("files", i),
                     n.div_ceil(cols),
@@ -551,6 +606,9 @@ impl Browser {
                 app.activate(i, cx);
                 app.pinch(e, cx)
             }))
+            .when(p.opts.mode == 1 && p.error.is_none(), |d| {
+                d.children(self.empty_stripes(p.rows.len()))
+            })
             .child(self.swipes(i, cx))
             .child(content)
             .children(self.swipe_arrow(i))

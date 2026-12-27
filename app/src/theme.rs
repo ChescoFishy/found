@@ -48,6 +48,8 @@ impl Mark {
 pub enum GridMark {
     /// A soft plate behind the picture and a filled label under it.
     Plate,
+    /// A gray plate, even when the label has the accent color.
+    NeutralPlate,
     /// The whole cell, name included.
     Cell,
     /// A ring around the picture, and a filled label.
@@ -127,7 +129,20 @@ struct Colors {
     sidebar_selection: u32,
     sidebar_selection_ink: u32,
 }
+/// Layout of the file window, independent of the palette.
+pub struct Chrome {
+    pub sidebar_width: f32,
+    pub glass_tools: bool,
+    pub large_places: bool,
+    pub single_tab: bool,
+    /// Zero keeps the status in the same row as the path.
+    pub status_height: f32,
+    /// A table with a tinted header and stripes through the empty space.
+    pub table: bool,
+    pub gradient: u8,
+}
 pub struct Theme {
+    pub chrome: Chrome,
     pub name: &'static str,
     /// The thought behind it, in one short sentence.
     pub idea: &'static str,
@@ -164,6 +179,15 @@ pub struct Theme {
 /// Found and Lumen share this layout and motion. Lumen overrides only the palette and description.
 const FOUND: Theme = Theme {
     name: "Found",
+    chrome: Chrome {
+        sidebar_width: settings::DEFAULT_SIDEBAR,
+        glass_tools: false,
+        large_places: false,
+        single_tab: true,
+        status_height: 0.,
+        table: false,
+        gradient: 4,
+    },
     idea: "Quiet and native; the files bring the color.",
     colors: [
         Colors {
@@ -429,6 +453,7 @@ fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
         },
         tool: match (theme.modern, dark) {
             (true, false) => rgba(0xFFFFFF_FF),
+            (true, true) if theme.chrome.glass_tools => rgb(0x474747),
             (true, true) if id == 0 => rgb(0x3C3C3C),
             (true, true) => rgb(0x363A42),
             (false, false) => rgba(0x000000_0D),
@@ -532,8 +557,14 @@ impl Look {
         let side = over(self.sidebar, window);
         let sides = [side, over(self.side_top, window)];
         let side_selected = sides.map(|bg| over(self.side_selection, bg));
-        // The toolbar of a modern theme stands on the color of the bar.
-        let head = over(self.head_top, if self.theme.modern { bar } else { window });
+        let head = over(
+            self.head_top,
+            if self.theme.modern {
+                over(self.toolbar_base(), window)
+            } else {
+                window
+            },
+        );
         let selected = over(self.selection, list);
         let surfaces = [
             list,
@@ -618,6 +649,21 @@ impl Look {
             .map(|step| over(part(ink, step as f32 / 10.), color))
             .find(|c| ratio(luminance(*c), on_l) >= 3.)
             .unwrap_or(ink)
+    }
+    pub fn tool_ink(&self, enabled: bool) -> Rgba {
+        match (self.theme.chrome.glass_tools && self.dark, enabled) {
+            (true, true) => rgb(0xFFFFFF),
+            (true, false) if !self.contrast => rgb(0x7A7A7A),
+            (_, true) => self.ink,
+            (_, false) => self.faint,
+        }
+    }
+    pub fn toolbar_base(&self) -> Rgba {
+        if self.theme.chrome.glass_tools && self.dark {
+            rgb(0x2A2A2A)
+        } else {
+            self.bar
+        }
     }
     pub fn toolbar(&self) -> f32 {
         if self.theme.compact { 43. } else { 52. }
@@ -780,6 +826,35 @@ mod tests {
         })
     }
     #[::core::prelude::v1::test]
+    fn saved_theme_numbers_are_stable() {
+        let names = [
+            "Found",
+            "Greenbar",
+            "Contact",
+            "Drift",
+            "Platform",
+            "Celadon",
+            "Cyanotype",
+            "Herbarium",
+            "Overprint",
+            "Twilight",
+            "Broadside",
+            "Lumen",
+            "Finder-like",
+        ];
+        for (id, name) in names.into_iter().enumerate() {
+            assert_eq!(index(name), Some(id));
+        }
+        assert!(listed().any(|(id, theme)| id == 12 && theme.name == "Finder-like"));
+        for dark in [false, true] {
+            let t = resolve(12, dark, false, Touches::default());
+            assert!(folder(&t, 16.).is_none());
+            assert_eq!(t.rows, Rows::Alternating);
+            assert_eq!(t.gradient, 0);
+            assert_eq!(t.theme.list.row, 20.);
+        }
+    }
+    #[::core::prelude::v1::test]
     fn text_can_be_read_in_every_theme() {
         for (id, theme) in all().enumerate() {
             assert_eq!(index(theme.name), Some(id));
@@ -788,7 +863,14 @@ mod tests {
                 let list = over(t.list, window);
                 let bar = over(t.bar, window);
                 let side = over(t.sidebar, window);
-                let head = over(t.head_top, if theme.modern { bar } else { window });
+                let head = over(
+                    t.head_top,
+                    if theme.modern {
+                        over(t.toolbar_base(), window)
+                    } else {
+                        window
+                    },
+                );
                 for (ink, on) in [
                     (t.ink, list),
                     (t.ink, t.panel),
