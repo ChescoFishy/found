@@ -9,6 +9,8 @@ use std::{
 };
 
 mod adjust;
+#[cfg(test)]
+mod checks;
 mod custom;
 pub use custom::{COLORS, Preset, SWATCHES};
 mod folders;
@@ -581,6 +583,11 @@ fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
         look.selection = selection;
     }
     look.touch(touches);
+    // A theme can do without lines between its parts, but a dialog over the
+    // page or a box around a key would not be seen.
+    if look.line.a == 0. {
+        look.line = part(look.ink, 0.16)
+    }
     look.balance_contrast(touches.accent.is_some());
     look
 }
@@ -715,6 +722,9 @@ impl Look {
                 self.panel,
                 over(self.pressed, self.panel),
                 over(self.hover, self.panel),
+                // What was looked for is marked with it in the list.
+                over(self.hover, list),
+                over(self.idle, list),
             ],
             4.5,
         );
@@ -898,6 +908,7 @@ pub fn apply(s: &Settings, trying: Option<usize>, w: &Window) -> Rc<Look> {
     let theme = trying.unwrap_or_else(|| s.theme_in(dark));
     let look = get(theme, dark, s.touches);
     CURRENT.replace(Some(look.clone()));
+    folders::SCALE.set(w.scale_factor());
     look
 }
 

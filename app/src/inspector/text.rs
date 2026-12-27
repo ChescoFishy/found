@@ -1,31 +1,56 @@
 //! The first lines of a file, if it is text. Only a small part is ever read,
 //! and never one that is still in iCloud or waiting for someone to write it.
 use super::code::{self, Ink};
-use std::{io::Read, ops::Range, path::Path};
+use std::{
+    io::Read,
+    ops::Range,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 /// How much is read, how many lines are kept and how long one may get. What
 /// is beyond nobody reads in a preview.
 const BYTES: usize = 64 << 10;
 const LINES: usize = 400;
 const WIDE: usize = 400;
+/// A paragraph is one line to a file.
+const PARAGRAPH: usize = 4000;
 
 pub struct Line {
     pub text: gpui::SharedString,
     pub inks: Vec<(Range<usize>, Ink)>,
+    /// Words that go on below when there is no more room, unlike code.
+    flows: bool,
+}
+/// What one row shows: a line, or as much of it as fits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub line: usize,
+    pub part: Range<usize>,
+    /// How many letters further in it starts, below the words of a list.
+    pub inset: usize,
+}
+#[derive(Default)]
+pub struct Rows {
+    pub all: Vec<Row>,
+    /// The one that takes the most room, by its place.
+    pub widest: usize,
 }
 #[derive(Default)]
 pub struct Text {
     pub lines: Vec<Line>,
-    /// The line that takes the most room, by its place.
-    pub widest: usize,
     /// The file goes on after these.
     pub more: bool,
+    /// The rows for the last width they were asked for, in letters.
+    rows: Mutex<Option<(usize, Arc<Rows>)>>,
 }
 impl Text {
     fn new(text: &str, cut: bool, name: &str) -> Option<Self> {
         // Files from before Mac OS X end their lines like this.
         let old = !text.contains('\n') && text.contains('\r');
         let mut all = text.split(if old { '\r' } else { '\n' }).peekable();
+        let mut painter = code::Painter::new(name);
+        let wide = if painter.is_prose() { PARAGRAPH } else { WIDE };
         let mut lines = vec![];
         let mut more = cut;
         while let Some(line) = all.next() {
@@ -38,23 +63,92 @@ impl Text {
             if cut && last && !lines.is_empty() {
                 break;
             }
-            lines.push(tidy(line))
+            lines.push(tidy(line, wide))
         }
         while lines.last().is_some_and(|l| l.trim().is_empty()) {
             lines.pop();
         }
-        let widest = (0..lines.len()).max_by_key(|i| lines[*i].chars().count())?;
-        let mut painter = code::Painter::new(name);
+        if lines.is_empty() {
+            return None;
+        }
         let lines = lines.into_iter().map(|line| Line {
             inks: painter.line(&line),
+            flows: painter.flows(&line),
             text: line.into(),
         });
         Some(Self {
             lines: lines.collect(),
-            widest,
             more,
+            rows: Mutex::default(),
         })
     }
+    /// The rows for a room that is so many letters wide.
+    pub fn rows(&self, letters: usize) -> Arc<Rows> {
+        let mut last = self.rows.lock().unwrap();
+        if let Some((_, rows)) = last.as_ref().filter(|(l, _)| *l == letters) {
+            return rows.clone();
+        }
+        let mut all = vec![];
+        for (n, line) in self.lines.iter().enumerate() {
+            let room = if line.flows { letters } else { usize::MAX };
+            flow(&line.text, room, |part, inset| {
+                all.push(Row {
+                    line: n,
+                    part,
+                    inset,
+                })
+            })
+        }
+        let long = |row: &Row| {
+            let text = &self.lines[row.line].text[row.part.clone()];
+            row.inset + text.chars().count()
+        };
+        let widest = (0..all.len()).max_by_key(|i| long(&all[*i])).unwrap_or(0);
+        let rows = Arc::new(Rows { all, widest });
+        *last = Some((letters, rows.clone()));
+        rows
+    }
+}
+/// Breaks a line between words, or inside one that is longer than the room.
+fn flow(text: &str, room: usize, mut row: impl FnMut(Range<usize>, usize)) {
+    let room = room.max(8);
+    let mut start = 0;
+    let mut inset = 0;
+    loop {
+        let rest = &text[start..];
+        let Some((end, _)) = rest.char_indices().nth(room - inset) else {
+            return row(start..text.len(), inset);
+        };
+        // The gap may be right after the last letter that fits.
+        let begins = rest.len() - rest.trim_start().len();
+        let gap = rest[begins..]
+            .char_indices()
+            .take_while(|(at, _)| begins + at <= end)
+            .filter(|(_, c)| *c == ' ')
+            .last()
+            .map(|(at, _)| begins + at);
+        let end = gap.unwrap_or(end);
+        row(start..start + rest[..end].trim_end().len(), inset);
+        start += end;
+        start += text[start..].len() - text[start..].trim_start().len();
+        if start == text.len() {
+            return;
+        }
+        inset = hang(text).min(room / 2);
+    }
+}
+/// How far in the words of a line start, after the mark of a list or a quote.
+fn hang(text: &str) -> usize {
+    let words = text.trim_start();
+    let before = text.chars().count() - words.chars().count();
+    let mark = words.split(' ').next().unwrap_or_default();
+    let digits = mark.trim_end_matches(['.', ')']);
+    let numbered = digits.len() + 1 == mark.len()
+        && digits.len() <= 3
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit());
+    let marked = matches!(mark, "-" | "*" | "+" | ">" | "•") || numbered;
+    before + if marked { mark.chars().count() + 1 } else { 0 }
 }
 
 /// The first few lines as one piece, for a small sheet among the icons.
@@ -87,11 +181,11 @@ fn shorten(text: &Text) -> Start {
 }
 
 /// Tabs become spaces, and what would hide or turn the text around is shown.
-fn tidy(line: &str) -> String {
-    let mut out = String::with_capacity(line.len().min(WIDE * 2));
+fn tidy(line: &str, most: usize) -> String {
+    let mut out = String::with_capacity(line.len().min(most * 2));
     let mut wide = 0;
     for c in line.trim_end().chars() {
-        if wide >= WIDE {
+        if wide >= most {
             out.push('…');
             break;
         }
@@ -303,13 +397,57 @@ mod tests {
         assert_eq!(lines("ab\tc"), ["ab  c"]);
         assert_eq!(lines("if \u{202E}x"), ["if \u{FFFD}x"]);
         let long = lines(&"x".repeat(5000));
-        assert_eq!(long[0].chars().count(), WIDE + 1);
+        assert_eq!(long[0].chars().count(), PARAGRAPH + 1);
+        let long = Text::new(&"x".repeat(5000), false, "a.rs").unwrap();
+        assert_eq!(long.lines[0].text.chars().count(), WIDE + 1);
         let many = Text::new(&"x\n".repeat(LINES + 5), false, "a").unwrap();
         assert!(many.more && many.lines.len() == LINES);
         let whole = Text::new(&"x\n".repeat(LINES), false, "a").unwrap();
         assert!(!whole.more && whole.lines.len() == LINES);
         let cut = Text::new("whole\npar", true, "a").unwrap();
         assert!(cut.more && cut.lines.len() == 1);
+    }
+    fn rows(text: &str, name: &str, letters: usize) -> Vec<String> {
+        let text = Text::new(text, false, name).unwrap();
+        let rows = text.rows(letters);
+        let shown = |r: &Row| " ".repeat(r.inset) + &text.lines[r.line].text[r.part.clone()];
+        rows.all.iter().map(shown).collect()
+    }
+    #[::core::prelude::v1::test]
+    fn words_go_on_below_and_code_does_not() {
+        let said = "one two three four";
+        assert_eq!(rows(said, "a.md", 9), ["one two", "three", "four"]);
+        assert_eq!(rows(said, "readme", 8), ["one two", "three", "four"]);
+        assert_eq!(rows(said, "a.rs", 9), [said]);
+        assert_eq!(rows(said, "a.csv", 9), [said]);
+        // Exactly as much as there is room for.
+        assert_eq!(rows("12345678", "a.txt", 8), ["12345678"]);
+        assert_eq!(rows("12345678 9", "a.txt", 8), ["12345678", "9"]);
+        // Longer than the room, and letters of more than one byte.
+        assert_eq!(rows("ñandúñandú é", "a.txt", 8), ["ñandúñan", "dú é"]);
+        // Below the words of a list, not below its mark.
+        assert_eq!(rows("- one two three", "a.md", 9), ["- one two", "  three"]);
+        assert_eq!(rows("12. one two", "a.md", 9), ["12. one", "    two"]);
+        assert_eq!(rows("a\n\nb", "a.md", 9), ["a", "", "b"]);
+        // Code and tables in Markdown stay as they are.
+        let code = "```\nlet a = 1 + 2;\n```\n| a | b | c |";
+        assert_eq!(rows(code, "a.md", 9), code.split('\n').collect::<Vec<_>>());
+    }
+    #[::core::prelude::v1::test]
+    fn no_width_loses_a_word() {
+        let said =
+            "  - Año nuevo, vida nueva:   https://example.com/a/long/one 日本語のテキスト fin.";
+        for letters in 0..90 {
+            let text = Text::new(said, false, "a.md").unwrap();
+            let rows = text.rows(letters);
+            let all: String = rows.all.iter().map(|r| &said[r.part.clone()]).collect();
+            let bare = |s: &str| s.replace(' ', "");
+            assert_eq!(bare(&all), bare(said), "{letters}");
+            for r in &rows.all {
+                let long = r.inset + said[r.part.clone()].chars().count();
+                assert!(long <= letters.max(8), "{letters}: {long}")
+            }
+        }
     }
     #[::core::prelude::v1::test]
     fn a_small_sheet_keeps_colors_on_their_words() {

@@ -3,10 +3,10 @@ use super::*;
 
 // The folder drawings share a 100-point square. Keeping vector source in
 // memory lets gpui cache the raster for each theme and appearance by image ID.
-fn drawing(id: usize, dark: bool, small: bool) -> Arc<Image> {
+fn drawing(id: usize, dark: bool, small: bool) -> String {
     let shade = |day, night| if dark { night } else { day };
     let front = shade(0x3F9464, 0x4E9E71);
-    let shape=match id{
+    match id{
         1=>format!(r##"<path fill="#235237" d="M5 87V15Q5 12 8 12H38L45 20H95V87Z"/>
             <path fill="#e4f0e4" d="M10 23H90V45H10Z"/>
             <path stroke="#aacdb3" stroke-width="4" d="M10 26H90M10 34H90"/>
@@ -53,34 +53,73 @@ fn drawing(id: usize, dark: bool, small: bool) -> Arc<Image> {
         10=>format!(r##"<path fill="#606060" d="M4 86V14H40L48 22H96V86Z"/><rect fill="#f7f7f7" x="9" y="28" width="82" height="22"/><path fill="#{:06x}" d="M2 39H98L96 86H4Z"/>"##,shade(0x919191,0xacacac)),
         _=>format!(r##"<path fill="#{:06x}" d="M5 82V20Q5 12 13 12H34L45 22H87Q95 22 95 30V82Z"/>
             <rect fill="#{:06x}" x="3" y="33" width="94" height="55" rx="8"/>"##,shade(0x245568,0x36717F),shade(0x448292,0x72A9B2)),
-    };
-    image(&shape)
+    }
+}
+/// The drawing of a theme that has its own folder.
+pub(super) fn shape(look: &Look, small: bool) -> Option<String> {
+    match look.theme.chrome.folder {
+        Some(own) => Some(own(look.dark, small)),
+        // The first ten have theirs above.
+        None if !look.theme.modern && (1..=10).contains(&look.id) => {
+            Some(drawing(look.id, look.dark, small))
+        }
+        None => None,
+    }
 }
 /// What takes the place of macOS's folder, for themes that draw their own.
 pub fn folder(look: &Look, side: f32) -> Option<Arc<Image>> {
-    /// By theme, for dark or not, small or not.
-    type Drawn = HashMap<(usize, bool, bool), Arc<Image>>;
+    /// By theme, for dark or not, small or not, and how many pixels across.
+    type Drawn = HashMap<(usize, bool, bool, u32), Option<Arc<Image>>>;
     thread_local! {
         static ART: RefCell<Drawn> = RefCell::default();
     }
-    let own = look.theme.chrome.folder;
-    // The first ten have theirs above.
-    if own.is_none() && (look.theme.modern || !(1..=10).contains(&look.id)) {
-        return None;
-    }
-    let (dark, small) = (look.dark, side <= 32.);
-    Some(ART.with_borrow_mut(|art| {
-        art.entry((look.id, dark, small))
-            .or_insert_with(|| match own {
-                Some(shape) => image(&shape(dark, small)),
-                None => drawing(look.id, dark, small),
-            })
+    let (dark, pixels) = (look.dark, raster(side * SCALE.get()));
+    ART.with_borrow_mut(|art| {
+        art.entry((look.id, dark, side <= SMALL, pixels))
+            .or_insert_with(|| shape(look, side <= SMALL).map(|s| image(&s, pixels)))
             .clone()
-    }))
+    })
 }
-fn image(shape: &str) -> Arc<Image> {
+/// The size of a row, where details are only noise.
+const SMALL: f32 = 32.;
+thread_local! {
+    /// Pixels for each point where the window is that is being drawn.
+    pub(super) static SCALE: Cell<f32> = const { Cell::new(2.) };
+}
+/// How many pixels across a folder is drawn. A picture loses thin lines when it
+/// is shrunk a lot and gets a dark rim when it is shrunk a little, so one in a
+/// row has just what it needs. Of large ones there are a few, for the slider.
+fn raster(pixels: f32) -> u32 {
+    const LARGE: [u32; 7] = [96, 128, 192, 256, 384, 512, 800];
+    let exact = pixels.round().max(1.) as u32;
+    if exact <= 64 {
+        return exact;
+    }
+    LARGE.into_iter().find(|&w| exact <= w).unwrap_or(800)
+}
+fn image(shape: &str, pixels: u32) -> Arc<Image> {
+    // gpui makes twice as many of it.
+    let width = pixels as f32 / 2.;
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 100 100">{shape}</svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{width}" viewBox="0 0 100 100">{shape}</svg>"#
     );
     Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Neither blurred nor so large that lines get lost.
+    #[::core::prelude::v1::test]
+    fn folders_are_drawn_near_the_size_they_have() {
+        for pixels in 11..=64 {
+            assert_eq!(raster(pixels as f32), pixels);
+        }
+        for pixels in 65..=512 {
+            let drawn = raster(pixels as f32);
+            assert!(
+                (pixels..=pixels * 3 / 2).contains(&drawn),
+                "{pixels}: {drawn}"
+            );
+        }
+    }
 }

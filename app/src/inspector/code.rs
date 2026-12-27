@@ -132,6 +132,7 @@ pub struct Painter {
     family: Option<Family>,
     /// Headings are all there is to see in Markdown.
     headings: bool,
+    prose: bool,
     fenced: bool,
     open: Option<(&'static str, Ink)>,
 }
@@ -142,9 +143,24 @@ impl Painter {
             headings: [".md", ".markdown", ".mdx"]
                 .iter()
                 .any(|end| name.ends_with(end)),
+            // README and LICENSE have no ending.
+            prose: family(name).is_none()
+                && (!name.trim_start_matches('.').contains('.')
+                    || [".txt", ".text", ".rst", ".adoc", ".org"]
+                        .iter()
+                        .any(|end| name.ends_with(end))),
             fenced: false,
             open: None,
         }
+    }
+    /// Words meant for people, where a line is a paragraph.
+    pub fn is_prose(&self) -> bool {
+        self.headings || self.prose
+    }
+    /// Whether the line that was just painted may go on below.
+    pub fn flows(&self, text: &str) -> bool {
+        let text = text.trim_start();
+        self.is_prose() && !(self.headings && (self.fenced || text.starts_with(['|', '`'])))
     }
     pub fn line(&mut self, text: &str) -> Vec<(Range<usize>, Ink)> {
         if self.headings {
