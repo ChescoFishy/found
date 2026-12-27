@@ -273,6 +273,18 @@ impl Stage {
             places: app.panes.iter().map(|p| p.path().to_owned()).collect(),
         })
     }
+    /// What the disk says about a change can take a moment.
+    fn check_soon(&mut self, checks: &Checks) -> Result<(), String> {
+        let since = Instant::now();
+        while let Err(why) = self.check(checks) {
+            if since.elapsed() > Duration::from_millis(1500) {
+                return Err(why);
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            self.rest()?
+        }
+        Ok(())
+    }
     /// Do one step, wait until all of it is done, and look at everything.
     pub fn checked(&mut self, step: &str, wait: bool, checks: &mut Checks) -> Result<(), String> {
         self.keep_window();
@@ -288,15 +300,7 @@ impl Stage {
             return Ok(());
         }
         self.rest()?;
-        // What the disk says about a change can take a moment.
-        let since = Instant::now();
-        while let Err(why) = self.check(checks) {
-            if since.elapsed() > Duration::from_millis(1500) {
-                return Err(why);
-            }
-            std::thread::sleep(Duration::from_millis(30));
-            self.rest()?
-        }
+        self.check_soon(checks)?;
         let after = self.look();
         let plain = match step.split_once(':') {
             Some(("type", _)) => true,
@@ -371,7 +375,7 @@ impl Stage {
             }
             self.with(|app, w, cx| app.run(cmd, w, cx));
             self.rest()?;
-            self.check(checks)?;
+            self.check_soon(checks)?;
             let trouble = self.cx.read_entity(&self.app, |app, _| {
                 let said = app.message.as_ref().map(|m| m.0.clone());
                 (app.panel == "Error").then(|| format!("{:?}, {said:?}", app.trouble))
