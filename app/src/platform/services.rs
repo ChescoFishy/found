@@ -205,6 +205,44 @@ impl Reading {
         Some(std::mem::take(&mut self.files))
     }
 }
+/// A new and empty folder on the same disk as `path`, for what will take its
+/// place. macOS clears away one that is left behind.
+pub fn folder_beside(path: &Path) -> Result<PathBuf, String> {
+    use objc2_foundation::{NSSearchPathDirectory, NSSearchPathDomainMask};
+    autoreleasepool(|_| {
+        let url = file_url(path, true).ok_or_else(|| tr("Something unexpected went wrong."))?;
+        let made = NSFileManager::defaultManager()
+            .URLForDirectory_inDomain_appropriateForURL_create_error(
+                NSSearchPathDirectory::ItemReplacementDirectory,
+                NSSearchPathDomainMask::UserDomainMask,
+                Some(&url),
+                true,
+            )
+            .map_err(|e| e.localizedDescription().to_string())?;
+        let path = made.path().map(|p| PathBuf::from(p.to_string()));
+        path.ok_or_else(|| tr("Something unexpected went wrong."))
+    })
+}
+/// In hexadecimal, as `shasum -a 256` writes it.
+pub fn sha256(bytes: &[u8]) -> String {
+    unsafe extern "C" {
+        // Of CommonCrypto, which is a part of the system library.
+        fn CC_SHA256(data: *const libc::c_void, len: u32, out: *mut u8) -> *mut u8;
+    }
+    let mut out = [0; 32];
+    let len = u32::try_from(bytes.len()).expect("downloads are smaller than a gigabyte");
+    // It reads `len` bytes and writes 32.
+    unsafe { CC_SHA256(bytes.as_ptr().cast(), len, out.as_mut_ptr()) };
+    out.iter().map(|b| format!("{b:02x}")).collect()
+}
+/// "26.1.0", in the way `update::feed` compares versions.
+pub fn macos() -> String {
+    let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    format!("{}.{}.{}", v.majorVersion, v.minorVersion, v.patchVersion)
+}
+pub fn visit(url: &str) {
+    launch(vec![url.into()])
+}
 /// Hand over to `open`, which starts apps and says so itself if it can't.
 fn launch(args: Vec<std::ffi::OsString>) {
     std::thread::spawn(move || {

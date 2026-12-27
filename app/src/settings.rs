@@ -246,6 +246,12 @@ pub struct Settings {
     pub side_resized: bool,
     /// User-customized command shortcuts (command name -> GPUI keystroke or "" for unbound).
     pub shortcuts: HashMap<String, String>,
+    /// Do not look for updates without being asked.
+    pub no_updates: bool,
+    /// When Found last looked, in seconds since 1970.
+    pub looked: u64,
+    /// The version that should not be offered again.
+    pub skipped: String,
     #[serde(skip)]
     pub access_epoch: u64,
 }
@@ -280,6 +286,9 @@ impl Default for Settings {
             side_width: DEFAULT_SIDEBAR,
             side_resized: false,
             shortcuts: Default::default(),
+            no_updates: false,
+            looked: 0,
+            skipped: String::new(),
             access_epoch: 0,
         }
     }

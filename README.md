@@ -38,6 +38,21 @@ Needs [uv](https://docs.astral.sh/uv/), which fetches dmgbuild. The image holds 
 
 The installer is for Apple silicon and macOS 14 or later. It is not notarized, which needs an Apple Developer certificate: on another Mac, macOS blocks the first launch until it is allowed in System Settings > Privacy & Security > Open Anyway.
 
+## Updates
+
+Once a day Found looks for a new release on GitHub and says so in the corner of its windows. Found > Check for Updates… asks right away, and Settings > General turns the daily look off. Installing takes one click: Found downloads the release, checks it, takes its own place on the disk and opens again with the same windows.
+
+The check is what keeps it safe. A download only counts if its size and SHA-256 match `update.json`, its version is newer than the one that runs, and it is signed with the key of Found, whose fingerprint is `SIGNER` in `app/src/update/feed.rs`. `update.rs` holds the steps, `update/sheet.rs` what they look like. An app built with `--debug` takes another feed from `FOUND_UPDATE_FEED`, such as `file:///tmp/update.json`.
+
+To publish a release, raise the version in `app/Cargo.toml` and `app/resources/Info.plist`, write `notes/<version>.en.md` and `.es.md`, commit, push, and then:
+
+```sh
+scripts/release.sh --dry-run   # only makes the files, in build/release/<version>
+scripts/release.sh             # the same, and publishes them
+```
+
+It signs with the key in `~/Library/Application Support/Found Signing`, made once with `scripts/make-signing-key.sh`. Keep a copy of that folder: without it no installed Found can be updated anymore. The signature also lets macOS remember the permissions of Found from one version to the next.
+
 ## Beyond Finder
 
 - Two panes side by side (⇧⌘2), with F5 to copy and F6 to move across

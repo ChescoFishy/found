@@ -334,7 +334,10 @@ impl Browser {
         if self.panel == "Sidebar Name" && matches!(cmd, "Dismiss" | "Ask to Reset") {
             self.accept_name(true, w, cx);
         }
-        if self.customize(cmd, w, cx) || self.workspace_action(cmd, w, cx) {
+        if self.update_command(cmd, w, cx)
+            || self.customize(cmd, w, cx)
+            || self.workspace_action(cmd, w, cx)
+        {
             return;
         }
         if let Some(theme) = theme::index(cmd) {

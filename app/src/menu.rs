@@ -68,6 +68,7 @@ const BAR: &[(&str, &[Line])] = &[
         "Found",
         &[
             Item("About Found", ""),
+            Item("Check for Updates…", ""),
             Item("Welcome to Found", ""),
             Rule,
             Item("Settings…", "cmd-,"),
@@ -203,6 +204,7 @@ const BAR: &[(&str, &[Line])] = &[
 /// What still means something with settings in front.
 const ALWAYS: &[&str] = &[
     "About Found",
+    "Check for Updates…",
     "Welcome to Found",
     "Settings…",
     "Hide Found",
@@ -573,6 +575,10 @@ pub fn install(cx: &mut App) {
             launch(Tabs::new(folder), cx)
         }
         "Settings…" => Browser::open_settings("General", cx),
+        "Check for Updates…" => {
+            let folder = cx.global::<Settings>().first_folder();
+            launch_and(Tabs::new(folder), Some(run.0), cx)
+        }
         "Welcome to Found" => intro::open(None, cx),
         "Hide Found" => cx.hide(),
         "Hide Others" => cx.hide_other_apps(),

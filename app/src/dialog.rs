@@ -327,6 +327,7 @@ impl Browser {
                 // Deleting for good takes a click.
                 "Confirm" if self.asks_to_delete() => {}
                 "Confirm" => self.run("Keep Both", w, cx),
+                update::PANEL => self.accept_update(w, cx),
                 "Error" | "About Found" => self.dismiss(w, cx),
                 _ => self.accept(w, cx),
             },
@@ -379,7 +380,7 @@ impl Browser {
         let first = self.questions.front();
         first.is_some_and(|(q, _)| matches!(q.work, Work::Delete(..)))
     }
-    pub fn dialog(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+    pub fn dialog(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
         if customize::is_panel(self.panel) || self.panel == "Sidebar Name" {
             return self.customize_panel(cx);
         }
@@ -400,9 +401,10 @@ impl Browser {
                 )
                 .child(close(cx)),
             "Batch Rename" => self.batch_sheet(w, cx),
+            update::PANEL => self.update_sheet(w, cx),
             "View Options" => div().child(self.view_options(w, cx)),
             _ => {
-                let version = env!("CARGO_PKG_VERSION");
+                let version = update::VERSION;
                 let words = format!("{}\n{version}", tr("File manager for macOS"));
                 self.message_box("folder.fill", "Found".into(), words)
                     .child(close(cx))

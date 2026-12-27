@@ -508,7 +508,7 @@ impl Browser {
         self.rename(vec![made], w, cx)
     }
     /// Dialogs, popovers and the palette. What is typed in place has none.
-    fn floating(&self, w: &Window, cx: &mut Cx) -> Vec<AnyElement> {
+    fn floating(&self, w: &mut Window, cx: &mut Cx) -> Vec<AnyElement> {
         let quick = look().theme.quick;
         // The window can still be moved by its top with something over it. The
         // sheet for the toolbar begins below that.

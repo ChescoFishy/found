@@ -42,6 +42,10 @@ impl Jobs {
         self.running.iter().all(|j| j.step == Step::New)
             && matches!(stack.last(), Some(Work::Layout(kept)) if kept.name() == "Edit Sidebar")
     }
+    /// Something is still being done to files.
+    pub fn is_busy(&self) -> bool {
+        self.running.iter().any(|j| !j.done)
+    }
     pub fn can(&self, redo: bool) -> bool {
         self.running.iter().any(|j| j.step != Step::New)
             || !if redo { &self.redo } else { &self.undo }.is_empty()
@@ -472,9 +476,11 @@ impl Browser {
                 (j.id, j.title.clone(), detail, left, part, j.done)
             })
             .collect();
-        if jobs.is_empty() {
+        let news = self.update_card(cx);
+        if jobs.is_empty() && news.is_none() {
             return None;
         }
+        let busy = !jobs.is_empty();
         let small = || div().text_size(px(11.)).text_color(t.soft);
         let lines = jobs
             .into_iter()
@@ -544,17 +550,16 @@ impl Browser {
             .shadow_lg()
             .occlude()
             .children(lines.collect::<Vec<_>>());
+        let card = theme::arrive(card, "progress", point(0., 7.), t.theme.standard);
         Some(
-            div()
+            col()
                 .absolute()
                 .right(px(14.))
-                .bottom(px(42.))
-                .child(theme::arrive(
-                    card,
-                    "progress",
-                    point(0., 7.),
-                    t.theme.standard,
-                )),
+                // Above the bars at the bottom.
+                .bottom(px(42. + t.theme.chrome.status_height))
+                .gap(px(8.))
+                .children(news)
+                .when(busy, |d| d.child(card)),
         )
     }
 }

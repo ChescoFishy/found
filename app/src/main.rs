@@ -24,6 +24,7 @@ mod session;
 mod settings;
 mod swipe;
 mod theme;
+mod update;
 mod view;
 use browser::Pane;
 use found_core::listing::{self, Entry, Order, SortBy};
@@ -160,6 +161,8 @@ impl Browser {
             }
         })
         .detach();
+        cx.observe_global::<update::Updates>(|_, cx| cx.notify())
+            .detach();
         cx.observe_window_bounds(w, |app, w, cx| app.placed(w, cx))
             .detach();
         cx.observe_window_appearance(w, |_, _, cx| {
@@ -330,6 +333,7 @@ fn main() {
         cx.set_global(session::Shelf::default());
         cx.set_global(session::Windows::default());
         cx.set_global(jobs::Jobs::default());
+        cx.set_global(update::Updates::default());
         let data = cx.background_executor().spawn(async move {
             locale::init();
             let mut settings = Settings::read();
@@ -354,6 +358,7 @@ fn main() {
             cx.update(|cx| {
                 cx.set_global(settings);
                 menu::install(cx);
+                update::start(cx);
                 if greet {
                     return intro::open(Some(windows), cx);
                 }

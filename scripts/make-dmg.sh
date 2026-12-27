@@ -12,7 +12,8 @@ dmg="build/Found-$version.dmg"
 rm -f "$dmg"
 uvx --from dmgbuild==2.0.0 dmgbuild -s assets/dmg/settings.py -D app="$stage/Found.app" Found "$dmg"
 if [[ -n "${FOUND_SIGN_IDENTITY:-}" ]]; then
-    codesign --force --sign "$FOUND_SIGN_IDENTITY" "$dmg"
+    codesign --force --sign "$FOUND_SIGN_IDENTITY" \
+        ${FOUND_SIGN_KEYCHAIN:+--keychain "$FOUND_SIGN_KEYCHAIN"} "$dmg"
 fi
 # The app has to come out of the image as it went in.
 mount=$(mktemp -d)
@@ -24,5 +25,12 @@ if [[ ! "$signed" =~ flags=[^\ ]*runtime ]]; then
     echo "The app is not signed with the hardened runtime" >&2
     exit 1
 fi
-rm -rf "$stage"
+if [[ -n "${FOUND_KEEP_APP:-}" ]]; then
+    # scripts/release.sh goes on with the app, and looks through the image.
+    rm -rf build/dmg.contents
+    mkdir build/dmg.contents
+    cp "$mount/.DS_Store" "$mount/.background.tiff" build/dmg.contents/
+else
+    rm -rf "$stage"
+fi
 echo "Made $dmg ($(du -h "$dmg" | cut -f1 | tr -d ' '))"

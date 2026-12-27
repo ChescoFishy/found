@@ -243,6 +243,24 @@ impl Browser {
                 tr("Toolbar:"),
                 row().child(button(tr("Customize Toolbar…"), "Customize Toolbar…", cx)),
             )
+            .section(tr("Updates"))
+            .toggle(
+                "updates",
+                tr("Look for updates every day"),
+                !s.no_updates,
+                cx,
+                |app, _, cx| app.set(cx, |s| s.no_updates = !s.no_updates),
+            )
+            .status(
+                trf("Version %@", &[&update::VERSION]),
+                String::new(),
+                tr("Check for Updates…"),
+                "Check for Updates…",
+                cx,
+            )
+            .note(tr(
+                "Found looks on GitHub. It sends nothing about you or your files.",
+            ))
     }
     fn views_page(&self, cx: &mut Cx) -> Form {
         let rows = |app: &Browser| {
@@ -825,6 +843,9 @@ impl Browser {
     /// Commands while settings are in front. What is about files or a window
     /// with files goes to the one last used.
     pub fn run_in_settings(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
+        if self.update_command(cmd, w, cx) {
+            return;
+        }
         match cmd {
             "Ask to Reset" | "Reset Sidebar" if self.page == Some("Sidebar") => {
                 self.leave_field(w, cx);

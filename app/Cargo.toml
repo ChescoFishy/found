@@ -1,6 +1,6 @@
 [package]
 name = "found-gpui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 [dependencies]
 gpui = "0.3.0"
@@ -9,7 +9,7 @@ found-core = { path = "../core" }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "block2", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDate", "NSDateFormatter", "NSByteCountFormatter", "NSFormatter", "NSDictionary",
-    "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObjCRuntime", "NSObject", "NSPropertyList", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUserDefaults", "NSValue",
+    "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObjCRuntime", "NSObject", "NSPathUtilities", "NSProcessInfo", "NSPropertyList", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUserDefaults", "NSValue",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "block2", "bitflags", "objc2-core-foundation", "objc2-uniform-type-identifiers", "NSAccessibility", "NSAccessibilityConstants", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSCell", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSFontDescriptor",
