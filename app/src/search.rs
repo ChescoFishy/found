@@ -173,9 +173,28 @@ fn completions(last: &str) -> Vec<String> {
         .map(|v| format!("{key}{v}"))
         .collect()
 }
+/// The last word being typed, unless it is inside quotes or after a space.
+fn tail(text: &str) -> &str {
+    if text.ends_with(char::is_whitespace) {
+        return "";
+    }
+    let Some(last) = engine::parts(text).pop() else {
+        return "";
+    };
+    let token = &text[last.range];
+    if token.starts_with('"')
+        || last
+            .filter
+            .as_ref()
+            .is_some_and(|f| matches!(f, Filter::Text(_)))
+    {
+        return "";
+    }
+    token
+}
 /// Filters to go on with, as they are typed.
 fn suggestions(text: &str) -> Vec<String> {
-    let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
+    let last = tail(text);
     let known = completions(last);
     if !known.is_empty() {
         return known;
@@ -197,7 +216,7 @@ fn suggestions(text: &str) -> Vec<String> {
 }
 /// The text with a suggestion in it, in place of its own beginning.
 fn suggested(text: &str, pick: &str) -> String {
-    let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
+    let last = tail(text);
     let begun = !last.is_empty() && fold(pick).starts_with(&fold(last));
     let kept = if begun {
         &text[..text.len() - last.len()]
@@ -254,13 +273,8 @@ impl Browser {
             return self.rank_palette(text, cx);
         }
         self.search_for(text, cx);
-        let last = self
-            .input
-            .read(cx)
-            .content
-            .rsplit(char::is_whitespace)
-            .next()
-            .unwrap_or("");
+        let raw = self.input.read(cx).content.to_string();
+        let last = tail(&raw);
         let choices = if last.contains(':')
             && engine::parts(last)
                 .first()
@@ -1079,5 +1093,8 @@ mod tests {
         assert_eq!(suggested("main", "ext:"), "main ext:");
         assert_eq!(suggested("", "today"), "today ");
         assert_eq!(suggested("main ", ">10mb"), "main >10mb ");
+        assert_eq!(tail("text:\"use kind:"), "");
+        assert_eq!(tail("\"use kind:"), "");
+        assert_eq!(tail("text:\"use kind:\" kind:im"), "kind:im");
     }
 }

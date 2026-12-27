@@ -115,6 +115,8 @@ task "a folder that is there again" Projects/later window:new go:Projects "run:N
 task "text in files" $orbit key:cmd-f "type:text:constant" wait:600 'expect:of 1 at' \
     key:down key:cmd-enter wait:400 'expect:/orbit/src' 'expect:cursor "lib.rs"'
 task "quoted text in files" $orbit key:cmd-f 'type:text:"pull on" ext:rs' wait:600 key:down 'expect:cursor "lib.rs"'
+task "a quoted filter stays literal" $orbit key:cmd-f 'type:text:"use kind:' wait:400 key:down \
+    'expect:panel ""' 'expect:query "text:\"use kind:"'
 task "text not typed yet" $orbit key:cmd-f "type:notes text:" wait:600 key:down 'expect:cursor "notes.txt"'
 # What comes before the answer to what was typed.
 task "nothing found is not everything" $orbit type:zq key:cmd-a 'expect:chosen 0'
