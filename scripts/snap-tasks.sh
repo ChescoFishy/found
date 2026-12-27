@@ -86,6 +86,9 @@ task "a column one went into is kept up to date" Projects "menu:as Columns" sele
 task "a pasted name keeps its accents" Documents "select:Résumé.pdf" menu:Copy go:Desktop menu:Paste \
     wait:500 'expect:"Desktop/Résumé.pdf"'
 task "a field without any room" $orbit key:shift-cmd-2 size:415x700 key:shift-cmd-g 'expect:panel "Go to Folder"'
+task "a folder that is there again" Projects/later window:new go:Projects "run:New Folder" wait:500 \
+    type:later key:enter wait:500 go:Projects/later "run:New File" wait:500 key:escape wait:300 \
+    window:0 'expect:"Projects/later" of 1'
 # What comes before the answer to what was typed.
 task "nothing found is not everything" $orbit type:zq key:cmd-a 'expect:chosen 0'
 task "return before the results" $orbit key:cmd-f type:main wait:600 key:cmd-a "type:config" \

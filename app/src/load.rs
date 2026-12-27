@@ -210,14 +210,15 @@ impl Browser {
         panes
     }
     /// The same after work in another window. What was found by a search can be
-    /// anywhere, and is not watched.
+    /// anywhere and is not watched, nor is a folder that was not there.
     pub fn changed_elsewhere(&mut self, moves: &Moves, cx: &mut Cx) {
         if self.page.is_some() {
             return;
         }
         let went = self.follow_moves(moves, cx);
         for i in 0..self.panes.len() {
-            if went.contains(&i) || !self.panes[i].query.is_empty() {
+            let p = &self.panes[i];
+            if went.contains(&i) || !p.query.is_empty() || p.error.is_some() {
                 self.load(i, cx)
             }
         }
