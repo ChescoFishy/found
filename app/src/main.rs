@@ -8,6 +8,7 @@ mod customize;
 mod dialog;
 mod drag;
 mod files;
+mod history;
 mod icons;
 mod input;
 mod inspector;
@@ -89,6 +90,8 @@ struct Browser {
     /// Where the line between two panes is, as a part of the whole.
     split: f32,
     grab: Option<view::Grab>,
+    /// Back or Forward is kept down, until its list opens.
+    held: Option<Task<()>>,
     /// Slider currently receiving arrow-key adjustments.
     active_slider: Option<view::Slider>,
     /// Accumulator while a two-finger trackpad pinch gesture is active.
@@ -220,6 +223,7 @@ impl Browser {
             info_open: 0.,
             split: 0.5,
             grab: None,
+            held: None,
             active_slider: None,
             pinch: None,
             zoom_bar: None,

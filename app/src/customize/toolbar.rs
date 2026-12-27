@@ -707,8 +707,20 @@ impl Browser {
                             .when(t.capsules() && labels == 0, |d| d.min_w(px(35.5)));
                         way.tooltip(tip(tr(cmd)))
                             .when(!editing, |d| {
-                                d.on_click(cx.listener(move |app, _, w, cx| {
-                                    if app.enabled(cmd) {
+                                d.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |app, _, w, cx| {
+                                        app.held = Some(app.hold(forward, w, cx))
+                                    }),
+                                )
+                                .on_mouse_up_out(
+                                    MouseButton::Left,
+                                    cx.listener(|app, _, _, _| app.held = None),
+                                )
+                                .on_click(cx.listener(move |app, e: &ClickEvent, w, cx| {
+                                    // Held long enough, the list was the answer.
+                                    let held = app.held.take().is_none();
+                                    if app.enabled(cmd) && (e.is_keyboard() || !held) {
                                         app.run(cmd, w, cx)
                                     }
                                 }))
@@ -1008,15 +1020,30 @@ impl Browser {
         }
         m.open(w, cx)
     }
+    /// An arrow kept down shows where it leads, as in Finder.
+    fn hold(&self, forward: bool, w: &Window, cx: &mut Cx) -> Task<()> {
+        cx.spawn_in(w, async move |this, cx| {
+            let long = std::time::Duration::from_millis(400);
+            cx.background_executor().timer(long).await;
+            let _ = this.update_in(cx, |app, w, cx| {
+                app.held = None;
+                app.history_menu(forward, w, cx)
+            });
+        })
+    }
     /// The folders behind the arrows, the nearest first.
     fn history_menu(&mut self, forward: bool, w: &Window, cx: &mut Cx) {
         let mut m = Choices::default();
-        for (n, path) in self.pane().history.along(forward).enumerate().take(15) {
-            m.add(paths::shown(path), move |app, _, cx| {
+        let along = self.pane().history.along(forward).take(15);
+        let along: Vec<_> = along.map(|p| p.as_path()).collect();
+        for (n, (name, inside)) in paths::told_apart(&along).into_iter().enumerate() {
+            m.add(paths::titled(name, inside), move |app, _, cx| {
                 app.step_by(forward, n + 1, cx)
             });
         }
-        m.open(w, cx)
+        if !along.is_empty() {
+            m.open(w, cx)
+        }
     }
     fn shortcut_menu(&mut self, path: PathBuf, w: &Window, cx: &mut Cx) {
         let mut m = Choices::default();

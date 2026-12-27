@@ -86,6 +86,9 @@ impl Pane {
         }
         self.anchor = self.anchor.or(self.cursor);
         browser::replace_rows(self, rows, cx);
+        if !self.loading {
+            self.settle(index)
+        }
         if std::mem::take(&mut self.reveal)
             && let Some(i) = self.cursor
         {
@@ -198,6 +201,16 @@ impl Browser {
                 let i = app.panes.iter().position(|p| p.ticket == ticket)?;
                 let p = &mut app.panes[i];
                 p.loading = false;
+                if !p.before.is_empty()
+                    && rows
+                        .as_ref()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    // One of the columns one came back to is not there any more.
+                    p.fold();
+                    app.load(i, cx);
+                    return None;
+                }
                 p.unseen = unseen;
                 for (dir, rows) in above {
                     if let Some(level) = p.before.iter_mut().find(|l| l.path == dir) {

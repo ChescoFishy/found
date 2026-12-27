@@ -1,5 +1,5 @@
 use super::*;
-use browser::History;
+use history::History;
 use serde::{Deserialize, Serialize};
 use settings::ShelfAction;
 use theme::{TabStyle, look};
@@ -291,6 +291,7 @@ impl Browser {
             let mut history = p.history.clone();
             // Columns are not kept, only the folder they start in.
             history.path = p.base().to_owned();
+            history.here = Some(p.seen());
             history
         });
         self.tabs.open[self.tabs.index] = Tab {
@@ -344,9 +345,14 @@ impl Browser {
         let panes = t
             .panes
             .into_iter()
-            .map(|h| {
+            .map(|mut h| {
                 let mut p = Pane::new(h.path.clone());
+                let seen = h.here.take();
                 p.history = h;
+                if let Some(seen) = seen {
+                    let mode = self.settings.get(p.path()).mode;
+                    p.come_back(seen, mode)
+                }
                 p
             })
             .collect();

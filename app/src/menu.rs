@@ -675,23 +675,9 @@ pub fn install(cx: &mut App) {
 }
 
 fn dock_labels(folders: &[PathBuf]) -> Vec<String> {
-    let base: Vec<String> = folders.iter().map(|p| paths::shown(p)).collect();
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for name in &base {
-        *counts.entry(name.as_str()).or_default() += 1;
-    }
-    folders
-        .iter()
-        .zip(base.iter())
-        .map(|(path, name)| {
-            if counts.get(name.as_str()).copied().unwrap_or(0) > 1
-                && let Some(parent) = path.parent()
-            {
-                format!("{name} — {}", paths::shown(parent))
-            } else {
-                name.clone()
-            }
-        })
+    let folders: Vec<_> = folders.iter().map(|p| p.as_path()).collect();
+    let told = paths::told_apart(&folders).into_iter();
+    told.map(|(name, inside)| paths::titled(name, inside))
         .collect()
 }
 

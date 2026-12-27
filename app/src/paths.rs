@@ -209,6 +209,39 @@ pub fn short(path: &Path) -> String {
         Err(_) => path.display().to_string(),
     }
 }
+/// The names of these folders, and for those called the same the nearest folder
+/// around them that is not the same too.
+pub fn told_apart(all: &[&Path]) -> Vec<(String, Option<String>)> {
+    let names: Vec<_> = all.iter().map(|p| shown(p)).collect();
+    let mut known: HashMap<&str, Vec<&Path>> = HashMap::new();
+    for (name, path) in names.iter().zip(all) {
+        let same = known.entry(name).or_default();
+        if !same.contains(path) {
+            same.push(path)
+        }
+    }
+    let inside = |name: &str, path: &Path| {
+        let others = &known[name];
+        if others.len() < 2 {
+            return None;
+        }
+        let mut around = path.ancestors().enumerate().skip(1);
+        let apart = around.find(|(n, folder)| {
+            let mut others = others.iter().filter(|p| **p != path);
+            others.all(|p| p.ancestors().nth(*n).and_then(Path::file_name) != folder.file_name())
+        });
+        Some(shown(apart.map_or(path.parent()?, |(_, folder)| folder)))
+    };
+    let each = names.iter().zip(all);
+    each.map(|(name, path)| (name.clone(), inside(name, path)))
+        .collect()
+}
+pub fn titled(name: String, inside: Option<String>) -> String {
+    match inside {
+        Some(inside) => format!("{name} — {inside}"),
+        None => name,
+    }
+}
 /// The name of a folder as macOS shows it, in the language of the system.
 pub fn shown(path: &Path) -> String {
     let title = name(path);

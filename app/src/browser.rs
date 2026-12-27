@@ -1,44 +1,5 @@
 use super::*;
-use serde::{Deserialize, Serialize};
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct History {
-    pub path: PathBuf,
-    back: Vec<PathBuf>,
-    forward: Vec<PathBuf>,
-}
-impl History {
-    pub fn can(&self, forward: bool) -> bool {
-        !if forward { &self.forward } else { &self.back }.is_empty()
-    }
-    /// Where back or forward leads, the nearest first.
-    pub fn along(&self, forward: bool) -> impl Iterator<Item = &PathBuf> {
-        if forward { &self.forward } else { &self.back }
-            .iter()
-            .rev()
-    }
-    pub fn at(path: PathBuf) -> Self {
-        Self {
-            path,
-            ..Default::default()
-        }
-    }
-    fn visit(&mut self, to: PathBuf) {
-        if to != self.path {
-            self.back.push(std::mem::replace(&mut self.path, to));
-            self.forward.clear();
-        }
-    }
-    fn step(&mut self, forward: bool) -> bool {
-        let (from, to) = if forward {
-            (&mut self.forward, &mut self.back)
-        } else {
-            (&mut self.back, &mut self.forward)
-        };
-        let Some(path) = from.pop() else { return false };
-        to.push(std::mem::replace(&mut self.path, path));
-        true
-    }
-}
+use history::{History, Return, Seen};
 /// The selected paths. Every change gives a new revision, so what is worked
 /// out from a selection, such as its size, is worked out once.
 #[derive(Default)]
@@ -93,6 +54,8 @@ pub struct Pane {
     pub search_task: Option<Task<()>>,
     pub size_task: Option<Task<()>>,
     pub history: History,
+    /// How it was here before, until the files are read.
+    pub back: Option<Return>,
     pub rows: Arc<Vec<Entry>>,
     /// Tells one listing from another.
     pub revision: u64,
@@ -134,10 +97,7 @@ impl Pane {
     pub fn new(path: PathBuf) -> Self {
         Self {
             arrival: revision(),
-            history: History {
-                path,
-                ..Default::default()
-            },
+            history: History::at(path),
             columns: 1,
             ..Default::default()
         }
@@ -247,7 +207,9 @@ impl Browser {
     pub fn go(&mut self, to: PathBuf, cx: &mut Cx) {
         let p = self.current();
         let from = p.path().to_owned();
+        let seen = p.seen();
         p.fold();
+        p.history.here = Some(seen);
         let heading = if to.starts_with(p.path()) {
             theme::Heading::Inward
         } else if p.path().starts_with(&to) {
@@ -257,15 +219,24 @@ impl Browser {
         };
         let same = to == *p.path();
         p.history.visit(to);
-        self.arrive(from, heading, !same, cx)
+        self.arrive(from, heading, !same, None, cx)
     }
-    fn arrive(&mut self, from: PathBuf, heading: theme::Heading, new: bool, cx: &mut Cx) {
+    /// `seen` is how it was here before, for going back to that.
+    fn arrive(
+        &mut self,
+        from: PathBuf,
+        heading: theme::Heading,
+        new: bool,
+        seen: Option<Arc<Seen>>,
+        cx: &mut Cx,
+    ) {
         self.message = None;
         self.rename_after = None;
         if matches!(self.panel, "Find" | "Rename" | "Go to Folder") {
             self.panel = ""
         }
-        let p = self.current();
+        let p = &mut self.panes[self.active];
+        p.back = None;
         p.query.clear();
         p.find = Default::default();
         p.search_task = None;
@@ -289,6 +260,9 @@ impl Browser {
         p.unseen = 0;
         p.expanded.clear();
         let path = p.path().to_owned();
+        if let Some(seen) = seen {
+            p.come_back(seen, self.settings.get(&path).mode)
+        }
         if new {
             self.settings.layout.visit(&path);
             settings::record_access(std::slice::from_ref(&path));
@@ -307,7 +281,9 @@ impl Browser {
             return;
         }
         let from = p.path().to_owned();
+        let seen = p.seen();
         p.fold();
+        p.history.here = Some(seen);
         for _ in 0..steps {
             p.history.step(forward);
         }
@@ -316,7 +292,8 @@ impl Browser {
         } else {
             theme::Heading::Outward
         };
-        self.arrive(from, heading, true, cx)
+        let seen = self.current().history.here.take();
+        self.arrive(from, heading, true, seen, cx)
     }
     pub fn run(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
         // Menus say when something asks for more; here it is one command.
@@ -366,6 +343,8 @@ impl Browser {
             "About Found" => self.panel = cmd,
             "Back" => self.step(false, cx),
             "Forward" => self.step(true, cx),
+            // In columns that is the one before.
+            "Enclosing Folder" if !p.before.is_empty() => self.across(false, cx),
             "Enclosing Folder" => {
                 if let Some(parent) = p.path().parent() {
                     self.go(parent.to_owned(), cx)

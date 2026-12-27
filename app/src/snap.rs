@@ -70,6 +70,7 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
       run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
       move:X,Y  drag:X1,Y1,X2,Y2  hold:X1,Y1,X2,Y2 (a drag not let go)
       select:NAME[,NAME…]  wait:MS  go:FOLDER (in the home)
+      wheel:X,Y,BY  tell:WORD  prints where each pane is and what is chosen
       show:WHAT, for what cannot be reached with a click: progress, done,
       update, loading, ready, failed, card, trouble, many
 FoundGpui --compare BEFORE AFTER   two pictures, or two folders of them:
@@ -529,6 +530,32 @@ impl Stage {
                 let to = home().join(rest);
                 self.with(|app, _, cx| app.go(to, cx))
             }
+            "wheel" => {
+                self.point_to(at(0), None);
+                let delta = ScrollDelta::Pixels(point(px(0.), px(numbers[2])));
+                self.event(PlatformInput::Scroll(ScrollEvent {
+                    position: at(0),
+                    delta,
+                    ..Default::default()
+                }))
+            }
+            "tell" => self.with(|app, _, _| {
+                for p in &app.panes {
+                    let top = |s: &UniformListScrollHandle| s.0.borrow().base_handle.offset().y;
+                    let named = |p: &Path| p.strip_prefix(home()).unwrap_or(p).to_owned();
+                    let mut chosen: Vec<_> = p.selected.iter().map(|p| named(p)).collect();
+                    chosen.sort();
+                    let before: Vec<_> = p.before.iter().map(|l| top(&l.scroll)).collect();
+                    let cursor = p.cursor.and_then(|j| p.rows.get(j)).map(|e| &e.name);
+                    println!(
+                        "{rest} {:?} of {} at {:?} columns {before:?} chosen {chosen:?} cursor {cursor:?} query {:?}",
+                        named(p.path()),
+                        p.rows.len(),
+                        top(&p.scroll),
+                        p.query
+                    )
+                }
+            }),
             "show" => self.with(|app, w, cx| pretend(app, rest, w, cx)),
             "wait" => {
                 let ms = numbers.first().copied().unwrap_or(100.) as u64;

@@ -34,6 +34,20 @@ struct Before {
     expanded: HashSet<PathBuf>,
     columns: Vec<columns::Level>,
 }
+impl Find {
+    /// How it was asked for besides the text, and the same again.
+    pub fn ways(&self) -> [bool; 3] {
+        [self.home, self.hidden, self.sorted]
+    }
+    pub fn again([home, hidden, sorted]: [bool; 3]) -> Self {
+        Self {
+            home,
+            hidden,
+            sorted,
+            ..Default::default()
+        }
+    }
+}
 impl Pane {
     fn search_root(&self) -> PathBuf {
         if self.find.home {
