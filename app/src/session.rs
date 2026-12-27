@@ -989,8 +989,14 @@ impl Browser {
             "Get Info" => {
                 self.inspector = !self.inspector;
                 if self.inspector && !self.fits_info(w) {
-                    let text = tr("No room for Info");
-                    self.announce(text, "sidebar.trailing", cx)
+                    let mut text = tr("Hide sidebar to see Info");
+                    let keys = menu::shortcut("Toggle Sidebar", &self.settings.shortcuts);
+                    if !keys.is_empty() {
+                        text.push(' ');
+                        text.push_str(&keys)
+                    }
+                    self.announce(text, "sidebar.leading", cx);
+                    self.info_hint = Some(self.news)
                 }
                 self.persist(cx)
             }
