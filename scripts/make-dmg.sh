@@ -19,7 +19,8 @@ mount=$(mktemp -d)
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$dmg"
 trap 'hdiutil detach -quiet "$mount"' EXIT
 codesign --verify --strict "$mount/Found.app"
-if ! codesign -dv "$mount/Found.app" 2>&1 | grep -q 'flags=.*runtime'; then
+signed=$(codesign -dv "$mount/Found.app" 2>&1)
+if [[ ! "$signed" =~ flags=[^\ ]*runtime ]]; then
     echo "The app is not signed with the hardened runtime" >&2
     exit 1
 fi
