@@ -18,7 +18,7 @@ export FOUND_SNAP_BUILT=1
 (cd "$root/app" && cargo build --quiet --locked --features snapshots --profile snap) || exit 1
 
 themes=(Found Inkwell Departures Bit Finder-like Folio Prompt Poster Air Greenbar Lumen Broadside Celadon
-    Contact Cyanotype Drift Fern Flint Herbarium Overprint Platform Reed Relay Solder Twilight)
+    Contact Cyanotype Drift Flint Herbarium Overprint Platform Reed Relay Solder Twilight)
 number() {
     [[ "$1" =~ ^[0-9]{1,9}$ ]] || { echo "not a number: $1" >&2; exit 1; }
     echo "$((10#$1))"

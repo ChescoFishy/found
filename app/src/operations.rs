@@ -580,7 +580,11 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
         return out;
     }
     #[cfg(feature = "snapshots")]
-    if matches!(work, Work::Delete(..) | Work::Replace(..)) {
+    // A folder that was merged into another comes back as a new one, without tags.
+    if matches!(
+        work.operation(),
+        Work::Delete(..) | Work::Replace(..) | Work::Transfer(_, _, Some(Conflict::Merge))
+    ) {
         snap::lose()
     }
     match work {

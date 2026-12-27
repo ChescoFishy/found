@@ -148,7 +148,12 @@ pub fn outside<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<&'a Path
     let stage = std::env::var_os("FOUND_GPUI_DATA").map(PathBuf::from);
     let stage = stage.and_then(|p| real(p.parent()?));
     let home = real(&home()).filter(|h| h.parent() == stage.as_deref());
+    let trash = customize::trash();
     paths.into_iter().find(|p| {
+        // Nor does macOS let anyone move the Trash itself.
+        if **p == *trash {
+            return true;
+        }
         // A folder that is still to be made is where the one around it is.
         let around = p.ancestors().skip(1).find_map(real);
         home.is_none() || !around.is_some_and(|a| a.starts_with(home.as_ref().unwrap()))

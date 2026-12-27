@@ -145,6 +145,8 @@ pub struct Checks {
     outside: World,
     /// How much was replaced or deleted for good when `home` was read.
     lost: usize,
+    /// The step before was waited for, so nothing else changes anything now.
+    calm: bool,
 }
 fn stage() -> PathBuf {
     home().parent().unwrap_or(Path::new("/")).to_owned()
@@ -182,6 +184,7 @@ impl Checks {
             home: world(&home()),
             outside: world(&out),
             lost: 0,
+            calm: true,
         }
     }
 }
@@ -280,6 +283,7 @@ impl Stage {
             "redoall" => return self.redo_all(checks),
             _ => self.act(step),
         }
+        let calm = std::mem::replace(&mut checks.calm, wait);
         if !wait {
             return Ok(());
         }
@@ -301,7 +305,7 @@ impl Stage {
                 .all(|k| !k.contains("cmd-") && !k.contains("ctrl-") && !k.contains("enter")),
             _ => false,
         };
-        if before.apart && plain {
+        if before.apart && plain && calm {
             let (panel, now) = (before.panel, (&after.chosen, &after.places));
             if after.begun != before.begun {
                 return Err(format!("a key for {panel:?} began work on files"));
