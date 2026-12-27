@@ -832,7 +832,7 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         ""
     };
     let mut lines = vec![format!(
-        "panel {:?} {trouble} keys {keys} says {said:?}{undo} tab {}/{} shelf {} typed {:?} theme {theme} info {} compare {} preview {}",
+        "panel {:?} {trouble} keys {keys} says {said:?}{undo} tab {}/{} shelf {} typed {:?} theme {theme} info {} compare {} preview {} sidebar {} inspector {}",
         app.panel,
         app.tabs.index + 1,
         app.tabs.open.len(),
@@ -841,6 +841,8 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         app.inspector,
         app.compare.on,
         previewing(),
+        app.side_open > 0.,
+        app.info_open > 0.,
     )];
     let text = cx.read_from_clipboard().and_then(|c| c.text());
     if let Some(text) = text.filter(|_| app.clip.files == 0) {

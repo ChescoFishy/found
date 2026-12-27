@@ -617,7 +617,7 @@ fn places(
 }
 
 /// A command or theme as the palette offers it.
-fn offered(e: &menu::Entry) -> Candidate {
+fn offered(e: &menu::Entry, comparing: bool) -> Candidate {
     if theme::index(e.cmd).is_some() {
         let mut c = Candidate::new(e.cmd.into(), Target::Theme(e.cmd), "", 40);
         c.names = vec![format!("Theme {}", e.cmd), e.title()];
@@ -632,7 +632,14 @@ fn offered(e: &menu::Entry) -> Candidate {
     };
     let symbol = command_symbol(e).unwrap_or("command");
     let mut c = Candidate::new(e.title(), Target::Command(e.cmd), symbol, score);
-    if let Some((_, names, spanish)) = NAMES.iter().find(|n| n.0 == e.cmd) {
+    // Once the panes are compared, “diff” should select the differences.
+    // The toggle is still there by its own name.
+    let aliases = match e.cmd {
+        "Compare Panes" if comparing => None,
+        "Select Differences" if comparing => Some("Compare Panes"),
+        cmd => Some(cmd),
+    };
+    if let Some((_, names, spanish)) = NAMES.iter().find(|n| Some(n.0) == aliases) {
         c.names = names.iter().map(|n| n.to_string()).collect();
         if c.title != e.title_in_english() {
             c.names.extend(spanish.iter().map(|n| n.to_string()))
@@ -666,7 +673,7 @@ impl Browser {
         let own = |cmd: &str| !matches!(cmd, "Command Palette…" | "Open Selection");
         let entries = menu::entries().filter(move |e| own(e.cmd) && self.enabled(e.cmd));
         entries.map(move |e| {
-            let mut c = offered(e);
+            let mut c = offered(e, self.compare.on);
             let lately = self.settings.lately.iter().position(|c| c == e.cmd);
             let useful = useful.iter().position(|c| *c == e.cmd);
             match (lately, useful) {
@@ -1111,7 +1118,7 @@ mod tests {
     }
     fn all_commands() -> Vec<Candidate> {
         let commands = menu::entries().filter(|e| e.cmd != "Open Selection");
-        commands.map(offered).collect()
+        commands.map(|e| offered(e, false)).collect()
     }
     fn titles(rows: &[Row]) -> Vec<String> {
         rows.iter()

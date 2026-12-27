@@ -144,6 +144,7 @@ pub enum Grab {
 const SIDEBAR: std::ops::RangeInclusive<f32> = 150.0..=340.;
 pub const INSPECTOR: f32 = 264.;
 const INFO: std::ops::RangeInclusive<f32> = 220.0..=520.;
+const INFO_ROOM: f32 = 290. + *INFO.start();
 
 impl Browser {
     pub fn side_width(&self) -> f32 {
@@ -163,17 +164,21 @@ impl Browser {
     fn info_width(&self, w: &Window) -> f32 {
         (self.full_info_width(w) * self.info_open).round()
     }
-    fn inspects(&self, w: &Window) -> bool {
-        self.inspector && self.fits_info(w)
-    }
-    /// The files come first where there is not enough room for both.
+    /// Info can borrow the sidebar's space without changing the tab's preference.
     pub fn fits_info(&self, w: &Window) -> bool {
-        let side = if self.sidebar {
-            self.full_side_width()
-        } else {
-            0.
-        };
-        f32::from(w.viewport_size().width) - side > 290. + INFO.start()
+        f32::from(w.viewport_size().width) >= INFO_ROOM
+    }
+    fn room_for_both(&self, w: &Window) -> bool {
+        f32::from(w.viewport_size().width) >= INFO_ROOM + self.full_side_width()
+    }
+    fn shows_sidebar(&self, w: &Window) -> bool {
+        self.sidebar && (!self.inspector || !self.fits_info(w) || self.room_for_both(w))
+    }
+    pub fn toggle_sidebar(&mut self, w: &Window) {
+        self.sidebar = !self.shows_sidebar(w);
+        if self.sidebar && !self.room_for_both(w) {
+            self.inspector = false
+        }
     }
     /// How wide each pane is. Everything in a pane is laid out from this.
     fn pane_widths(&self, w: &Window) -> [f32; 2] {
@@ -204,7 +209,11 @@ impl Browser {
             }
             Grab::Sidebar => {
                 self.settings.side_resized = true;
-                self.settings.side_width = x.clamp(*SIDEBAR.start(), *SIDEBAR.end())
+                let mut most = *SIDEBAR.end();
+                if self.inspector && self.fits_info(w) {
+                    most = most.min(f32::from(w.viewport_size().width) - INFO_ROOM)
+                }
+                self.settings.side_width = x.clamp(*SIDEBAR.start(), most.max(*SIDEBAR.start()))
             }
             Grab::Info => {
                 let right = f32::from(w.viewport_size().width);
@@ -395,8 +404,9 @@ impl Render for Browser {
         if !cx.has_active_drag() {
             self.shelf_preview = None;
         }
-        self.side_open = theme::opening("sidebar-slide", self.sidebar, w);
-        let inspecting = self.inspects(w);
+        let show_sidebar = self.shows_sidebar(w);
+        self.side_open = theme::opening("sidebar-slide", show_sidebar, w);
+        let inspecting = self.inspector && self.fits_info(w);
         if (inspecting || !self.inspector) && self.info_hint.take() == Some(self.news) {
             self.message = None;
         }
@@ -510,7 +520,7 @@ impl Render for Browser {
                     .group("toggle-sidebar")
                     .child(
                         self.side_button(cx)
-                            .when(t.theme.chrome.glass_tools && self.sidebar, |d| {
+                            .when(t.theme.chrome.glass_tools && show_sidebar, |d| {
                                 d.invisible().group_hover("toggle-sidebar", |s| s.visible())
                             }),
                     ),

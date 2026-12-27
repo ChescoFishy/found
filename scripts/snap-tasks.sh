@@ -35,6 +35,14 @@ task "copied path with a line number" Projects 'clip:orbit/src/main.rs:42:7' \
     "run:Go to Copied Path" wait:80 'expect:cursor "main.rs"'
 task "search keeps what was chosen" $orbit select:notes.txt key:cmd-f type:main \
     'expect:query "main"' key:escape 'expect:cursor "notes.txt"'
+task "choose a kind before leaving find" $orbit --size 640x380 key:cmd-f 'type:mai kind:' \
+    wait:400 key:down key:up key:enter 'expect:query "mai kind:code"' key:cmd-enter wait:600 \
+    'expect:cursor "main.rs"' 'expect:query ""'
+task "choose an extension with arrows" $orbit key:cmd-f type:ext: wait:300 key:down key:tab \
+    'expect:query "ext:ts"' wait:500 key:down 'expect:cursor "theme.ts"'
+task "show a result in its folder from the list" $orbit --size 640x380 key:cmd-f \
+    'type:mai kind:code' wait:400 key:down 'expect:cursor "main.rs"' key:cmd-enter wait:400 \
+    'expect:* "Projects/orbit/src"' 'expect:cursor "main.rs"' 'expect:query ""'
 task "letters end with a command" $orbit type:src key:cmd-down wait:80 key:cmd-a 'expect:chosen 6'
 task "arrows after the trash" Downloads key:down key:down key:cmd-backspace wait:300 \
     key:down 'expect:!cursor "orbit-main"'
@@ -50,8 +58,15 @@ task "space closes quick look" Downloads key:down key:space "expect:preview true
     key:cmd-backspace wait:300 key:space "expect:preview false"
 task "compare and reveal differences" Downloads/orbit-main --size 640x380 key:shift-cmd-2 go:$orbit \
     key:ctrl-cmd-c wait:100 "run:Select Differences" "expect:chosen 4" "expect:!at 0 chosen 4"
+task "diff in the palette keeps the comparison" Downloads/orbit-main key:shift-cmd-2 go:$orbit \
+    key:alt-cmd-k type:diff key:enter wait:300 'expect:compare true' \
+    key:alt-cmd-k type:diff key:enter wait:300 'expect:compare true' 'expect:chosen 4'
 task "make room for info" Projects/orbit/src --size 640x380 select:lib.rs key:cmd-i \
-    'expect:Hide sidebar' key:ctrl-cmd-s 'expect:info true' 'expect:!Hide sidebar'
+    'expect:sidebar false inspector true' key:cmd-i 'expect:sidebar true inspector false' \
+    key:cmd-i size:980x500 'expect:sidebar true inspector true' size:640x380 key:ctrl-cmd-s \
+    'expect:sidebar true inspector false' 'expect:cursor "lib.rs"'
+task "info when even the files barely fit" Projects/orbit/src --size 460x380 key:cmd-i \
+    'expect:Widen the window' size:640x380 'expect:!Widen the window' 'expect:inspector true'
 task "right starts at the first" $orbit key:cmd-1 key:right 'expect:cursor "assets"'
 task "a typed place in a new tab" $orbit "run:Go to Folder" "type:~/Downloads/invoice-0093.pdf" \
     key:cmd-enter wait:300 'expect:tab 2/2' 'expect:cursor "invoice-0093.pdf"' 'expect:panel ""'
