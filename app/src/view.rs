@@ -387,14 +387,18 @@ impl Render for Browser {
             self.shelf_preview = None;
         }
         self.side_open = theme::opening("sidebar-slide", self.sidebar, w);
-        self.info_open = theme::opening("info-slide", self.inspects(w), w);
+        let inspecting = self.inspects(w);
+        if (inspecting || !self.inspector) && self.info_hint.take() == Some(self.news) {
+            self.message = None;
+        }
+        self.info_open = theme::opening("info-slide", inspecting, w);
         self.dress(w);
         self.rename_made(w, cx);
         let widths = self.pane_widths(w);
         for (p, width) in self.panes.iter_mut().zip(widths) {
             p.fit(width)
         }
-        if self.inspects(w) {
+        if inspecting {
             self.inspect(self.active, inspector::Place::Panel, cx)
         }
         self.compare(cx);

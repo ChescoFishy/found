@@ -68,6 +68,8 @@ struct Browser {
     questions: std::collections::VecDeque<(Box<operations::Question>, jobs::Then)>,
     trouble: (String, String),
     inspector: bool,
+    /// Which announcement to retire when there is room for Info again.
+    info_hint: Option<u64>,
     /// What is known about the selection of each pane.
     details: [inspector::Details; 2],
     custom: customize::Editor,
@@ -210,6 +212,7 @@ impl Browser {
             questions: Default::default(),
             trouble: Default::default(),
             inspector: false,
+            info_hint: None,
             details: Default::default(),
             shelf_preview: None,
             shelf_scroll: ScrollHandle::new(),

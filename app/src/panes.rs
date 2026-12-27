@@ -252,13 +252,16 @@ impl Browser {
             "Compare Panes" if two => self.compare.on = !self.compare.on,
             "Select Differences" if two => {
                 let all: HashSet<_> = self.to_copy().cloned().collect();
-                let n = all.len();
                 let p = self.current();
                 p.cursor = p.rows.iter().position(|e| all.contains(&e.path));
                 p.anchor = p.cursor;
                 p.selected = all.into();
                 p.reveal = false;
-                if n == 0 {
+                if let Some(first) = p.cursor {
+                    // Leave room below for the rest of the selection.
+                    p.scroll
+                        .scroll_to_item(first / p.columns.max(1), ScrollStrategy::Top);
+                } else {
                     w.play_system_bell()
                 }
                 self.follow(cx)

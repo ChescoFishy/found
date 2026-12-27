@@ -71,6 +71,14 @@ fn best(rows: &[Entry], typed: &str) -> Option<(usize, Rank, usize)> {
     }
     best
 }
+const HINT_HEIGHT: f32 = 28.;
+const INSET: f32 = 12.;
+/// A match just below the viewport will scroll to its bottom edge.
+fn hint_above(row: usize, height: f32, offset: f32, viewport: f32) -> bool {
+    let bottom = (row + 1) as f32 * height + offset;
+    bottom > viewport - INSET - HINT_HEIGHT - 4.
+}
+
 impl Browser {
     /// Not in another folder than where it was typed.
     pub fn is_typing(&self) -> bool {
@@ -158,14 +166,32 @@ impl Browser {
             1 => tr("1 match"),
             n => locale::trf("%d matches", &[&n]),
         };
-        let keys = menu::shortcut("Select All", &self.settings.shortcuts);
-        let keys = (n > 1 && !keys.is_empty()).then_some(keys);
+        let pane = self.pane();
+        let above = pane.cursor.is_some_and(|index| {
+            let scroll = pane.scroll.0.borrow();
+            let Some(size) = scroll.last_item_size else {
+                return false;
+            };
+            let cols = pane.columns.max(1);
+            let rows = pane.rows.len().div_ceil(cols).max(1);
+            hint_above(
+                index / cols,
+                f32::from(size.contents.height) / rows as f32,
+                scroll.base_handle.offset().y.into(),
+                size.item.height.into(),
+            )
+        });
+        let keys = (n > 1 && pane.room() >= bar::NARROW)
+            .then(|| menu::shortcut("Select All", &self.settings.shortcuts))
+            .filter(|keys| !keys.is_empty());
         let pill = row()
             .id("typed")
             .role(Role::Status)
             .aria_label(format!("{text}, {found}"))
-            .h(px(28.))
+            .h(px(HINT_HEIGHT))
             .max_w_full()
+            .min_w_0()
+            .overflow_hidden()
             .px(px(12.))
             .gap(px(10.))
             .rounded(theme::round(14.))
@@ -183,7 +209,9 @@ impl Browser {
                     .text_color(t.ink)
                     .child(text),
             )
-            .child(div().flex_shrink_0().child(found))
+            .when(pane.room() >= 200. || n == 0, |d| {
+                d.child(div().flex_shrink_0().child(found))
+            })
             .children(keys.map(|keys| {
                 let words = locale::trf("%@ selects them", &[&keys]);
                 div().flex_shrink_0().child(words)
@@ -193,7 +221,7 @@ impl Browser {
                 .absolute()
                 .left(px(12.))
                 .right(px(12.))
-                .bottom(px(12.))
+                .when_else(above, |d| d.top(px(INSET)), |d| d.bottom(px(INSET)))
                 .justify_center()
                 .child(pill)
                 .into_any_element(),
@@ -206,6 +234,14 @@ mod tests {
     use super::*;
     fn part<'a>(name: &'a str, typed: &str) -> Option<(Rank, &'a str)> {
         find(name, &fold(typed)).map(|(rank, part)| (rank, &name[part]))
+    }
+    #[::core::prelude::v1::test]
+    fn the_hint_leaves_the_matching_name_in_view() {
+        assert!(!hint_above(0, 28., 0., 224.));
+        assert!(hint_above(7, 28., 0., 224.));
+        assert!(hint_above(14, 28., 0., 224.));
+        assert!(!hint_above(14, 28., -392., 224.));
+        assert!(hint_above(1, 140., 0., 256.));
     }
     #[::core::prelude::v1::test]
     fn the_start_of_a_word_is_better_than_its_middle() {
