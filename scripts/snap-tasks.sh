@@ -16,6 +16,7 @@ trap 'rm -rf "$said"' EXIT
 task() {
     local name="$1" folder="$2" steps=()
     shift 2
+    if [[ "${1:-}" == --size ]]; then steps=(--size "$2"); shift 2; fi
     [[ "$name" == *"$only"* ]] || return 0
     for step in "$@"; do steps+=(--do "$step"); done
     while (($(jobs -rp | wc -l) >= 4)); do sleep 0.05; done
@@ -47,8 +48,8 @@ task "a new name counts" $orbit select:notes.txt key:enter type:zz key:cmd-f wai
     'expect:cursor "zz.txt"'
 task "space closes quick look" Downloads key:down key:space "expect:preview true" \
     key:cmd-backspace wait:300 key:space "expect:preview false"
-task "compare and copy what differs" Downloads/orbit-main key:shift-cmd-2 go:$orbit \
-    key:ctrl-cmd-c wait:100 "run:Select Differences" "expect:chosen 4"
+task "compare and reveal differences" Downloads/orbit-main --size 640x380 key:shift-cmd-2 go:$orbit \
+    key:ctrl-cmd-c wait:100 "run:Select Differences" "expect:chosen 4" "expect:!at 0 chosen 4"
 task "right starts at the first" $orbit key:cmd-1 key:right 'expect:cursor "assets"'
 task "a typed place in a new tab" $orbit "run:Go to Folder" "type:~/Downloads/invoice-0093.pdf" \
     key:cmd-enter wait:300 'expect:tab 2/2' 'expect:cursor "invoice-0093.pdf"' 'expect:panel ""'
