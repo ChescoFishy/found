@@ -19,7 +19,7 @@ const EDITOR: Theme = Theme {
     },
     grid: Grid {
         padding: 28.,
-        narrowest: 104.,
+        narrowest: 112.,
         gap: 6.,
         margin: 12.,
         ..FOUND.grid
@@ -28,7 +28,7 @@ const EDITOR: Theme = Theme {
     ..FOUND
 };
 
-pub(super) static THEMES: &[Theme] = &[PROMPT, RELAY, SOLDER];
+pub(super) static THEMES: &[Theme] = &[PROMPT, RELAY, SOLDER, BIT];
 
 const PROMPT: Theme = Theme {
     name: "Prompt",
@@ -404,6 +404,129 @@ fn solder(dark: bool, small: bool) -> String {
     )
 }
 
+const BIT: Theme = Theme {
+    name: "Bit",
+    idea: "Stepped folder tabs and compact 20-point rows.",
+    colors: [
+        Colors {
+            window: 0xEFEFF3_FF,
+            sidebar: 0xE4E3EA_FF,
+            list: 0xFAF9FC_FF,
+            bar: 0xEBEAF1_FF,
+            ink: 0x24212D_FF,
+            ink_soft: 0x5C576D_FF,
+            ink_faint: 0x737084_FF,
+            line: 0xD4D2DE_FF,
+            accent: 0x553D83_FF,
+            selection: 0x9D85C7_FF,
+            selection_ink: 0x181024_FF,
+            selection_ink_soft: 0x23172F_FF,
+            selection_mark: 0x5E4392_FF,
+            selection_idle: 0xDFDEE7_FF,
+            hover: 0x6243A2_13,
+            sidebar_ink: 0x322D42_FF,
+            sidebar_ink_soft: 0x5E586F_FF,
+            sidebar_icon: 0x625184_FF,
+            sidebar_selection: 0xD1C8E1_FF,
+            sidebar_selection_ink: 0x392B59_FF,
+            stripe: 0,
+            card: 0,
+        },
+        Colors {
+            window: 0x24242C_FF,
+            sidebar: 0x1C1C23_FF,
+            list: 0x23232B_FF,
+            bar: 0x202027_FF,
+            ink: 0xEAEAF3_FF,
+            ink_soft: 0xC0BACF_FF,
+            ink_faint: 0x9B95AD_FF,
+            line: 0x42414C_FF,
+            accent: 0xC9B0F3_FF,
+            selection: 0x7E62A2_FF,
+            selection_ink: 0xFFFFFF_FF,
+            selection_ink_soft: 0xFCF8FF_FF,
+            selection_mark: 0xC9B0F3_FF,
+            selection_idle: 0x42424F_FF,
+            hover: 0xCDB8F5_12,
+            sidebar_ink: 0xDEDBE9_FF,
+            sidebar_ink_soft: 0xABA7BE_FF,
+            sidebar_icon: 0xBCA9DD_FF,
+            sidebar_selection: 0x3E374D_FF,
+            sidebar_selection_ink: 0xEEE6FF_FF,
+            stripe: 0,
+            card: 0,
+        },
+    ],
+    family: MONO,
+    details: MONO,
+    name_size: 12.,
+    detail_size: 11.5,
+    folder_weight: FontWeight::BOLD,
+    chrome: Chrome {
+        tabs: TabStyle::Flat,
+        tools: ToolStyle::Bare,
+        heads: HeadStyle::Caps,
+        corner: 0.,
+        folder: Some(bit),
+        sidebar_width: 176.,
+        ..EDITOR.chrome
+    },
+    side: Side {
+        icons: Icons::Filled,
+        icon: 13.,
+        row: 22.,
+        size: 11.5,
+        mark: Mark::Fill {
+            inset: 0.,
+            corner: 0.,
+        },
+        ..EDITOR.side
+    },
+    list: List {
+        row: 20.,
+        icon: 16.,
+        mark: Mark::Fill {
+            inset: 0.,
+            corner: 0.,
+        },
+        lines: false,
+        gap: 0.,
+    },
+    grid: Grid {
+        padding: 22.,
+        narrowest: 112.,
+        gap: 4.,
+        margin: 10.,
+        mark: GridMark::Cell,
+        size: 12.,
+        corner: 0.,
+        label_corner: 0.,
+    },
+    bar: Bar {
+        top: false,
+        height: 24.,
+        step_corner: 0.,
+        ..EDITOR.bar
+    },
+    quick: 55,
+    standard: 95,
+    travel: 0.,
+    ..EDITOR
+};
+
+/// The steps are one point each in a 16-point row icon.
+fn bit(dark: bool, _: bool) -> String {
+    let (back, front) = if dark {
+        (0xBEA7DE, 0xF1E6FF)
+    } else {
+        (0x261C3B, 0x49356A)
+    };
+    format!(
+        r##"<g transform="scale(6.25)"><path fill="#{back:06x}" d="M1 13V3H2V2H6V3H7V4H14V5H15V13Z"/>
+    <path fill="#{front:06x}" d="M1 6H15V13H14V14H2V13H1Z"/></g>"##
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,6 +552,7 @@ mod tests {
                     (c.sidebar_ink, t.side_ink),
                     (c.sidebar_ink_soft, t.side_soft),
                     (c.sidebar_icon, t.side_icon),
+                    (c.selection_mark, t.side_mark),
                     (c.sidebar_selection_ink, t.side_chosen),
                 ] {
                     assert_eq!(
@@ -438,6 +562,20 @@ mod tests {
                         theme.name
                     );
                 }
+            }
+        }
+    }
+
+    /// A tinted row may be subtle, but its line or outline must stand out.
+    #[::core::prelude::v1::test]
+    fn active_row_is_visible() {
+        for theme in THEMES {
+            for c in &theme.colors {
+                let mark = match theme.list.mark {
+                    Mark::Fill { .. } => c.selection,
+                    _ => c.selection_mark,
+                };
+                assert!(contrast(rgba(mark), rgba(c.list)) >= 3., "{}", theme.name);
             }
         }
     }

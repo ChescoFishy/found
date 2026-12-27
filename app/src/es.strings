@@ -844,6 +844,7 @@
 "A block cursor on every folder, with the path up top." = "Un cursor de bloque en cada carpeta y la ruta arriba.";
 "A rose underline marks the active tab and row." = "Una línea rosa subraya la pestaña y la fila activas.";
 "Olive outlines frame the tools, folders and selection." = "Contornos verde oliva para las herramientas, las carpetas y la selección.";
+"Stepped folder tabs and compact 20-point rows." = "Carpetas escalonadas y filas compactas de 20 puntos.";
 
 /* Quiet themes */
 "A single line marks the selected row." = "Una sola línea marca la fila seleccionada.";
