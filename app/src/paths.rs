@@ -29,6 +29,8 @@ pub fn candidates(raw: &str, base: Option<&Path>) -> Vec<PathBuf> {
             .into_iter()
             .collect();
     }
+    let expanded = expand(s, |name| std::env::var(name).ok());
+    let s = expanded.as_str();
     let mut parts = vec![s.to_owned()];
     if s.contains('\\') {
         let mut chars = s.chars();
@@ -67,28 +69,137 @@ pub fn candidates(raw: &str, base: Option<&Path>) -> Vec<PathBuf> {
         })
         .collect()
 }
-pub fn complete(text: &str, base: &Path) -> Vec<PathBuf> {
+/// `$HOME/x` and `${HOME}/x`, wherever a step of the path begins. What is not
+/// set stays as it is: a folder can be called that.
+fn expand(text: &str, value: impl Fn(&str) -> Option<String>) -> String {
+    if !text.contains('$') {
+        return text.to_owned();
+    }
+    let step = |step: &str| {
+        let name = step.strip_prefix('$')?;
+        let name = name
+            .strip_prefix('{')
+            .map_or(Some(name), |n| n.strip_suffix('}'))?;
+        value(name).filter(|v| !v.is_empty())
+    };
+    let steps: Vec<_> = text
+        .split('/')
+        .map(|s| step(s).unwrap_or_else(|| s.to_owned()))
+        .collect();
+    steps.join("/")
+}
+/// A folder that goes on from what is typed, and which letters of its name were.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub path: PathBuf,
+    pub marks: Vec<u32>,
+}
+impl From<PathBuf> for Place {
+    fn from(path: PathBuf) -> Self {
+        Self {
+            path,
+            marks: vec![],
+        }
+    }
+}
+#[derive(Default)]
+pub struct Completion {
+    pub places: Vec<Place>,
+    /// There is something at exactly this path.
+    pub exact: bool,
+    /// Without either: the first step that is missing, and where it is missing.
+    pub gone: Option<(String, PathBuf)>,
+}
+/// More ways than these are not followed at once.
+const WAYS: usize = 12;
+
+/// The folders in `dir` that fit a step someone typed, best first: those that
+/// begin with it, and only if there are none, those with its letters in order.
+fn fitting(dir: &Path, typed: &str) -> Vec<(i32, Place)> {
+    let order = settings::Options::default().order();
+    let inside = listing::list(dir, typed.starts_with('.'), order).unwrap_or_default();
+    let folders = inside.into_iter().filter(|e| e.is_dir && !e.is_package);
+    let folders: Vec<_> = folders.map(|e| (name(&e.path), e.path)).collect();
+    let typed = found_core::name::fold(typed);
+    let begins = |name: &str| found_core::name::fold(name).starts_with(&typed);
+    let some = folders.iter().any(|(name, _)| begins(name));
+    let mut fitting: Vec<_> = folders
+        .into_iter()
+        .filter(|(name, _)| !some || begins(name))
+        .filter_map(|(name, path)| {
+            let (score, marks) = found_core::fuzzy::score_one(&typed, &name)?;
+            Some((score, Place { path, marks }))
+        })
+        .collect();
+    // Those that begin with it stay in the order of their names.
+    if !some {
+        fitting.sort_by_key(|(score, _)| std::cmp::Reverse(*score))
+    }
+    fitting
+}
+/// What a path that is still being typed can become. Each step can be only a
+/// few letters: `~/p/or/s` finds `~/Projects/orbit/src`.
+pub fn complete(text: &str, base: &Path) -> Completion {
     let Some(path) = candidates(text, Some(base)).pop() else {
-        return vec![];
+        return Completion::default();
     };
-    let (dir, prefix) = if text.ends_with('/') {
-        (path.as_path(), String::new())
-    } else {
+    // `.` and `..` are steps no more in `path`; a dot begins a hidden name.
+    let tail = text.trim().rsplit('/').next().unwrap_or_default();
+    let hidden = tail == ".";
+    let open = hidden || tail.is_empty() || tail == ".." || path.parent().is_none();
+    let (above, last) = if open {
         (
-            path.parent().unwrap_or(base),
-            found_core::name::fold(&name(&path)),
+            path.as_path(),
+            if hidden { ".".into() } else { String::new() },
         )
+    } else {
+        (path.parent().unwrap_or(base), name(&path))
     };
-    listing::list(
-        dir,
-        prefix.starts_with('.'),
-        settings::Options::default().order(),
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .filter(|e| e.is_dir && found_core::name::fold(&e.name).starts_with(&prefix))
-    .map(|e| e.path)
-    .collect()
+    let known = above.ancestors().find(|p| p.is_dir());
+    let known = known.unwrap_or(Path::new("/")).to_owned();
+    let rest = above.strip_prefix(&known).unwrap_or(Path::new(""));
+    let mut ways = vec![(0, known.clone())];
+    for step in rest.components() {
+        let step = step.as_os_str().to_string_lossy();
+        let mut next: Vec<_> = ways
+            .iter()
+            .flat_map(|(before, dir)| {
+                let exact = dir.join(&*step);
+                if exact.is_dir() {
+                    return vec![(before + 200, exact)];
+                }
+                let fits = fitting(dir, &step).into_iter();
+                fits.map(|(score, p)| (before + score, p.path)).collect()
+            })
+            .collect();
+        next.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        next.truncate(WAYS);
+        ways = next
+    }
+    let one = ways.len() == 1;
+    let mut found: Vec<_> = ways
+        .iter()
+        .flat_map(|(before, dir)| {
+            let fits = fitting(dir, &last).into_iter();
+            fits.map(move |(score, place)| (before + score, place))
+        })
+        .collect();
+    if !one {
+        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score))
+    }
+    let places: Vec<_> = found.into_iter().map(|(_, place)| place).take(60).collect();
+    let exact = path.symlink_metadata().is_ok();
+    let gone = (!exact && places.is_empty()).then(|| {
+        let left = path.strip_prefix(&known).ok();
+        let first = left.and_then(|rest| rest.components().next());
+        let first = first.map_or_else(|| last.clone(), |c| name(Path::new(c.as_os_str())));
+        (first, known)
+    });
+    Completion {
+        places,
+        exact,
+        gone,
+    }
 }
 /// With `~` for the home folder.
 pub fn short(path: &Path) -> String {
@@ -151,4 +262,45 @@ fn quoted_urls_and_shell() {
         vec![PathBuf::from(r"/x/a\ b"), PathBuf::from("/x/a b")]
     );
     assert!(candidates("relative", None).is_empty());
+}
+#[::core::prelude::v1::test]
+fn variables_stand_for_steps() {
+    let value = |name: &str| (name == "WORK").then(|| "/w".to_owned());
+    assert_eq!(expand("$WORK/a", value), "/w/a");
+    assert_eq!(expand("${WORK}", value), "/w");
+    assert_eq!(expand("/a/$OTHER/b$WORK", value), "/a/$OTHER/b$WORK");
+    let home = home();
+    assert_eq!(candidates("$HOME/a", None), [home.join("a")]);
+}
+#[::core::prelude::v1::test]
+fn a_few_letters_of_each_step_are_enough() {
+    let root = std::env::temp_dir().join(format!("found-complete-{}", std::process::id()));
+    for folder in [
+        "Projects/orbit/src",
+        "Projects/orbit/.git",
+        "Projects/lantern/src",
+        "Pictures/Oregon",
+        "Public",
+    ] {
+        std::fs::create_dir_all(root.join(folder)).unwrap()
+    }
+    std::fs::write(root.join("Projects/orbit/notes.txt"), "").unwrap();
+    let all = |text: &str| {
+        let found = complete(text, &root);
+        let below = |p: &Place| p.path.strip_prefix(&root).unwrap().display().to_string();
+        found.places.iter().map(below).collect::<Vec<_>>()
+    };
+    assert_eq!(all("p/or/s"), ["Projects/orbit/src"]);
+    assert_eq!(all("P"), ["Pictures", "Projects", "Public"]);
+    assert_eq!(all("p/o"), ["Pictures/Oregon", "Projects/orbit"]);
+    // Without one that begins like this, the letters in order.
+    assert_eq!(all("pjs"), ["Projects"]);
+    assert_eq!(all("Projects/orbit/"), ["Projects/orbit/src"]);
+    assert_eq!(all("Projects/orbit/."), ["Projects/orbit/.git"]);
+    assert_eq!(complete("P", &root).places[0].marks, [0]);
+    assert!(complete("Projects/orbit/notes.txt", &root).exact);
+    let lost = complete("Projects/orbit/zzz/more", &root);
+    assert!(!lost.exact && lost.places.is_empty());
+    assert_eq!(lost.gone, Some(("zzz".into(), root.join("Projects/orbit"))));
+    std::fs::remove_dir_all(root).unwrap();
 }

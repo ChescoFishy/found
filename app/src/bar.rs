@@ -1034,14 +1034,17 @@ impl Browser {
                     .min_w_0()
                     .when(self.edit.missing, |d| d.border_color(t.danger)),
             )
-            .when(self.edit.missing && room > 180., |d| {
-                d.child(
-                    div()
-                        .text_color(t.danger)
-                        .flex_shrink_0()
-                        .child(tr("Not found")),
-                )
-            })
+            .when(
+                self.edit.missing && self.edit.gone.is_none() && room > 180.,
+                |d| {
+                    d.child(
+                        div()
+                            .text_color(t.danger)
+                            .flex_shrink_0()
+                            .child(tr("Not found")),
+                    )
+                },
+            )
             .when(copied, |d| {
                 d.child(
                     button(tr("Paste and Go"), "Paste and Go", cx)
@@ -1050,66 +1053,125 @@ impl Browser {
                 )
             })
             .child(button(tr("Go"), "Accept", cx).h(px(20.)).text_size(px(11.)))
-            .children((!self.edit.options.is_empty()).then(|| {
-                let hover = t.hover;
-                let above = !t.theme.bar.top;
-                let list = col()
-                    .id("suggestions")
-                    .role(Role::ListBox)
-                    .aria_label(tr("Folders"))
-                    .occlude()
-                    .min_w(px(280.))
-                    .p(px(4.))
-                    .rounded(theme::round(9.))
-                    .bg(t.panel)
-                    .border_1()
-                    .border_color(t.line)
-                    .shadow_lg()
-                    .children(
-                        self.edit
-                            .options
-                            .iter()
-                            .take(8)
-                            .enumerate()
-                            .map(|(n, path)| {
-                                let to = path.clone();
-                                let on = self.edit.option == Some(n);
-                                row()
-                                    .id(("suggestion", n))
-                                    .role(Role::ListBoxOption)
-                                    .aria_selected(on)
-                                    .aria_label(name(path))
-                                    .h(px(24.))
-                                    .px(px(7.))
-                                    .gap(px(6.))
-                                    .rounded(theme::round(5.))
-                                    .text_size(px(12.))
-                                    .text_color(if on { t.chosen } else { t.ink })
-                                    .when(on, |d| d.bg(t.selection))
-                                    .when(!on, |d| d.hover(move |s| s.bg(hover)))
-                                    .child(symbol(
-                                        "folder",
-                                        11.,
-                                        if on { t.chosen } else { t.accent },
-                                    ))
-                                    .child(div().truncate().child(name(path)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |app, _, w, cx| {
-                                            cx.stop_propagation();
-                                            app.dismiss(w, cx);
-                                            app.go(to.clone(), cx)
-                                        }),
-                                    )
-                            }),
-                    );
-                div()
-                    .absolute()
-                    .left_0()
-                    .when_else(above, |d| d.bottom(px(26.)), |d| d.top(px(26.)))
-                    .child(deferred(list))
-            }))
+            .children(self.path_suggestions(cx))
             .into_any_element()
+    }
+    /// Over the path field: where it can go on to, where one was before, or
+    /// what is wrong with it.
+    fn path_suggestions(&self, cx: &mut Cx) -> Option<Div> {
+        let t = look();
+        let e = &self.edit;
+        if e.options.is_empty() {
+            return None;
+        }
+        let hover = t.hover;
+        let above = !t.theme.bar.top;
+        let recent = self.input.read(cx).content == e.began;
+        let visited = self.pane().history.along(false).next().is_some()
+            || (e.options.iter()).any(|p| self.settings.layout.was_visited(&p.path));
+        let words = match &e.gone {
+            Some((name, place)) => Some(trf(
+                "There is no “%1$@” in %2$@",
+                &[name, &paths::short(place)],
+            )),
+            None => (recent && visited).then(|| tr("Recent")),
+        };
+        let head = words.map(|words| {
+            row()
+                .h(px(24.))
+                .px(px(8.))
+                .text_size(px(11.))
+                .text_color(if e.missing { t.danger } else { t.soft })
+                .child(div().truncate().child(words))
+        });
+        let rows = e.options.iter().take(8).enumerate().map(|(n, place)| {
+            let to = place.path.clone();
+            let on = e.option == Some(n);
+            let title = paths::shown(&place.path);
+            let parent = match place.path.parent() {
+                _ if place.path == home() => "~".into(),
+                parent => parent.map(paths::short).unwrap_or_default(),
+            };
+            let style = HighlightStyle {
+                font_weight: Some(FontWeight::BOLD),
+                color: (!on).then(|| t.accent_text.into()),
+                ..Default::default()
+            };
+            // Translated names have other letters than the typed ones.
+            let marks = if title == name(&place.path) {
+                palette::marked(&title, &place.marks)
+            } else {
+                vec![]
+            };
+            row()
+                .id(("suggestion", n))
+                .role(Role::ListBoxOption)
+                .aria_selected(on)
+                .aria_label(title.clone())
+                .h(px(26.))
+                .px(px(8.))
+                .gap(px(7.))
+                .rounded(theme::round(6.))
+                .text_size(px(12.))
+                .text_color(if on { t.chosen } else { t.ink })
+                .when(on, |d| d.bg(t.selection))
+                .when(!on, |d| d.hover(move |s| s.bg(hover)))
+                .child(symbol_in(
+                    16.,
+                    if e.gone.is_some() {
+                        "arrow.turn.down.right"
+                    } else if recent && visited {
+                        "clock"
+                    } else {
+                        "folder"
+                    },
+                    11.,
+                    if on { t.chosen } else { t.accent },
+                ))
+                .child(div().max_w(px(260.)).truncate().flex_shrink_0().child(
+                    StyledText::new(title).with_highlights(marks.into_iter().map(|r| (r, style))),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .text_size(px(11.))
+                        .text_color(if on { t.chosen_soft } else { t.soft })
+                        .child(parent),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, w, cx| {
+                        cx.stop_propagation();
+                        app.dismiss(w, cx);
+                        app.go(to.clone(), cx)
+                    }),
+                )
+        });
+        let list = col()
+            .id("suggestions")
+            .role(Role::ListBox)
+            .aria_label(tr("Folders"))
+            .occlude()
+            .w(px(400.))
+            .p(px(4.))
+            .rounded(theme::round(10.))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.line)
+            .shadow_lg()
+            .children(head)
+            .children(rows);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .when_else(above, |d| d.bottom(px(26.)), |d| d.top(px(26.)))
+                .child(deferred(list)),
+        )
     }
     /// The folder the path, pasting and new items mean: in columns that is
     /// the one folder that is chosen.

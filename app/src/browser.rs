@@ -89,6 +89,7 @@ pub struct Picked {
 #[derive(Default)]
 pub struct Pane {
     pub query: String,
+    pub find: search::Find,
     pub search_task: Option<Task<()>>,
     pub size_task: Option<Task<()>>,
     pub history: History,
@@ -266,6 +267,7 @@ impl Browser {
         }
         let p = self.current();
         p.query.clear();
+        p.find = Default::default();
         p.search_task = None;
         p.heading = heading;
         p.arrival = revision();
@@ -343,6 +345,7 @@ impl Browser {
         }
         if self.update_command(cmd, w, cx)
             || self.customize(cmd, w, cx)
+            || self.search_command(cmd, cx)
             || self.workspace_action(cmd, w, cx)
         {
             return;
@@ -458,6 +461,7 @@ impl Browser {
         }
         // With a command key these are in the menus.
         let cmd = match key {
+            _ if self.result_key(k).is_some() => self.result_key(k).unwrap_or_default(),
             "tab" if !m.modified() => "Other Pane",
             "enter" if !m.modified() => "Rename",
             "space" if !m.modified() => "Quick Look",

@@ -251,6 +251,8 @@ pub struct Settings {
     pub info_width: f32,
     /// User-customized command shortcuts (command name -> GPUI keystroke or "" for unbound).
     pub shortcuts: HashMap<String, String>,
+    /// The last commands that were run from the palette, which offers them first.
+    pub lately: Vec<String>,
     /// Do not look for updates without being asked.
     pub no_updates: bool,
     /// When Found last looked, in seconds since 1970.
@@ -294,6 +296,7 @@ impl Default for Settings {
             side_resized: false,
             info_width: view::INSPECTOR,
             shortcuts: Default::default(),
+            lately: Vec::new(),
             no_updates: false,
             looked: 0,
             skipped: String::new(),
@@ -725,7 +728,11 @@ impl Browser {
             }
             let turned = before.mode != next.mode;
             let reordered = before.by() != next.by();
-            let next_hidden = self.settings.hidden_for(next);
+            let next_hidden = if p.find.hidden {
+                listing::Hidden::All
+            } else {
+                self.settings.hidden_for(next)
+            };
             let next_sizes = self.settings.folder_sizes();
             let other = p.hidden != next_hidden || p.sizes != next_sizes || access_cleared;
             let whole = p.is_whole();

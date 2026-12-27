@@ -52,9 +52,11 @@ impl Browser {
         if why.loading && why.error.is_none() {
             return self.loading_placeholder(i, searching);
         }
-        let empty = !searching && why.error.is_none();
+        if searching && why.error.is_none() {
+            return self.nothing_found(i, cx);
+        }
         let trash = path == home().join(".Trash");
-        if t.theme.chrome.table && empty && why.unseen == 0 {
+        if t.theme.chrome.table && why.error.is_none() && why.unseen == 0 {
             return div().size_full().child(
                 div()
                     .id("empty")
@@ -65,12 +67,6 @@ impl Browser {
         let up = Some((tr("Enclosing Folder"), "Enclosing Folder"));
         let again = Some((tr("Try Again"), "Reload"));
         let (icon, title, detail, action) = match why.error {
-            None if searching => (
-                "magnifyingglass",
-                locale::trf("No results for “%@”", &[&self.panes[i].query]),
-                String::new(),
-                None,
-            ),
             None if why.unseen > 0 => (
                 "eye.slash",
                 tr("Everything in here is hidden"),

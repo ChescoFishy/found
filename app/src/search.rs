@@ -1,11 +1,180 @@
 //! Finding inside a folder. The results take the place of the pane's rows, so
 //! selecting, opening and every command work on them as on any other files.
 use super::*;
-use found_core::search::Search;
+use found_core::fuzzy;
+use found_core::search::{self as engine, FileKind, Filter, Search, SizeOp};
+use locale::trf;
 use platform::watch::Watch;
 use std::time::Duration;
 use theme::look;
 use view::*;
+
+/// What a pane knows about its search besides the text. It goes with the search.
+#[derive(Default)]
+pub struct Find {
+    /// Folded, to mark in the names.
+    words: Vec<String>,
+    /// The filters in the text: where each is and what it means.
+    chips: Vec<(std::ops::Range<usize>, SharedString)>,
+    /// All of the home folder and not only this one.
+    home: bool,
+    /// Hidden files too, whatever the settings say.
+    pub hidden: bool,
+    /// By a column someone asked for, not the best match first.
+    sorted: bool,
+    /// Return came before the results did.
+    waiting: bool,
+    before: Option<Before>,
+}
+/// How the folder was when the search began, to go back to.
+struct Before {
+    path: PathBuf,
+    selected: HashSet<PathBuf>,
+    scroll: UniformListScrollHandle,
+    expanded: HashSet<PathBuf>,
+    columns: Vec<columns::Level>,
+}
+impl Pane {
+    fn search_root(&self) -> PathBuf {
+        if self.find.home {
+            home()
+        } else {
+            self.path().to_owned()
+        }
+    }
+    /// The words by which the results are ordered, if they are.
+    fn best_by(&self) -> Option<Vec<String>> {
+        (!self.find.sorted && !self.find.words.is_empty()).then(|| self.find.words.clone())
+    }
+    pub fn shows_best_first(&self) -> bool {
+        !self.query.is_empty() && !self.find.sorted && !self.find.words.is_empty()
+    }
+}
+fn arrange(
+    rows: &mut [Entry],
+    options: settings::Options,
+    root: &Path,
+    best: &Option<Vec<String>>,
+) {
+    listing::sort(rows, options.order());
+    if let Some(words) = best {
+        engine::best_first(rows, root, words)
+    }
+}
+/// A key and what it does, for where that has to be learned.
+pub fn key_hint(key: &'static str, does: String) -> Div {
+    let t = look();
+    row()
+        .flex_shrink_0()
+        .gap(px(4.))
+        .text_color(t.soft)
+        .child(div().text_color(t.ink).child(key))
+        .child(does)
+}
+fn kind_name(kind: FileKind) -> String {
+    match kind {
+        FileKind::Image => tr("Images"),
+        FileKind::Video => tr("Videos"),
+        FileKind::Audio => tr("Audio"),
+        FileKind::Document => tr("Documents"),
+        FileKind::Folder => tr("Folders"),
+        FileKind::Archive => tr("Archives"),
+        FileKind::Code => tr("Code"),
+    }
+}
+/// What a filter means, in words. `typed` still has its capitals and accents.
+fn chip(filter: &Filter, typed: &str) -> String {
+    let since = |ms: i64| match ms / 86_400_000 {
+        1 => tr("Last 24 hours"),
+        365 => tr("Last 12 months"),
+        days => trf("Last %d days", &[&days]),
+    };
+    match filter {
+        Filter::Kinds(all) => {
+            let all: Vec<_> = all.iter().map(|k| kind_name(*k)).collect();
+            all.join(", ")
+        }
+        Filter::Exts(all) => format!(".{}", all.join(", .")),
+        Filter::Size(size) => {
+            let sign = match size.op {
+                SizeOp::Gt => ">",
+                SizeOp::Ge => "≥",
+                SizeOp::Lt => "<",
+                SizeOp::Le => "≤",
+                SizeOp::Eq => "=",
+            };
+            format!("{sign} {}", platform::bytes(Some(size.bytes)))
+        }
+        Filter::Modified(ms) => since(*ms),
+        Filter::Opened(ms) => trf("Opened: %@", &[&since(*ms)]),
+        Filter::Opens(1) => tr("Opened before"),
+        Filter::Opens(n) => trf("Opened %d times or more", &[n]),
+        Filter::Within(_) => {
+            let folder = typed.split_once(':').map_or(typed, |(_, f)| f);
+            trf("Inside “%@”", &[&folder])
+        }
+    }
+}
+/// Filters to go on with, as they are typed: the values of the one that was
+/// begun, or else those that are not there yet.
+fn suggestions(text: &str) -> Vec<String> {
+    let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
+    let with = |key: String, values: Vec<String>| {
+        let typed = last.strip_prefix(key.as_str())?.to_lowercase();
+        let fits = values
+            .into_iter()
+            .filter(|v| v.starts_with(&typed) && *v != typed);
+        Some(fits.map(|v| format!("{key}{v}")).collect())
+    };
+    let kinds = [
+        "image", "video", "audio", "document", "folder", "archive", "code",
+    ];
+    let kinds = || kinds.iter().map(|k| tr(k)).collect::<Vec<_>>();
+    let list = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let known = with(tr("kind:"), kinds())
+        .or_else(|| {
+            with(
+                "ext:".into(),
+                list(&["rs", "ts", "py", "md", "json", "pdf", "png"]),
+            )
+        })
+        .or_else(|| with(">".into(), list(&["1mb", "10mb", "100mb", "1gb"])))
+        .or_else(|| with("<".into(), list(&["1kb", "100kb", "1mb"])));
+    if let Some(known) = known.filter(|k: &Vec<String>| !k.is_empty()) {
+        return known;
+    }
+    let parts = engine::parts(text);
+    let has = |f: fn(&Filter) -> bool| parts.iter().any(|p| p.filter.as_ref().is_some_and(f));
+    [
+        (tr("kind:"), has(|f| matches!(f, Filter::Kinds(_)))),
+        ("ext:".into(), has(|f| matches!(f, Filter::Exts(_)))),
+        (">10mb".into(), has(|f| matches!(f, Filter::Size(_)))),
+        (tr("today"), has(|f| matches!(f, Filter::Modified(_)))),
+        (tr("week"), has(|f| matches!(f, Filter::Modified(_)))),
+        (tr("folder:"), has(|f| matches!(f, Filter::Within(_)))),
+    ]
+    .into_iter()
+    .filter_map(|(s, used)| (!used).then_some(s))
+    .collect()
+}
+/// The text with a suggestion in it, in place of its own beginning.
+fn suggested(text: &str, pick: &str) -> String {
+    let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
+    let begun = !last.is_empty() && pick.starts_with(&last.to_lowercase());
+    let kept = if begun {
+        &text[..text.len() - last.len()]
+    } else {
+        text
+    };
+    let gap = if kept.is_empty() || kept.ends_with(char::is_whitespace) {
+        ""
+    } else {
+        " "
+    };
+    // One that is complete makes room for the next word.
+    let end = if pick.ends_with(':') { "" } else { " " };
+    format!("{kept}{gap}{pick}{end}")
+}
 
 struct Snapshot {
     rows: Arc<Vec<Entry>>,
@@ -16,6 +185,7 @@ async fn search(
     root: PathBuf,
     text: String,
     options: settings::Options,
+    best: Option<Vec<String>>,
     hidden: listing::Hidden,
     tx: async_channel::Sender<Snapshot>,
 ) {
@@ -27,7 +197,7 @@ async fn search(
         // still has a pending notification if the engine was not finished.
         let done = engine.is_finished();
         let mut entries = engine.results();
-        listing::sort(&mut entries, options.order());
+        arrange(&mut entries, options, &root, &best);
         let snapshot = Snapshot {
             index: load::index(&entries),
             rows: Arc::new(entries),
@@ -45,6 +215,9 @@ impl Browser {
         if self.panel == "Command Palette" {
             return self.rank_palette(text, cx);
         }
+        self.search_for(text, cx)
+    }
+    fn search_for(&mut self, text: String, cx: &mut Cx) {
         if self.pane().query == text {
             return;
         }
@@ -53,20 +226,38 @@ impl Browser {
         }
         let p = self.current();
         if p.query.is_empty() {
+            p.find = Find {
+                before: Some(Before {
+                    path: p.path().to_owned(),
+                    selected: p.selected.clone(),
+                    scroll: p.scroll.clone(),
+                    expanded: std::mem::take(&mut p.expanded),
+                    columns: std::mem::take(&mut p.before),
+                }),
+                ..Default::default()
+            };
             // Other results of the same search stay until better ones are
             // there; the files of the folder are none.
-            p.before.clear();
             p.after = None;
-            p.expanded.clear();
             browser::replace_rows(p, Arc::default(), cx);
         }
         p.selected.clear();
         p.cursor = None;
         p.anchor = None;
         p.scroll = Default::default();
+        p.find.waiting = false;
         p.query = text;
         self.refresh_search(self.active, cx)
     }
+    /// Search for something else, wherever the text is now.
+    fn retype(&mut self, text: String, w: &mut Window, cx: &mut Cx) {
+        if self.panel == "Find" {
+            self.input.update(cx, |input, cx| input.set(text, 0, w, cx))
+        } else {
+            self.search_for(text.trim().to_owned(), cx)
+        }
+    }
+    /// Back to the folder as it was, or with what was chosen if it is in it.
     pub fn end_search(&mut self, cx: &mut Cx) {
         let p = self.current();
         if p.query.is_empty() {
@@ -75,7 +266,18 @@ impl Browser {
         p.query.clear();
         p.stop();
         p.scroll = Default::default();
-        // What was chosen stays chosen if it is in this folder.
+        let before = std::mem::take(&mut p.find).before;
+        if let Some(b) = before.filter(|b| b.path == p.path()) {
+            p.expanded = b.expanded;
+            p.before = b.columns;
+            let here = |path: &PathBuf| path.parent() == Some(b.path.as_path());
+            if !p.selected.iter().any(here) {
+                p.selected = b.selected.into();
+                p.scroll = b.scroll;
+            }
+        }
+        // It comes into view if it is not where it was.
+        p.cursor = None;
         p.reveal = true;
         browser::replace_rows(p, Arc::default(), cx);
         self.load(self.active, cx);
@@ -88,12 +290,28 @@ impl Browser {
         p.ticket = ticket;
         p.loading = true;
         p.error = None;
-        let root = p.path().to_owned();
+        let root = p.search_root();
         let query = p.query.clone();
-        p.opts = self.settings.get(&root);
+        p.find.words.clear();
+        p.find.chips.clear();
+        for part in engine::parts(&query) {
+            if let Some(filter) = &part.filter {
+                let means = chip(filter, &query[part.range.clone()]);
+                p.find.chips.push((part.range, means.into()))
+            }
+            if !part.word.is_empty() {
+                p.find.words.push(part.word)
+            }
+        }
+        let best = p.best_by();
+        p.opts = self.settings.get(p.path());
         p.opts.mode = 1;
         p.columns = 1;
-        p.hidden = self.settings.hidden_for(p.opts);
+        p.hidden = if p.find.hidden {
+            listing::Hidden::All
+        } else {
+            self.settings.hidden_for(p.opts)
+        };
         p.sizes = self.settings.folder_sizes();
         let options = p.opts;
         let hidden = p.hidden;
@@ -123,7 +341,7 @@ impl Browser {
             let (tx, rx) = async_channel::bounded(1);
             let _worker = cx
                 .background_executor()
-                .spawn(search(root, query, options, hidden, tx));
+                .spawn(search(root, query, options, best, hidden, tx));
             while let Ok(Snapshot { rows, index, done }) = rx.recv().await {
                 let current = this.update(cx, |app, cx| {
                     let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) else {
@@ -131,6 +349,9 @@ impl Browser {
                     };
                     p.loading = !done;
                     p.show(rows, &index, cx);
+                    if done && std::mem::take(&mut p.find.waiting) {
+                        p.select(0, Modifiers::default())
+                    }
                     cx.notify();
                     true
                 });
@@ -167,11 +388,12 @@ impl Browser {
         if p.loading {
             return self.refresh_search(i, cx);
         }
+        let (root, best) = (p.search_root(), p.best_by());
         let (from, ticket) = (p.rows.clone(), p.ticket);
         let rows = from.clone();
         let task = cx.background_executor().spawn(async move {
             let mut rows = (*rows).clone();
-            listing::sort(&mut rows, options.order());
+            arrange(&mut rows, options, &root, &best);
             let index = load::index(&rows);
             (Arc::new(rows), index)
         });
@@ -278,16 +500,304 @@ impl Browser {
                 self.dismiss(w, cx);
                 self.end_search(cx)
             }
-            // On to the results, beginning with the first.
-            "enter" | "down" if !k.modifiers.modified() => {
+            "enter" if k.modifiers.platform => {
                 let p = self.current();
                 if p.cursor.is_none() {
                     p.select(0, Modifiers::default())
                 }
-                self.dismiss(w, cx)
+                if self.enabled("Show in Its Folder") {
+                    self.dismiss(w, cx);
+                    self.run("Show in Its Folder", w, cx)
+                }
             }
+            "tab" if !k.modifiers.modified() => {
+                let text = self.input.read(cx).content.to_string();
+                let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
+                let begun = |s: &&String| last.len() > 1 && s.starts_with(&last.to_lowercase());
+                match suggestions(&text).iter().find(begun) {
+                    Some(pick) => self.retype(suggested(&text, pick), w, cx),
+                    None => self.enter_results(w, cx),
+                }
+            }
+            // Nothing here: it may be somewhere else.
+            "enter" if !k.modifiers.modified() && self.can_widen() => {
+                self.search_command("Search Home Folder", cx);
+            }
+            "enter" | "down" if !k.modifiers.modified() => self.enter_results(w, cx),
             _ => {}
         }
+    }
+    /// On to the results, beginning with the first.
+    fn enter_results(&mut self, w: &mut Window, cx: &mut Cx) {
+        let p = self.current();
+        if p.rows.is_empty() && p.loading {
+            p.find.waiting = true
+        } else if p.cursor.is_none() {
+            p.select(0, Modifiers::default())
+        }
+        self.dismiss(w, cx)
+    }
+    /// With the results in front Return opens, and the arrows lead back to
+    /// the field above the first of them.
+    pub fn result_key(&self, k: &Keystroke) -> Option<&'static str> {
+        let p = self.pane();
+        if p.query.is_empty() {
+            return None;
+        }
+        match k.key.as_str() {
+            "enter" if k.modifiers.platform => Some("Show in Its Folder"),
+            "enter" if !k.modifiers.modified() => Some("Open"),
+            "up" if !k.modifiers.modified() && p.cursor.is_none_or(|j| j == 0) => Some("Find"),
+            _ => None,
+        }
+    }
+    fn can_widen(&self) -> bool {
+        let p = self.pane();
+        let nothing = !p.query.is_empty() && p.rows.is_empty() && !p.loading;
+        nothing && !p.find.home && self.has_wider(self.active)
+    }
+    /// Whether the home folder is more than what is searched anyway.
+    fn has_wider(&self, i: usize) -> bool {
+        !home().starts_with(self.panes[i].path())
+    }
+    /// What the strip and the empty list offer. Says whether it was one of those.
+    pub fn search_command(&mut self, cmd: &str, cx: &mut Cx) -> bool {
+        let p = &mut self.panes[self.active];
+        if p.query.is_empty() {
+            return false;
+        }
+        match cmd {
+            "Search Home Folder" | "Search Only Here" => p.find.home = cmd == "Search Home Folder",
+            "Include Hidden Files" => p.find.hidden = true,
+            // The first click on a column asks for its order, not the reverse.
+            _ if settings::FIELDS.contains(&cmd) && p.shows_best_first() => {
+                p.find.sorted = true;
+                if settings::FIELDS[p.opts.sort.0] != cmd {
+                    return false;
+                }
+                let options = p.opts;
+                self.resort(self.active, options, cx);
+                return true;
+            }
+            _ => return false,
+        }
+        p.selected.clear();
+        p.cursor = None;
+        p.scroll = Default::default();
+        browser::replace_rows(p, Arc::default(), cx);
+        self.refresh_search(self.active, cx);
+        true
+    }
+    /// The name of a result with what was looked for standing out, or nothing
+    /// if this pane shows no results.
+    pub fn found_title(&self, i: usize, e: &Entry, chosen: bool) -> Option<StyledText> {
+        let words = &self.panes[i].find.words;
+        if words.is_empty() {
+            return None;
+        }
+        let t = look();
+        let text = self.shown_name(e);
+        let style = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            // On the selection the accent could not be told from it.
+            color: (!chosen).then(|| t.accent_text.into()),
+            ..Default::default()
+        };
+        let marks = fuzzy::occurrences(&text, words);
+        Some(StyledText::new(text).with_highlights(marks.into_iter().map(|r| (r, style))))
+    }
+    /// Above the results: the filters as they were understood, more of them to
+    /// add while typing, and how far the search goes.
+    pub fn search_bar(&self, i: usize, cx: &mut Cx) -> Option<Stateful<Div>> {
+        let p = &self.panes[i];
+        let typing = self.active == i && self.panel == "Find";
+        if p.query.is_empty() && !typing {
+            return None;
+        }
+        let t = look();
+        let text = if typing {
+            self.input.read(cx).content.to_string()
+        } else {
+            String::new()
+        };
+        let more = if typing { suggestions(&text) } else { vec![] };
+        let small = || {
+            row()
+                .h(px(20.))
+                .px(px(8.))
+                .gap(px(4.))
+                .flex_shrink_0()
+                .rounded_full()
+                .whitespace_nowrap()
+        };
+        let (hover, pressed) = (t.hover, t.pressed);
+        let chips = p.find.chips.iter().enumerate().map(|(n, (range, means))| {
+            let range = range.clone();
+            let label = trf("Remove filter %@", &[means]);
+            small()
+                .id(("filter", n))
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .tooltip(tip(label))
+                .bg(t.button)
+                .text_color(t.ink)
+                .child(means.clone())
+                .child(symbol("xmark", 7.5, t.soft))
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    let mut text = app.pane().query.clone();
+                    if text.get(range.clone()).is_some() {
+                        text.replace_range(range.clone(), "");
+                        let words: Vec<_> = text.split_whitespace().collect();
+                        app.retype(words.join(" "), w, cx)
+                    }
+                }))
+                .hover(move |s| s.bg(pressed))
+        });
+        let more = more.into_iter().enumerate().map(|(n, pick)| {
+            small()
+                .id(("suggested-filter", n))
+                .role(Role::Button)
+                .aria_label(trf("Add filter %@", &[&pick]))
+                .border_1()
+                .border_color(t.line)
+                .text_color(t.soft)
+                .hover(move |s| s.bg(hover))
+                .child(pick.clone())
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    let text = app.input.read(cx).content.to_string();
+                    app.retype(suggested(&text, &pick), w, cx)
+                }))
+        });
+        let hints = (!typing && !p.rows.is_empty() && p.width >= 460.).then(|| {
+            row()
+                .gap(px(12.))
+                .px(px(4.))
+                .child(key_hint("↩", tr("Open")))
+                .child(key_hint("⌘↩", tr("Show in Its Folder")))
+        });
+        let busy = (p.loading && !p.query.is_empty() && p.width >= 520.).then(|| {
+            // Most searches are over before anyone could read this.
+            div()
+                .flex_shrink_0()
+                .text_color(t.soft)
+                .child(tr("Searching…"))
+                .with_animation(
+                    ("busy", p.ticket),
+                    Animation::new(Duration::from_millis(300)),
+                    |d, part| d.when(part < 1., |d| d.invisible()),
+                )
+        });
+        let scopes = self.has_wider(i).then(|| {
+            let here = paths::shown(p.path());
+            let all = [
+                (here, "Search Only Here", !p.find.home),
+                (tr("Home"), "Search Home Folder", p.find.home),
+            ];
+            row()
+                .flex_shrink_0()
+                .id("scopes")
+                .role(Role::RadioGroup)
+                .aria_label(tr("Where to search"))
+                .children(all.into_iter().map(|(name, cmd, on)| {
+                    small()
+                        .id(cmd)
+                        .role(Role::RadioButton)
+                        .aria_label(name.clone())
+                        .aria_selected(on)
+                        .text_color(if on { t.ink } else { t.soft })
+                        .when(on, |d| d.bg(t.button))
+                        .when(!on, |d| d.hover(move |s| s.bg(hover)))
+                        .child(div().max_w(px(140.)).truncate().child(name))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.active = i;
+                            app.search_command(cmd, cx);
+                        }))
+                }))
+        });
+        Some(
+            row()
+                .id(("search-bar", i))
+                .h(px(32.))
+                .flex_shrink_0()
+                .w_full()
+                .px(px(10.))
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(t.divider)
+                .font_family(t.theme.details)
+                .text_size(px(11.))
+                // The field keeps the keyboard.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    row()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(5.))
+                        .overflow_hidden()
+                        .children(chips)
+                        .children(more)
+                        .children(hints),
+                )
+                .children(busy)
+                .children(scopes),
+        )
+    }
+    /// In place of results when there are none, with what else could be tried.
+    pub fn nothing_found(&self, i: usize, cx: &mut Cx) -> Div {
+        let t = look();
+        let p = &self.panes[i];
+        let place = if p.find.home {
+            tr("Home")
+        } else {
+            paths::shown(p.path())
+        };
+        let hidden = p.hidden != listing::Hidden::All;
+        let detail = if hidden {
+            trf(
+                "Looked in “%@” and everything inside it, except hidden files.",
+                &[&place],
+            )
+        } else {
+            trf("Looked in “%@” and everything inside it.", &[&place])
+        };
+        let wider = !p.find.home && self.has_wider(i);
+        col()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .px(px(24.))
+            .text_center()
+            .child(symbol("magnifyingglass", 34., t.faint))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(trf("No results for “%@”", &[&p.query])),
+            )
+            .child(
+                div()
+                    .max_w(px(360.))
+                    .text_size(px(12.))
+                    .text_color(t.soft)
+                    .child(detail),
+            )
+            .child(
+                row()
+                    .mt(px(6.))
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .justify_center()
+                    .when(wider, |d| {
+                        let title = tr("Search Home Folder");
+                        d.child(main_button(title, "Search Home Folder", cx))
+                    })
+                    .when(hidden, |d| {
+                        let title = tr("Include Hidden Files");
+                        d.child(button(title, "Include Hidden Files", cx))
+                    }),
+            )
     }
 }
 /// While results are on show, what happens in the folder does not start the
@@ -304,13 +814,13 @@ async fn attend(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
         let state = this.update(cx, |app, cx| {
             let i = app.panes.iter().position(|p| p.ticket == ticket)?;
             let p = &mut app.panes[i];
-            if let Some(path) = moved {
+            if let Some(path) = moved.filter(|_| !p.find.home) {
                 p.history.path = path;
                 app.persist(cx);
                 app.refresh_search(i, cx);
                 return None;
             }
-            Some((p.path().to_owned(), p.rows.clone()))
+            Some((p.search_root(), p.rows.clone()))
         });
         let Ok(Some((root, rows))) = state else {
             return;
@@ -343,5 +853,51 @@ async fn attend(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
         if !matches!(known, Ok(Some(()))) {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn every_suggestion_is_a_filter() {
+        // As in the Spanish table.
+        for text in ["", "kind:", "ext:", ">", "<"] {
+            let all = suggestions(text);
+            assert!(!all.is_empty(), "{text}");
+            for pick in all.iter().filter(|s| !s.ends_with(':')) {
+                let parts = engine::parts(pick);
+                assert!(parts[0].filter.is_some(), "{pick}");
+                assert!(!chip(parts[0].filter.as_ref().unwrap(), pick).is_empty());
+            }
+        }
+        let spanish = [
+            "imagen",
+            "video",
+            "audio",
+            "documento",
+            "carpeta",
+            "comprimido",
+            "código",
+        ];
+        for kind in spanish.map(|k| format!("tipo:{k}")) {
+            assert!(engine::parts(&kind)[0].filter.is_some(), "{kind}");
+        }
+        for word in ["hoy", "semana", "carpeta:src"] {
+            assert!(engine::parts(word)[0].filter.is_some(), "{word}");
+        }
+    }
+    #[::core::prelude::v1::test]
+    fn suggestions_go_on_from_what_is_typed() {
+        assert_eq!(suggestions("main kind:a"), ["kind:audio", "kind:archive"]);
+        assert_eq!(
+            suggestions("ext:rs >10mb"),
+            ["kind:", "today", "week", "folder:"]
+        );
+        assert_eq!(suggested("main ki", "kind:"), "main kind:");
+        assert_eq!(suggested("kind:im", "kind:image"), "kind:image ");
+        assert_eq!(suggested("main", "ext:"), "main ext:");
+        assert_eq!(suggested("", "today"), "today ");
+        assert_eq!(suggested("main ", ">10mb"), "main >10mb ");
     }
 }
