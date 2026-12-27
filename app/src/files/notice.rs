@@ -52,6 +52,14 @@ impl Browser {
         if loading && error.is_none() {
             return self.loading_placeholder(i, searching);
         }
+        if t.theme.chrome.table && !searching && error.is_none() {
+            return div().size_full().child(
+                div()
+                    .id("empty")
+                    .role(Role::Status)
+                    .aria_label(tr("This folder is empty")),
+            );
+        }
         let (icon, title, detail, action) = match error {
             None if searching => (
                 "magnifyingglass",

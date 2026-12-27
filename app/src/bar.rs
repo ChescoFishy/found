@@ -91,10 +91,12 @@ impl Look {
 }
 
 impl Browser {
-    pub fn pane_bar(&self, i: usize, w: &Window, cx: &mut Cx) -> AnyElement {
+    pub fn pane_bar(&mut self, i: usize, w: &Window, cx: &mut Cx) -> AnyElement {
         let p = &self.panes[i];
         let t = look();
         let b = t.path_bar();
+        let extra = t.theme.chrome.status_height;
+        let stacked = extra > 0.;
         let active = self.active == i;
         let two = self.panes.len() == 2;
         let editing = active && self.panel == "Go to Folder";
@@ -108,7 +110,13 @@ impl Browser {
             text_width(text, b.size, FontWeight::NORMAL, &t, w)
                 + if symbol.is_empty() { 0. } else { 18. }
         });
-        let padding = if t.pill_path { 12. } else { 10. };
+        let padding = if t.pill_path {
+            12.
+        } else if stacked {
+            9.
+        } else {
+            10.
+        };
         let inner = p.width - 2. * (b.margin + padding + f32::from(b.outlined)) - f32::from(i == 1);
         // View options and each optional control include their preceding gap.
         let paste_width = paste.as_ref().map_or(0., |title| {
@@ -120,23 +128,30 @@ impl Browser {
         });
         let fixed = 32. + paste_width + if slider { 100. } else { 0. };
         let available = inner - fixed - 12.;
-        let words = words
-            .min(available * 0.6)
-            .min(available - if message { 0. } else { 60. })
-            .max(0.);
+        let words = if stacked {
+            words.min(inner - if slider { 200. } else { 0. }).max(0.)
+        } else {
+            words
+                .min(available * 0.6)
+                .min(available - if message { 0. } else { 60. })
+                .max(0.)
+        };
         let status = status.filter(|_| words > 0.);
-        let room = if status.is_some() {
+        let room = if stacked {
+            inner - 32. - paste_width
+        } else if status.is_some() {
             available - words
         } else {
             inner - fixed
         };
+        let wide = p.width >= 460.;
+        let source = self.settings.source(p.base());
         let left = if editing {
             self.path_editor(room, cx)
         } else {
             self.trail(i, room, w, cx)
         };
         let options = {
-            let source = self.settings.source(p.base());
             let own = source != settings::Source::Global;
             let words = source.words();
             row()
@@ -161,7 +176,8 @@ impl Browser {
         let bar = row()
             .id(("bar", i))
             .relative()
-            .h(px(b.height))
+            .h(px(b.height + extra))
+            .when(stacked, |d| d.pb(px(extra + 1.)).group("path-bar"))
             .flex_shrink_0()
             .px(px(padding))
             .gap(px(10.))
@@ -187,39 +203,63 @@ impl Browser {
             .child(left)
             .when_some(paste, |d, title| {
                 d.child(theme::arrive(
-                    self.paste_button(i, title, p.width >= 460., cx),
+                    self.paste_button(i, title, wide, cx),
                     "paste-in",
                     point(3., 0.),
                     t.theme.quick,
                 ))
-            })
-            .when_some(status, |d, (text, icon)| {
-                let status = row()
-                    .id("status")
-                    .role(Role::Status)
-                    .aria_label(text.clone())
-                    .tooltip(tip(text.clone()))
-                    .flex_shrink_0()
-                    .max_w(px(words + 2.))
-                    .gap(px(5.))
-                    .when(!icon.is_empty(), |d| d.child(symbol(icon, 11., t.soft)))
-                    .child(div().truncate().child(text));
-                if message {
-                    d.child(theme::arrive(
-                        status,
-                        ("news", self.news),
-                        point(0., 3.),
-                        t.theme.quick,
-                    ))
-                } else {
-                    d.child(status)
-                }
-            })
-            .child(options)
-            .when(slider, |d| {
-                let size = self.panes[i].opts.size;
-                d.child(self.size_slider(("size", i), size, 90., Some(i), cx))
             });
+        let status = status.map(|(text, icon)| {
+            let status = row()
+                .id("status")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .tooltip(tip(text.clone()))
+                .flex_shrink_0()
+                .max_w(px(words + 2.))
+                .gap(px(5.))
+                .when(!icon.is_empty(), |d| d.child(symbol(icon, 11., t.soft)))
+                .child(div().truncate().child(text));
+            if message {
+                theme::arrive(status, ("news", self.news), point(0., 3.), t.theme.quick)
+            } else {
+                status.into_any_element()
+            }
+        });
+        let slider = slider
+            .then(|| self.size_slider(("size", i), self.panes[i].opts.size, 90., Some(i), cx));
+        let bar = if stacked {
+            bar.child(
+                div()
+                    .invisible()
+                    .group_hover("path-bar", |s| s.visible())
+                    .child(options),
+            )
+            .child(
+                row()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(extra + 0.5))
+                    .justify_center()
+                    .when(b.line, |d| {
+                        d.border_t(px(0.5)).border_color(
+                            if t.dark && t.dividers == theme::Dividers::Soft {
+                                rgb(0)
+                            } else {
+                                t.divider
+                            },
+                        )
+                    })
+                    .children(status)
+                    .when_some(slider, |d, slider| {
+                        d.child(div().absolute().right(px(12.)).child(slider))
+                    }),
+            )
+        } else {
+            bar.children(status).child(options).children(slider)
+        };
         // What is dropped here is kept at hand, not moved.
         bar.drag_over::<drag::Drag>(move |s, _, _, _| s.bg(theme::over(t.pressed, t.bar)))
             .on_drop(cx.listener(|_, d: &drag::Drag, _, cx| {
@@ -740,9 +780,16 @@ impl Browser {
             parts.push(trf("%@ available", &[&platform::bytes(Some(free))]))
         }
         parts.retain(|p| !p.is_empty());
-        (parts.join(" · "), "")
+        (
+            parts.join(if look().theme.chrome.status_height > 0. {
+                ", "
+            } else {
+                " · "
+            }),
+            "",
+        )
     }
-    fn trail(&self, i: usize, room: f32, w: &Window, cx: &mut Cx) -> AnyElement {
+    fn trail(&mut self, i: usize, room: f32, w: &Window, cx: &mut Cx) -> AnyElement {
         let p = &self.panes[i];
         let t = look();
         let b = t.path_bar();
@@ -751,13 +798,15 @@ impl Browser {
         let steps = steps(&target);
         let last = steps.len() - 1;
         // Houses and disks are wider than letters are high.
-        let sign = b.size + 5.;
+        let pictures = t.theme.chrome.status_height > 0.;
+        let sign = if pictures { 14. } else { b.size + 5. };
+        let pad = if pictures { 3. } else { 6. };
         let widths: Vec<_> = steps
             .iter()
             .enumerate()
             .map(|(j, s)| {
-                let named = s.symbol.is_none() || j == last;
-                let weight = if j == last && strong {
+                let named = pictures || s.symbol.is_none() || j == last;
+                let weight = if j == last && strong && !pictures {
                     FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
@@ -768,11 +817,12 @@ impl Browser {
                     0.
                 };
                 let icon = match s.symbol {
+                    _ if pictures => sign + 4.,
                     Some(_) if named => sign + 4.,
                     Some(_) => sign,
                     None => 0.,
                 };
-                (text + icon + 13.).min(if j == last { 260. } else { 150. })
+                (text + icon + 2. * pad + 1.).min(if j == last { 260. } else { 150. })
             })
             .collect();
         let (folded, first_too) = fold(&widths, room);
@@ -846,9 +896,13 @@ impl Browser {
                 );
                 continue;
             }
-            let named = step.symbol.is_none() || j == last;
+            let named = pictures || step.symbol.is_none() || j == last;
             let is_last = j == last;
-            let color = if is_last && strong { t.ink } else { t.soft };
+            let color = if is_last && strong && !pictures {
+                t.ink
+            } else {
+                t.soft
+            };
             let (path, tab, menu) = (step.path.clone(), step.path.clone(), step.path.clone());
             let folder = base.clone();
             let crumb = row()
@@ -856,16 +910,24 @@ impl Browser {
                 .role(Role::Link)
                 .aria_label(step.name.clone())
                 .h(px(20.))
-                .px(px(6.))
+                .px(px(pad))
                 .gap(px(4.))
                 .max_w(px(widths[j]))
                 .when_else(is_last, |d| d.min_w_0(), |d| d.flex_shrink_0())
                 .rounded(px(b.step_corner))
                 .text_color(color)
-                .when(is_last && strong, |d| d.font_weight(FontWeight::MEDIUM))
-                .when_some(step.symbol, |d, s| {
-                    d.child(symbol_in(sign, s, b.size, color))
+                .when(is_last && strong && !pictures, |d| {
+                    d.font_weight(FontWeight::MEDIUM)
                 })
+                .when_else(
+                    pictures,
+                    |d| d.child(self.picture_at(&step.path, sign, cx)),
+                    |d| {
+                        d.when_some(step.symbol, |d, s| {
+                            d.child(symbol_in(sign, s, b.size, color))
+                        })
+                    },
+                )
                 .when(named, |d| {
                     d.child(
                         div()

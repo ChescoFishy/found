@@ -73,6 +73,8 @@ The app draws its own tabs. `app/src/session.rs` saves the open windows and tabs
 
 ## Look and motion
 
+Finder-like follows macOS Finder in light and dark, with native folders, a translucent sidebar, compact striped lists and separate path and status bars. Choose it in View > Theme or Settings > Themes.
+
 Found and Lumen share a translucent sidebar, raised toolbar buttons, alternating rows and subtle gradients. Found keeps neutral grays and the system accent. Lumen adds a cool blue tint. Settings and View Options (⌘J) use the same grouped controls and switches in every theme. Shared colors and sizes live in `app/src/theme.rs`, animations in `app/src/theme/motion.rs`. Panels and sections ease open and closed, and controls respond to hover and selection. With Reduce Motion on, changes use short fades or happen immediately. Turn off Animate changes in Settings > General to disable these effects.
 
 View > Theme, or Settings > Themes with a preview of each, changes the whole look, not just the colors: surfaces, type, density, how a chosen row is marked, folders, where the path sits and how things move. A theme is one entry in `app/src/theme/table.rs`; Found's own look uses the system's colors. The row height in Settings makes a theme's own rows a little lower or higher. A test checks that the text of every theme has enough contrast.

@@ -273,7 +273,7 @@ fn sample(t: &Look, native: Option<&platform::Picture>) -> Div {
             col()
                 .flex_1()
                 .h_full()
-                .when(t.theme.modern, |d| d.bg(t.bar))
+                .when(t.theme.modern, |d| d.bg(t.toolbar_base()))
                 .child(div().h(px(12.)).flex_shrink_0().bg(t.head_fill()))
                 .when(t.bar_shown && b.top, |d| d.child(bar()))
                 .child(

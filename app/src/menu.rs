@@ -785,7 +785,7 @@ impl Browser {
             }
             "Show Folder Sizes" => self.settings.sizes,
             "Folders First" => o.first,
-            "Always Show Tab Bar" => !self.settings.hide_tabs,
+            "Always Show Tab Bar" => self.settings.always_show_tabs(),
             "Show Path Bar" => !self.settings.touches.no_bar,
             _ => {
                 settings::MODES.get(o.mode) == Some(&cmd)

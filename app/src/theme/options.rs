@@ -137,9 +137,7 @@ impl Look {
             Dividers::Soft => self.line,
             Dividers::Strong => layer(part(self.ink, 0.28), self.line),
         };
-        self.gradient = touches
-            .gradient
-            .unwrap_or(if self.theme.modern { 4 } else { 0 });
+        self.gradient = touches.gradient.unwrap_or(self.theme.chrome.gradient);
         let amount = f32::from(self.gradient) / f32::from(STEPS);
         // Found keeps the window neutral even with a colorful system accent.
         let color = if self.id == 0 && touches.accent.is_none() {
@@ -219,7 +217,21 @@ pub fn round(corner: f32) -> Pixels {
 }
 /// A thin edge and a soft shadow, as macOS gives the groups of its toolbars.
 pub fn raised<T: Styled>(plate: T) -> T {
-    let edge = if look().dark {
+    let t = look();
+    if t.theme.chrome.glass_tools && t.dark {
+        // A narrow outer rim and light reflected along the top and bottom.
+        let rim = BoxShadow::new(px(0.), px(0.), rgba(0x000000_66).into()).spread_radius(px(0.5));
+        let light = |y| {
+            BoxShadow::new(px(0.), px(y), rgba(0xFFFFFF_18).into())
+                .blur_radius(px(2.5))
+                .inset()
+        };
+        return plate
+            .border_1()
+            .border_color(rgba(0xFFFFFF_1D))
+            .shadow(vec![rim, light(1.), light(-1.)]);
+    }
+    let edge = if t.dark {
         rgba(0xFFFFFF_1A)
     } else {
         rgba(0x000000_12)
