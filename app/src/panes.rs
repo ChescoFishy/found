@@ -149,7 +149,9 @@ impl Browser {
     pub fn compared(&self, i: usize) -> String {
         let [only, newer, older, other] = self.counts(i);
         let other = newer + older + other;
-        if self.panes[i].width < 340. && only + other > 0 {
+        // Some themes give it a line of its own.
+        let tight = self.panes[i].width < 340. && look().theme.chrome.status_height == 0.;
+        if tight && only + other > 0 {
             let said = [(only, '+'), (other, '≠')].into_iter();
             let said = said.filter(|(n, _)| *n > 0);
             let said: Vec<_> = said.map(|(n, mark)| format!("{mark}{n}")).collect();
