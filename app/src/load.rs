@@ -66,11 +66,18 @@ fn nearest(path: &Path) -> PathBuf {
         .unwrap_or(Path::new("/"))
         .to_owned()
 }
+/// Which row comes where the one at `i` was, or after it.
+fn after(old: &[Entry], i: usize, index: &Index) -> usize {
+    let next = old.iter().skip(i).find_map(|e| index.get(&e.path));
+    next.copied().unwrap_or(index.len())
+}
 impl Pane {
     /// Show other rows and keep to the same files: selection, cursor and the
     /// other end of a range stay with their paths.
     pub fn show(&mut self, rows: Arc<Vec<Entry>>, index: &Index, cx: &mut Cx) {
         let place = |i: usize| index.get(&self.rows.get(i)?.path).copied();
+        let was = self.cursor.or(self.gap).filter(|_| !self.rows.is_empty());
+        self.gap = was.map(|i| after(&self.rows, i, index));
         self.cursor = self.cursor.and_then(place);
         self.anchor = self.anchor.and_then(place);
         if self.selected.iter().any(|p| !index.contains_key(p)) {
@@ -85,6 +92,7 @@ impl Pane {
                 .copied();
         }
         self.anchor = self.anchor.or(self.cursor);
+        self.gap = self.gap.filter(|_| self.cursor.is_none());
         browser::replace_rows(self, rows, cx);
         if !self.loading {
             self.settle(index)
@@ -380,4 +388,22 @@ fn a_lost_folder_leads_to_what_is_left_of_it() {
     let dir = std::env::temp_dir().canonicalize().unwrap();
     assert_eq!(nearest(&dir.join("not/here")), dir);
     assert_eq!(nearest(Path::new("/")), Path::new("/"));
+}
+#[::core::prelude::v1::test]
+fn what_follows_takes_the_place_of_what_is_gone() {
+    let dir = std::env::temp_dir().join(format!("found-gap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["a", "b", "c", "d", "e"] {
+        std::fs::write(dir.join(name), "").unwrap()
+    }
+    let old = listing::list(&dir, true, Options::default().order()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let left = |names: &str| {
+        let kept = old.iter().filter(|e| names.contains(e.name.as_str()));
+        index(&kept.cloned().collect::<Vec<_>>())
+    };
+    assert_eq!(after(&old, 1, &left("acde")), 1);
+    // The ones above it and the one after it went too.
+    assert_eq!(after(&old, 2, &left("ae")), 1);
+    assert_eq!(after(&old, 4, &left("abcd")), 4);
 }
