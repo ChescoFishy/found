@@ -116,7 +116,7 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
   --page NAME                a Settings page: General, Themes, Sidebar, … or Welcome[:STEP]
   --settings JSON            merged over the default settings, as in settings.json
   --sheet N                  one picture with all shots, N next to each other
-  --time N                   also draw N more frames and say how long one takes
+  --time N                   also say how long opening takes, and a frame out of N more
   --do STEP                  repeatable, in order; with a + before it (+key:tab)
                              before anything can answer the one before:
       run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
@@ -368,6 +368,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     };
     let folder = shot.folder.clone();
     let mut inside = None;
+    let start = Instant::now();
     let window = cx
         .open_window(shot.size, |w, cx| {
             let window = cx.new(|cx| {
@@ -389,6 +390,11 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     cx.simulate_window_scale_factor_change(any, shot.scale);
     let app = inside.unwrap();
     let mut stage = Stage { cx, any, app };
+    if shot.time > 0 {
+        stage.draw();
+        let ms = start.elapsed().as_secs_f32() * 1000.;
+        println!("opened and drawn: {ms:.1} ms")
+    }
     stage.settle(400);
     for (n, step) in shot.steps.iter().enumerate() {
         stage.act(step.strip_prefix('+').unwrap_or(step));
