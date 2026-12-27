@@ -748,6 +748,22 @@ impl Look {
             self.theme.name_weight
         }
     }
+    /// The letters of a name that were looked for.
+    pub fn found(&self, chosen: bool) -> HighlightStyle {
+        // These come in one weight, and a color alone is easy to miss.
+        let single = ["Monaco", "Geneva", "DIN Alternate"].contains(&self.theme.family);
+        let line = UnderlineStyle {
+            thickness: px(1.),
+            ..Default::default()
+        };
+        HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            underline: single.then_some(line),
+            // On the selection the accent could not be told from it.
+            color: (!chosen).then(|| self.accent_text.into()),
+            ..Default::default()
+        }
+    }
     /// The color of someone's own choosing where it can be seen, and otherwise
     /// as little nearer to `ink` as it takes.
     pub fn legible(color: Rgba, on: Rgba, ink: Rgba) -> Rgba {

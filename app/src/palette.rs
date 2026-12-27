@@ -952,12 +952,7 @@ impl Browser {
         let place = self.palette.rows[..=i].iter().filter(is_item).count();
         let count = self.palette.rows.iter().filter(is_item).count();
         let item = hit.candidate;
-        let style = HighlightStyle {
-            font_weight: Some(FontWeight::BOLD),
-            // On the selection the accent could not be told from it.
-            color: (!on).then(|| t.accent_text.into()),
-            ..Default::default()
-        };
+        let style = t.found(on);
         let marks = marked(&item.title, &hit.positions);
         let title = StyledText::new(item.title.clone())
             .with_highlights(marks.into_iter().map(|range| (range, style)));

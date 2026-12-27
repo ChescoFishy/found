@@ -640,12 +640,7 @@ impl Browser {
         }
         let t = look();
         let text = self.shown_name(e);
-        let style = HighlightStyle {
-            font_weight: Some(FontWeight::BOLD),
-            // On the selection the accent could not be told from it.
-            color: (!chosen).then(|| t.accent_text.into()),
-            ..Default::default()
-        };
+        let style = t.found(chosen);
         let marks = fuzzy::occurrences(&text, words);
         Some(StyledText::new(text).with_highlights(marks.into_iter().map(|r| (r, style))))
     }

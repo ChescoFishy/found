@@ -1186,11 +1186,7 @@ impl Browser {
                 _ if place.path == home() => "~".into(),
                 parent => parent.map(paths::short).unwrap_or_default(),
             };
-            let style = HighlightStyle {
-                font_weight: Some(FontWeight::BOLD),
-                color: (!on).then(|| t.accent_text.into()),
-                ..Default::default()
-            };
+            let style = t.found(on);
             // Translated names have other letters than the typed ones.
             let marks = if title == name(&place.path) {
                 palette::marked(&title, &place.marks)
