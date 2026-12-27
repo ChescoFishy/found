@@ -239,6 +239,7 @@ impl Browser {
             p.after = None
         }
         p.after_watch = None;
+        p.here_watch = None;
         p.opts = o;
         p.hidden = self.settings.hidden_for(o);
         p.sizes = self.settings.folder_sizes();
@@ -296,6 +297,11 @@ impl Browser {
                 let i = app.panes.iter().position(|p| p.ticket == ticket)?;
                 let p = &mut app.panes[i];
                 p.loading = false;
+                if p.path() != root {
+                    // Another column has the keyboard by now.
+                    app.load(i, cx);
+                    return None;
+                }
                 if !p.before.is_empty()
                     && rows
                         .as_ref()
@@ -320,7 +326,7 @@ impl Browser {
                 });
                 if !dirs.is_empty() {
                     let base = base_rows.clone();
-                    let root = root.clone();
+                    let (root, shown) = (root.clone(), root.clone());
                     let open = open.clone();
                     p.size_task = Some(cx.spawn(async move |this, cx| {
                         let (tx, rx) = async_channel::bounded(1);
@@ -354,7 +360,12 @@ impl Browser {
                                 else {
                                     return false;
                                 };
-                                p.show(rows, &index, cx);
+                                if p.path() == shown {
+                                    p.show(rows, &index, cx)
+                                } else if let Some(level) = p.level(&shown) {
+                                    // It is one of the other columns by now.
+                                    level.rows = rows
+                                }
                                 cx.notify();
                                 true
                             });

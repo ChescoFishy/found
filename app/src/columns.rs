@@ -18,6 +18,7 @@ pub struct Level {
     pub scroll: UniformListScrollHandle,
     pub error: Option<i32>,
     pub unseen: usize,
+    pub watch: Option<platform::Cancellation>,
 }
 impl Pane {
     /// The folder the pane was opened at. Its view options hold for all.
@@ -48,7 +49,8 @@ impl Pane {
     pub fn enter(&mut self, n: usize) {
         let here = self.before.len();
         let to = if n < here {
-            let level = self.before.swap_remove(n);
+            let mut level = self.before.swap_remove(n);
+            self.here_watch = level.watch.take();
             self.before.truncate(n);
             self.selected = HashSet::from([level.chosen.clone()]).into();
             self.after = None;
@@ -63,8 +65,10 @@ impl Pane {
                 scroll: self.scroll.clone(),
                 error: self.error,
                 unseen: self.unseen,
+                watch: self.here_watch.take(),
             });
             self.selected.clear();
+            self.here_watch = self.after_watch.take();
             next
         } else {
             return;
@@ -80,6 +84,11 @@ impl Pane {
             .position(|e| self.selected.contains(&e.path));
         self.anchor = self.cursor;
         self.renew()
+    }
+    /// A column that does not have the keyboard.
+    pub fn level(&mut self, path: &Path) -> Option<&mut Level> {
+        let mut all = self.before.iter_mut().chain(&mut self.after);
+        all.find(|l| l.path == path)
     }
     /// Back to a single folder, before going elsewhere or leaving the columns.
     pub fn fold(&mut self) {
@@ -169,6 +178,7 @@ impl Browser {
                     chosen: PathBuf::new(),
                     scroll,
                     unseen,
+                    watch: None,
                 });
                 cx.notify();
                 let (watch, stop) =
@@ -185,11 +195,15 @@ impl Browser {
                 .timer(std::time::Duration::from_millis(70))
                 .await;
             this.update(cx, |app, cx| {
-                let still = |p: &Pane| {
-                    p.ticket == ticket && p.after.as_ref().is_some_and(|l| l.path == path)
+                let Some(i) = app.panes.iter().position(|p| p.ticket == ticket) else {
+                    return;
                 };
-                if let Some(i) = app.panes.iter().position(still) {
+                let p = &mut app.panes[i];
+                if p.after.as_ref().is_some_and(|l| l.path == path) {
                     app.follow_in(i, cx)
+                } else if p.path() == path || p.level(&path).is_some() {
+                    // One went on into it.
+                    app.load(i, cx)
                 }
             })
             .ok();

@@ -87,6 +87,8 @@ pub struct Pane {
     pub before: Vec<columns::Level>,
     pub after: Option<columns::Level>,
     pub after_watch: Option<platform::Cancellation>,
+    /// Of the one with the keyboard, if it was entered from another.
+    pub here_watch: Option<platform::Cancellation>,
     pub across: ScrollHandle,
     /// Why the folder can't be read, as the engine numbers it.
     pub error: Option<i32>,

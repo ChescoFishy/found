@@ -80,6 +80,9 @@ task "the last path is the one copied" $orbit select:notes.txt "run:Copy Path fr
     +select:benchmark.py "+run:Copy Path from Project" wait:500 'expect:clipboard "benchmark.py"'
 task "tab and return before the list" $orbit "run:Go to Folder" "type:~/Pic" +key:tab +key:enter \
     wait:500 'expect:* "Pictures"'
+task "a column one went into is kept up to date" Projects "menu:as Columns" select:orbit wait:300 key:right \
+    wait:300 'expect:"Projects/orbit" of 16' window:new go:$orbit "run:New File" wait:300 key:enter wait:600 \
+    window:0 wait:300 'expect:"Projects/orbit" of 17'
 # What comes before the answer to what was typed.
 task "nothing found is not everything" $orbit type:zq key:cmd-a 'expect:chosen 0'
 task "return before the results" $orbit key:cmd-f type:main wait:600 key:cmd-a "type:config" \
