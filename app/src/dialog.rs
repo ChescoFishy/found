@@ -534,7 +534,7 @@ impl Browser {
                 .gap(px(10.))
                 .child(
                     div()
-                        .w(px(100.))
+                        .w(px(116.))
                         .flex_shrink_0()
                         .font_weight(FontWeight::MEDIUM)
                         .child(tr(cmd)),
@@ -560,9 +560,15 @@ impl Browser {
                 _ => button(label, cmd, cx),
             };
             let on = self.answering == Some(i);
-            let button = button
+            // The ring keeps its distance, or a dark button would swallow it.
+            let button = div()
+                .flex_shrink_0()
+                .m(px(-4.))
+                .p(px(2.))
                 .border_2()
+                .rounded(theme::round(18.))
                 .border_color(if on { t.ink } else { rgba(0) })
+                .child(button)
                 .into_any_element();
             // Far from the rest, so that nobody hits it on the way to them.
             let apart = (cmd == "Replace").then(|| div().flex_1().into_any_element());
@@ -577,7 +583,7 @@ impl Browser {
         self.message_box("exclamationmark.triangle.fill", q.title.clone(), detail)
             // All of them have to fit next to each other, in any language.
             .w(px(match several {
-                5.. => 560.,
+                5.. => 600.,
                 4 => 480.,
                 _ => 430.,
             }))
