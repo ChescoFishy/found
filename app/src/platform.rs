@@ -40,6 +40,8 @@ pub fn import_settings() -> Settings {
     s.everywhere = read("viewChanges") != 0;
     s
 }
+pub mod app_drag;
+pub mod file_drag;
 pub mod identity;
 mod kinds;
 pub mod menubar;

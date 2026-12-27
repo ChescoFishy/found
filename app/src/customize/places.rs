@@ -426,20 +426,42 @@ impl Browser {
         }
         let accent = look().accent;
         cell.drag_over::<drag::Drag>(move |s, d, _, _| {
-            if d.files.iter().any(|(_, dir)| *dir) {
+            if d.has_dir() {
                 s.border_b_2().border_color(accent)
             } else {
                 s
             }
         })
-        .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_b_2().border_color(accent))
+        .drag_over::<ExternalPaths>(move |s, d, _, _| {
+            if drag::external_may_have_dir(d) {
+                s.border_b_2().border_color(accent)
+            } else {
+                s
+            }
+        })
+        .on_mouse_move(|_, _, _| {
+            if !platform::file_drag::is_hovering_native_drag() {
+                return;
+            }
+            let op = match drag::incoming_may_have_dir() {
+                Some(true) => platform::file_drag::DropOp::Copy,
+                _ => platform::file_drag::DropOp::None,
+            };
+            platform::file_drag::claim_drop_op(op);
+        })
         .on_drop(cx.listener(move |app, d: &drag::Drag, _, cx| {
             cx.stop_propagation();
-            app.pin(d.paths(), id, cx)
+            if d.has_dir() {
+                platform::file_drag::accept_drop();
+                app.pin(d.paths(), id, cx)
+            }
         }))
         .on_drop(cx.listener(move |app, d: &ExternalPaths, _, cx| {
             cx.stop_propagation();
-            app.pin(d.0.to_vec(), id, cx)
+            if drag::external_may_have_dir(d) {
+                platform::file_drag::accept_drop();
+                app.pin(d.0.to_vec(), id, cx)
+            }
         }))
     }
     /// Put folders into a section. Files among them are left out.

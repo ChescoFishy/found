@@ -300,7 +300,11 @@ impl Browser {
             tr("This lets Found read protected files across your Mac, including Mail and Messages.")
         };
         let steps = [
-            "Open Full Disk Access below.",
+            if platform::needs_privacy_step() {
+                "Open Privacy & Security, then click Full Disk Access."
+            } else {
+                "Open Full Disk Access below."
+            },
             "Turn on Found. If it’s missing, drag the Found icon into the app list first.",
             "If asked, unlock with Touch ID or your password and choose Quit & Reopen.",
         ];
@@ -333,7 +337,7 @@ impl Browser {
             d.child(list.pt(px(4.)))
                 .child(
                     row().pt(px(6.)).child(
-                        pill("privacy", tr("Open Full Disk Access…"), false)
+                        pill("privacy", access::button_label(), false)
                             .bg(chalk(0.13))
                             .on_click(|_, _, cx| access::open(cx)),
                     ),

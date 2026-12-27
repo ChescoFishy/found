@@ -666,3 +666,7 @@
 "Replay Introduction…" = "Volver a ver la presentación…";
 "Drag Found into the Full Disk Access list." = "Arrastra Found a la lista de Acceso total al disco.";
 "Already listed? Turn on the switch next to Found." = "Si ya aparece, activa el interruptor de Found.";
+"Open Privacy & Security…" = "Abrir Privacidad y seguridad…";
+"Open Privacy & Security, then click Full Disk Access." = "Abre Privacidad y seguridad y haz clic en Acceso total al disco.";
+"Click Full Disk Access in Privacy & Security." = "En Privacidad y seguridad, elige Acceso total al disco.";
+"Drag Found into the list or use +, then turn it on." = "Arrastra Found a la lista o usa +. Luego activa Found.";

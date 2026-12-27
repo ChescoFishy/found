@@ -260,8 +260,15 @@ pub fn open_with(app: PathBuf, files: Vec<PathBuf>) {
     args.extend(files.into_iter().map(Into::into));
     launch(args)
 }
-/// The list of apps that may read everything.
+// Apple removed the Privacy_AllFiles deep link in macOS 27.3.
+pub fn needs_privacy_step() -> bool {
+    let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    (v.majorVersion, v.minorVersion) >= (27, 3)
+}
+
 pub fn full_access_settings() {
+    // On 27.3 this still scrolls Privacy & Security to the Full Disk Access
+    // row. Opening the parent pane alone leaves the row off screen.
     let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
     launch(vec![page.into()])
 }

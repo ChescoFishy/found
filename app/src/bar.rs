@@ -261,23 +261,20 @@ impl Browser {
             bar.children(status).child(options).children(slider)
         };
         // What is dropped here is kept at hand, not moved.
-        bar.drag_over::<drag::Drag>(move |s, _, _, _| s.bg(theme::over(t.pressed, t.bar)))
-            .on_drop(cx.listener(|_, d: &drag::Drag, _, cx| {
+        let tint = theme::over(t.pressed, t.bar);
+        session::shelf_receiver(
+            bar.drag_over::<drag::Drag>(move |s, _, _, _| s.bg(tint))
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(tint)),
+            cx,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
-                session::keep(d.paths(), cx)
-            }))
-            .on_drop(cx.listener(|_, d: &ExternalPaths, _, cx| {
-                cx.stop_propagation();
-                session::keep(d.0.to_vec(), cx)
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, _, _, cx| {
-                    cx.stop_propagation();
-                    app.activate(i, cx)
-                }),
-            )
-            .into_any_element()
+                app.activate(i, cx)
+            }),
+        )
+        .into_any_element()
     }
     fn paste_button(&self, i: usize, title: String, words: bool, cx: &mut Cx) -> Stateful<Div> {
         let t = look();

@@ -227,7 +227,9 @@ impl Browser {
             free: None,
             undoable: undoable(cx),
         };
-        if page.is_some() {
+        if page.is_none() {
+            platform::file_drag::install_drop_host(w);
+        } else {
             let this = cx.weak_entity();
             let id = w.window_handle().window_id();
             let sub = cx.intercept_keystrokes(move |e, w, cx| {

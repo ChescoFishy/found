@@ -72,7 +72,7 @@ impl Browser {
                 "lock",
                 tr("Found can’t open this folder yet"),
                 tr("Turn on Found in Full Disk Access, then quit and reopen Found if asked."),
-                Some((tr("Open Full Disk Access…"), "Privacy Settings")),
+                Some((access::button_label(), "Privacy Settings")),
             ),
             Some(libc::EACCES) => (
                 "lock",

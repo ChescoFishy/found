@@ -5,17 +5,73 @@ use settings::ShelfAction;
 use theme::look;
 use view::*;
 #[derive(Default)]
-pub struct Shelf(pub Vec<PathBuf>);
+pub struct Shelf(pub Vec<(PathBuf, bool)>);
 impl Global for Shelf {}
-/// Put files on the shelf, each only once.
-pub fn keep(paths: Vec<PathBuf>, cx: &mut App) {
-    cx.global_mut::<Shelf>().add(paths);
+/// Put files on the shelf, each only once, preserving whether each is a directory.
+pub fn keep(files: Vec<(PathBuf, bool)>, cx: &mut App) {
+    cx.global_mut::<Shelf>().add(files);
+}
+/// Put paths from an external drop on the shelf, resolving directory flags off
+/// the UI thread unless this drag came from another Found window.
+pub fn keep_external(paths: Vec<PathBuf>, cx: &mut App) {
+    if let Some((files, _)) = platform::file_drag::active_drag_for_external() {
+        return keep(files.iter().cloned().collect(), cx);
+    }
+    let initial: Vec<_> = paths.iter().cloned().map(|p| (p, false)).collect();
+    keep(initial, cx);
+    let task = cx.background_executor().spawn(async move {
+        paths
+            .into_iter()
+            .map(|p| {
+                let is_dir = p.is_dir();
+                (p, is_dir)
+            })
+            .collect::<Vec<_>>()
+    });
+    cx.spawn(async move |cx| {
+        let resolved = task.await;
+        cx.update(|cx| {
+            if cx.global::<Shelf>().needs_dir_update(&resolved) {
+                cx.global_mut::<Shelf>().set_dirs(resolved);
+            }
+        });
+    })
+    .detach();
 }
 impl Shelf {
-    fn add(&mut self, paths: Vec<PathBuf>) {
-        let mut seen: HashSet<_> = self.0.iter().cloned().collect();
-        self.0
-            .extend(paths.into_iter().filter(|path| seen.insert(path.clone())));
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.0.iter().map(|(p, _)| p.clone()).collect()
+    }
+    fn add(&mut self, files: Vec<(PathBuf, bool)>) {
+        let mut seen: HashMap<PathBuf, usize> = self
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, (p, _))| (p.clone(), i))
+            .collect();
+        for (path, is_dir) in files {
+            if let Some(&i) = seen.get(&path) {
+                self.0[i].1 |= is_dir;
+            } else {
+                seen.insert(path.clone(), self.0.len());
+                self.0.push((path, is_dir));
+            }
+        }
+    }
+    fn needs_dir_update(&self, resolved: &[(PathBuf, bool)]) -> bool {
+        resolved.iter().any(|(path, is_dir)| {
+            self.0
+                .iter()
+                .any(|(existing, cur)| existing == path && cur != is_dir)
+        })
+    }
+    fn set_dirs(&mut self, resolved: Vec<(PathBuf, bool)>) {
+        let map: HashMap<PathBuf, bool> = resolved.into_iter().collect();
+        for (path, is_dir) in &mut self.0 {
+            if let Some(&resolved_dir) = map.get(path) {
+                *is_dir = resolved_dir;
+            }
+        }
     }
     fn drag_all(&self) -> drag::Drag {
         drag::Drag::shelf(self.0.iter().cloned())
@@ -26,11 +82,33 @@ fn shelf_drag_includes_each_dropped_path_once_in_order() {
     let mut shelf = Shelf::default();
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    shelf.add(vec![folder.clone(), folder.clone()]);
+    shelf.add(vec![(folder.clone(), true), (folder.clone(), true)]);
     assert_eq!(shelf.0.len(), 1);
-    shelf.add(vec![file.clone(), folder.clone()]);
+    shelf.add(vec![(file.clone(), false), (folder.clone(), true)]);
     assert_eq!(shelf.0.len(), 2);
-    assert_eq!(shelf.drag_all().paths(), [folder, file]);
+    let drag = shelf.drag_all();
+    assert_eq!(drag.paths(), [folder.clone(), file.clone()]);
+    assert_eq!(&*drag.files, &[(folder, true), (file, false)]);
+    assert!(drag.has_dir());
+}
+#[::core::prelude::v1::test]
+fn shelf_preserves_and_updates_directory_flags() {
+    let mut shelf = Shelf::default();
+    let app = PathBuf::from("/Applications/Found.app");
+    let dir = PathBuf::from("/tmp/folder");
+    let file = PathBuf::from("/tmp/readme.txt");
+    shelf.add(vec![
+        (app.clone(), false),
+        (dir.clone(), true),
+        (file.clone(), false),
+    ]);
+    assert!(shelf.needs_dir_update(&[(app.clone(), true)]));
+    shelf.set_dirs(vec![(app.clone(), true), (file.clone(), false)]);
+    assert!(!shelf.needs_dir_update(&[(app.clone(), true)]));
+    assert_eq!(
+        &*shelf.drag_all().files,
+        &[(app, true), (dir, true), (file, false)]
+    );
 }
 /// Both the toolbar icon and the open shelf collect paths without transferring files.
 pub fn shelf_target(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
@@ -45,29 +123,56 @@ pub fn shelf_target(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
     )
 }
 pub fn shelf_receiver(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
-    cell.on_drop(cx.listener(|_, d: &drag::Drag, _, cx| {
+    cell.on_mouse_move(|_, _, _| {
+        if platform::file_drag::is_hovering_native_drag() {
+            platform::file_drag::claim_drop_op(platform::file_drag::DropOp::Copy);
+        }
+    })
+    .on_drop(cx.listener(|_, d: &drag::Drag, _, cx| {
         cx.stop_propagation();
-        keep(d.paths(), cx)
+        platform::file_drag::accept_drop();
+        keep(d.files.iter().cloned().collect(), cx)
     }))
     .on_drop(cx.listener(|_, d: &ExternalPaths, _, cx| {
         cx.stop_propagation();
-        keep(d.0.to_vec(), cx)
+        platform::file_drag::accept_drop();
+        keep_external(d.0.to_vec(), cx)
     }))
 }
 /// Take away what is no longer there, without waiting for a slow disk.
 pub fn prune_shelf(cx: &mut Cx) {
-    let files = cx.global::<Shelf>().0.clone();
+    prune_shelf_app(cx)
+}
+pub fn prune_shelf_app(cx: &mut App) {
+    let files = cx.global::<Shelf>().paths();
+    if files.is_empty() {
+        return;
+    }
     let task = cx.background_executor().spawn(async move {
-        files
-            .into_iter()
-            .filter(|p| p.symlink_metadata().is_err())
-            .collect::<HashSet<_>>()
-    });
-    cx.spawn(async move |_, cx| {
-        let gone = task.await;
-        if !gone.is_empty() {
-            cx.update(|cx| cx.global_mut::<Shelf>().0.retain(|p| !gone.contains(p)))
+        let mut gone = HashSet::new();
+        let mut dirs = Vec::new();
+        for p in files {
+            if p.symlink_metadata().is_err() {
+                gone.insert(p);
+            } else {
+                let is_dir = p.is_dir();
+                dirs.push((p, is_dir));
+            }
         }
+        (gone, dirs)
+    });
+    cx.spawn(async move |cx| {
+        let (gone, dirs) = task.await;
+        cx.update(|cx| {
+            let changed = !gone.is_empty() || cx.global::<Shelf>().needs_dir_update(&dirs);
+            if changed {
+                let shelf = cx.global_mut::<Shelf>();
+                if !gone.is_empty() {
+                    shelf.0.retain(|(p, _)| !gone.contains(p));
+                }
+                shelf.set_dirs(dirs);
+            }
+        });
     })
     .detach()
 }
@@ -315,6 +420,11 @@ impl Browser {
                         app.wait_over_tab(i, e.bounds.contains(&e.event.position), cx)
                     }),
                 )
+                .on_drag_move(
+                    cx.listener(move |app, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                        app.wait_over_tab(i, e.bounds.contains(&e.event.position), cx)
+                    }),
+                )
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |app, _, w, cx| app.close_tab(i, w, cx)),
@@ -532,7 +642,7 @@ impl Browser {
         };
         let all = cx.global::<Shelf>().drag_all();
         let pressed = t.pressed;
-        let chips = shelf.into_iter().map(|path| {
+        let chips = shelf.into_iter().map(|(path, is_dir)| {
             let id = ElementId::Path(Arc::from(path.as_path()));
             let file = path.clone();
             let chip = row()
@@ -568,12 +678,12 @@ impl Browser {
                         .tooltip(tip(tr("Remove from Shelf")))
                         .child(symbol("xmark", 9., t.soft))
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.global_mut::<Shelf>().0.retain(|p| p != &file)
+                            cx.global_mut::<Shelf>().0.retain(|(p, _)| p != &file)
                         })),
                 )
                 .tooltip(tip(paths::short(&path)));
-            let chip =
-                drag::source(chip, drag::Drag::shelf([path])).highlight(t.button, t.pressed, false);
+            let chip = drag::source(chip, drag::Drag::shelf([(path, is_dir)]))
+                .highlight(t.button, t.pressed, false);
             theme::arrive(
                 chip,
                 ElementId::NamedChild(Arc::new(id), "arrival".into()),
@@ -744,17 +854,17 @@ impl Browser {
                 self.inspector = !self.inspector;
                 self.persist(cx)
             }
-            "Add to Shelf" => keep(p.paths(), cx),
+            "Add to Shelf" => keep(p.chosen().map(|e| (e.path.clone(), e.is_dir)).collect(), cx),
             "Clear Shelf" => cx.global_mut::<Shelf>().0.clear(),
             "Place Shelf Here" if self.enabled(cmd) => self.place_shelf(
-                cx.global::<Shelf>().0.clone(),
+                cx.global::<Shelf>().paths(),
                 p.path().to_owned(),
                 self.settings.shelf_action,
                 w,
                 cx,
             ),
             "Copy Shelf Here" | "Move Shelf Here" => self.transfer(
-                cx.global::<Shelf>().0.clone(),
+                cx.global::<Shelf>().paths(),
                 p.path().to_owned(),
                 cmd.starts_with("Move"),
                 jobs::Then {

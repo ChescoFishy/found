@@ -1,6 +1,6 @@
 [package]
 name = "found-gpui"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 [dependencies]
 core-graphics = "0.24"
@@ -15,7 +15,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObjCRuntime", "NSObject", "NSPathUtilities", "NSProcessInfo", "NSPropertyList", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUserDefaults", "NSValue",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std", "block2", "bitflags", "objc2-core-foundation", "objc2-uniform-type-identifiers", "NSAccessibility", "NSAccessibilityConstants", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSCell", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSFontDescriptor",
+    "std", "block2", "bitflags", "objc2-core-foundation", "objc2-uniform-type-identifiers", "NSAccessibility", "NSAccessibilityConstants", "NSAppearance", "NSApplication", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSCursor", "NSBitmapImageRep", "NSCell", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSFontDescriptor",
     "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "libc", "NSRunningApplication", "NSResponder", "NSSharingService",
     "NSView", "NSWindow", "NSWorkspace",
 ] }

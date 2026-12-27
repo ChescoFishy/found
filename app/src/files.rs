@@ -441,7 +441,7 @@ impl Browser {
             return cell.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         }
         let drag = if chosen && active && p.selected.len() > 1 {
-            p.picked.drag.clone()
+            p.picked.drag.clone().with_leader(path.clone())
         } else {
             drag::Drag::new(vec![(path.clone(), e.is_dir)])
         };
