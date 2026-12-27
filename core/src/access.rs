@@ -99,7 +99,11 @@ pub fn moved(from: &Path, to: &Path) {
     }
     relocate(|path| {
         let rest = path.strip_prefix(from).ok()?;
-        Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
+        Some(if rest.as_os_str().is_empty() {
+            to.to_path_buf()
+        } else {
+            to.join(rest)
+        })
     })
 }
 
@@ -144,6 +148,27 @@ fn prune(table: &mut HashMap<PathBuf, Stats>, now_ms: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chain_of_renames_counts_each_visit_once() {
+        let dir = crate::sys::test_dir("access-chain");
+        let [a, b, c] = ["a", "b", "c"].map(|name| dir.join(name));
+        record(&a, 1_000);
+        record(&b, 2_000);
+        relocate(|p| {
+            if p == a {
+                Some(b.clone())
+            } else if p == b {
+                Some(c.clone())
+            } else {
+                None
+            }
+        });
+        assert_eq!(get(&a), None);
+        assert_eq!(get(&b).unwrap().last_ms, 1_000);
+        assert_eq!(get(&c).unwrap().last_ms, 2_000);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn records_relocates_and_merges_stats() {
