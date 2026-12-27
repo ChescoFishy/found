@@ -10,12 +10,21 @@
 #   scripts/snap.sh --out build/snaps/themes.png --page Themes --dark
 #
 # A folder is one in the made-up home. FOUND_SNAP_LANG=es draws in Spanish.
+# Whether anything else changed: draw the same before and after, and compare.
+#   scripts/snap.sh --compare build/snaps/before build/snaps/after
 # Without options it says what else there is.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 export FOUND_SNAP_LANG="${FOUND_SNAP_LANG:-en}"
 where="$(pwd)"
-(cd "$root/app" && cargo build --quiet --locked --features snapshots --profile snap)
+# snap-all.sh builds once for all of its pictures.
+if [[ -z "${FOUND_SNAP_BUILT:-}" ]]; then
+    said="$(cd "$root/app" && cargo build --quiet --locked --features snapshots --profile snap 2>&1)" || {
+        echo "$said" >&2
+        exit 1
+    }
+fi
+if [[ "${1:-}" == --compare ]]; then exec "$root/app/target/snap/FoundGpui" "$@"; fi
 stage="$root/build/snap-stage"
 mkdir -p "$stage"
 # Made once, then cloned for every run, dates included.

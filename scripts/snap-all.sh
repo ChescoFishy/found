@@ -1,0 +1,45 @@
+#!/bin/bash
+# The scenes that say most about a change, into a folder of their own:
+#   scripts/snap-all.sh build/snaps/before
+#   … change something …
+#   scripts/snap-all.sh build/snaps/after
+#   scripts/snap.sh --compare build/snaps/before build/snaps/after
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="${1:?a folder for the pictures}"
+mkdir -p "$out"
+"$root/scripts/snap.sh" --out "$out/themes.png" --folder Projects/orbit --theme all --both --sheet 6 --scale 1 --do select:src,README.md >/dev/null
+export FOUND_SNAP_BUILT=1
+shot() {
+    # A few at a time: each draws with the graphics card.
+    while (($(jobs -rp | wc -l) >= 5)); do sleep 0.05; done
+    "$root/scripts/snap.sh" --out "$out/$1.png" "${@:2}" >/dev/null || echo "failed: $1" &
+}
+both=(--both --sheet 2 --scale 1)
+orbit=(--folder Projects/orbit "${both[@]}")
+shot list "${orbit[@]}" --do select:src,README.md
+shot icons --folder Pictures/Lisbon --view icons "${both[@]}" --do select:DSC_0103.jpg
+shot columns "${orbit[@]}" --view columns --do click:400,200
+shot columns-file "${orbit[@]}" --view columns --do select:README.md
+shot inspector "${orbit[@]}" --do select:README.md --do "run:Get Info"
+shot panes "${orbit[@]}" --do "run:Two Panes"
+shot tabs "${orbit[@]}" --do "run:New Tab" --do "run:New Tab"
+shot search "${orbit[@]}" --do key:cmd-f --do type:main
+shot nothing-found "${orbit[@]}" --do key:cmd-f --do type:zzqx
+shot palette "${orbit[@]}" --do "run:Command Palette"
+shot palette-typed "${orbit[@]}" --do "run:Command Palette" --do type:theme
+shot go "${orbit[@]}" --do "run:Go to Folder"
+shot rename "${orbit[@]}" --do select:README.md --do "run:Rename"
+shot batch-rename "${orbit[@]}" --do select:README.md,notes.txt,config.json --do "run:Rename"
+shot delete "${orbit[@]}" --do select:notes.txt --do "run:Delete Immediately"
+shot options "${orbit[@]}" --do "run:View Options"
+shot shelf "${orbit[@]}" --do select:README.md,src --do "run:Add to Shelf"
+shot sidebar-editor "${orbit[@]}" --do "run:Edit Sidebar"
+shot toolbar-editor "${orbit[@]}" --do "run:Customize Toolbar"
+shot empty --folder Public "${both[@]}"
+shot small "${orbit[@]}" --size 640x380
+shot large "${orbit[@]}" --size 1700x1000
+shot contrast "${orbit[@]}" --contrast --do select:README.md
+for page in General Views Files Sidebar Shortcuts Themes; do shot "settings-$page" --page "$page" "${both[@]}"; done
+for step in 0 1 2 3 4 5 6; do shot "intro-$step" --page "Welcome:$step" --scale 1; done
+wait
