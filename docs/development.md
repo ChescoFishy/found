@@ -1,0 +1,84 @@
+# Building and releasing Found
+
+For those who want to work on Found. To use it, the [README](../README.md) is enough. Every command here runs from the top of the repository.
+
+## How it is built
+
+| Part | What it does |
+| --- | --- |
+| `core/` | The engine: listing, sorting, searching, folder sizes, copying, moving, deleting. No dependencies, no UI. |
+| `app/` | The app, drawn with [gpui](https://www.gpui.rs). What it needs from macOS itself is in `app/src/platform/`. |
+
+Both are Rust. For Windows, the engine's system calls in `core/src/sys/` and the app's `platform` module each need a Windows counterpart.
+
+An earlier version of the app was written in Swift and AppKit over the same engine. Its branch, `swift`, is not on GitHub. [The parity checklist](../app/PARITY.md) says how the two differ.
+
+## Build and run
+
+Needs Xcode and Rust 1.100.0, installed through rustup.
+
+```sh
+scripts/build-gpui.sh --run          # builds build/FoundGpui.app and opens it
+scripts/build-gpui.sh --debug --run  # the same, faster to build and slower to run
+cargo test                           # tests the engine
+cd app && cargo test && cargo clippy --all-targets   # tests the app
+```
+
+The app is signed ad hoc, so macOS may ask for folder permissions again after a rebuild. Set `FOUND_SIGN_IDENTITY` to a signing certificate to avoid that. Opening the Trash needs Full Disk Access.
+
+## Where things are
+
+| Path in `app/src/` | What it holds |
+| --- | --- |
+| `settings.rs` | How folders are shown: the global settings, and by path only what single folders do differently. The first launch takes over the theme and the general settings of the Swift app, but not its sidebar, toolbar or single folders |
+| `settings/pages.rs` | The pages of the Settings window |
+| `session.rs` | The open windows and tabs, which come back at the next launch. The app draws its own tabs |
+| `theme.rs` | Shared colors and sizes. Found's own look uses the system's colors |
+| `theme/table.rs`, `theme/sets/` | The themes, one entry each. A test checks that the text of every theme has enough contrast |
+| `theme/options.rs` | What can be adjusted about every theme |
+| `theme/motion.rs` | Animations |
+| `intro.rs` | The window of the introduction and its steps |
+| `intro/scenes.rs`, `intro/art.rs` | The four comparisons, and what they are drawn with |
+| `intro/look.rs`, `intro/portrait.rs` | The choice of a theme with its paint, and the window that shows it |
+| `intro/setup.rs` | The other setup pages |
+| `update.rs`, `update/sheet.rs` | The steps of an update, and what they look like |
+
+With Reduce Motion on, or Animate changes off, each scene of the introduction shows its last picture.
+
+## Pictures without a window
+
+```sh
+scripts/snap.sh                       # says what it can do
+scripts/snap.sh --out build/snaps/find.png --folder Projects/orbit --both --sheet 2 --do key:cmd-f --do type:main
+scripts/snap-all.sh build/snaps/now   # every important view
+scripts/snap.sh --compare build/snaps/before build/snaps/now
+scripts/snap-tasks.sh                 # things to do with the keyboard, each checked
+scripts/snap-random.sh 1 40           # 40 people who do a bit of everything
+```
+
+These draw the real app offscreen, in a made-up home folder and with settings of its own, so nothing on the screen moves and nothing of yours is in the picture. `--time 200` says how long a frame takes. What macOS draws itself, such as menus, is missing. The code is in `app/src/snap.rs`, behind the `snapshots` feature, and is not in the app that is released.
+
+The pictures of the README are in `docs/pictures/` and were made this way, then framed.
+
+## Make the installer
+
+```sh
+scripts/make-dmg.sh   # builds build/Found-<version>.dmg
+```
+
+Needs [uv](https://docs.astral.sh/uv/), which fetches dmgbuild as pinned in `assets/dmg/requirements.txt`. The image holds the app and a link to Applications, and the script checks the signature of the app inside it. The picture behind them is `assets/dmg/background.svg`.
+
+The installer is for Apple silicon and macOS 14 or later. It is not notarized, which needs an Apple Developer certificate: on another Mac, macOS blocks the first launch until it is allowed in System Settings > Privacy & Security > Open Anyway.
+
+## Updates and releases
+
+The check is what keeps an update safe. The archive and the app inside it are both signed with the key of Found, whose fingerprint is `SIGNER` in `app/src/update/feed.rs`. Found does not open an archive before its signature, size and SHA-256 are right, and only takes an app that is newer than the one that runs. `update.rs` holds the steps, `update/sheet.rs` what they look like. An app built with `--debug` takes another feed from `FOUND_UPDATE_FEED`, such as `file:///tmp/update.json`.
+
+To publish a release, raise the version in `app/Cargo.toml` and `app/resources/Info.plist`, write `notes/<version>.en.md` and `.es.md`, commit, push, and then:
+
+```sh
+scripts/release.sh --dry-run   # only makes the files, in build/release/<version>
+scripts/release.sh             # the same, and publishes them
+```
+
+It signs with the key in `~/Library/Application Support/Found Signing`, made once with `scripts/make-signing-key.sh`. Keep a copy of that folder: without it no installed Found can be updated anymore. The signature also lets macOS remember the permissions of Found from one version to the next.
