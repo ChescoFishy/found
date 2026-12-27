@@ -17,12 +17,18 @@ mkdir -p "$logs"
 export FOUND_SNAP_BUILT=1
 (cd "$root/app" && cargo build --quiet --locked --features snapshots --profile snap) || exit 1
 
-themes=(Found Inkwell Departures Bit Finder-like Folio Prompt Poster Air Greenbar Lumen)
+themes=(Found Inkwell Departures Bit Finder-like Folio Prompt Poster Air Greenbar Lumen Broadside Celadon
+    Contact Cyanotype Drift Fern Flint Herbarium Overprint Platform Reed Relay Solder Twilight)
+number() {
+    [[ "$1" =~ ^[0-9]{1,9}$ ]] || { echo "not a number: $1" >&2; exit 1; }
+    echo "$((10#$1))"
+}
 sizes=(1080x660 640x380 1600x1000 820x560)
 views=(list icons columns)
 # What a seed looks like, as options in "$look" and a language.
 dress() {
-    local n="$1"
+    local n
+    n="$(number "$1")" || exit 1
     look=(--theme "${themes[n % ${#themes[@]}]}" --size "${sizes[n / 2 % ${#sizes[@]}]}" --view "${views[n % 3]}")
     ((n % 2)) && look+=(--dark)
     ((n % 5)) || look+=(--contrast)
@@ -31,7 +37,7 @@ dress() {
 }
 # steps LOG FILE: the steps in a file, dressed as the seed of the log was.
 again() {
-    dress "$(sed -n 's/^seed //p' "$1")"
+    dress "$(sed -n 's/^seed //p' "$1" | head -1)"
     FOUND_SNAP_LANG=$language timeout 300 "$root/scripts/snap.sh" --out - --check "${look[@]}" --steps "$2" 2>&1
 }
 # The same thing went wrong: its words without names and numbers.
@@ -64,7 +70,7 @@ case "${1:-}" in
         again "$log" "$log.cut" | tee -a "$log.cut"
         exit ;;
 esac
-first="${1:-1}" last="${2:-20}" count="${3:-300}"
+first="$(number "${1:-1}")" && last="$(number "${2:-20}")" && count="$(number "${3:-300}")" || exit 1
 one() {
     dress "$1"
     local log="$logs/$1.log"
