@@ -28,6 +28,16 @@ cd app && cargo test && cargo clippy --all-targets   # tests the app
 
 The app is signed ad hoc, so macOS may ask for folder permissions again after a rebuild. Set `FOUND_SIGN_IDENTITY` to a signing certificate to avoid that. Opening the Trash needs Full Disk Access.
 
+## Make the installer
+
+```sh
+scripts/make-dmg.sh   # builds build/Found-<version>.dmg
+```
+
+Needs [uv](https://docs.astral.sh/uv/), which fetches dmgbuild. The image holds the app and a link to Applications, and the script checks the signature of the app inside it. The picture behind them is `assets/dmg/background.svg`.
+
+The installer is for Apple silicon and macOS 14 or later. It is not notarized, which needs an Apple Developer certificate: on another Mac, macOS blocks the first launch until it is allowed in System Settings > Privacy & Security > Open Anyway.
+
 ## Beyond Finder
 
 - Two panes side by side (⇧⌘2), with F5 to copy and F6 to move across

@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>FoundGpui</string>
-    <key>CFBundleDisplayName</key><string>FoundGpui</string>
+    <key>CFBundleName</key><string>Found</string>
+    <key>CFBundleDisplayName</key><string>Found</string>
     <key>CFBundleIdentifier</key><string>app.found.Found.gpui</string>
     <key>CFBundleExecutable</key><string>FoundGpui</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
