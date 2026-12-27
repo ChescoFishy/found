@@ -13,10 +13,7 @@ pub fn keep(files: Vec<(PathBuf, bool)>, cx: &mut App) {
 }
 /// Put paths from an external drop on the shelf, resolving directory flags off
 /// the UI thread unless this drag came from another Found window.
-pub fn keep_external(paths: Vec<PathBuf>, cx: &mut App) {
-    if let Some((files, _)) = platform::file_drag::active_drag_for_external() {
-        return keep(files.iter().cloned().collect(), cx);
-    }
+fn keep_external(paths: Vec<PathBuf>, cx: &mut App) {
     let initial: Vec<_> = paths.iter().cloned().map(|p| (p, false)).collect();
     keep(initial, cx);
     let task = cx.background_executor().spawn(async move {
@@ -133,10 +130,15 @@ pub fn shelf_receiver(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
         platform::file_drag::accept_drop();
         keep(d.files.iter().cloned().collect(), cx)
     }))
-    .on_drop(cx.listener(|_, d: &ExternalPaths, _, cx| {
+    .on_drop(cx.listener(|app, d: &ExternalPaths, _, cx| {
         cx.stop_propagation();
         platform::file_drag::accept_drop();
-        keep_external(d.0.iter().cloned().map(platform::stored).collect(), cx)
+        if let Some((files, _)) = platform::file_drag::active_drag_for_external() {
+            return keep(files.iter().cloned().collect(), cx);
+        }
+        platform::with_stored(d.0.to_vec(), app, cx, |_, paths, cx| {
+            keep_external(paths, cx)
+        })
     }))
 }
 /// Take away what is no longer there, without waiting for a slow disk.
