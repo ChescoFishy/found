@@ -177,7 +177,7 @@ fn finder_folder(path: &Path, side: f32) -> Option<Picture> {
 }
 /// Whether macOS lets Found look inside. This never makes it ask you, which
 /// drawing an icon must not do; Quick Look would.
-fn is_allowed(path: &Path) -> bool {
+pub fn is_allowed(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     unsafe extern "C" {
         fn sandbox_check(
@@ -269,6 +269,52 @@ fn quick_look(
         .flatten()
 }
 
+/// How many pixels a picture has, upright. Only the beginning of the file is
+/// read, and nothing is said about files that are no picture.
+pub fn dimensions(path: &Path) -> Option<[i64; 2]> {
+    use core_foundation::{
+        base::{CFType, CFTypeRef, TCFType},
+        dictionary::{CFDictionary, CFDictionaryRef},
+        number::CFNumber,
+        string::CFString,
+        url::{CFURL, CFURLRef},
+    };
+    #[link(name = "ImageIO", kind = "framework")]
+    unsafe extern "C" {
+        fn CGImageSourceCreateWithURL(url: CFURLRef, options: CFDictionaryRef) -> CFTypeRef;
+        fn CGImageSourceCopyPropertiesAtIndex(
+            source: CFTypeRef,
+            index: usize,
+            options: CFDictionaryRef,
+        ) -> CFDictionaryRef;
+    }
+    let url = CFURL::from_path(path, false)?;
+    // SAFETY: both follow the create rule, so what they give is owned here.
+    let facts: CFDictionary<CFString, CFType> = unsafe {
+        let source = CGImageSourceCreateWithURL(url.as_concrete_TypeRef(), std::ptr::null());
+        if source.is_null() {
+            return None;
+        }
+        let source = CFType::wrap_under_create_rule(source);
+        let facts =
+            CGImageSourceCopyPropertiesAtIndex(source.as_CFTypeRef(), 0, std::ptr::null());
+        if facts.is_null() {
+            return None;
+        }
+        CFDictionary::wrap_under_create_rule(facts)
+    };
+    let number = |key: &'static str| {
+        facts
+            .find(CFString::from_static_string(key))?
+            .downcast::<CFNumber>()?
+            .to_i64()
+    };
+    let (wide, high) = (number("PixelWidth")?, number("PixelHeight")?);
+    // From the fifth on, the camera was held on its side.
+    let turned = number("Orientation").is_some_and(|way| way >= 5);
+    Some(if turned { [high, wide] } else { [wide, high] })
+}
+
 /// A system symbol in one color. Main thread; each is drawn once and kept.
 pub fn symbol(name: &str, size: f32, color: Rgba) -> Option<Picture> {
     type Key = (String, u32, u32);
@@ -319,6 +365,18 @@ mod tests {
         let upper = &bytes[..bytes.len() / 2];
         let white = |c: &&[u8; 4]| c.iter().all(|v| *v > 245);
         upper.as_chunks::<4>().0.iter().filter(white).count()
+    }
+    #[::core::prelude::v1::test]
+    fn pictures_say_how_large_they_are() {
+        let dir = std::env::temp_dir().join(format!("found-sizes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The smallest there is: one pixel, transparent.
+        let gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\0\0\0!\xF9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+        std::fs::write(dir.join("dot.gif"), gif).unwrap();
+        std::fs::write(dir.join("not.gif"), b"words").unwrap();
+        assert_eq!(dimensions(&dir.join("dot.gif")), Some([1, 1]));
+        assert_eq!(dimensions(&dir.join("not.gif")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[::core::prelude::v1::test]
     fn folders_have_paper_in_them_unless_empty() {

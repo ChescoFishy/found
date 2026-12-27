@@ -1,42 +1,93 @@
-//! What there is to know about the selection. While it is closed it reads
-//! nothing, and what was asked about an earlier selection is thrown away.
+//! What there is to know about the selection, beside the files or as the last
+//! of the columns. While it is closed it reads nothing, and what was asked
+//! about an earlier selection is given up.
 use super::*;
 use found_core::job::Job;
+use locale::trf;
 use platform::Picture;
 use theme::look;
 use view::*;
 
+mod code;
+mod text;
+use code::Ink;
+use text::Text;
+pub use text::{Start, start};
+
+/// Holding an arrow key passes over files; only where it rests is read.
+const REST: std::time::Duration = std::time::Duration::from_millis(45);
+/// The kinds that are listed by name; the others are added up.
+const KINDS: usize = 5;
+
 #[derive(Default)]
 pub struct Details {
-    /// Which selection this is about.
-    stamp: Option<(u64, u64, u64)>,
+    /// Which selection this was last compared with, and what it is about.
+    stamp: Option<(u64, u64, Place)>,
+    subject: u64,
     title: String,
     kind: String,
     size: String,
-    pictures: Vec<Picture>,
+    /// How large a picture is, or where the contents are.
+    note: String,
+    /// The first of what is chosen, for their icons.
+    entries: Vec<Entry>,
+    picture: Option<Picture>,
+    text: Option<Arc<Text>>,
+    /// What a chosen folder has in it.
+    inside: Arc<Vec<Entry>>,
+    /// Nothing more is coming that could take the place of the icon.
+    settled: bool,
+    scroll: UniformListScrollHandle,
+    path: Option<PathBuf>,
     tags: Vec<String>,
     facts: Vec<(&'static str, String)>,
-    /// Dropping it ends the measuring.
+    kinds: Vec<(SharedString, usize)>,
+    /// Dropping these ends the measuring and the reading.
     measuring: Option<Job>,
+    reading: Option<Task<()>>,
+}
+/// Where the details are shown.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Place {
+    Panel,
+    Column,
 }
 /// Read once per selection, away from the main thread.
 #[derive(Default)]
 struct Read {
-    pictures: Vec<Picture>,
+    text: Option<Text>,
+    inside: Vec<Entry>,
+    note: String,
+    /// Reading it now would fetch it from elsewhere.
+    away: bool,
     tags: Vec<String>,
     facts: Vec<(&'static str, String)>,
 }
-fn read(paths: &[PathBuf]) -> Read {
+fn read(path: &Path, folder: bool, hidden: listing::Hidden, order: Order) -> Read {
     let mut out = Read {
-        pictures: paths
-            .iter()
-            .take(3)
-            .filter_map(|p| platform::icon(p, 96.))
-            .collect(),
+        tags: platform::tags::read(path).unwrap_or_default(),
         ..Default::default()
     };
-    let [path] = paths else { return out };
-    out.tags = platform::tags::read(path).unwrap_or_default();
+    if folder {
+        if let Ok(inside) = listing::list_with_hidden(path, hidden, order) {
+            let folders = inside.iter().filter(|e| e.is_folder()).count();
+            let sorts = sorts(folders, inside.len() - folders);
+            out.facts.push(("Contents", sorts));
+            out.inside = inside
+        }
+    } else {
+        out.away = text::is_away(path);
+        if out.away {
+            out.note = tr("In iCloud")
+        } else {
+            out.text = text::read(path);
+            if out.text.is_none()
+                && let Some([wide, high]) = platform::dimensions(path)
+            {
+                out.note = format!("{wide} × {high}")
+            }
+        }
+    }
     if let Ok(original) = path.read_link() {
         out.facts.push(("Original", original.display().to_string()))
     }
@@ -56,27 +107,78 @@ fn letters(mode: u32) -> String {
         .map(|(i, c)| if mode & (256 >> i) != 0 { c } else { '-' })
         .collect()
 }
+/// "2 folders, 1 file", leaving out what there is none of.
+fn sorts(folders: usize, files: usize) -> String {
+    let folders = match folders {
+        0 => None,
+        1 => Some(tr("1 folder")),
+        n => Some(trf("%d folders", &[&n])),
+    };
+    let files = match files {
+        0 if folders.is_some() => None,
+        1 => Some(tr("1 file")),
+        n => Some(trf("%d files", &[&n])),
+    };
+    let both: Vec<_> = folders.into_iter().chain(files).collect();
+    both.join(", ")
+}
+/// How many there are of each kind, the most frequent first. What does not get
+/// a line of its own is added up in the last one.
+fn by_kind(kinds: impl Iterator<Item = Arc<str>>, most: usize) -> Vec<(SharedString, usize)> {
+    let mut all: HashMap<Arc<str>, usize> = HashMap::new();
+    for kind in kinds {
+        *all.entry(kind).or_default() += 1
+    }
+    let mut all: Vec<_> = all.into_iter().collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let rest = if all.len() > most {
+        all.split_off(most - 1)
+    } else {
+        vec![]
+    };
+    let mut lines: Vec<_> = all.into_iter().map(|(k, n)| (k.into(), n)).collect();
+    if !rest.is_empty() {
+        let n = rest.iter().map(|(_, n)| n).sum();
+        lines.push((tr("Other").into(), n))
+    }
+    lines
+}
+/// Tells one selection from another, and a file from its next version.
+fn subject(p: &Pane, chosen: &[&Entry]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (chosen.len(), p.hidden.shows(b".", true)).hash(&mut h);
+    for e in chosen {
+        (e.path.as_os_str().as_encoded_bytes(), e.changed).hash(&mut h)
+    }
+    if chosen.is_empty() {
+        (p.path(), p.query.is_empty()).hash(&mut h)
+    }
+    h.finish()
+}
 impl Browser {
-    /// Called while drawing, when the inspector is open.
-    pub fn inspect(&mut self, cx: &mut Cx) {
-        let p = self.pane();
-        let stamp = Some((p.selected.revision, p.revision, self.window_id.as_u64()));
-        if self.details.stamp == stamp {
+    /// Called while drawing, for each pane whose details are on show.
+    pub fn inspect(&mut self, i: usize, place: Place, cx: &mut Cx) {
+        let p = &self.panes[i];
+        let stamp = Some((p.selected.revision, p.revision, place));
+        let known = self.details[i].stamp;
+        if known == stamp {
             return;
         }
-        let old = std::mem::take(&mut self.details);
-        let p = self.pane();
         let chosen: Vec<_> = p.chosen().collect();
+        let subject = subject(p, &chosen);
+        // The sizes of folders coming in renew the rows, but not the files.
+        if known.is_some_and(|(_, _, at)| at == place) && self.details[i].subject == subject {
+            self.details[i].stamp = stamp;
+            return;
+        }
+        let dates = self.settings.dates;
         let mut d = Details {
             stamp,
+            subject,
+            entries: chosen.iter().take(3).map(|e| (*e).clone()).collect(),
             ..Default::default()
         };
-        if let Some(job) = old.measuring {
-            job.0
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Relaxed)
-        }
-        let paths: Vec<_> = chosen.iter().map(|e| e.path.clone()).collect();
         let files: u64 = chosen
             .iter()
             .filter(|e| !e.is_dir)
@@ -87,165 +189,221 @@ impl Browser {
             .filter(|e| e.is_dir && !e.is_symlink)
             .map(|e| e.path.clone())
             .collect();
+        let date = |ms| platform::date(ms, dates).to_string();
+        // Without a selection it is about the folder on show.
+        let here = chosen.is_empty() && p.query.is_empty() && p.error.is_none();
+        let here = here.then(|| p.path().to_owned());
+        let mut folder = here.is_some();
         match chosen[..] {
             [] => {
-                self.details = d;
-                return;
+                if let Some(path) = &here {
+                    d.title = name(path);
+                    d.kind = tr("Folder");
+                    let folders = p.rows.iter().filter(|e| e.is_folder()).count();
+                    let within = path.parent().map(paths::short).unwrap_or_default();
+                    d.facts = vec![("Location", within)];
+                    if !p.loading {
+                        d.facts
+                            .push(("Contents", sorts(folders, p.rows.len() - folders)))
+                    }
+                    d.kinds = by_kind(p.rows.iter().map(platform::kind), KINDS);
+                }
             }
             [e] => {
+                folder = e.is_folder();
                 d.title = name(&e.path);
                 d.kind = platform::kind(e).to_string();
+                let within = e.path.parent().unwrap_or(Path::new("/"));
                 d.facts = vec![
-                    (
-                        "Location",
-                        paths::short(e.path.parent().unwrap_or(Path::new("/"))),
-                    ),
-                    (
-                        "Created",
-                        platform::date(e.created, self.settings.dates).to_string(),
-                    ),
-                    (
-                        "Modified",
-                        platform::date(e.modified, self.settings.dates).to_string(),
-                    ),
-                    (
-                        "Last Opened",
-                        platform::date(e.accessed, self.settings.dates).to_string(),
-                    ),
+                    ("Location", paths::short(within)),
+                    ("Modified", date(e.modified)),
+                    ("Created", date(e.created)),
+                    ("Last Opened", date(e.accessed)),
                 ];
                 if e.opens > 0 {
                     d.facts.push(("Times Opened", e.opens.to_string()));
                 }
             }
-            _ => d.title = locale::count(chosen.len()),
+            _ => {
+                let folders = chosen.iter().filter(|e| e.is_folder()).count();
+                d.title = locale::count(chosen.len());
+                d.kind = sorts(folders, chosen.len() - folders);
+                let within = chosen[0].path.parent();
+                if chosen.iter().all(|e| e.path.parent() == within)
+                    && let Some(within) = within
+                {
+                    d.facts.push(("Location", paths::short(within)))
+                }
+                let times = chosen.iter().map(|e| e.modified);
+                if let (Some(old), Some(new)) = (times.clone().min(), times.max()) {
+                    d.facts.push(("Newest", date(new)));
+                    d.facts.push(("Oldest", date(old)))
+                }
+                d.kinds = by_kind(chosen.iter().map(|e| platform::kind(e)), KINDS)
+            }
         }
-        // The same files, read again: keep what is shown until it is replaced.
-        if old.title == d.title {
-            d.pictures = old.pictures;
-            d.tags = old.tags
+        d.path = match chosen[..] {
+            [e] => Some(e.path.clone()),
+            [] => here.clone(),
+            _ => None,
+        };
+        let (hidden, order) = (p.hidden, p.opts.order());
+        let one = (chosen.len() == 1).then(|| chosen[0].path.clone());
+        let mut old = std::mem::take(&mut self.details[i]);
+        if let Some(job) = old.measuring.take() {
+            job.0
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed)
         }
-        let one = (paths.len() == 1).then(|| paths[0].clone());
+        // Another version of the same: keep what is shown until it is replaced.
+        if old.path == d.path && old.entries.len() == d.entries.len() {
+            (d.picture, d.text) = (old.picture.take(), old.text.take());
+            (d.tags, d.inside) = (old.tags, old.inside);
+            (d.note, d.scroll) = (old.note, old.scroll);
+            d.settled = old.settled
+        }
+        if let Some(gone) = old.picture {
+            cx.defer(move |cx| cx.drop_image(gone.image, None))
+        }
         if dirs.is_empty() {
-            d.size = platform::bytes(Some(files)).to_string()
-        } else {
+            if !chosen.is_empty() {
+                d.size = platform::bytes(Some(files)).to_string()
+            }
+        } else if place == Place::Panel {
             d.size = tr("Calculating…");
-            let job = found_core::size::start(dirs.clone());
-            let state = job.0.clone();
-            let (notifier, news) = operations::notifier();
-            job.set_notifier(notifier);
-            d.measuring = Some(job);
-            let total = cx.background_executor().spawn(async move {
-                while !state.is_finished() {
-                    news.recv().await.ok()?;
-                }
-                let sizes = dirs.iter().filter_map(|p| found_core::size::cached(p));
-                (!state.is_cancelled()).then(|| files + sizes.sum::<u64>())
-            });
-            cx.spawn(async move |this, cx| {
-                let total = total.await;
-                this.update(cx, |app, cx| {
-                    if app.details.stamp == stamp
-                        && let Some(total) = total
-                    {
-                        app.details.size = platform::bytes(Some(total)).to_string();
-                        app.details.measuring = None;
-                        cx.notify()
-                    }
-                })
-                .ok();
-            })
-            .detach()
+            d.measuring = Some(self.measure(i, subject, dirs, files, cx))
         }
-        let facts = cx.background_executor().spawn(async move { read(&paths) });
-        cx.spawn(async move |this, cx| {
-            let found = facts.await;
+        let Some(path) = one else {
+            d.settled = true;
+            self.details[i] = d;
+            return;
+        };
+        d.reading = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let from = path.clone();
+            let found = cx
+                .background_executor()
+                .spawn(async move { read(&from, folder, hidden, order) })
+                .await;
+            let done = folder || found.away || found.text.is_some();
             this.update(cx, |app, cx| {
-                if app.details.stamp == stamp {
-                    app.details.pictures = found.pictures;
-                    app.details.tags = found.tags;
-                    app.details.facts.extend(found.facts);
-                    cx.notify()
+                let Some(d) = app.about(subject, place) else {
+                    return;
+                };
+                if let Some(text) = found.text {
+                    d.text = Some(Arc::new(text));
+                    d.picture = None
+                } else {
+                    d.text = None
                 }
+                d.inside = Arc::new(found.inside);
+                d.note = found.note;
+                d.tags = found.tags;
+                d.facts.extend(found.facts);
+                d.settled |= done;
+                cx.notify()
             })
             .ok();
-            let Some(path) = one else { return };
+            if done {
+                return;
+            }
+            let side = match place {
+                Place::Panel => 320.,
+                Place::Column => 560.,
+            };
             let page = cx
                 .background_executor()
-                .spawn(async move { platform::thumbnail(&path, 240.) })
+                .spawn(async move { platform::thumbnail(&path, side) })
                 .await;
             this.update(cx, |app, cx| {
-                if app.details.stamp == stamp
-                    && let Some(page) = page
+                let Some(d) = app.about(subject, place) else {
+                    return;
+                };
+                let old = std::mem::replace(&mut d.picture, page);
+                d.settled = true;
+                if let Some(old) = old {
+                    cx.drop_image(old.image, None)
+                }
+                cx.notify()
+            })
+            .ok();
+        }));
+        self.details[i] = d
+    }
+    fn about(&mut self, subject: u64, place: Place) -> Option<&mut Details> {
+        self.details
+            .iter_mut()
+            .find(|d| d.subject == subject && d.stamp.is_some_and(|s| s.2 == place))
+    }
+    /// Add up what is in the folders that are chosen.
+    fn measure(
+        &self,
+        i: usize,
+        subject: u64,
+        dirs: Vec<PathBuf>,
+        files: u64,
+        cx: &mut Cx,
+    ) -> Job {
+        let job = found_core::size::start(dirs.clone());
+        let state = job.0.clone();
+        let (notifier, news) = operations::notifier();
+        job.set_notifier(notifier);
+        let total = cx.background_executor().spawn(async move {
+            while !state.is_finished() {
+                news.recv().await.ok()?;
+            }
+            let sizes = dirs.iter().filter_map(|p| found_core::size::cached(p));
+            (!state.is_cancelled()).then(|| files + sizes.sum::<u64>())
+        });
+        cx.spawn(async move |this, cx| {
+            let total = total.await;
+            this.update(cx, |app, cx| {
+                let d = &mut app.details[i];
+                if d.subject == subject
+                    && let Some(total) = total
                 {
-                    app.details.pictures = vec![page];
+                    d.size = platform::bytes(Some(total)).to_string();
+                    d.measuring = None;
                     cx.notify()
                 }
             })
             .ok();
         })
         .detach();
-        self.details = d
+        job
     }
-    pub fn inspector_panel(&self, _: &mut Cx) -> AnyElement {
+    pub fn inspector_panel(&mut self, width: f32, cx: &mut Cx) -> AnyElement {
         let t = look();
-        let d = &self.details;
         let panel = col()
             .id("inspector")
             .role(Role::Complementary)
             .aria_label(tr("Info"))
-            .w(px(INSPECTOR))
+            .w(px(width))
             .flex_shrink_0()
             .h_full()
             .bg(if t.theme.modern { t.list } else { t.window })
             .border_l_1()
-            .border_color(t.divider)
-            .font_family(t.theme.details)
-            .overflow_y_scroll();
-        if d.title.is_empty() {
+            .border_color(t.divider);
+        if self.details[self.active].title.is_empty() {
             return panel
                 .items_center()
                 .justify_center()
-                .gap(px(10.))
                 .text_size(px(12.))
                 .text_color(t.soft)
-                .child(symbol("info.circle", 30., t.faint))
                 .child(tr("Nothing selected"))
                 .into_any_element();
         }
-        let count = d.pictures.len();
-        let pile = div()
-            .relative()
-            .w_full()
-            .h(px(
-                if count == 1 && d.pictures[0].width.max(d.pictures[0].height) > 100. {
-                    // A page is as high as it needs to be, up to a point.
-                    d.pictures[0].height * 205. / 240. + 4.
-                } else {
-                    112.
-                },
-            ))
-            .children(d.pictures.iter().enumerate().rev().map(|(i, p)| {
-                let most = if count == 1 && p.width.max(p.height) > 100. {
-                    205.
-                } else {
-                    96.
-                };
-                let scale = (most / p.width.max(p.height)).min(1.);
-                let (width, height) = (p.width * scale, p.height * scale);
-                // The first in front, the others looking out from behind it.
-                let shift = (i as f32 - (count - 1) as f32 / 2.) * 26.;
-                div()
-                    .absolute()
-                    .left(px((INSPECTOR - 32. - width) / 2. + shift))
-                    .top(px(4. + i as f32 * 5.))
-                    .w(px(width))
-                    .h(px(height))
-                    .when(p.is_page, |d| {
-                        d.shadow_md().rounded(px(3.)).overflow_hidden()
-                    })
-                    .child(img(p.image.clone()).size_full())
-            }));
-        let summary = [&d.kind, &d.size]
+        panel
+            .child(self.details_view(self.active, Place::Panel, cx))
+            .into_any_element()
+    }
+    /// What it is, then what is in it, then what else there is to know. The
+    /// middle takes whatever room is left, so nothing moves as it comes in.
+    pub fn details_view(&mut self, i: usize, place: Place, cx: &mut Cx) -> Div {
+        let t = look();
+        let middle = self.contents(i, place, cx);
+        let d = &self.details[i];
+        let summary = [&d.kind, &d.size, &d.note]
             .into_iter()
             .filter(|s| !s.is_empty())
             .cloned()
@@ -269,57 +427,360 @@ impl Browser {
                 )
                 .child(tr(&label))
         });
-        let facts = d.facts.iter().map(|(label, value)| {
-            col()
-                .id(*label)
-                .role(Role::Group)
-                .aria_label(format!("{}: {value}", tr(label)))
-                .gap(px(1.))
-                .child(div().text_size(px(11.)).text_color(t.soft).child(tr(label)))
-                .child(div().text_size(px(12.)).child(value.clone()))
-        });
-        panel
-            .p(px(16.))
-            .gap(px(10.))
-            .child(theme::arrive(
-                pile,
-                ("info-preview", self.pane().selected.revision),
-                point(0., 4.),
-                t.theme.quick,
-            ))
+        let head = col()
+            .flex_shrink_0()
+            .gap(px(3.))
             .child(
                 div()
-                    .text_center()
                     .text_size(px(15.))
+                    .line_height(px(19.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_clamp(3)
                     .child(d.title.clone()),
             )
             .child(
                 div()
-                    .text_center()
                     .text_size(px(12.))
+                    .line_height(px(16.))
                     .text_color(t.soft)
                     .child(summary),
             )
             .when(!d.tags.is_empty(), |d| {
-                d.child(
-                    row()
-                        .flex_wrap()
-                        .justify_center()
-                        .gap(px(5.))
-                        .children(tags),
+                d.child(row().flex_wrap().pt(px(5.)).gap(px(5.)).children(tags))
+            });
+        // In a wide column the eye would lose the line on its way across.
+        let wide = place == Place::Column;
+        let line = |label: SharedString, value: AnyElement| {
+            row()
+                .min_h(px(20.))
+                .gap(px(12.))
+                .when(!wide, |d| d.justify_between())
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(relative(0.7))
+                        .when(wide, |d| d.w(px(76.)))
+                        .truncate()
+                        .text_color(t.soft)
+                        .child(label),
                 )
+                .child(value)
+        };
+        let facts: Vec<_> = d
+            .facts
+            .iter()
+            .filter(|(label, _)| place == Place::Panel || matches!(*label, "Modified" | "Created"))
+            .map(|(label, value)| {
+                let words = div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis_middle()
+                    .child(value.clone());
+                let copies = d.path.as_ref().filter(|_| *label == "Location");
+                let words = row()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .child(words)
+                    .when(copies.is_some(), |d| {
+                        d.child(symbol("doc.on.doc", 10., t.soft))
+                    });
+                let fact = line(tr(label).into(), words.into_any_element())
+                    .id(*label)
+                    .role(Role::Group)
+                    .aria_label(format!("{}: {value}", tr(label)));
+                match copies {
+                    // The one fact that is of use elsewhere.
+                    Some(path) => {
+                        let text = path.display().to_string();
+                        let hover = t.hover;
+                        fact.role(Role::Button)
+                            .aria_label(format!("{}: {value}. {}", tr(label), tr("Copy Path")))
+                            .mx(px(-6.))
+                            .px(px(6.))
+                            .rounded(theme::round(5.))
+                            .hover(move |s| s.bg(hover))
+                            .tooltip(tip(format!("{}\n{text}", tr("Copy Path"))))
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| app.copy_text(text.clone(), cx)),
+                            )
+                    }
+                    None => fact.when(value.chars().count() > 24, |d| {
+                        d.tooltip(tip(value.clone()))
+                    }),
+                }
             })
-            .when(!d.facts.is_empty(), |d| {
-                d.child(div().h(px(1.)).w_full().flex_shrink_0().bg(t.line))
+            .collect();
+        let kinds: Vec<_> = d
+            .kinds
+            .iter()
+            .filter(|_| place == Place::Panel)
+            .map(|(kind, n)| {
+                let n = div().child(n.to_string());
+                line(kind.clone(), n.into_any_element())
             })
-            .children(facts)
-            .into_any_element()
+            .collect();
+        let rule = || div().h(px(1.)).w_full().flex_shrink_0().bg(t.line);
+        let foot = col()
+            .flex_shrink_0()
+            .text_size(px(11.5))
+            .when(!kinds.is_empty(), |d| {
+                d.child(rule().mb(px(6.))).children(kinds)
+            })
+            .when(!facts.is_empty(), |f| {
+                f.child(rule().my(px(6.))).children(facts)
+            });
+        col()
+            .size_full()
+            .overflow_hidden()
+            .px(px(14.))
+            .pt(px(14.))
+            .pb(px(10.))
+            .gap(px(12.))
+            .font_family(t.theme.details)
+            .text_color(t.ink)
+            .child(head)
+            .child(theme::arrive(
+                middle,
+                (
+                    "info-preview",
+                    self.details[i].subject.wrapping_add(self.details[i].settled.into()),
+                ),
+                point(0., 0.),
+                t.theme.quick,
+            ))
+            .child(foot)
+    }
+    /// The middle: text, a picture, what is in a folder, or at least its icon.
+    fn contents(&mut self, i: usize, place: Place, cx: &mut Cx) -> Div {
+        let d = &self.details[i];
+        let room = col().flex_1().min_h_0().w_full();
+        if let Some(text) = &d.text {
+            return room.child(self.text_view(i, text, place, cx));
+        }
+        if let Some(picture) = &d.picture {
+            return room.child(page(picture.clone()).size_full());
+        }
+        if !d.inside.is_empty() {
+            let rows = d.inside.clone();
+            let list = uniform_list(
+                ("inside", i),
+                rows.len(),
+                cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
+                    let t = look();
+                    let rows = rows.clone();
+                    range
+                        .filter_map(|j| rows.get(j))
+                        .map(|e| {
+                            row()
+                                .h(px(22.))
+                                .w_full()
+                                .gap(px(7.))
+                                .child(app.picture(e, 16., cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis_middle()
+                                        .text_size(px(12.))
+                                        .text_color(if e.is_hidden { t.soft } else { t.ink })
+                                        .child(name(&e.path)),
+                                )
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&d.scroll)
+            .size_full();
+            return room.child(self.scrolled(("inside-bar", i), list, &d.scroll, cx));
+        }
+        let room = room.items_center().justify_center();
+        if !d.settled {
+            return room;
+        }
+        let entries = d.entries.clone();
+        if entries.is_empty() {
+            let Some(path) = d.path.clone() else {
+                return room;
+            };
+            return room.child(self.picture_at(&path, 96., cx));
+        }
+        // The first in front, the others looking out from behind it.
+        let count = entries.len();
+        let icons: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(n, e)| {
+                div()
+                    .absolute()
+                    .left(px(n as f32 * 26.))
+                    .top(px(n as f32 * 5.))
+                    .child(self.picture(e, 96., cx))
+            })
+            .collect();
+        let behind = (count - 1) as f32;
+        room.child(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .w(px(96. + behind * 26.))
+                .h(px(96. + behind * 5.))
+                .children(icons),
+        )
+    }
+    fn text_view(&self, i: usize, text: &Arc<Text>, place: Place, cx: &mut Cx) -> Stateful<Div> {
+        let t = look();
+        let back = if t.theme.modern { t.list } else { t.window };
+        let quote = quote_on(theme::over(t.button, theme::over(back, t.panel)));
+        let size = match place {
+            Place::Panel => 10.5,
+            Place::Column => 11.5 * self.settings.zoom.max(1.),
+        };
+        let height = (size * 1.5).round();
+        let handle = &self.details[i].scroll;
+        let lines = text.clone();
+        let count = text.lines.len();
+        // Numbers are for the wide one; beside the files every letter counts.
+        let digits = count.to_string().len();
+        let numbers = place == Place::Column;
+        let end = text.more;
+        let list = uniform_list(("text", i), count + usize::from(end), move |range, _, _| {
+            let t = look();
+            range
+                .map(|n| {
+                    let line = row()
+                        .h(px(height))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px(px(10.));
+                    let Some(this) = lines.lines.get(n) else {
+                        return line.text_color(t.soft).child("⋯");
+                    };
+                    let inks = this.inks.iter();
+                    let inks = inks.map(|(range, ink)| (range.clone(), ink.style(t.soft, quote)));
+                    line.when(numbers, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .pr(px(12.))
+                                .text_color(t.faint)
+                                .child(format!("{:>digits$}", n + 1)),
+                        )
+                    })
+                    .child(StyledText::new(this.text.clone()).with_highlights(inks))
+                })
+                .collect::<Vec<_>>()
+        })
+        .with_width_from_item(Some(text.widest))
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .track_scroll(handle)
+        .py(px(8.))
+        .size_full();
+        // Short ones only take what they need.
+        let whole = (count + usize::from(end)) as f32 * height + 16.;
+        div()
+            .id(("text-room", i))
+            .role(Role::Document)
+            .aria_label(tr("Contents"))
+            .w_full()
+            .h(px(whole))
+            .max_h_full()
+            .rounded(theme::round(6.))
+            .overflow_hidden()
+            .bg(t.button)
+            .font_family(theme::MONO)
+            .text_size(px(size))
+            .child(self.scrolled(("text-bar", i), list, handle, cx))
     }
 }
-#[::core::prelude::v1::test]
-fn permissions_read_like_ls() {
-    assert_eq!(letters(0o100755), "rwxr-xr-x");
-    assert_eq!(letters(0o600), "rw-------");
+/// The color of strings: the accent, as near to it as can be read there.
+fn quote_on(surface: Rgba) -> Rgba {
+    theme::readable(look().accent, &[surface], 4.5)
+}
+/// The beginning of a text file as a sheet of paper in the colors of the
+/// theme, where a picture of it would be a white page with specks.
+pub fn small_sheet(start: &Start, side: f32) -> Div {
+    let t = look();
+    let paper = theme::over(t.button, theme::over(t.list, t.panel));
+    let quote = quote_on(paper);
+    let size = (side / 13.).clamp(4., 10.);
+    let edge = (side / 14.).round();
+    let inks = start.inks.iter();
+    let inks = inks.map(|(range, ink)| (range.clone(), ink.style(t.soft, quote)));
+    div()
+        .w(px((side * 0.8).round()))
+        .h(px(side))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .rounded(theme::round(side / 24.))
+        .bg(paper)
+        .border(px(0.5))
+        .border_color(t.line)
+        .pl(px(edge))
+        .pt(px(edge))
+        .font_family(theme::MONO)
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(size))
+        .line_height(px((size * 2.8).round() / 2.))
+        .text_color(t.ink)
+        .whitespace_nowrap()
+        .child(StyledText::new(start.text.clone()).with_highlights(inks))
+}
+/// A picture as large as it was drawn or as there is room for, with an edge.
+fn page(p: Picture) -> Canvas<()> {
+    let t = look();
+    let edge = if t.dark {
+        rgba(0xFFFFFF_2E)
+    } else {
+        rgba(0x000000_2E)
+    };
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, w, _| {
+            let scale = (f32::from(bounds.size.width) / p.width)
+                .min(f32::from(bounds.size.height) / p.height)
+                .min(1.);
+            if scale <= 0. {
+                return;
+            }
+            let shown = size(px(p.width * scale), px(p.height * scale));
+            let at = Bounds::centered_at(bounds.center(), shown);
+            let corners = Corners::all(px(if p.is_page { 4. } else { 0. }));
+            // It only fails for pictures the graphics card has no room for.
+            let _ = w.paint_image(at, at, corners, p.image.clone(), 0, false);
+            if p.is_page {
+                w.paint_quad(outline(at, edge, BorderStyle::Solid).corner_radii(corners))
+            }
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn permissions_read_like_ls() {
+        assert_eq!(letters(0o100755), "rwxr-xr-x");
+        assert_eq!(letters(0o600), "rw-------");
+    }
+    #[::core::prelude::v1::test]
+    fn what_there_is_none_of_is_left_out() {
+        assert_eq!(sorts(1, 0), "1 folder");
+        assert_eq!(sorts(2, 1), "2 folders, 1 file");
+        assert_eq!(sorts(0, 3), "3 files");
+        assert_eq!(sorts(0, 0), "0 files");
+    }
+    #[::core::prelude::v1::test]
+    fn rare_kinds_are_added_up() {
+        let all = |text: &str| -> Vec<Arc<str>> { text.split(' ').map(Arc::from).collect() };
+        let lines = by_kind(all("b a a c d b a").into_iter(), 3);
+        let lines: Vec<_> = lines.iter().map(|(k, n)| (k.as_ref(), *n)).collect();
+        assert_eq!(lines, [("a", 3), ("b", 2), ("Other", 2)]);
+        // One more line instead of "Other" with a single kind in it.
+        assert_eq!(by_kind(all("a b c").into_iter(), 3).len(), 3);
+        assert!(by_kind(std::iter::empty(), 3).is_empty());
+    }
 }

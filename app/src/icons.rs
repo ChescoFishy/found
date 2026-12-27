@@ -20,6 +20,8 @@ fn whole(path: &Path) -> &[u8] {
 struct Known {
     /// Nothing while it is being read, or if there is nothing to show.
     picture: Option<Picture>,
+    /// Text is set in the colors of the theme instead, so it has no picture.
+    text: Option<Arc<inspector::Start>>,
     folder: Folder,
     preview: bool,
     used: u64,
@@ -42,6 +44,17 @@ impl Icons {
     /// Called before each drawing.
     pub fn draw(&mut self) {
         self.drawing = [self.clock, self.drawing[0]]
+    }
+    /// It is being read, and has nothing to show yet.
+    fn expect(&mut self, key: Key, preview: bool) {
+        let known = Known {
+            picture: None,
+            text: None,
+            folder: Folder::Own,
+            preview,
+            used: self.clock,
+        };
+        self.known.insert(key, known);
     }
     fn set(&mut self, key: Key, picture: Picture, folder: Folder) -> bool {
         let Some(known) = self.known.get_mut(&key) else {
@@ -108,16 +121,7 @@ impl Browser {
         preview: bool,
         cx: &mut Cx,
     ) {
-        let used = self.icons.clock;
-        self.icons.known.insert(
-            key,
-            Known {
-                picture: None,
-                folder: Folder::Own,
-                preview,
-                used,
-            },
-        );
+        self.icons.expect(key, preview);
         let task = cx.background_executor().spawn(async move { read() });
         cx.spawn(async move |this, cx| {
             let found = task.await;
@@ -125,6 +129,36 @@ impl Browser {
                 if let Some((picture, folder)) = found
                     && app.icons.set(key, picture, folder)
                 {
+                    cx.notify()
+                }
+                app.forget_icons(cx)
+            })
+            .ok();
+        })
+        .detach()
+    }
+    /// What is in a file: its first lines, or else a picture of it.
+    fn read_preview(&mut self, key: Key, path: PathBuf, size: f32, cx: &mut Cx) {
+        // Nothing until then, which also keeps it from being asked for again.
+        self.icons.expect(key, true);
+        let task = cx.background_executor().spawn(async move {
+            match inspector::start(&path) {
+                Some(text) => Err(text),
+                None => Ok(platform::thumbnail(&path, size)),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            this.update(cx, |app, cx| {
+                let news = match found {
+                    Ok(Some(picture)) => app.icons.set(key, picture, Folder::Own),
+                    Ok(None) => false,
+                    Err(text) => app.icons.known.get_mut(&key).is_some_and(|known| {
+                        known.text = Some(Arc::new(text));
+                        true
+                    }),
+                };
+                if news {
                     cx.notify()
                 }
                 app.forget_icons(cx)
@@ -154,15 +188,15 @@ impl Browser {
         if side > 32. && !e.is_dir {
             let key = own("preview");
             match self.known(key) {
+                Some(Known { text: Some(t), .. }) => {
+                    let sheet = inspector::small_sheet(t, side);
+                    return div().size(px(side)).flex().justify_center().child(sheet);
+                }
                 Some(k) => {
                     shown = k.picture.clone();
                     previewed = shown.is_some() && k.preview
                 }
-                None => {
-                    let path = e.path.clone();
-                    let read = move || Some((platform::thumbnail(&path, size)?, Folder::Own));
-                    self.read_icon(key, read, true, cx)
-                }
+                None => self.read_preview(key, e.path.clone(), size, cx),
             }
         }
         if shown.is_none() && is_own(e) {
@@ -293,6 +327,7 @@ mod tests {
         let used = icons.clock;
         let known = Known {
             picture: None,
+            text: None,
             folder: Folder::Own,
             preview: true,
             used,

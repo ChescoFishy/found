@@ -546,10 +546,13 @@ impl Browser {
         )
     }
     /// What a pane shows, without its bar.
-    pub fn body(&self, i: usize, cx: &mut Cx) -> Div {
+    pub fn body(&mut self, i: usize, cx: &mut Cx) -> Div {
+        let p = &self.panes[i];
+        let columns = p.opts.mode == 2 && p.shows_columns();
+        let columns = columns.then(|| self.columns_view(i, cx));
         let p = &self.panes[i];
         let content = match p.opts.mode {
-            2 if p.shows_columns() => self.columns_view(i, cx),
+            _ if let Some(columns) = columns => columns,
             _ if p.rows.is_empty() => self.notice(i, p.error, p.loading, cx),
             mode => {
                 let cols = p.columns;

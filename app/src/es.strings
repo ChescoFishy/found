@@ -670,3 +670,13 @@
 "Open Privacy & Security, then click Full Disk Access." = "Abre Privacidad y seguridad y haz clic en Acceso total al disco.";
 "Click Full Disk Access in Privacy & Security." = "En Privacidad y seguridad, elige Acceso total al disco.";
 "Drag Found into the list or use +, then turn it on." = "Arrastra Found a la lista o usa +. Luego activa Found.";
+
+/* Where the files are: inspector, columns, previews, notices */
+"In iCloud" = "En iCloud";
+"1 folder" = "1 carpeta";
+"1 file" = "1 archivo";
+"%d files" = "%d archivos";
+"Other" = "Otros";
+"Newest" = "Más reciente";
+"Oldest" = "Más antiguo";
+"Contents" = "Contenido";

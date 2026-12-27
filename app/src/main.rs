@@ -65,7 +65,8 @@ struct Browser {
     questions: std::collections::VecDeque<(Box<operations::Question>, jobs::Then)>,
     trouble: (String, String),
     inspector: bool,
-    details: inspector::Details,
+    /// What is known about the selection of each pane.
+    details: [inspector::Details; 2],
     custom: customize::Editor,
     hotkeys: settings::HotkeyEditor,
     intro: intro::Intro,

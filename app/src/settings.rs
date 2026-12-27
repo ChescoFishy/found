@@ -244,6 +244,8 @@ pub struct Settings {
     pub side_width: f32,
     /// Even a drag back to the old default width is an explicit choice.
     pub side_resized: bool,
+    /// How wide the details beside the files are.
+    pub info_width: f32,
     /// User-customized command shortcuts (command name -> GPUI keystroke or "" for unbound).
     pub shortcuts: HashMap<String, String>,
     /// Do not look for updates without being asked.
@@ -285,6 +287,7 @@ impl Default for Settings {
             still: false,
             side_width: DEFAULT_SIDEBAR,
             side_resized: false,
+            info_width: view::INSPECTOR,
             shortcuts: Default::default(),
             no_updates: false,
             looked: 0,
