@@ -19,7 +19,6 @@ cp app/resources/Info.plist "$dest/"
 cp app/LICENSE-GPUI "$dest/Resources/"
 # The hardened runtime keeps other programs from loading their code into Found,
 # which would then have the access to files that Found was given.
-codesign --force --options runtime --sign "${FOUND_SIGN_IDENTITY:--}" \
-    ${FOUND_SIGN_KEYCHAIN:+--keychain "$FOUND_SIGN_KEYCHAIN"} "$bundle"
+codesign --force --options runtime --sign "${FOUND_SIGN_IDENTITY:--}" "$bundle"
 echo "Built $bundle"
 if [[ "${1:-}" == --run ]]; then open "$bundle"; fi

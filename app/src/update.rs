@@ -269,7 +269,7 @@ mod tests {
     use super::*;
     fn release(version: &str, macos: &str) -> Release {
         let json = serde_json::json!({"version": version, "macos": macos, "notes": {},
-            "url": "", "size": 1, "sha256": ""});
+            "url": "", "size": 1, "sha256": "", "signature": ""});
         serde_json::from_value(json).unwrap()
     }
     #[::core::prelude::v1::test]

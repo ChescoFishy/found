@@ -34,7 +34,7 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 scripts/make-dmg.sh   # builds build/Found-<version>.dmg
 ```
 
-Needs [uv](https://docs.astral.sh/uv/), which fetches dmgbuild. The image holds the app and a link to Applications, and the script checks the signature of the app inside it. The picture behind them is `assets/dmg/background.svg`.
+Needs [uv](https://docs.astral.sh/uv/), which fetches dmgbuild as pinned in `assets/dmg/requirements.txt`. The image holds the app and a link to Applications, and the script checks the signature of the app inside it. The picture behind them is `assets/dmg/background.svg`.
 
 The installer is for Apple silicon and macOS 14 or later. It is not notarized, which needs an Apple Developer certificate: on another Mac, macOS blocks the first launch until it is allowed in System Settings > Privacy & Security > Open Anyway.
 
@@ -42,7 +42,7 @@ The installer is for Apple silicon and macOS 14 or later. It is not notarized, w
 
 Once a day Found looks for a new release on GitHub and says so in the corner of its windows. Found > Check for Updates… asks right away, and Settings > General turns the daily look off. Installing takes one click: Found downloads the release, checks it, takes its own place on the disk and opens again with the same windows.
 
-The check is what keeps it safe. A download only counts if its size and SHA-256 match `update.json`, its version is newer than the one that runs, and it is signed with the key of Found, whose fingerprint is `SIGNER` in `app/src/update/feed.rs`. `update.rs` holds the steps, `update/sheet.rs` what they look like. An app built with `--debug` takes another feed from `FOUND_UPDATE_FEED`, such as `file:///tmp/update.json`.
+The check is what keeps it safe. The archive and the app inside it are both signed with the key of Found, whose fingerprint is `SIGNER` in `app/src/update/feed.rs`. Found does not open an archive before its signature, size and SHA-256 are right, and only takes an app that is newer than the one that runs. `update.rs` holds the steps, `update/sheet.rs` what they look like. An app built with `--debug` takes another feed from `FOUND_UPDATE_FEED`, such as `file:///tmp/update.json`.
 
 To publish a release, raise the version in `app/Cargo.toml` and `app/resources/Info.plist`, write `notes/<version>.en.md` and `.es.md`, commit, push, and then:
 

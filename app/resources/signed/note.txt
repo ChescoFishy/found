@@ -1,0 +1,1 @@
+A file that was signed with the key of Found, for the tests.

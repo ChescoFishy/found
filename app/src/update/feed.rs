@@ -27,6 +27,8 @@ pub struct Release {
     url: String,
     pub size: u64,
     sha256: String,
+    /// Of the archive, by the key of Found, in hexadecimal.
+    signature: String,
 }
 impl Release {
     pub fn news(&self) -> &str {
@@ -153,7 +155,10 @@ pub fn fetch(
 ) -> Result<PathBuf, Trouble> {
     let folder = platform::folder_beside(app).map_err(Refused)?;
     let result = download(release, &folder, stop, progress)
-        .and_then(|zip| unpack(&zip, &folder))
+        .and_then(|zip| {
+            authenticate(&zip, &from_hex(&release.signature).ok_or(Fake)?)?;
+            unpack(&zip, &folder)
+        })
         .and_then(|new| verify(&new, release).map(|_| new));
     if stop.load(Relaxed) || result.is_err() {
         clear(&folder);
@@ -212,22 +217,7 @@ fn download(
     }
     Ok(zip)
 }
-/// Nothing in it may land outside of the app.
-fn stays_inside(names: &str, listing: &str) -> bool {
-    let mut names = names.lines().peekable();
-    names.peek().is_some()
-        && names.all(|n| n.starts_with("Found.app/") && n.split('/').all(|part| part != ".."))
-        && !listing.lines().any(|line| line.starts_with('l'))
-}
 fn unpack(zip: &Path, folder: &Path) -> Result<PathBuf, Trouble> {
-    let list = |how: &str| {
-        let out = Command::new("/usr/bin/zipinfo").arg(how).arg(zip).output();
-        let out = out.ok().filter(|o| o.status.success()).ok_or(Fake)?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    if !stays_inside(&list("-1")?, &list("-s")?) {
-        return Err(Fake);
-    }
     let to = folder.join("new");
     let done = Command::new("/usr/bin/ditto")
         .args(["-x", "-k"])
@@ -240,15 +230,36 @@ fn unpack(zip: &Path, folder: &Path) -> Result<PathBuf, Trouble> {
     }
     Ok(to.join(APP))
 }
-/// Whether it is Found, complete, and signed by who signs Found.
-fn is_genuine(app: &Path) -> bool {
-    let who = format!(r#"identifier "app.found.Found.gpui" and certificate leaf = H"{SIGNER}""#);
+/// Whether `file` is complete, called `name`, and signed by who signs Found.
+fn is_signed(file: &Path, name: &str, how: &[&std::ffi::OsStr]) -> bool {
+    let who = format!(r#"identifier "{name}" and certificate leaf = H"{SIGNER}""#);
     Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict", "--deep"])
+        .args(["--verify", "--strict"])
+        .args(how)
         .arg(format!("-R={who}"))
-        .arg(app)
+        .arg(file)
         .output()
         .is_ok_and(|o| o.status.success())
+}
+fn is_genuine(app: &Path) -> bool {
+    is_signed(app, "app.found.Found.gpui", &["--deep".as_ref()])
+}
+/// The archive has a signature of its own, so that nothing opens one that
+/// somebody else made.
+fn authenticate(zip: &Path, signature: &[u8]) -> Result<(), Trouble> {
+    let beside = zip.with_extension("signature");
+    std::fs::write(&beside, signature).map_err(|e| Refused(e.to_string()))?;
+    let how = ["--detached".as_ref(), beside.as_os_str()];
+    if is_signed(zip, "app.found.Found.update", &how) {
+        Ok(())
+    } else {
+        Err(Fake)
+    }
+}
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let digits: Option<Vec<u8>> = text.chars().map(|c| Some(c.to_digit(16)? as u8)).collect();
+    let digits = digits.filter(|d| !d.is_empty() && d.len() % 2 == 0)?;
+    Some(digits.chunks(2).map(|d| d[0] << 4 | d[1]).collect())
 }
 fn version_of(app: &Path) -> Option<String> {
     let out = Command::new("/usr/bin/plutil")
@@ -325,7 +336,7 @@ mod tests {
     fn text(version: &str, url: &str, size: u64) -> String {
         serde_json::json!({
             "version": version, "macos": "14.0", "notes": {"en": "- One", "de": "- Eins"},
-            "url": url, "size": size, "sha256": "0".repeat(64), "later": true,
+            "url": url, "size": size, "sha256": "0".repeat(64), "signature": "00", "later": true,
         })
         .to_string()
     }
@@ -384,18 +395,6 @@ mod tests {
         }
     }
     #[::core::prelude::v1::test]
-    fn an_archive_cannot_write_outside_of_the_app() {
-        assert!(stays_inside(
-            "Found.app/\nFound.app/Contents/a..b\n",
-            "-rw-\n"
-        ));
-        assert!(!stays_inside("", ""));
-        assert!(!stays_inside("Found.app/a\nOther/b\n", ""));
-        assert!(!stays_inside("Found.app/../../b\n", ""));
-        assert!(!stays_inside("/Found.app/a\n", ""));
-        assert!(!stays_inside("Found.app/a\n", "lrwxr-xr-x  3.0 unx\n"));
-    }
-    #[::core::prelude::v1::test]
     fn only_what_found_signed_is_genuine() {
         let dir = folder("genuine");
         let new = dir.join(APP);
@@ -412,6 +411,37 @@ mod tests {
         assert!(!is_genuine(Path::new(
             "/System/Applications/Calculator.app"
         )));
+        clear(&dir);
+    }
+    #[::core::prelude::v1::test]
+    fn an_archive_of_somebody_else_is_never_opened() {
+        let dir = folder("archive");
+        let (zip, signature) = (dir.join("Found.zip"), dir.join("other"));
+        std::fs::write(&zip, b"not really an archive").unwrap();
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--sign", "-", "-i", "app.found.Found.update", "--detached"])
+            .args([&signature, &zip])
+            .output()
+            .unwrap();
+        assert!(signed.status.success());
+        let other = std::fs::read(&signature).unwrap();
+        for bad in [other.as_slice(), b"", b"junk"] {
+            assert_eq!(authenticate(&zip, bad), Err(Fake));
+        }
+        // What the real key signed goes through, and only as it was.
+        let (note, own) = (
+            include_bytes!("../../resources/signed/note.txt"),
+            include_bytes!("../../resources/signed/note.signature"),
+        );
+        assert_eq!(authenticate(&zip, own), Err(Fake), "it is of another file");
+        std::fs::write(&zip, note).unwrap();
+        assert_eq!(authenticate(&zip, own), Ok(()));
+        std::fs::write(&zip, [note.as_slice(), b"!"].concat()).unwrap();
+        assert_eq!(authenticate(&zip, own), Err(Fake));
+        assert_eq!(from_hex("0aFf"), Some(vec![0x0a, 0xff]));
+        for odd in ["", "0", "0g", "é1"] {
+            assert_eq!(from_hex(odd), None, "{odd}");
+        }
         clear(&dir);
     }
     #[::core::prelude::v1::test]
