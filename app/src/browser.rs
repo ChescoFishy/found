@@ -145,6 +145,16 @@ impl Pane {
         let mut rows = self.rows.iter();
         rows.any(|e| e.is_folder() && self.selected.contains(&e.path))
     }
+    /// Whether all that is selected is in one folder. Results of a search and
+    /// what is open in a list need not be.
+    pub fn is_together(&self) -> bool {
+        if self.picked.stamp == self.stamp() {
+            return self.picked.together;
+        }
+        let mut folders = self.selected.iter().map(|p| p.parent());
+        let first = folders.next();
+        folders.all(|f| Some(f) == first)
+    }
     /// Called before drawing. A walk through the rows, but only after a change.
     pub fn pick(&mut self) {
         let stamp = self.stamp();

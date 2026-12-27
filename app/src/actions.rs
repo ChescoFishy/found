@@ -309,7 +309,7 @@ impl Browser {
             }
             "Quick Look" => return self.preview(),
             "Move to Trash" if some => Work::Trash(operations::outermost(p.paths())),
-            "Compress" if some && p.picked.together => Work::Compress(p.paths()),
+            "Compress" if some && p.is_together() => Work::Compress(p.paths()),
             "Duplicate" if some => Work::Transfer(
                 Action::Copy,
                 p.paths().into_iter().map(|p| (p.clone(), p)).collect(),

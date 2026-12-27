@@ -825,6 +825,8 @@ impl Browser {
             "Select Differences" => self.has_differences(),
             "Open in Other Pane" => n == 1 && p.has_folder(),
             "Duplicate" => n > 0 && !searching,
+            // The archive needs one folder to be in.
+            "Compress" => n > 0 && p.is_together(),
             // What it shows may be gone by now, and it still has to close.
             "Quick Look" => n > 0 || !self.previewed.is_empty(),
             "Open in New Tab" | "Add to Sidebar" => n > 0 && p.has_folder(),
@@ -834,7 +836,6 @@ impl Browser {
             "Open"
             | "Open Selection"
             | "Rename"
-            | "Compress"
             | "Add to Shelf"
             | "Move to Trash"
             | "Delete Immediately…"
