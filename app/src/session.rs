@@ -694,10 +694,10 @@ impl Browser {
         let chips = chips.collect::<Vec<_>>();
         bar.child(drag::source(
             row()
-                .id("shelf-select-all")
-                .role(Role::Button)
-                .aria_label(tr("Select Everything"))
-                .aria_description(locale::trf("Shelf (%d)", &[&n]))
+                .id("shelf-all")
+                .role(Role::Group)
+                .aria_label(locale::trf("Shelf (%d)", &[&n]))
+                .aria_description(tr("Drag all shelf items"))
                 .cursor_grab()
                 .flex_shrink_0()
                 .h(px(28.))
@@ -707,16 +707,12 @@ impl Browser {
                 .hover(move |s| s.bg(pressed))
                 .font_weight(FontWeight::MEDIUM)
                 .child(symbol("square.stack.3d.up", 15., t.accent))
-                .when(width >= 440., |d| d.child(tr("Select Everything")))
+                .when(width >= 440., |d| d.child(tr("Shelf")))
                 .child(theme::emphasize(
                     div().text_color(t.soft).child(n.to_string()),
                     ("shelf-count", n),
                 ))
-                .tooltip(tip(format!(
-                    "{} — {}",
-                    tr("Select Everything"),
-                    tr("Drag all shelf items")
-                ))),
+                .tooltip(tip(tr("Drag all shelf items"))),
             all,
         ))
         .child(
