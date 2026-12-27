@@ -32,7 +32,12 @@ pub fn error(code: i32) -> String {
     // The domain is a constant of the system.
     let e =
         unsafe { NSError::errorWithDomain_code_userInfo(NSPOSIXErrorDomain, code as isize, None) };
-    e.localizedDescription().to_string()
+    // The description begins with a sentence that only says it did not work,
+    // which whatever shows this has said already.
+    match e.localizedFailureReason() {
+        Some(why) => format!("{why}."),
+        None => e.localizedDescription().to_string(),
+    }
 }
 /// The one everybody shares, except in a test: that must not take away what
 /// someone copied.

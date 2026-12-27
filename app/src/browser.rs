@@ -79,8 +79,8 @@ pub struct Picked {
     pub bytes: u64,
     /// The number of items of each sort that `bytes` leaves out or includes.
     pub folders: usize,
-    /// All of them have a size, so `bytes` leaves nothing out.
-    pub sized: bool,
+    /// How many of them `bytes` leaves out, which are folders nobody measured.
+    pub unmeasured: usize,
     /// At least one selected folder size is a lower-bound estimate.
     pub estimated: bool,
     /// All of them are in the same folder.
@@ -186,15 +186,17 @@ impl Pane {
         let mut p = Picked {
             stamp,
             together: true,
-            sized: true,
             ..Default::default()
         };
         let show_sizes = self.sizes != settings::FolderSizes::Off;
         let mut files = Vec::with_capacity(self.selected.len());
         for e in self.chosen() {
             p.folders += usize::from(e.is_folder());
-            p.bytes += e.size.unwrap_or(0);
-            p.sized &= e.size.is_some() && (!e.is_dir || show_sizes);
+            // A folder's own size without what is in it would only mislead.
+            match e.size.filter(|_| !e.is_dir || show_sizes) {
+                Some(size) => p.bytes += size,
+                None => p.unmeasured += 1,
+            }
             p.estimated |= e.is_dir && show_sizes && e.size_estimated;
             files.push((e.path.clone(), e.is_dir));
         }

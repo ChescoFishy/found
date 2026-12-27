@@ -537,6 +537,8 @@ impl Browser {
         {
             let sheet = div()
                 .size_full()
+                .pt(px(34.))
+                .pb(px(10.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -617,6 +619,8 @@ impl Browser {
                     layer("shade", cx)
                         .flex()
                         .justify_center()
+                        // A low window has its buttons clear of the sheet.
+                        .when(!bar, |d| d.pt(px(34.)).pb(px(10.)))
                         .bg(dim)
                         // The toolbar itself is what this sheet is about.
                         .when_else(

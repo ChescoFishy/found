@@ -33,6 +33,8 @@ pub struct Jobs {
     /// Undo pressed again while the last one is still at work.
     waiting: std::collections::VecDeque<bool>,
     next: u64,
+    /// Goes up whenever undo would take back something else than before.
+    turn: u64,
 }
 impl Global for Jobs {}
 impl Jobs {
@@ -42,6 +44,40 @@ impl Jobs {
         self.running.iter().all(|j| j.step == Step::New)
             && matches!(stack.last(), Some(Work::Layout(kept)) if kept.name() == "Edit Sidebar")
     }
+    /// Two jobs that never end, for pictures of the card.
+    #[cfg(feature = "snapshots")]
+    pub fn pretend(&mut self, window: WindowId, done: bool) {
+        let gb = |n: f64| (n * 1e9) as u64;
+        let work = |title: &str, n, part: f64, total: f64, file: &str| {
+            let state = State::default();
+            state.bytes_done.store(gb(part), Relaxed);
+            state.bytes_total.store(gb(total), Relaxed);
+            *state.current.lock().unwrap() = file.into();
+            (trf(title, &[&count(n)]), state)
+        };
+        let all = [
+            work("Copying %@", 1284, 3.1, 8.4, "/a/IMG_2041.HEIC"),
+            work(
+                "Moving %@",
+                1,
+                0.2,
+                5.8,
+                "/a/a very long name of a recording.mov",
+            ),
+        ];
+        for (id, (title, state)) in (1000..).zip(all) {
+            let since = Instant::now() - Duration::from_secs(20);
+            self.running.push(Running {
+                id,
+                window,
+                title,
+                step: Step::New,
+                since,
+                state: Some(Arc::new(state)),
+                done: done && id == 1000,
+            })
+        }
+    }
     /// Something is still being done to files.
     pub fn is_busy(&self) -> bool {
         self.running.iter().any(|j| !j.done)
@@ -50,7 +86,12 @@ impl Jobs {
         self.running.iter().any(|j| j.step != Step::New)
             || !if redo { &self.redo } else { &self.undo }.is_empty()
     }
+    /// Whether undo still takes back what it did when this was handed out.
+    fn is_offered(&self, turn: u64) -> bool {
+        self.turn == turn && self.can(false) && self.running.iter().all(|j| j.step == Step::New)
+    }
     fn remember(&mut self, work: Work, step: Step) {
+        self.turn += 1;
         match step {
             Step::Undo => self.redo.push(work),
             Step::Redo => self.undo.push(work),
@@ -103,6 +144,7 @@ impl Browser {
         }
         let from = if redo { &mut jobs.redo } else { &mut jobs.undo };
         let Some(work) = from.pop() else { return };
+        jobs.turn += 1;
         // Moving files back is called after what is being undone.
         let name = match work.operation() {
             Work::Transfer(Action::Move, items, _)
@@ -132,17 +174,25 @@ impl Browser {
     }
     /// Say what just happened, for a moment, where the count usually is.
     pub fn announce(&mut self, text: String, symbol: &'static str, cx: &mut Cx) {
+        self.tell(text, symbol, None, cx)
+    }
+    /// The same with a button to take it back, if `offer` is what undo is at.
+    fn tell(&mut self, text: String, symbol: &'static str, offer: Option<u64>, cx: &mut Cx) {
         platform::say(&text);
         self.news += 1;
         let news = self.news;
         self.message = Some((text, symbol));
+        self.offer = offer;
+        // Long enough to see that it was the wrong file, and to get there.
+        let ms = if offer.is_some() { 7000 } else { 2400 };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(2400))
+                .timer(Duration::from_millis(ms))
                 .await;
             this.update(cx, |app, cx| {
                 if app.news == news {
                     app.message = None;
+                    app.offer = None;
                     cx.notify()
                 }
             })
@@ -150,6 +200,17 @@ impl Browser {
         })
         .detach();
         cx.notify()
+    }
+    /// Whether the message on show can be taken back with its button. Never
+    /// true once undo would work on something else.
+    pub fn offers_undo(&self, cx: &App) -> bool {
+        let jobs = cx.global::<Jobs>();
+        self.message.is_some() && self.offer.is_some_and(|turn| jobs.is_offered(turn))
+    }
+    pub fn take_offer(&mut self, cx: &mut Cx) {
+        if self.offers_undo(cx) {
+            self.undo(false, cx)
+        }
     }
     fn start(&mut self, work: Work, step: Step, then: Then, cx: &mut Cx) {
         let work = match work {
@@ -216,11 +277,14 @@ impl Browser {
                 return;
             };
             drop(card);
+            let mut offer = None;
             let shown = cx.update(|cx| {
                 let shown = running(id, cx).is_some_and(|j| j.since.elapsed().as_millis() > 600);
                 let jobs = cx.global_mut::<Jobs>();
                 if let Some(inverse) = out.inverse.take() {
-                    jobs.remember(inverse, step)
+                    let whole = takes_back(&inverse, &work, &out);
+                    jobs.remember(inverse, step);
+                    offer = whole.then_some(jobs.turn)
                 } else if step == Step::New && out.ask.is_none() && out.errors.is_empty() {
                     // What was deleted or replaced could be what redo works on.
                     jobs.redo.clear()
@@ -242,7 +306,7 @@ impl Browser {
                 ticks
             });
             let next = this.update(cx, |app, cx| {
-                app.finished(&work, step, then, out, cx);
+                app.finished(&work, step, then, out, offer, cx);
                 let jobs = cx.global_mut::<Jobs>();
                 if step == Step::New {
                     None
@@ -271,7 +335,15 @@ impl Browser {
         .detach();
         cx.notify();
     }
-    fn finished(&mut self, work: &Work, step: Step, then: Then, out: Outcome, cx: &mut Cx) {
+    fn finished(
+        &mut self,
+        work: &Work,
+        step: Step,
+        then: Then,
+        out: Outcome,
+        offer: Option<u64>,
+        cx: &mut Cx,
+    ) {
         if let Some(ask) = out.ask {
             return self.ask(ask, then, cx);
         }
@@ -290,7 +362,16 @@ impl Browser {
         }
         self.tags.clear();
         let made = out.made.len();
-        if step == Step::New && made > 0 {
+        let gone = work.len().saturating_sub(out.errors.len());
+        if out.cancelled {
+            // Giving up is not going back, so say how far it got.
+            let text = if made > 0 {
+                trf("Stopped after %@", &[&count(made)])
+            } else {
+                tr("Stopped")
+            };
+            self.tell(text, "stop.circle", offer, cx)
+        } else if step == Step::New && made > 0 {
             let n = count(made);
             let here = then
                 .place
@@ -311,23 +392,26 @@ impl Browser {
                     (text, "checkmark.circle")
                 }
                 Work::Compress(_) => (tr("Compressed"), "archivebox"),
+                Work::Rename(items) if items.len() > 1 => {
+                    (trf("Renamed %@", &[&n]), "character.cursor.ibeam")
+                }
                 _ => (String::new(), ""),
             };
             if !text.is_empty() {
-                self.announce(text, symbol, cx)
+                self.tell(text, symbol, offer, cx)
             }
-        } else if step == Step::New
-            && let Work::Trash(paths) = work
-            && paths.len() > out.errors.len()
-        {
-            self.announce(
-                trf(
-                    "Moved %@ to the Trash",
-                    &[&count(paths.len() - out.errors.len())],
-                ),
-                "trash",
-                cx,
-            )
+        } else if step == Step::New && gone > 0 {
+            match work {
+                Work::Trash(_) => {
+                    let text = trf("Moved %@ to the Trash", &[&count(gone)]);
+                    self.tell(text, "trash", offer, cx)
+                }
+                Work::Delete(..) => {
+                    let text = trf("Deleted %@", &[&count(gone)]);
+                    self.announce(text, "checkmark.circle", cx)
+                }
+                _ => {}
+            }
         }
         for i in 0..self.panes.len() {
             let p = &mut self.panes[i];
@@ -349,7 +433,7 @@ impl Browser {
             self.load(i, cx)
         }
         if !out.errors.is_empty() {
-            self.report(out.errors)
+            self.report(work, out.errors)
         } else if then.rename
             && let Some(path) = out.made.into_iter().next()
         {
@@ -358,22 +442,13 @@ impl Browser {
         self.scan_places(cx);
         cx.notify()
     }
-    fn report(&mut self, errors: Vec<(PathBuf, String)>) {
-        let title = if errors.len() == 1 {
-            trf("“%@” couldn’t be processed.", &[&name(&errors[0].0)])
-        } else {
-            trf("%d items couldn’t be processed.", &[&errors.len()])
-        };
-        let detail = if errors.len() == 1 {
-            errors[0].1.clone()
-        } else {
-            let lines = errors
-                .iter()
-                .take(6)
-                .map(|(p, e)| format!("{}: {e}", name(p)));
-            lines.collect::<Vec<_>>().join("\n")
-        };
-        self.fail(title, detail)
+    pub fn report(&mut self, work: &Work, errors: Vec<(PathBuf, String)>) {
+        let mut detail = operations::reasons(&errors);
+        // A batch rename goes back to the start instead of stopping halfway.
+        if errors.len() < work.len() && !matches!(work.operation(), Work::Rename(_)) {
+            detail = format!("{detail}\n\n{}", tr("Everything else is done."))
+        }
+        self.fail(work.failed(&errors), detail)
     }
     pub fn fail(&mut self, title: String, detail: String) {
         // A question that is open keeps its place, and its answer.
@@ -384,6 +459,9 @@ impl Browser {
     }
     /// Questions wait for each other: an answer belongs to exactly one of them.
     pub fn ask(&mut self, question: Box<Question>, then: Then, cx: &mut Cx) {
+        if self.questions.is_empty() {
+            self.answering = None
+        }
         self.questions.push_back((question, then));
         self.panel = "Confirm";
         cx.notify()
@@ -392,6 +470,7 @@ impl Browser {
         let Some((question, then)) = self.questions.pop_front() else {
             return;
         };
+        self.answering = None;
         self.panel = if self.questions.is_empty() {
             ""
         } else {
@@ -452,9 +531,11 @@ impl Browser {
             .map(|j| {
                 let of = |done: &std::sync::atomic::AtomicU64| done.load(Relaxed);
                 let (mut part, mut detail) = (None, String::new());
-                if let Some(s) = &j.state {
+                if let Some(s) = j.state.as_ref().filter(|_| !j.done) {
                     detail = name(&s.current.lock().unwrap());
-                    if of(&s.bytes_total) > 0 {
+                    if s.is_cancelled() {
+                        detail = tr("Stopping…")
+                    } else if of(&s.bytes_total) > 0 {
                         part = Some(of(&s.bytes_done) as f32 / of(&s.bytes_total) as f32);
                         detail = trf(
                             "%1$@ of %2$@",
@@ -467,13 +548,25 @@ impl Browser {
                         part = Some(of(&s.items_done) as f32 / of(&s.items_total) as f32)
                     }
                 }
-                let part = if j.done {
-                    1.
+                // Some work of macOS says nothing about how far it is, and
+                // can't be stopped either.
+                let way = if j.done {
+                    Way::Done
                 } else {
-                    part.unwrap_or(0.).min(1.)
+                    match &j.state {
+                        None => Way::Blind,
+                        Some(s) if s.is_cancelled() => Way::Stopping(part.unwrap_or(0.).min(1.)),
+                        Some(_) => Way::At(part.unwrap_or(0.).min(1.)),
+                    }
                 };
-                let left = remaining(j.since.elapsed(), part);
-                (j.id, j.title.clone(), detail, left, part, j.done)
+                if detail.is_empty() && !j.done {
+                    detail = tr("This can take a moment.")
+                }
+                let left = match way {
+                    Way::At(part) => remaining(j.since.elapsed(), part),
+                    _ => String::new(),
+                };
+                (j.id, j.title.clone(), detail, left, way)
             })
             .collect();
         let news = self.update_card(cx);
@@ -482,62 +575,76 @@ impl Browser {
         }
         let busy = !jobs.is_empty();
         let small = || div().text_size(px(11.)).text_color(t.soft);
-        let lines = jobs
-            .into_iter()
-            .map(|(id, title, detail, left, part, done)| {
+        let lines = jobs.into_iter().map(|(id, title, detail, left, way)| {
+            let done = way == Way::Done;
+            let part = match way {
+                Way::Blind => None,
+                Way::Done => Some(1.),
+                Way::At(part) | Way::Stopping(part) => Some(part),
+            };
+            let bar = part.map(|part| {
                 let part = theme::distance(("job-progress", id), part, w);
-                let bar = div()
+                div()
                     .h(px(4.))
                     .w_full()
                     .rounded_full()
                     .bg(t.button)
-                    .child(div().h_full().w(relative(part)).rounded_full().bg(t.accent));
-                let end = view::symbol(
-                    if done {
-                        "checkmark.circle.fill"
-                    } else {
-                        "xmark.circle.fill"
-                    },
-                    16.,
-                    if done { rgb(0x34c759) } else { t.soft },
-                );
-                row()
-                    .gap_3()
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(5.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(bar)
-                            .child(
+                    .child(div().h_full().w(relative(part)).rounded_full().bg(t.accent))
+            });
+            let end = view::symbol(
+                if done {
+                    "checkmark.circle.fill"
+                } else {
+                    "xmark.circle.fill"
+                },
+                16.,
+                if done { rgb(0x34c759) } else { t.soft },
+            );
+            row()
+                .gap_3()
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .children(bar)
+                        .when(!detail.is_empty(), |d| {
+                            d.child(
                                 row()
                                     .gap_2()
-                                    .child(small().flex_1().truncate().child(detail))
-                                    .child(small().child(left)),
-                            ),
-                    )
-                    .child(
+                                    .child(small().flex_1().min_w_0().truncate().child(detail))
+                                    .child(small().flex_shrink_0().child(left)),
+                            )
+                        }),
+                )
+                .when(matches!(way, Way::Done | Way::At(_)), |d| {
+                    d.child(
                         div()
                             .id(("job", id as usize))
-                            .role(Role::Button)
-                            .aria_label(tr(if done { "Done" } else { "Cancel" }))
+                            .role(if done { Role::Status } else { Role::Button })
+                            .aria_label(tr(if done { "Done" } else { "Stop" }))
                             .child(end)
                             .when(!done, |d| {
-                                d.on_click(cx.listener(move |_, _, _, cx| {
-                                    if let Some(s) = running(id, cx).and_then(|j| j.state.clone()) {
-                                        s.cancelled.store(true, Relaxed)
-                                    }
-                                }))
+                                d.tooltip(view::tip(tr("Stop. What is done stays done.")))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        if let Some(s) =
+                                            running(id, cx).and_then(|j| j.state.clone())
+                                        {
+                                            s.cancelled.store(true, Relaxed);
+                                            cx.notify()
+                                        }
+                                    }))
                             }),
                     )
-            });
+                })
+        });
         let card = col()
             .w(px(300.))
             .px_4()
@@ -555,13 +662,32 @@ impl Browser {
             col()
                 .absolute()
                 .right(px(14.))
-                // Above the bars at the bottom.
-                .bottom(px(42. + t.theme.chrome.status_height))
+                // Above the bars at the bottom, and the shelf if it is out.
+                .bottom(px(42.
+                    + t.theme.chrome.status_height
+                    + if self.shelf > 0 { 42. } else { 0. }))
                 .gap(px(8.))
                 .children(news)
                 .when(busy, |d| d.child(card)),
         )
     }
+}
+/// How far a job is, as its card shows it.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Blind,
+    At(f32),
+    Stopping(f32),
+    Done,
+}
+/// Whether undoing this would take back all of what was done. A replaced item
+/// can't come back, so then undo is only in its menu.
+fn takes_back(inverse: &Work, work: &Work, out: &Outcome) -> bool {
+    let done = match work.operation() {
+        Work::Trash(paths) => paths.len().saturating_sub(out.errors.len()),
+        _ => out.made.len(),
+    };
+    done > 0 && inverse.len() == done
 }
 fn running(id: u64, cx: &mut App) -> Option<&mut Running> {
     cx.global_mut::<Jobs>()
@@ -608,6 +734,42 @@ mod tests {
         jobs.remember(rename("/a", "/b"), Step::Undo);
         jobs.remember(rename("/d", "/c"), Step::New);
         assert!(!jobs.can(true));
+    }
+    #[::core::prelude::v1::test]
+    fn an_offer_to_undo_ends_with_what_it_was_for() {
+        let mut jobs = Jobs::default();
+        jobs.remember(rename("/b", "/a"), Step::New);
+        let turn = jobs.turn;
+        assert!(jobs.is_offered(turn));
+        // Undo would now take back the second one.
+        jobs.remember(rename("/d", "/c"), Step::New);
+        assert!(!jobs.is_offered(turn) && jobs.is_offered(jobs.turn));
+        let turn = jobs.turn;
+        jobs.undo.clear();
+        assert!(!jobs.is_offered(turn));
+    }
+    #[::core::prelude::v1::test]
+    fn undo_is_offered_only_for_the_whole() {
+        let pair = |n: u8| {
+            (
+                PathBuf::from(format!("/a/{n}")),
+                PathBuf::from(format!("/b/{n}")),
+            )
+        };
+        let work = Work::Transfer(Action::Move, vec![pair(1), pair(2)], None);
+        let mut out = Outcome {
+            made: vec![pair(1).1, pair(2).1],
+            ..Default::default()
+        };
+        assert!(takes_back(&work, &work, &out));
+        // One of them replaced something, so only the other can go back.
+        let half = Work::Transfer(Action::Move, vec![pair(1)], None);
+        assert!(!takes_back(&half, &work, &out));
+        out.made.clear();
+        let trashed = Work::Trash(vec!["/a/1".into(), "/a/2".into()]);
+        assert!(takes_back(&work, &trashed, &out));
+        out.errors.push(("/a/2".into(), String::new()));
+        assert!(!takes_back(&work, &trashed, &out) && takes_back(&half, &trashed, &out));
     }
     #[::core::prelude::v1::test]
     fn time_left_waits_until_it_means_something() {

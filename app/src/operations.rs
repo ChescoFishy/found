@@ -64,17 +64,75 @@ impl Work {
     /// What the progress card says while it runs.
     pub fn title(&self) -> String {
         match self {
-            Self::Transfer(Action::Move, items, _) | Self::Replace(Action::Move, items, _) => {
-                trf("Moving %@", &[&count(items.len())])
-            }
-            Self::Transfer(_, items, _) | Self::Replace(_, items, _) => {
-                trf("Copying %@", &[&count(items.len())])
+            Self::Transfer(action, items, _) | Self::Replace(action, items, _) => {
+                let n = count(items.len());
+                let moving = *action == Action::Move;
+                match destination(items) {
+                    Some(to) if moving => trf("Moving %1$@ to “%2$@”", &[&n, &to]),
+                    Some(to) => trf("Copying %1$@ to “%2$@”", &[&n, &to]),
+                    None if moving => trf("Moving %@", &[&n]),
+                    None => trf("Copying %@", &[&n]),
+                }
             }
             Self::Delete(paths, _) => trf("Deleting %@", &[&count(paths.len())]),
             Self::Guarded(work, _) => work.title(),
-            Self::Compress(_) => tr("Compress"),
-            Self::Trash(_) => tr("Move to Trash"),
+            Self::Compress(paths) => trf("Compressing %@", &[&count(paths.len())]),
+            Self::Trash(paths) => trf("Moving %@ to the Trash", &[&count(paths.len())]),
             _ => String::new(),
+        }
+    }
+    /// How many items it is about.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Transfer(_, items, _) | Self::Replace(_, items, _) | Self::Rename(items) => {
+                items.len()
+            }
+            Self::Trash(paths)
+            | Self::ConfirmDelete(paths)
+            | Self::Delete(paths, _)
+            | Self::Compress(paths)
+            | Self::Tags(paths, _) => paths.len(),
+            Self::Restore(tags) => tags.len(),
+            Self::Guarded(work, _) => work.len(),
+            Self::Create(..) => 1,
+            Self::Empty | Self::Layout(_) | Self::Views(_) => 0,
+        }
+    }
+    /// What did not work, about one item by name or about several.
+    pub fn failed(&self, errors: &[(PathBuf, String)]) -> String {
+        let n = errors.len();
+        let say = |one: String, several: String| match errors {
+            [(path, _)] => trf(&one, &[&name(path)]),
+            _ => trf(&several, &[&n]),
+        };
+        match self {
+            Self::Guarded(work, _) => work.failed(errors),
+            Self::Transfer(Action::Move, ..) | Self::Replace(Action::Move, ..) => say(
+                tr("“%@” couldn’t be moved."),
+                tr("%d items couldn’t be moved."),
+            ),
+            Self::Transfer(..) | Self::Replace(..) => say(
+                tr("“%@” couldn’t be copied."),
+                tr("%d items couldn’t be copied."),
+            ),
+            Self::Trash(_) => say(
+                tr("“%@” couldn’t be moved to the Trash."),
+                tr("%d items couldn’t be moved to the Trash."),
+            ),
+            Self::Delete(..) | Self::ConfirmDelete(_) | Self::Empty => say(
+                tr("“%@” couldn’t be deleted."),
+                tr("%d items couldn’t be deleted."),
+            ),
+            Self::Rename(_) => say(
+                tr("“%@” couldn’t be renamed."),
+                tr("%d items couldn’t be renamed."),
+            ),
+            Self::Create(..) => tr("Nothing could be created here."),
+            Self::Compress(_) => tr("The archive couldn’t be made."),
+            _ => say(
+                tr("“%@” couldn’t be processed."),
+                tr("%d items couldn’t be processed."),
+            ),
         }
     }
     /// The name undoing it goes by.
@@ -96,11 +154,63 @@ impl Work {
     }
 }
 
+/// The folder all of them go to, unless they only change places.
+fn destination(items: &Pairs) -> Option<String> {
+    let (from, to) = items.first()?;
+    let folder = to.parent()?;
+    let one =
+        from.parent() != Some(folder) && items.iter().all(|(_, b)| b.parent() == Some(folder));
+    one.then(|| paths::shown(folder))
+}
+/// The first few by name, and how many more there are.
+pub fn listed<'a>(items: impl ExactSizeIterator<Item = &'a Path>) -> String {
+    const SHOWN: usize = 5;
+    let n = items.len();
+    // One more would take as much room as saying that there is one more.
+    let shown = if n <= SHOWN + 1 { n } else { SHOWN };
+    let names = items.take(shown).map(|p| {
+        let name = name(p);
+        if name.chars().count() <= 40 {
+            return name;
+        }
+        let end: Vec<_> = name.chars().rev().take(14).collect();
+        let start: String = name.chars().take(24).collect();
+        format!("{start}…{}", end.into_iter().rev().collect::<String>())
+    });
+    let names = names.collect::<Vec<_>>().join(", ");
+    match n - shown {
+        0 => names,
+        more => trf("%1$@ and %2$d more", &[&names, &more]),
+    }
+}
+/// Every reason once, with the items it is about.
+pub fn reasons(errors: &[(PathBuf, String)]) -> String {
+    if let [(_, why)] = errors {
+        return why.clone();
+    }
+    let mut all: Vec<(&str, Vec<&Path>)> = vec![];
+    for (path, why) in errors {
+        match all.iter_mut().find(|(w, _)| w == why) {
+            Some((_, paths)) => paths.push(path),
+            None => all.push((why, vec![path])),
+        }
+    }
+    let lines = all
+        .into_iter()
+        .take(4)
+        .map(|(why, paths)| format!("{why}\n{}", listed(paths.into_iter())));
+    lines.collect::<Vec<_>>().join("\n\n")
+}
+
 /// A question that has to be answered before anything is touched.
 pub struct Question {
     pub work: Work,
     pub title: String,
+    /// Which items it is about, when there are several.
+    pub names: String,
     pub detail: String,
+    /// What each of the buttons that need it would do.
+    pub choices: Vec<(&'static str, String)>,
     /// What the button that goes on with it says.
     pub yes: &'static str,
     /// The one item in the way and the one arriving, to compare.
@@ -110,7 +220,8 @@ pub struct Question {
 }
 pub struct Side {
     pub title: String,
-    pub facts: Vec<String>,
+    /// Its date and size, and whether that is what speaks for it.
+    pub facts: Vec<(String, bool)>,
     pub icon: Option<platform::Picture>,
 }
 #[derive(Default)]
@@ -217,37 +328,75 @@ fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
     let &(from, to, _) = taken.first()?;
     let real = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
     let merge = taken.iter().any(|(a, b, _)| real(a) && real(b));
-    let side = |title: &str, path: &Path| Side {
-        title: tr(title),
-        icon: platform::icon(path, 48.),
-        facts: Entry::read(path.into())
-            .map(|e| {
-                let size = if e.is_dir {
-                    tr("Folder")
-                } else {
-                    platform::bytes(e.size).to_string()
-                };
-                vec![platform::date(e.modified, 2).to_string(), size]
-            })
-            .unwrap_or_default(),
+    let sides = if taken.len() == 1 {
+        let [old, new] = [to, from].map(|p| Entry::read(p.into()));
+        let [old_facts, new_facts] = compared(old.as_ref(), new.as_ref());
+        [
+            ("Already here", to, old_facts),
+            ("Arriving", from, new_facts),
+        ]
+        .map(|(title, path, facts)| Side {
+            title: tr(title),
+            icon: platform::icon(path, 48.),
+            facts,
+        })
+        .into()
+    } else {
+        vec![]
     };
-    Some(Box::new(Question {
-        title: if taken.len() == 1 {
-            trf("“%@” already exists here.", &[&name(to)])
+    let place = to.parent().map(paths::shown).unwrap_or_default();
+    let title = match taken.len() {
+        1 => trf("“%1$@” already exists in “%2$@”.", &[&name(to), &place]),
+        n if n == items.len() => trf("%1$d items already exist in “%2$@”.", &[&n, &place]),
+        n => trf(
+            "%1$d of %2$d items already exist in “%3$@”.",
+            &[&n, &items.len(), &place],
+        ),
+    };
+    let several = taken.len() > 1;
+    let mut choices = vec![(
+        "Keep Both",
+        tr(if several {
+            "What arrives gets new names."
         } else {
-            trf("%d items already exist here.", &[&taken.len()])
-        },
-        detail: tr(if merge {
-            "Replacing deletes the existing item and can’t be undone. Merging combines folders and keeps both when files inside clash."
-        } else {
-            "Replacing deletes the existing item and can’t be undone."
+            "What arrives gets a new name."
         }),
-        yes: "Replace",
-        sides: if taken.len() == 1 {
-            vec![side("Already here", to), side("Arriving", from)]
+    )];
+    if merge {
+        choices.push((
+            "Merge",
+            tr("Folders are joined. Files that clash are both kept."),
+        ))
+    }
+    if items.len() > 1 {
+        choices.push((
+            "Skip",
+            tr(if several {
+                "These stay where they are, the rest goes on."
+            } else {
+                "This one stays where it is, the rest goes on."
+            }),
+        ))
+    }
+    choices.push((
+        "Replace",
+        tr(if several {
+            "The ones already here are deleted. This can’t be undone."
         } else {
-            vec![]
+            "The one already here is deleted. This can’t be undone."
+        }),
+    ));
+    Some(Box::new(Question {
+        title,
+        names: if several {
+            listed(taken.iter().map(|(_, to, _)| to.as_path()))
+        } else {
+            String::new()
         },
+        detail: String::new(),
+        choices,
+        yes: "Replace",
+        sides,
         merge,
         skip: items.len() > 1,
         work: Work::Replace(
@@ -259,6 +408,41 @@ fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
                 .collect(),
         ),
     }))
+}
+/// Dates and sizes of the item in the way and the one arriving. The newer and
+/// the larger one stand out, as that is what most people look for.
+fn compared(old: Option<&Entry>, new: Option<&Entry>) -> [Vec<(String, bool)>; 2] {
+    let facts = |of: Option<&Entry>, other: Option<&Entry>| {
+        let Some(e) = of else { return vec![] };
+        let date = platform::date(e.modified, 2).to_string();
+        // What a disk without fractions of seconds kept is no other date.
+        let newer = other.is_some_and(|o| e.modified > o.modified + 2000);
+        let larger = other.is_some_and(|o| !e.is_dir && !o.is_dir && e.size > o.size);
+        let size = if e.is_dir {
+            tr("Folder")
+        } else {
+            platform::bytes(e.size).to_string()
+        };
+        vec![
+            (
+                if newer {
+                    trf("%@, newer", &[&date])
+                } else {
+                    date
+                },
+                newer,
+            ),
+            (
+                if larger {
+                    trf("%@, larger", &[&size])
+                } else {
+                    size
+                },
+                larger,
+            ),
+        ]
+    };
+    [facts(old, new), facts(new, old)]
 }
 /// Nothing is deleted for good without this question.
 fn deletion(paths: Vec<PathBuf>) -> Work {
@@ -274,18 +458,25 @@ fn delete_question(paths: Vec<PathBuf>) -> Box<Question> {
         [one] => format!("“{}”", name(one)),
         _ => count(paths.len()),
     };
-    sure(
-        trf("Delete %@ permanently?", &[&what]),
-        "Delete",
-        deletion(paths),
-    )
+    sure(trf("Delete %@ permanently?", &[&what]), "Delete", paths)
 }
-fn sure(title: String, yes: &'static str, work: Work) -> Box<Question> {
+fn sure(title: String, yes: &'static str, paths: Vec<PathBuf>) -> Box<Question> {
+    let real = |p: &PathBuf| p.symlink_metadata().is_ok_and(|m| m.is_dir());
     Box::new(Question {
-        work,
         title,
         yes,
-        detail: tr("You can’t undo this action."),
+        names: if paths.len() > 1 {
+            listed(paths.iter().map(PathBuf::as_path))
+        } else {
+            String::new()
+        },
+        detail: tr(if paths.iter().any(real) {
+            "Folders go with everything inside. You can’t undo this."
+        } else {
+            "You can’t undo this action."
+        }),
+        choices: vec![],
+        work: deletion(paths),
         sides: vec![],
         merge: false,
         skip: false,
@@ -414,7 +605,11 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
                         .map(|e| e.path)
                         .collect();
                     if !files.is_empty() {
-                        out.ask = Some(sure(tr("Empty the Trash?"), "Empty Trash", deletion(files)))
+                        let title = trf(
+                            "Permanently delete %@ in the Trash?",
+                            &[&count(files.len())],
+                        );
+                        out.ask = Some(sure(title, "Empty Trash", files))
                     }
                 }
             }
@@ -534,6 +729,40 @@ mod tests {
         execute(work, undo, &async_channel::bounded(1).0)
     }
 
+    #[::core::prelude::v1::test]
+    fn a_question_says_what_it_is_about() {
+        let f = Folder::new("question");
+        let items: Pairs = ["a", "b", "c"]
+            .map(|n| (f.file(&format!("src/{n}"), n), f.0.join("to").join(n)))
+            .into();
+        f.file("to/a", "longer than the other");
+        let one = conflict(Action::Copy, &items).unwrap();
+        assert!(one.title.contains("“a”") && one.title.contains("“to”"));
+        // The one that is there is the larger one, and only it stands out.
+        assert!(one.sides[0].facts[1].1 && !one.sides[1].facts[1].1);
+        assert!(one.names.is_empty() && one.skip && !one.merge);
+        f.file("to/b", "b");
+        let two = conflict(Action::Copy, &items).unwrap();
+        assert!(two.title.contains("2") && two.title.contains("3"));
+        assert_eq!(two.names, "a, b");
+        assert_eq!(two.choices.last().unwrap().0, "Replace");
+        assert!(two.sides.is_empty());
+    }
+    #[::core::prelude::v1::test]
+    fn a_reason_is_said_once() {
+        let error = |n: usize, why: &str| (PathBuf::from(format!("/a/{n}")), why.to_owned());
+        let all: Vec<_> = (1..=9).map(|n| error(n, "Denied")).collect();
+        let said = reasons(&all);
+        assert_eq!(said.matches("Denied").count(), 1);
+        assert!(said.contains("1, 2, 3, 4, 5") && said.contains("4"));
+        assert_eq!(reasons(&all[..1]), "Denied");
+        assert_eq!(
+            reasons(&[error(1, "Full"), error(2, "Denied")]),
+            "Full\n1\n\nDenied\n2"
+        );
+        // Six fit as well as five and "1 more".
+        assert!(!listed(all[..6].iter().map(|(p, _)| p.as_path())).contains("more"));
+    }
     #[::core::prelude::v1::test]
     fn contents_go_with_their_folder() {
         let paths = ["/a/b/c", "/a/b", "/a/bc", "/a/b", "/d"].map(PathBuf::from);
