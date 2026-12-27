@@ -136,7 +136,11 @@ pub fn trash(path: &Path) -> Result<Option<PathBuf>, String> {
     }
     std::fs::create_dir_all(&bin)
         .and_then(|()| std::fs::rename(path, &to))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            // Nobody can move a folder that is read-only. It stays.
+            lose();
+            e.to_string()
+        })?;
     Ok(Some(to))
 }
 /// The first of these that is not in the made-up home. A picture can be of any
@@ -208,7 +212,7 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
       pick:TITLE  from the context menu a right click opened
       window:N  goes on in another window, window:new in a new one
       cmd-click:X,Y  shift-click:X,Y
-      random:SEED,COUNT  so many things someone could do;  undoall  redoall
+      random:SEED,COUNT[,room]  so many things someone could do;  undoall  redoall
   --steps FILE               the steps in a file, on lines that begin with do
   --check                    after each step, look whether all is as it has to
                              be; says BROKEN and ends with 4 if it is not

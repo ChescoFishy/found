@@ -5,6 +5,7 @@
 #
 #   scripts/snap-random.sh 1 40            seeds 1 to 40, 300 steps each
 #   scripts/snap-random.sh 1 40 1000       the same with 1000 steps
+#   scripts/snap-random.sh 1 40 300 room   more of Info, columns and window sizes
 #   scripts/snap-random.sh --again FILE    the steps of a log once more
 #   scripts/snap-random.sh --cut FILE      leaves out what a failure can do without
 #
@@ -71,11 +72,12 @@ case "${1:-}" in
         exit ;;
 esac
 first="$(number "${1:-1}")" && last="$(number "${2:-20}")" && count="$(number "${3:-300}")" || exit 1
+room="${4:+,room}"
 one() {
     dress "$1"
     local log="$logs/$1.log"
     echo "seed $1" >"$log"
-    if FOUND_SNAP_LANG=$language timeout 900 "$root/scripts/snap.sh" --out - --check "${look[@]}" --do "random:$1,$count" >>"$log" 2>&1; then
+    if FOUND_SNAP_LANG=$language timeout 900 "$root/scripts/snap.sh" --out - --check "${look[@]}" --do "random:$1,$count$room" >>"$log" 2>&1; then
         rm "$log"
     else
         echo "seed $1 (${look[*]} $language, step $(grep -c '^do ' "$log")): $(grep -m1 -E '^BROKEN|panicked at' -A1 "$log" | cut -c1-300 | tr '\n' ' ')"

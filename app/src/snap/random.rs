@@ -376,13 +376,6 @@ impl Stage {
                 let said = app.message.as_ref().map(|m| m.0.clone());
                 (app.panel == "Error").then(|| format!("{:?}, {said:?}", app.trouble))
             });
-            // macOS lets nobody move a folder that is read-only.
-            if trouble
-                .as_ref()
-                .is_some_and(|t| t.contains("Kept") && t.contains("denied"))
-            {
-                lose()
-            }
             if let Some(trouble) = trouble
                 && lost() == checks.lost
             {
@@ -748,8 +741,36 @@ impl Stage {
         });
         all.unwrap_or_default()
     }
-    /// `SEED,COUNT`. Says each step before it is done.
+    /// Mostly what changes how much room there is and what is told in it.
+    fn squeeze(&mut self, dice: &mut Dice) -> Vec<String> {
+        let one = |s: &str| vec![s.to_owned()];
+        match dice.below(10) {
+            0..3 => {
+                let (x, y) = (400 + dice.below(1300), 260 + dice.below(800));
+                vec![format!("size:{x}x{y}")]
+            }
+            3 => one("key:cmd-i"),
+            4 => one(dice.one(&["menu:as Columns", "menu:as Columns", "menu:as List"])),
+            5 => one(dice.one(&["menu:Two Panes", "menu:Toggle Sidebar", "key:tab"])),
+            6 => one(dice.one(&["menu:Show Folder Sizes", "menu:Larger Icons", "key:cmd-a"])),
+            7 => {
+                let size = self.cx.update_window(self.any, |_, w, _| w.viewport_size());
+                let size = size.unwrap_or_default();
+                let (wide, high) = (f32::from(size.width), f32::from(size.height));
+                let from = dice.below(wide as usize);
+                let to = dice.below(wide as usize);
+                let y = high as usize / 2;
+                vec![format!("drag:{from},{y},{to},{y}")]
+            }
+            _ => one(dice.one(&["key:right", "key:left", "key:down", "key:right"])),
+        }
+    }
+    /// `SEED,COUNT`, and `,room` for more of what needs room. Says each step
+    /// before it is done.
     pub fn roam(&mut self, what: &str, checks: &mut Checks) -> Result<(), String> {
+        let (what, tight) = what
+            .strip_suffix(",room")
+            .map_or((what, false), |w| (w, true));
         let (seed, count) = what.split_once(',').unwrap_or((what, "300"));
         let number = |s: &str| s.trim().parse::<u64>().expect("random:SEED,COUNT");
         let (mut dice, count) = (Dice(number(seed)), number(count));
@@ -758,7 +779,11 @@ impl Stage {
         for n in 0..count {
             self.keep_window();
             if ahead.is_empty() {
-                ahead.extend(self.idea(&mut dice))
+                ahead.extend(if tight && dice.chance(60) {
+                    self.squeeze(&mut dice)
+                } else {
+                    self.idea(&mut dice)
+                })
             }
             let step = ahead.pop_front().unwrap_or_default();
             let last = n + 1 == count;
