@@ -12,6 +12,8 @@ cp "app/target/${profile/dev/debug}/FoundGpui" "$dest/MacOS/"
 cp app/resources/AppIcon.icns "$dest/Resources/"
 cp app/resources/Info.plist "$dest/"
 cp app/LICENSE-GPUI "$dest/Resources/"
-codesign --force --sign "${FOUND_SIGN_IDENTITY:--}" "$bundle"
+# The hardened runtime keeps other programs from loading their code into Found,
+# which would then have the access to files that Found was given.
+codesign --force --options runtime --sign "${FOUND_SIGN_IDENTITY:--}" "$bundle"
 echo "Built $bundle"
 if [[ "${1:-}" == --run ]]; then open "$bundle"; fi
