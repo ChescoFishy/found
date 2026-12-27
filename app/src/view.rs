@@ -370,6 +370,13 @@ impl Render for Browser {
         if self.panel.is_empty() && !typing_filter && !self.focus.is_focused(w) {
             w.focus(&self.focus, cx)
         }
+        // A click on the toolbar or the sidebar took the keyboard from it.
+        if matches!(self.panel, "Find" | "Rename" | "Go to Folder")
+            && self.page.is_none()
+            && self.focus.is_focused(w)
+        {
+            self.leave_field(w, cx)
+        }
         for p in &mut self.panes {
             p.pick()
         }
