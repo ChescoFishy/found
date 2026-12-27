@@ -500,9 +500,11 @@ impl Browser {
         let t = look();
         let color = if icon.starts_with("folder") {
             t.accent
-        } else {
+        } else if icon.starts_with("exclamationmark") {
             // One the theme has made sure can be seen, unlike amber on yellow.
             t.danger
+        } else {
+            t.soft
         };
         let words = col()
             .id("message")
@@ -640,7 +642,13 @@ impl Browser {
             detail.push('\n')
         }
         detail.push_str(&q.detail);
-        self.message_box("exclamationmark.triangle.fill", q.title.clone(), detail)
+        // Two of the same name are nothing to be alarmed about.
+        let icon = if q.choices.is_empty() {
+            "exclamationmark.triangle.fill"
+        } else {
+            "doc.on.doc"
+        };
+        self.message_box(icon, q.title.clone(), detail)
             // All of them have to fit next to each other, in any language.
             .w(px(match several {
                 5.. => 600.,
