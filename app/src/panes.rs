@@ -37,6 +37,12 @@ impl Mark {
     }
 }
 type Marks = HashMap<PathBuf, Mark>;
+type Counts = [usize; 4];
+fn counted(marks: &Marks) -> Counts {
+    let mut n = [0; 4];
+    marks.values().for_each(|m| n[*m as usize] += 1);
+    n
+}
 /// The listings a comparison is of.
 type Stamp = [(u64, PathBuf); 2];
 #[derive(Default)]
@@ -44,6 +50,8 @@ pub struct Compare {
     pub on: bool,
     of: Option<Stamp>,
     marks: [Marks; 2],
+    /// How many of each mark, once there is an answer: not counted to draw.
+    counts: Option<[Counts; 2]>,
     task: Option<Task<()>>,
 }
 /// What is directly inside `a`, against what is inside `b`. Nothing is read
@@ -105,7 +113,8 @@ impl Browser {
         if !ready(a) || !ready(b) {
             // The results of a search are from anywhere.
             if !quiet(a) || !quiet(b) {
-                self.compare.marks = Default::default()
+                self.compare.marks = Default::default();
+                self.compare.counts = None
             }
             return;
         }
@@ -113,28 +122,34 @@ impl Browser {
         let hidden = a.hidden == b.hidden;
         let [(_, first), (_, second)] = of.clone();
         self.compare.of = Some(of);
-        let work = cx
-            .background_executor()
-            .spawn(async move { marks((&first, &rows[0]), (&second, &rows[1]), hidden) });
+        let work = cx.background_executor().spawn(async move {
+            let marks = marks((&first, &rows[0]), (&second, &rows[1]), hidden);
+            let counts = [counted(&marks[0]), counted(&marks[1])];
+            (marks, counts)
+        });
         // In place of the one before, which is about other files.
         self.compare.task = Some(cx.spawn(async move |this, cx| {
-            let marks = work.await;
+            let (marks, counts) = work.await;
             let _ = this.update(cx, |app, cx| {
                 app.compare.marks = marks;
+                app.compare.counts = Some(counts);
                 cx.notify()
             });
         }));
     }
     pub fn compares(&self, i: usize) -> bool {
         let quiet = self.panes.iter().all(|p| p.query.is_empty());
-        self.compare.on && self.panes.len() == 2 && quiet && self.panes[i].error.is_none()
+        let known = self.compare.counts.is_some() && self.panes.len() == 2;
+        self.compare.on && known && quiet && self.panes[i].error.is_none()
+    }
+    fn counts(&self, i: usize) -> Counts {
+        self.compare.counts.map_or([0; 4], |c| c[i])
     }
     /// "3 only here · 2 differ", or with their marks where the path needs the room.
     pub fn compared(&self, i: usize) -> String {
-        let marks = &self.compare.marks[i];
-        let only = marks.values().filter(|m| **m == Mark::Only).count();
-        let other = marks.len() - only;
-        if self.panes[i].width < 340. && !marks.is_empty() {
+        let [only, newer, older, other] = self.counts(i);
+        let other = newer + older + other;
+        if self.panes[i].width < 340. && only + other > 0 {
             let said = [(only, '+'), (other, '≠')].into_iter();
             let said = said.filter(|(n, _)| *n > 0);
             let said: Vec<_> = said.map(|(n, mark)| format!("{mark}{n}")).collect();
@@ -159,7 +174,8 @@ impl Browser {
             .map(|(path, _)| path)
     }
     pub fn has_differences(&self) -> bool {
-        self.compares(self.active) && self.to_copy().next().is_some()
+        let [only, newer, _, other] = self.counts(self.active);
+        self.compares(self.active) && only + newer + other > 0
     }
     pub fn mark_of(&self, i: usize, path: &Path, chosen: bool) -> Option<Stateful<Div>> {
         if !self.compares(i) {
@@ -217,6 +233,7 @@ impl Browser {
                 self.active_slider = None;
                 self.compare.of = None;
                 self.compare.marks.swap(0, 1);
+                self.compare.counts = self.compare.counts.map(|[a, b]| [b, a]);
                 self.persist(cx)
             }
             "Same Folder in Other Pane" => {
@@ -250,17 +267,13 @@ impl Browser {
         true
     }
     pub fn compared_words(&self, i: usize) -> String {
-        let all = self.compare.marks[i].values();
-        let mut n = [0; 4];
-        for mark in all {
-            n[*mark as usize] += 1
-        }
+        let n = self.counts(i);
         let kinds = [Mark::Only, Mark::Newer, Mark::Older, Mark::Other];
         let lines = kinds.iter().zip(n).filter(|(_, n)| *n > 0);
         let mut lines: Vec<_> = lines
             .map(|(m, n)| format!("{}: {}", m.words(), count(n)))
             .collect();
-        if self.compare.marks[i].values().any(|m| *m != Mark::Older) {
+        if n[0] + n[1] + n[3] > 0 {
             lines.push(tr("Click to select what is only here or newer"))
         }
         lines.join("\n")
