@@ -70,7 +70,7 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("Compress", "archivebox", "", ""),
     ("Add to Sidebar", "star", "", ""),
     ("Open in Terminal", "terminal", "", "Terminal"),
-    ("Move to Trash", "trash", "", "Delete"),
+    ("Move to Trash", "trash", "", "Trash"),
     ("Empty Trash", "trash.slash", "", ""),
     ("Undo", "arrow.uturn.backward", "", ""),
     ("Redo", "arrow.uturn.forward", "", ""),
