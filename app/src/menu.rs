@@ -253,6 +253,9 @@ const GREETING: &[&str] = &[
     "Close",
     "Minimize",
 ];
+/// What does with something of Found's own open over the files, besides what
+/// always does: going on to something else.
+const ELSEWHERE: &[&str] = &["New Tab", "Find", "Command Palette…", "Go to Folder…"];
 /// Second shortcuts the menus do not mention, for keyboards and habits.
 const ALSO: &[(&str, &str)] = &[
     ("cmd-=", "Larger Icons"),
@@ -324,6 +327,33 @@ pub fn entries() -> impl Iterator<Item = &'static Entry> {
 #[cfg(test)]
 pub fn commands() -> impl Iterator<Item = &'static str> {
     entries().map(|e| e.cmd)
+}
+/// Whether a command still means something with `panel` open. Nobody can see
+/// what is chosen behind a sheet, so nothing may happen to it from there.
+fn reaches(panel: &str, cmd: &str) -> bool {
+    match panel {
+        "" => true,
+        // A question comes before everything but leaving.
+        "Confirm" => leaves(cmd),
+        // Small enough to see what it is about, and how that changes.
+        "View Options" | beside::PANEL if !matches!(cmd, "Open Selection") => {
+            let own = ["View", "Go", "Window"];
+            leaves(cmd)
+                || ELSEWHERE.contains(&cmd)
+                || entries().any(|e| e.cmd == cmd && own.contains(&e.menu))
+        }
+        _ => ALWAYS.contains(&cmd) || ELSEWHERE.contains(&cmd) || theme::index(cmd).is_some(),
+    }
+}
+/// What is about the app and not about any files.
+pub fn leaves(cmd: &str) -> bool {
+    cmd != "Close" && GREETING.contains(&cmd)
+}
+/// What takes the place of a field in the list, or of the list. Commands come
+/// here without the dots.
+pub fn goes_on(cmd: &str) -> bool {
+    let mut all = ALWAYS.iter().chain(ELSEWHERE);
+    !leaves(cmd) && all.any(|c| c.trim_end_matches('…') == cmd)
 }
 /// The shortcut currently active for `cmd`, taking user overrides into account.
 pub fn active_key<'a>(cmd: &str, overrides: &'a HashMap<String, String>) -> &'a str {
@@ -795,6 +825,8 @@ impl Browser {
             "Select Differences" => self.has_differences(),
             "Open in Other Pane" => n == 1 && p.has_folder(),
             "Duplicate" => n > 0 && !searching,
+            // What it shows may be gone by now, and it still has to close.
+            "Quick Look" => n > 0 || !self.previewed.is_empty(),
             "Open in New Tab" | "Add to Sidebar" => n > 0 && p.has_folder(),
             "Copy to Other Pane" | "Move to Other Pane" | "Send to Other Pane" => {
                 n > 0 && self.panes.len() == 2
@@ -803,7 +835,6 @@ impl Browser {
             | "Open Selection"
             | "Rename"
             | "Compress"
-            | "Quick Look"
             | "Add to Shelf"
             | "Move to Trash"
             | "Delete Immediately…"
@@ -917,20 +948,24 @@ impl Browser {
     /// commands that change files stay out of the way.
     fn allows(&self, cmd: &str, w: &Window, cx: &App) -> bool {
         let Some(field) = self.typing_in(w, cx) else {
-            if (self.panel == "Edit Sidebar" || self.page == Some("Sidebar"))
-                && matches!(cmd, "Undo" | "Redo")
-            {
-                return cx.global::<jobs::Jobs>().sidebar_edit(cmd == "Redo");
+            let editing = match self.panel {
+                "Customize Toolbar" => Some(self.panel),
+                _ if self.panel == "Edit Sidebar" || self.page == Some("Sidebar") => {
+                    Some("Edit Sidebar")
+                }
+                _ => None,
+            };
+            if let Some(name) = editing.filter(|_| matches!(cmd, "Undo" | "Redo")) {
+                return cx.global::<jobs::Jobs>().layout_edit(name, cmd == "Redo");
             }
-            return self.enabled(cmd);
+            return reaches(self.panel, cmd) && self.enabled(cmd);
         };
         if editing(cmd).is_some() {
             return field.read(cx).can(cmd);
         }
         match cmd {
-            "Quit Found" | "Hide Found" | "Hide Others" | "Show All" | "Minimize" | "Zoom"
-            | "New Window" | "New Tab" | "Close" | "Find" | "Command Palette…"
-            | "Go to Folder…" => self.enabled(cmd),
+            _ if leaves(cmd) || ELSEWHERE.contains(&cmd) => self.enabled(cmd),
+            "Zoom" | "New Window" | "Close" => self.enabled(cmd),
             // From the search field the results are still at hand.
             "Enclosing Folder" | "Open Selection" => self.panel == "Find" && self.enabled(cmd),
             _ => false,
@@ -972,6 +1007,44 @@ mod tests {
         assert_eq!(glyphs("alt-cmd-delete"), "⌥⌘⌦");
         assert_eq!(glyphs("cmd-enter"), "⌘↩");
         assert_eq!(glyphs(""), "");
+    }
+    #[::core::prelude::v1::test]
+    fn nothing_happens_to_files_behind_a_panel() {
+        let risky = [
+            "Move to Trash",
+            "Delete Immediately…",
+            "Undo",
+            "Paste",
+            "Rename",
+            "Open Selection",
+            "Move to Other Pane",
+            "New Folder",
+        ];
+        let panels = [
+            "About Found",
+            "Error",
+            "Edit Sidebar",
+            "Customize Toolbar",
+            "View Options",
+            beside::PANEL,
+            "Confirm",
+        ];
+        for panel in panels {
+            for cmd in risky {
+                assert!(!reaches(panel, cmd), "{cmd} behind {panel}")
+            }
+            assert!(reaches(panel, "Quit Found"), "{panel}");
+        }
+        assert!(risky.iter().all(|cmd| reaches("", cmd)));
+        // The popovers are about the view and the way, which go on.
+        assert!(reaches("View Options", "as Icons") && reaches("View Options", "Larger Icons"));
+        assert!(reaches(beside::PANEL, "Enclosing Folder"));
+        assert!(reaches("Edit Sidebar", "New Tab") && !reaches("Confirm", "New Tab"));
+        // Nor is a new name lost to what comes after it.
+        assert!(
+            ["Find", "New Tab", "Command Palette", "Close", "Settings"].map(goes_on) == [true; 5]
+        );
+        assert!(["Accept", "Dismiss", "Copy", "Hide Found"].map(goes_on) == [false; 4]);
     }
     #[::core::prelude::v1::test]
     fn custom_shortcuts_normalize_and_detect_conflicts() {

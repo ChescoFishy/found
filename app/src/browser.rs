@@ -64,6 +64,8 @@ pub struct Pane {
     /// Bring the selection into view once the rows are there.
     pub reveal: bool,
     pub cursor: Option<usize>,
+    /// Where the cursor was if its file is gone, for the arrows to go on from.
+    pub gap: Option<usize>,
     pub anchor: Option<usize>,
     pub scroll: UniformListScrollHandle,
     pub ticket: u64,
@@ -128,6 +130,7 @@ impl Pane {
             }
         }
         self.cursor = Some(i);
+        self.gap = None;
         self.scroll
             .scroll_to_item(i / self.columns, ScrollStrategy::Nearest);
     }
@@ -256,6 +259,7 @@ impl Browser {
             .into();
         p.reveal = true;
         p.cursor = None;
+        p.gap = None;
         p.anchor = None;
         p.scroll = Default::default();
         p.across = Default::default();
@@ -308,7 +312,16 @@ impl Browser {
         if self.page.is_some() {
             return self.run_in_settings(cmd, w, cx);
         }
-        if self.panel == "Confirm" {
+        // Letters are for finding a file. Once something is done with it the
+        // next ones are for another.
+        if !matches!(cmd, "Select All" | "Quick Look") {
+            self.end_typing()
+        }
+        // As with a click somewhere else, the name typed so far counts.
+        if self.panel == "Rename" && menu::goes_on(cmd) {
+            self.leave_field(w, cx)
+        }
+        if self.panel == "Confirm" && !menu::leaves(cmd) {
             // Until a question is answered nothing else happens.
             match cmd {
                 "Keep Both" | "Merge" | "Replace" | "Skip" | "Delete Permanently" => {
@@ -462,13 +475,16 @@ impl Browser {
         }
         let p = self.pane();
         let last = p.rows.len().saturating_sub(1);
-        let j = p.cursor.unwrap_or(0);
+        // What took the place of a file that is gone is the next one down.
+        let gap = p.gap.unwrap_or(0);
+        let j = p.cursor.unwrap_or(gap);
         let i = match key {
             "up" => j.saturating_sub(p.columns),
-            "down" => p.cursor.map_or(0, |j| j + p.columns),
-            "right" if p.opts.mode == 0 => j + 1,
+            "down" => p.cursor.map_or(gap, |j| j + p.columns),
+            "right" if p.opts.mode == 0 => p.cursor.map_or(gap, |j| j + 1),
             "left" if p.opts.mode == 0 => j.saturating_sub(1),
             "right" | "left" if p.opts.mode == 1 => {
+                let Some(j) = p.cursor else { return };
                 let Some(e) = p.rows.get(j) else { return };
                 if p.expanded.contains(&e.path) == (key == "left") {
                     return self.expand(self.active, j, cx);

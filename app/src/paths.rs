@@ -46,6 +46,9 @@ pub fn candidates(raw: &str, base: Option<&Path>) -> Vec<PathBuf> {
         }
         parts.push(out);
     }
+    // "main.rs:42:7", as compilers say where something is.
+    let files: Vec<_> = parts.iter().filter_map(|s| without_line(s)).collect();
+    parts.extend(files.into_iter().map(str::to_owned).collect::<Vec<_>>());
     parts
         .into_iter()
         .filter_map(|s| {
@@ -68,6 +71,17 @@ pub fn candidates(raw: &str, base: Option<&Path>) -> Vec<PathBuf> {
             Some(clean)
         })
         .collect()
+}
+/// The file of a place in it, if that is what it says.
+fn without_line(text: &str) -> Option<&str> {
+    let mut left = text.trim_end_matches(':');
+    for _ in 0..2 {
+        match left.rsplit_once(':') {
+            Some((file, n)) if !file.is_empty() && n.parse::<u32>().is_ok() => left = file,
+            _ => break,
+        }
+    }
+    (left != text).then_some(left)
 }
 /// `$HOME/x` and `${HOME}/x`, wherever a step of the path begins. What is not
 /// set stays as it is: a folder can be called that.
@@ -329,6 +343,12 @@ fn quoted_urls_and_shell() {
         vec![PathBuf::from(r"/x/a\ b"), PathBuf::from("/x/a b")]
     );
     assert!(candidates("relative", None).is_empty());
+    // The name as it is comes first: a file can be called that.
+    let said = |text| candidates(text, None).pop().unwrap();
+    assert_eq!(candidates("/a/b.rs:42:7", None).len(), 2);
+    assert_eq!(said("/a/b.rs:42:7"), Path::new("/a/b.rs"));
+    assert_eq!(said("/a/b.rs:42:"), Path::new("/a/b.rs"));
+    assert_eq!(said("/a/12:30.txt"), Path::new("/a/12:30.txt"));
 }
 #[::core::prelude::v1::test]
 fn variables_stand_for_steps() {

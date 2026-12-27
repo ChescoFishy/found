@@ -279,7 +279,7 @@ impl Browser {
         let ticket = self.pane().ticket;
         let version = self.edit.version;
         let task = cx.background_executor().spawn(async move {
-            let exact = paths::candidates(&text, typed.then_some(base.as_path()))
+            let exact = paths::candidates(&text, Some(&base))
                 .into_iter()
                 .find_map(Entry::read);
             // Return can come before the list does.

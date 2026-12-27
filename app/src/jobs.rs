@@ -27,8 +27,9 @@ struct Running {
 }
 #[derive(Default)]
 pub struct Jobs {
-    undo: Vec<Work>,
-    redo: Vec<Work>,
+    /// With what each is called: what takes a copy back is a move to the Trash.
+    undo: Vec<(Work, String)>,
+    redo: Vec<(Work, String)>,
     running: Vec<Running>,
     /// Undo pressed again while the last one is still at work.
     waiting: std::collections::VecDeque<bool>,
@@ -38,11 +39,11 @@ pub struct Jobs {
 }
 impl Global for Jobs {}
 impl Jobs {
-    /// The sidebar editor must never undo a file operation.
-    pub fn sidebar_edit(&self, redo: bool) -> bool {
+    /// Editing the sidebar or the toolbar must never undo a file operation.
+    pub fn layout_edit(&self, name: &str, redo: bool) -> bool {
         let stack = if redo { &self.redo } else { &self.undo };
         self.running.iter().all(|j| j.step == Step::New)
-            && matches!(stack.last(), Some(Work::Layout(kept)) if kept.name() == "Edit Sidebar")
+            && matches!(stack.last(), Some((Work::Layout(kept), _)) if kept.name() == name)
     }
     /// Two jobs that never end, for pictures of the card.
     #[cfg(feature = "snapshots")]
@@ -90,8 +91,9 @@ impl Jobs {
     fn is_offered(&self, turn: u64) -> bool {
         self.turn == turn && self.can(false) && self.running.iter().all(|j| j.step == Step::New)
     }
-    fn remember(&mut self, work: Work, step: Step) {
+    fn remember(&mut self, work: Work, name: String, step: Step) {
         self.turn += 1;
+        let work = (work, name);
         match step {
             Step::Undo => self.redo.push(work),
             Step::Redo => self.undo.push(work),
@@ -107,7 +109,7 @@ impl Jobs {
     }
     /// Something moved. Layouts to go back to have to know where it is now.
     pub fn follow(&mut self, moved: &operations::Pairs) {
-        for work in self.undo.iter_mut().chain(&mut self.redo) {
+        for (work, _) in self.undo.iter_mut().chain(&mut self.redo) {
             for (from, to) in moved {
                 match work {
                     Work::Layout(kept) => kept.moved(from, to),
@@ -134,7 +136,8 @@ pub struct Then {
 impl Browser {
     /// Remember something undoable that is already done.
     pub fn remember(&mut self, work: Work, cx: &mut Cx) {
-        cx.global_mut::<Jobs>().remember(work, Step::New)
+        let name = work.name();
+        cx.global_mut::<Jobs>().remember(work, name, Step::New)
     }
     pub fn undo(&mut self, redo: bool, cx: &mut Cx) {
         let jobs = cx.global_mut::<Jobs>();
@@ -143,22 +146,12 @@ impl Browser {
             return;
         }
         let from = if redo { &mut jobs.redo } else { &mut jobs.undo };
-        let Some(work) = from.pop() else { return };
-        jobs.turn += 1;
-        // Moving files back is called after what is being undone.
-        let name = match work.operation() {
-            Work::Transfer(Action::Move, items, _)
-                if items
-                    .iter()
-                    .any(|(a, _)| a.starts_with(home().join(".Trash"))) =>
-            {
-                tr("Move to Trash")
-            }
-            Work::Trash(_) if !redo => tr("Copy"),
-            work => work.name(),
+        let Some((work, name)) = from.pop() else {
+            return;
         };
+        jobs.turn += 1;
         let step = if redo { Step::Redo } else { Step::Undo };
-        self.start(work, step, Then::default(), cx);
+        self.start(work, name.clone(), step, Then::default(), cx);
         self.announce(
             trf(if redo { "Redone: %@" } else { "Undone: %@" }, &[&name]),
             if redo {
@@ -170,7 +163,8 @@ impl Browser {
         )
     }
     pub fn perform(&mut self, work: Work, then: Then, cx: &mut Cx) {
-        self.start(work, Step::New, then, cx)
+        let name = work.name();
+        self.start(work, name, Step::New, then, cx)
     }
     /// Say what just happened, for a moment, where the count usually is.
     pub fn announce(&mut self, text: String, symbol: &'static str, cx: &mut Cx) {
@@ -212,19 +206,19 @@ impl Browser {
             self.undo(false, cx)
         }
     }
-    fn start(&mut self, work: Work, step: Step, then: Then, cx: &mut Cx) {
+    fn start(&mut self, work: Work, name: String, step: Step, then: Then, cx: &mut Cx) {
         let work = match work {
             Work::Layout(kept) => {
                 let now = kept.restore(&mut self.settings.layout);
                 cx.global_mut::<Jobs>()
-                    .remember(Work::Layout(Box::new(now)), step);
+                    .remember(Work::Layout(Box::new(now)), name, step);
                 self.save(cx);
                 return self.scan_places(cx);
             }
             Work::Views(views) => {
                 let now = self.settings.swap(*views);
                 cx.global_mut::<Jobs>()
-                    .remember(Work::Views(Box::new(now)), step);
+                    .remember(Work::Views(Box::new(now)), name, step);
                 return self.save(cx);
             }
             work => work,
@@ -283,7 +277,7 @@ impl Browser {
                 let jobs = cx.global_mut::<Jobs>();
                 if let Some(inverse) = out.inverse.take() {
                     let whole = takes_back(&inverse, &work, &out);
-                    jobs.remember(inverse, step);
+                    jobs.remember(inverse, name, step);
                     offer = whole.then_some(jobs.turn)
                 } else if step == Step::New && out.ask.is_none() && out.errors.is_empty() {
                     // What was deleted or replaced could be what redo works on.
@@ -347,6 +341,10 @@ impl Browser {
         if let Some(ask) = out.ask {
             return self.ask(ask, then, cx);
         }
+        if self.offer.is_some() && !self.offers_undo(cx) {
+            // It was about something before this.
+            (self.message, self.offer) = (None, None)
+        }
         self.settings = cx.global::<Settings>().clone();
         if !out.moved.is_empty() {
             self.save(cx)
@@ -378,9 +376,7 @@ impl Browser {
                 .as_ref()
                 .is_none_or(|p| self.pane().path() == p || self.target(self.active) == *p);
             let (text, symbol) = match work {
-                Work::Transfer(_, items, _) if items.iter().all(|(a, b)| a == b) => {
-                    (trf("Duplicated %@", &[&n]), "plus.square.on.square")
-                }
+                work if work.duplicates() => (trf("Duplicated %@", &[&n]), "plus.square.on.square"),
                 Work::Transfer(action, ..) | Work::Replace(action, ..) => {
                     let moved = *action == Action::Move;
                     let text = match then.place.as_deref().filter(|_| !here) {
@@ -725,26 +721,26 @@ mod tests {
     fn new_work_ends_what_could_be_redone() {
         let mut jobs = Jobs::default();
         assert!(!jobs.can(false));
-        jobs.remember(rename("/b", "/a"), Step::New);
+        jobs.remember(rename("/b", "/a"), String::new(), Step::New);
         let undone = jobs.undo.pop();
         assert!(undone.is_some());
-        jobs.remember(rename("/a", "/b"), Step::Undo);
+        jobs.remember(rename("/a", "/b"), String::new(), Step::Undo);
         assert!(jobs.can(true) && !jobs.can(false));
         jobs.redo.pop();
-        jobs.remember(rename("/b", "/a"), Step::Redo);
+        jobs.remember(rename("/b", "/a"), String::new(), Step::Redo);
         assert!(jobs.can(false) && !jobs.can(true));
-        jobs.remember(rename("/a", "/b"), Step::Undo);
-        jobs.remember(rename("/d", "/c"), Step::New);
+        jobs.remember(rename("/a", "/b"), String::new(), Step::Undo);
+        jobs.remember(rename("/d", "/c"), String::new(), Step::New);
         assert!(!jobs.can(true));
     }
     #[::core::prelude::v1::test]
     fn an_offer_to_undo_ends_with_what_it_was_for() {
         let mut jobs = Jobs::default();
-        jobs.remember(rename("/b", "/a"), Step::New);
+        jobs.remember(rename("/b", "/a"), String::new(), Step::New);
         let turn = jobs.turn;
         assert!(jobs.is_offered(turn));
         // Undo would now take back the second one.
-        jobs.remember(rename("/d", "/c"), Step::New);
+        jobs.remember(rename("/d", "/c"), String::new(), Step::New);
         assert!(!jobs.is_offered(turn) && jobs.is_offered(jobs.turn));
         let turn = jobs.turn;
         jobs.undo.clear();

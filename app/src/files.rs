@@ -51,7 +51,10 @@ fn ending(table: bool, ends: bool) -> f32 {
 impl Pane {
     /// Settle what depends on the width. Called before every drawing.
     pub fn fit(&mut self, width: f32) {
-        self.width = width;
+        if std::mem::replace(&mut self.width, width) > width && !self.before.is_empty() {
+            // The columns that no longer fit are those one came through.
+            self.across.scroll_to_item(self.before.len())
+        }
         let room = self.room();
         self.grid = Grid::new(self.opts.size, room);
         let old = std::mem::replace(

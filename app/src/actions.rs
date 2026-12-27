@@ -53,6 +53,11 @@ impl Browser {
         })
         .detach()
     }
+    #[cfg(feature = "snapshots")]
+    pub fn copied_elsewhere(&mut self, text: String, cx: &mut Cx) {
+        self.put_text(text, cx);
+        self.clip.text = true
+    }
     fn put_text(&mut self, text: String, cx: &mut Cx) {
         platform::claim();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -298,7 +303,7 @@ impl Browser {
                 };
                 return self.paste(into, beside, cmd == "Move Item Here", cx);
             }
-            "Quick Look" if some => return self.preview(),
+            "Quick Look" => return self.preview(),
             "Move to Trash" if some => Work::Trash(operations::outermost(p.paths())),
             "Compress" if some && p.picked.together => Work::Compress(p.paths()),
             "Duplicate" if some => Work::Transfer(
@@ -320,9 +325,10 @@ impl Browser {
             return platform::end_preview();
         }
         self.previewed = self.preview_target();
-        if !self.previewed.is_empty() {
-            settings::record_access(&self.previewed);
+        if self.previewed.is_empty() {
+            return;
         }
+        settings::record_access(&self.previewed);
         platform::preview(self.previewed.clone())
     }
     /// A click pressed deeper opens Quick Look, once for each press. If it is

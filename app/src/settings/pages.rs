@@ -873,7 +873,10 @@ impl Browser {
                 self.hotkeys.cancel();
             }
             "Undo" | "Redo" if self.page == Some("Sidebar") => {
-                if cx.global::<jobs::Jobs>().sidebar_edit(cmd == "Redo") {
+                if cx
+                    .global::<jobs::Jobs>()
+                    .layout_edit("Edit Sidebar", cmd == "Redo")
+                {
                     self.undo(cmd == "Redo", cx)
                 }
             }

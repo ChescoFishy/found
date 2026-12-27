@@ -866,13 +866,13 @@ impl Browser {
             (false, "arrow.uturn.backward", "Undo"),
             (true, "arrow.uturn.forward", "Redo"),
         ] {
-            let enabled = cx.global::<jobs::Jobs>().sidebar_edit(redo);
+            let enabled = cx.global::<jobs::Jobs>().layout_edit("Edit Sidebar", redo);
             footer = footer.child(
                 tool(name, icon, name, enabled)
                     .when(enabled, |d| {
                         d.on_click(cx.listener(move |app, _, w, cx| {
                             app.leave_field(w, cx);
-                            if cx.global::<jobs::Jobs>().sidebar_edit(redo) {
+                            if cx.global::<jobs::Jobs>().layout_edit("Edit Sidebar", redo) {
                                 app.undo(redo, cx)
                             }
                         }))

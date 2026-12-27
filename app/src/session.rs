@@ -889,6 +889,10 @@ impl Browser {
         let n = self.tabs.open.len();
         let p = self.pane();
         match cmd {
+            // What is open over the files goes first, not the tab behind it.
+            "Close" if !matches!(self.panel, "" | "Find" | "Rename" | "Go to Folder") => {
+                self.dismiss(w, cx)
+            }
             "Close" => self.close_tab(i, w, cx),
             "Merge All Windows" => self.merge_windows(cx),
             "Last Tab" => self.switch_tab(n - 1, cx),
@@ -984,6 +988,10 @@ impl Browser {
             }
             "Get Info" => {
                 self.inspector = !self.inspector;
+                if self.inspector && !self.fits_info(w) {
+                    let text = tr("No room for Info");
+                    self.announce(text, "sidebar.trailing", cx)
+                }
                 self.persist(cx)
             }
             "Add to Shelf" => keep(p.chosen().map(|e| (e.path.clone(), e.is_dir)).collect(), cx),

@@ -45,6 +45,8 @@ const CHEVRON: f32 = 9.;
 const MORE: f32 = 24.;
 /// At either side of the word on the button that takes back what is said.
 const UNDO_PAD: f32 = 8.;
+/// Below this a pane has room for its path or for what it says, not for both.
+pub const NARROW: f32 = 340.;
 /// Which steps fit: how many after the first are folded away, and whether the
 /// first is folded with them. The nearer a folder, the more it says.
 fn fold(widths: &[f32], room: f32) -> (usize, bool) {
@@ -117,7 +119,10 @@ impl Browser {
                 .then(|| self.paste_title());
         let slider = p.opts.mode == 0 && p.query.is_empty() && p.width >= 400. && !editing;
         let undo = (message && !editing && self.offers_undo(cx)).then(|| tr("Undo"));
+        // For a moment the path makes room for what a narrow pane has to say.
+        let alone = message && !stacked && !editing && p.width < NARROW;
         let status = if editing { None } else { Some(self.status(i)) };
+        let status = status.map(|(text, symbol)| (text, if alone { "" } else { symbol }));
         let words = status.as_ref().map_or(0., |(text, symbol)| {
             text_width(text, b.size, FontWeight::NORMAL, &t, w)
                 + if symbol.is_empty() { 0. } else { 18. }
@@ -141,7 +146,7 @@ impl Browser {
         let undo_width = undo.as_ref().map_or(0., |title| {
             text_width(title, b.size, FontWeight::MEDIUM, &t, w) + UNDO_PAD * 2. + 10.
         });
-        let fixed = 32.
+        let fixed = if alone { 0. } else { 32. }
             + paste_width
             + if stacked { 0. } else { undo_width }
             + if slider { 100. } else { 0. };
@@ -151,7 +156,7 @@ impl Browser {
             words.min(inner - sides - undo_width).max(0.)
         } else {
             words
-                .min(available * 0.6)
+                .min(available * if alone { 1. } else { 0.6 })
                 .min(available - if message { 0. } else { 60. })
                 .max(0.)
         };
@@ -167,6 +172,8 @@ impl Browser {
         let source = self.settings.source(p.base());
         let left = if editing {
             self.path_editor(room, cx)
+        } else if alone {
+            div().flex_1().into_any_element()
         } else {
             self.trail(i, room, w, cx)
         };
@@ -321,7 +328,7 @@ impl Browser {
         } else {
             bar.children(status)
                 .children(undo)
-                .child(options)
+                .when(!alone, |d| d.child(options))
                 .children(slider)
         };
         // What is dropped here is kept at hand, not moved.
@@ -828,6 +835,12 @@ impl Browser {
                 locale::count(n)
             })
         } else {
+            let stacked = look().theme.chrome.status_height > 0.;
+            if p.width < NARROW && !stacked {
+                // The path next to it says more than the rest would.
+                let (some, all) = (p.selected.len(), n);
+                return (trf("%1$@ of %2$@", &[&some, &all]), "");
+            }
             parts.push(trf("%1$d of %2$d selected", &[&p.selected.len(), &n]));
             parts.extend(chosen_size(&p.picked, p.selected.len()))
         }

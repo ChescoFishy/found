@@ -15,6 +15,9 @@ pub fn file_url(path: &Path, dir: bool) -> Option<Retained<NSURL>> {
 }
 /// Where it went, if macOS says so.
 pub fn trash(path: &Path) -> Result<Option<PathBuf>, String> {
+    #[cfg(feature = "snapshots")]
+    return snap::trash(path);
+    #[cfg(not(feature = "snapshots"))]
     autoreleasepool(|_| {
         let url = file_url(path, false).ok_or_else(|| tr("Something unexpected went wrong."))?;
         let mut out = None;
@@ -256,6 +259,9 @@ pub fn visit(url: &str) {
 }
 /// Hand over to `open`, which starts apps and says so itself if it can't.
 fn launch(args: Vec<std::ffi::OsString>) {
+    #[cfg(feature = "snapshots")]
+    return snap::instead("open", &args.iter().map(Path::new).collect::<Vec<_>>());
+    #[cfg(not(feature = "snapshots"))]
     std::thread::spawn(move || {
         let _ = Command::new("/usr/bin/open").args(args).status();
     });

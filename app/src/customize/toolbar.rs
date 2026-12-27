@@ -248,7 +248,7 @@ fn fit(widths: &[f32], search: Option<usize>, room: f32) -> (usize, f32) {
         return (widths.len(), 0.);
     }
     // Room for the button that opens a menu of the rest.
-    let mut left = room - 44.;
+    let mut left = room - 60.;
     let fits = widths.iter().enumerate().take_while(|(i, width)| {
         left -= **width + if Some(*i) == search { 36. } else { 0. };
         left >= 0.

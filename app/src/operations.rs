@@ -135,9 +135,13 @@ impl Work {
             ),
         }
     }
+    pub fn duplicates(&self) -> bool {
+        matches!(self, Self::Transfer(Action::Copy, items, _) if items.iter().all(|(a, b)| a == b))
+    }
     /// The name undoing it goes by.
     pub fn name(&self) -> String {
         tr(match self {
+            work if work.duplicates() => "Duplicate",
             Self::Transfer(Action::Move, ..) | Self::Replace(Action::Move, ..) => "Move",
             Self::Transfer(..) | Self::Replace(..) => "Copy",
             Self::Trash(_) => "Move to Trash",
@@ -747,6 +751,13 @@ mod tests {
         assert_eq!(two.names, "a, b");
         assert_eq!(two.choices.last().unwrap().0, "Replace");
         assert!(two.sides.is_empty());
+    }
+    #[::core::prelude::v1::test]
+    fn what_was_done_goes_by_the_name_in_the_menu() {
+        let copy = |to: &str| Work::Transfer(Action::Copy, vec![("/a".into(), to.into())], None);
+        assert_eq!(copy("/b/a").name(), tr("Copy"));
+        assert_eq!(copy("/a").name(), tr("Duplicate"));
+        assert_eq!(Work::Create("/a".into(), true).name(), tr("New Folder"));
     }
     #[::core::prelude::v1::test]
     fn a_reason_is_said_once() {
