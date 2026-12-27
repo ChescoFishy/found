@@ -363,6 +363,120 @@ pub(super) static THEMES: &[Theme] = &[
         travel: 14.,
         ..QUIET
     },
+    Theme {
+        name: "Flint",
+        idea: "Bold folder names, fine lettering for files.",
+        colors: [
+            Colors {
+                window: 0xF0EFEB_FF,
+                sidebar: 0xE3E2DC_FF,
+                list: 0xF0EFEB_FF,
+                bar: 0xF0EFEB_FF,
+                stripe: 0,
+                card: 0,
+                ink: 0x292924_FF,
+                ink_soft: 0x565550_FF,
+                ink_faint: 0x70706A_FF,
+                line: 0,
+                accent: 0x514960_FF,
+                selection: 0xD5CEDF_FF,
+                selection_ink: 0x342C40_FF,
+                selection_ink_soft: 0x484254_FF,
+                selection_mark: 0x514960_FF,
+                selection_idle: 0xDFDCD5_FF,
+                hover: 0x46413D_0C,
+                sidebar_ink: 0x3B363C_FF,
+                sidebar_ink_soft: 0x56515B_FF,
+                sidebar_icon: 0x656069_FF,
+                sidebar_selection: 0x514960_FF,
+                sidebar_selection_ink: 0xFFFFFF_FF,
+            },
+            Colors {
+                window: 0x242326_FF,
+                sidebar: 0x1B1A1D_FF,
+                list: 0x242326_FF,
+                bar: 0x242326_FF,
+                stripe: 0,
+                card: 0,
+                ink: 0xF2EEE8_FF,
+                ink_soft: 0xC5BFC4_FF,
+                ink_faint: 0x9D999C_FF,
+                line: 0,
+                accent: 0xD0C1DE_FF,
+                selection: 0x574E60_FF,
+                selection_ink: 0xF9F7F9_FF,
+                selection_ink_soft: 0xE3D8E7_FF,
+                selection_mark: 0xD0C1DE_FF,
+                selection_idle: 0x3D3A3F_FF,
+                hover: 0xD6CFD1_10,
+                sidebar_ink: 0xE4DEDD_FF,
+                sidebar_ink_soft: 0xC8C0C3_FF,
+                sidebar_icon: 0xC3B2D2_FF,
+                sidebar_selection: 0xC9C0D2_FF,
+                sidebar_selection_ink: 0x322B36_FF,
+            },
+        ],
+        family: "Optima",
+        details: SYSTEM,
+        name_size: 16.,
+        name_weight: FontWeight(400.),
+        folder_weight: FontWeight(700.),
+        detail_size: 12.,
+        compact: false,
+        chrome: Chrome {
+            tabs: TabStyle::Underline,
+            heads: HeadStyle::Plain,
+            corner: 0.,
+            folder: Some(flint),
+            sidebar_width: 192.,
+            ..QUIET.chrome
+        },
+        side: Side {
+            icons: Icons::Outline,
+            icon: 14.,
+            row: 30.,
+            size: 14.5,
+            weight: FontWeight(400.),
+            header: 12.,
+            header_weight: FontWeight(700.),
+            mark: Mark::Fill {
+                inset: 0.,
+                corner: 0.,
+            },
+        },
+        list: List {
+            row: 30.,
+            gap: 0.,
+            icon: 19.,
+            lines: false,
+            mark: Mark::Fill {
+                inset: 0.,
+                corner: 0.,
+            },
+        },
+        grid: Grid {
+            mark: GridMark::Cell,
+            size: 14.,
+            padding: 38.,
+            narrowest: 113.,
+            gap: 9.,
+            margin: 12.,
+            corner: 0.,
+            label_corner: 0.,
+        },
+        bar: Bar {
+            top: true,
+            height: 30.,
+            slash: true,
+            size: 11.5,
+            step_corner: 2.,
+            ..QUIET.bar
+        },
+        quick: 100,
+        standard: 175,
+        travel: 8.,
+        ..QUIET
+    },
 ];
 
 /// At 20 points the one-point stroke sits on whole pixels, even at 1×.
@@ -393,6 +507,11 @@ fn reed(dark: bool, _: bool) -> String {
         r##"<path fill="#{back}" d="M5 67V27Q5 13 19 13H33C46 13 44 25 57 25H81Q95 25 95 39V67Z"/>
     <path fill="#{front}" d="M5 40H30C54 40 62 25 81 25Q95 25 95 39V73Q95 87 81 87H19Q5 87 5 73Z"/>"##
     )
+}
+
+fn flint(dark: bool, _: bool) -> String {
+    let ink = if dark { "CCC2D4" } else { "695F75" };
+    format!(r##"<path fill="#{ink}" d="M6 86V14H36L46 24H94V47L80 33H18V39H77L94 56V86Z"/>"##)
 }
 
 #[cfg(test)]
