@@ -236,9 +236,14 @@ impl Look {
     }
 }
 /// Corners between controls and panels. Themes that keep to macOS have one
-/// set of them for everything; the others are as they were drawn.
+/// set of them for everything. Those with flat tabs are as square in panels as
+/// in their toolbar, and the others are as they were drawn.
 pub fn round(corner: f32) -> Pixels {
-    px(if !look().theme.modern {
+    let t = look();
+    let theme = t.theme;
+    px(if !theme.modern && t.tabs != TabStyle::Capsule {
+        corner * (theme.chrome.corner / 8.).min(1.)
+    } else if !theme.modern {
         corner
     } else if corner <= 5. {
         6.
@@ -248,6 +253,15 @@ pub fn round(corner: f32) -> Pixels {
         12.
     } else {
         18.
+    })
+}
+/// The ends of buttons and chips: round, or as square as the toolbar.
+pub fn pill() -> Pixels {
+    let t = look();
+    px(if t.tabs == TabStyle::Capsule {
+        9999.
+    } else {
+        t.theme.chrome.corner
     })
 }
 /// A thin edge and a soft shadow, as macOS gives the groups of its toolbars.

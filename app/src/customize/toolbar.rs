@@ -261,7 +261,7 @@ impl Render for ToolDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = look();
         row()
-            .rounded_full()
+            .rounded(theme::pill())
             .bg(t.panel)
             .text_color(t.ink)
             .shadow_md()

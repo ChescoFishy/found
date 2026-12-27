@@ -52,7 +52,7 @@ fn button_body(label: SharedString, cmd: &'static str) -> Stateful<Div> {
         .flex_shrink_0()
         .h(px(24.))
         .px(px(12.))
-        .rounded_full()
+        .rounded(theme::pill())
         .text_color(t.ink)
         .text_size(px(13.))
         .child(label)

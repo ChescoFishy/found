@@ -1019,11 +1019,7 @@ impl Render for TabDrag {
         div()
             .px(px(16.))
             .py(px(5.))
-            .when_else(
-                t.tabs == TabStyle::Capsule,
-                |d| d.rounded_full(),
-                |d| d.rounded(px(t.theme.chrome.corner)),
-            )
+            .rounded(theme::pill())
             .bg(t.panel)
             .text_color(t.ink)
             .text_size(px(12.))

@@ -627,7 +627,7 @@ impl Browser {
                 .px(px(8.))
                 .gap(px(4.))
                 .flex_shrink_0()
-                .rounded_full()
+                .rounded(theme::pill())
                 .whitespace_nowrap()
         };
         let (hover, pressed) = (t.hover, t.pressed);

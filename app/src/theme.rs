@@ -22,7 +22,7 @@ mod share;
 mod table;
 pub use folders::folder;
 pub use motion::*;
-pub use options::{Dividers, Rows, STEPS, Touches, level_at, raised, round};
+pub use options::{Dividers, Rows, STEPS, Touches, level_at, pill, raised, round};
 pub use picker::Picker;
 pub use shapes::*;
 
