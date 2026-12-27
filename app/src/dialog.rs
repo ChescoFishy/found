@@ -17,6 +17,7 @@ pub struct Edit {
     case: bool,
     digits: u32,
     preview: Vec<PlannedRename>,
+    preview_scroll: UniformListScrollHandle,
     /// The version the preview was made from.
     planned: u64,
     /// Folders that go on from what is typed, and the one the arrows are on.
@@ -52,7 +53,7 @@ pub fn sheet(width: f32) -> Div {
         .text_color(t.ink)
         .border_1()
         .border_color(t.line)
-        .rounded(px(16.))
+        .rounded(theme::round(16.))
         .shadow_lg()
         .occlude()
 }
@@ -73,8 +74,10 @@ impl Browser {
         }
         self.edit.version += 1;
         self.edit.preview.clear();
+        self.edit.preview_scroll = Default::default();
         self.edit.options.clear();
         self.edit.missing = false;
+        self.active_slider = None;
         self.close_palette();
         w.focus(&self.focus, cx);
         cx.notify()
@@ -109,7 +112,7 @@ impl Browser {
         let hint = match cmd {
             "Command Palette" => tr("Jump to folder, item, or command…"),
             "Find" => tr("Search this folder"),
-            "Batch Rename" => tr(["Find", "Text to add", "Custom Name"][self.edit.mode]),
+            "Batch Rename" if self.edit.mode == 2 => tr("Custom Name"),
             _ => String::new(),
         };
         self.input.update(cx, |input, cx| {
@@ -314,6 +317,9 @@ impl Browser {
         if self.customize_key(k, w, cx) {
             return;
         }
+        if self.panel == "View Options" && self.slider_key(k, cx) {
+            return;
+        }
         match k.key.as_str() {
             "escape" => self.run("Dismiss", w, cx),
             "enter" if k.modifiers.modified() => {}
@@ -377,12 +383,13 @@ impl Browser {
         if customize::is_panel(self.panel) || self.panel == "Sidebar Name" {
             return self.customize_panel(cx);
         }
-        let ok = |cx: &mut Cx| {
+        let close = |cx: &mut Cx| {
             row()
                 .justify_end()
-                .child(main_button(tr("OK"), "Dismiss", cx))
+                .child(main_button(tr("Close"), "Dismiss", cx))
         };
         let dialog = match self.panel {
+            _ if self.theme_prompt_open() => self.theme_dialog(cx),
             "Command Palette" => self.palette(w, cx),
             "Confirm" => self.question(cx),
             "Error" => self
@@ -391,14 +398,14 @@ impl Browser {
                     self.trouble.0.clone(),
                     self.trouble.1.clone(),
                 )
-                .child(ok(cx)),
+                .child(close(cx)),
             "Batch Rename" => self.batch_sheet(w, cx),
-            "View Options" => self.view_options(cx),
+            "View Options" => div().child(self.view_options(w, cx)),
             _ => {
                 let version = env!("CARGO_PKG_VERSION");
-                let words = format!("{version} · gpui\n{}", tr("File manager for macOS"));
+                let words = format!("{}\n{version}", tr("File manager for macOS"));
                 self.message_box("folder.fill", "Found".into(), words)
-                    .child(ok(cx))
+                    .child(close(cx))
             }
         };
         dialog.into_any_element()
@@ -505,8 +512,8 @@ impl Browser {
                 .aria_selected(on)
                 .h(px(22.))
                 .px(px(14.))
-                .rounded(px(6.))
-                .when(on, |d| d.bg(t.accent).text_color(on_accent(t)))
+                .rounded(theme::round(6.))
+                .when(on, |d| d.bg(t.accent).text_color(on_accent(&t)))
                 .child(tr(cmd))
                 .on_click(cx.listener(move |app, _, w, cx| {
                     app.edit.mode = i;
@@ -538,14 +545,15 @@ impl Browser {
             div()
                 .px(px(5.))
                 .py(px(1.))
-                .rounded(px(6.))
+                .rounded(theme::round(6.))
                 .bg(t.field)
                 .border_1()
                 .border_color(if on { t.accent } else { t.line })
                 .child(input.clone())
                 .into_any_element()
         };
-        let mut form = col().gap(px(8.));
+        // Reserve four rows so switching modes leaves the preview and buttons in place.
+        let mut form = col().min_h(px(120.)).gap(px(8.));
         let first = focused(&self.input, cx);
         let second = focused(&self.other, cx);
         form = match e.mode {
@@ -626,22 +634,32 @@ impl Browser {
                         row()
                             .h(px(22.))
                             .w_full()
-                            .px(px(8.))
+                            .pl(px(8.))
+                            .pr(px(14.))
                             .gap(px(8.))
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .child(side().child(name(&p.from)))
                             .child(
                                 side()
-                                    .when(bad, |d| d.text_color(rgb(0xE0383E)))
+                                    .when(bad, |d| d.text_color(t.danger))
                                     .when(p.unchanged, |d| d.text_color(t.soft))
+                                    .when(bad, |d| {
+                                        d.flex().items_center().gap(px(4.)).child(symbol(
+                                            "exclamationmark.triangle.fill",
+                                            11.,
+                                            t.danger,
+                                        ))
+                                    })
                                     .child(p.new_name.replace(':', "/")),
                             )
                     })
                     .collect::<Vec<_>>()
             }),
         )
+        .track_scroll(&e.preview_scroll)
         .size_full();
-        let ready = conflicts == 0 && changes > 0;
+        let list = self.scrolled("rename-scroll", list, &e.preview_scroll, cx);
+        let ready = e.planned == e.version && conflicts == 0 && changes > 0;
         let title = |text| {
             div()
                 .flex_1()
@@ -651,7 +669,8 @@ impl Browser {
         let titles = row()
             .h(px(24.))
             .flex_shrink_0()
-            .px(px(8.))
+            .pl(px(8.))
+            .pr(px(14.))
             .gap(px(8.))
             .text_size(px(11.))
             .border_b_1()
@@ -666,7 +685,7 @@ impl Browser {
                         .id("modes")
                         .role(Role::TabList)
                         .p(px(2.))
-                        .rounded(px(8.))
+                        .rounded(theme::round(8.))
                         .bg(t.button)
                         .children(tabs),
                 ),
@@ -675,7 +694,7 @@ impl Browser {
             .child(
                 col()
                     .h(px(196.))
-                    .rounded(px(8.))
+                    .rounded(theme::round(8.))
                     .border_1()
                     .border_color(t.line)
                     .bg(t.field)
@@ -689,16 +708,18 @@ impl Browser {
                         div()
                             .flex_1()
                             .text_size(px(11.))
-                            .text_color(if conflicts > 0 { rgb(0xE0383E) } else { t.soft })
+                            .text_color(if conflicts > 0 { t.danger } else { t.soft })
                             .child(status),
                     )
                     .child(button(tr("Cancel"), "Dismiss", cx))
-                    .child(
-                        main_button(tr("Rename"), "Accept", cx).when(!ready, |d| d.opacity(0.4)),
-                    ),
+                    .child(if ready {
+                        main_button(tr("Rename"), "Accept", cx)
+                    } else {
+                        disabled_button(tr("Rename"), "Accept")
+                    }),
             )
     }
 }
-pub fn risky(button: Stateful<Div>) -> Stateful<Div> {
-    button.text_color(rgb(0xE0383E))
+pub fn risky(button: theme::Highlight) -> theme::Highlight {
+    button.text_color(look().danger)
 }

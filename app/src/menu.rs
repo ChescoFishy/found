@@ -8,6 +8,20 @@ use super::*;
 #[action(namespace = found, no_json, no_register)]
 pub struct Run(pub &'static str);
 
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = found, no_json, no_register)]
+pub struct DockCommand(pub &'static str);
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = found, no_json, no_register)]
+pub struct DockOpen(pub PathBuf);
+
+/// Last folder list sent to macOS for the Dock menu so unchanged updates skip
+/// rebuilding it.
+#[derive(Default)]
+struct Dock(Option<Vec<PathBuf>>);
+impl Global for Dock {}
+
 enum Line {
     Item(&'static str, &'static str),
     Sub(&'static str, &'static [Line]),
@@ -32,6 +46,8 @@ const SORT: &[Line] = &[
     Item("Kind", ""),
     Item("Date Modified", ""),
     Item("Date Created", ""),
+    Item("Recently Opened", ""),
+    Item("Most Opened", ""),
     Item("Size", ""),
     Rule,
     Item("Folders First", ""),
@@ -128,12 +144,14 @@ const BAR: &[(&str, &[Line])] = &[
             Rule,
             Item("Larger Icons", "cmd-+"),
             Item("Smaller Icons", "cmd--"),
+            Item("Actual Size", "cmd-0"),
             Rule,
             Sub("Theme", &[Themes]),
             Rule,
             Item("Two Panes", "shift-cmd-2"),
             Item("Toggle Sidebar", "ctrl-cmd-s"),
             Item("Always Show Tab Bar", ""),
+            Item("Show Path Bar", ""),
             Item("Edit Sidebar…", ""),
             Rule,
             Item("Show Hidden Files", "shift-cmd-."),
@@ -198,6 +216,7 @@ const ALWAYS: &[&str] = &[
     "Reset Toolbar",
     "Show Folder Sizes",
     "Always Show Tab Bar",
+    "Show Path Bar",
 ];
 /// Second shortcuts the menus do not mention, for keyboards and habits.
 const ALSO: &[(&str, &str)] = &[
@@ -214,7 +233,7 @@ const ALSO: &[(&str, &str)] = &[
 #[derive(Clone, Copy)]
 pub struct Entry {
     pub cmd: &'static str,
-    key: &'static str,
+    pub key: &'static str,
     pub menu: &'static str,
     sub: &'static str,
 }
@@ -233,7 +252,7 @@ fn walk(lines: &'static [Line], place: Entry, out: &mut Vec<Entry>) {
         match line {
             Item(cmd, key) => out.push(Entry { cmd, key, ..place }),
             Sub(sub, lines) => walk(lines, Entry { sub, ..place }, out),
-            Themes => out.extend(theme::all().map(|t| Entry {
+            Themes => out.extend(theme::listed().map(|(_, t)| Entry {
                 cmd: t.name,
                 ..place
             })),
@@ -264,11 +283,160 @@ pub fn entries() -> impl Iterator<Item = &'static Entry> {
 pub fn commands() -> impl Iterator<Item = &'static str> {
     entries().map(|e| e.cmd)
 }
-/// The shortcut as macOS writes it, "⇧⌘N", or nothing.
-pub fn shortcut(cmd: &str) -> String {
-    glyphs(entries().find(|e| e.cmd == cmd).map_or("", |e| e.key))
+/// The shortcut currently active for `cmd`, taking user overrides into account.
+pub fn active_key<'a>(cmd: &str, overrides: &'a HashMap<String, String>) -> &'a str {
+    if let Some(key) = overrides.get(cmd) {
+        return key.as_str();
+    }
+    entries().find(|e| e.cmd == cmd).map_or("", |e| e.key)
 }
-fn glyphs(key: &str) -> String {
+/// The command that currently uses `key`, other than `cmd`.
+pub fn conflict(
+    cmd: &str,
+    key: &str,
+    overrides: &HashMap<String, String>,
+) -> Option<&'static Entry> {
+    if key.is_empty() {
+        return None;
+    }
+    entries().find(|e| e.cmd != cmd && active_key(e.cmd, overrides) == key)
+}
+/// Whether `cmd` is triggered by the exact canonical keystroke `key`
+/// (including active secondary shortcuts in `ALSO`).
+pub fn matches_key(cmd: &str, key: &str, overrides: &HashMap<String, String>) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    if active_key(cmd, overrides) == key {
+        return true;
+    }
+    !overrides.contains_key(cmd)
+        && ALSO.iter().any(|(k, c)| *c == cmd && *k == key)
+        && !entries().any(|e| active_key(e.cmd, overrides) == key)
+}
+/// Whether any active shortcut for `cmd` uses the given base key (e.g. `"n"`
+/// matches `"cmd-n"`, `"shift-cmd-n"`, etc.).
+pub fn matches_base_key(cmd: &str, base_key: &str, overrides: &HashMap<String, String>) -> bool {
+    if base_key.is_empty() {
+        return false;
+    }
+    let has_base = |raw: &str| {
+        !raw.is_empty()
+            && Keystroke::parse_with_os(raw, OperatingSystem::Mac)
+                .is_ok_and(|ks| ks.key == base_key)
+    };
+    if has_base(active_key(cmd, overrides)) {
+        return true;
+    }
+    !overrides.contains_key(cmd)
+        && ALSO.iter().any(|(k, c)| {
+            *c == cmd && has_base(k) && !entries().any(|e| active_key(e.cmd, overrides) == *k)
+        })
+}
+/// Normalized base key name for a pressed keystroke (for unmodified key search).
+pub fn base_key(k: &Keystroke) -> Option<String> {
+    if k.is_modifier_key() || k.key.is_empty() || k.key.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let mut key = k.key.clone();
+    if key.is_ascii() {
+        key.make_ascii_lowercase();
+    }
+    Some(key)
+}
+fn is_function_key(key: &str) -> bool {
+    key.strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=35).contains(&n))
+}
+/// Canonical GPUI keystroke string if `k` is a valid shortcut for a command.
+pub fn recordable_key(k: &Keystroke) -> Option<String> {
+    if k.is_modifier_key()
+        || k.key.is_empty()
+        || k.key.chars().any(char::is_whitespace)
+        || k.modifiers.function
+    {
+        return None;
+    }
+    let mut m = k.modifiers;
+    let mut key = k.key.clone();
+    if key.len() == 1 && key.as_bytes()[0].is_ascii_uppercase() {
+        m.shift = true;
+        key.make_ascii_lowercase();
+    } else if key.is_ascii() {
+        key.make_ascii_lowercase();
+    }
+    let has_primary = m.platform || m.control || m.alt;
+    if !has_primary && !is_function_key(&key) {
+        return None;
+    }
+    let mut out = String::new();
+    if m.control {
+        out.push_str("ctrl-");
+    }
+    if m.alt {
+        out.push_str("alt-");
+    }
+    if m.shift {
+        out.push_str("shift-");
+    }
+    if m.platform {
+        out.push_str("cmd-");
+    }
+    out.push_str(&key);
+    Keystroke::parse_with_os(&out, OperatingSystem::Mac).ok()?;
+    Some(out)
+}
+/// Parse and canonicalize a stored shortcut string (`""` means unbound).
+pub fn normalize_key(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Some(String::new());
+    }
+    if raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let parsed = Keystroke::parse_with_os(raw, OperatingSystem::Mac).ok()?;
+    recordable_key(&parsed)
+}
+/// Drop invalid or redundant overrides and ensure active shortcuts stay unique.
+pub fn normalize_shortcuts(overrides: &mut HashMap<String, String>) {
+    let mut cleaned = HashMap::new();
+    let mut claimed: HashMap<String, &'static str> = HashMap::new();
+    for entry in entries() {
+        let Some(raw) = overrides.get(entry.cmd) else {
+            continue;
+        };
+        let Some(key) = normalize_key(raw) else {
+            continue;
+        };
+        if key == entry.key {
+            continue;
+        }
+        if !key.is_empty() && claimed.contains_key(&key) {
+            continue;
+        }
+        if !key.is_empty() {
+            claimed.insert(key.clone(), entry.cmd);
+        }
+        cleaned.insert(entry.cmd.to_owned(), key);
+    }
+    // If a custom override takes over another command's untouched default, unbind that default.
+    for entry in entries() {
+        if !cleaned.contains_key(entry.cmd)
+            && !entry.key.is_empty()
+            && claimed.contains_key(entry.key)
+        {
+            cleaned.insert(entry.cmd.to_owned(), String::new());
+        }
+    }
+    *overrides = cleaned;
+}
+/// The shortcut as macOS writes it, "⇧⌘N", or nothing.
+pub fn shortcut(cmd: &str, overrides: &HashMap<String, String>) -> String {
+    glyphs(active_key(cmd, overrides))
+}
+pub fn glyphs(key: &str) -> String {
     let mut rest = key;
     let mut marks = [false; 4];
     'parts: loop {
@@ -288,9 +456,19 @@ fn glyphs(key: &str) -> String {
         .collect();
     out.push_str(&match rest {
         "backspace" => "⌫".into(),
+        "delete" => "⌦".into(),
         "up" => "↑".into(),
         "down" => "↓".into(),
+        "left" => "←".into(),
+        "right" => "→".into(),
         "tab" => "⇥".into(),
+        "enter" => "↩".into(),
+        "escape" => "⎋".into(),
+        "space" => "Space".into(),
+        "pageup" => "⇞".into(),
+        "pagedown" => "⇟".into(),
+        "home" => "↖".into(),
+        "end" => "↘".into(),
         key => key.to_uppercase(),
     });
     out
@@ -306,8 +484,53 @@ struct Shown {
 struct Bar {
     items: Vec<Shown>,
     toolbar_hidden: bool,
+    shortcuts: HashMap<String, String>,
 }
 impl Global for Bar {}
+
+fn bind_shortcuts(cx: &mut App, overrides: &HashMap<String, String>) {
+    let mut used = HashSet::new();
+    let mut bindings = Vec::new();
+    for entry in entries() {
+        let key = active_key(entry.cmd, overrides);
+        if key.is_empty() {
+            continue;
+        }
+        if let Ok(binding) = KeyBinding::load(key, Box::new(Run(entry.cmd)), None, false, None, cx)
+        {
+            used.insert(key);
+            bindings.push(binding);
+        }
+    }
+    for (key, cmd) in ALSO {
+        if !overrides.contains_key(*cmd) && !used.contains(*key) {
+            bindings.push(KeyBinding::new(key, Run(cmd), None));
+        }
+    }
+    cx.bind_keys(bindings);
+}
+pub fn sync_shortcuts(cx: &mut App) {
+    let Some(next) = cx.try_global::<Settings>().map(|s| s.shortcuts.clone()) else {
+        return;
+    };
+    let Some(prev) = cx.try_global::<Bar>().map(|b| b.shortcuts.clone()) else {
+        return;
+    };
+    if prev == next {
+        return;
+    }
+    cx.clear_key_bindings();
+    input::bind(cx);
+    bind_shortcuts(cx, &next);
+    for (i, entry) in entries().enumerate() {
+        let was = active_key(entry.cmd, &prev);
+        let now = active_key(entry.cmd, &next);
+        if was != now {
+            platform::menubar::rebind(i, now);
+        }
+    }
+    cx.global_mut::<Bar>().shortcuts = next;
+}
 
 fn build(lines: &'static [Line]) -> Vec<MenuItem> {
     let action = |cmd: &'static str| MenuItem::action(tr(cmd), Run(cmd));
@@ -318,7 +541,7 @@ fn build(lines: &'static [Line]) -> Vec<MenuItem> {
             Sub(name, lines) => {
                 items.push(MenuItem::submenu(Menu::new(tr(name)).items(build(lines))))
             }
-            Themes => items.extend(theme::all().map(|t| action(t.name))),
+            Themes => items.extend(theme::listed().map(|(_, t)| action(t.name))),
             Services => items.push(MenuItem::os_submenu(
                 tr("Services"),
                 SystemMenuType::Services,
@@ -329,15 +552,8 @@ fn build(lines: &'static [Line]) -> Vec<MenuItem> {
     items
 }
 pub fn install(cx: &mut App) {
-    let shortcuts = || entries().filter(|e| !e.key.is_empty());
-    cx.bind_keys(
-        shortcuts()
-            .map(|e| KeyBinding::new(e.key, Run(e.cmd), None))
-            .chain(
-                ALSO.iter()
-                    .map(|(key, cmd)| KeyBinding::new(key, Run(cmd), None)),
-            ),
-    );
+    let shortcuts = cx.global::<Settings>().shortcuts.clone();
+    bind_shortcuts(cx, &shortcuts);
     // Without a window only these still mean something.
     cx.on_action(|run: &Run, cx| match run.0 {
         "Quit Found" => quit(cx),
@@ -351,6 +567,50 @@ pub fn install(cx: &mut App) {
         "Show All" => cx.unhide_other_apps(),
         _ => {}
     });
+    cx.on_action(|cmd: &DockCommand, cx| {
+        cx.activate(true);
+        if cmd.0 == "New Window" {
+            let folder = cx.global::<Settings>().first_folder();
+            return launch(Tabs::new(folder), cx);
+        }
+        let target = cmd.0;
+        let windows = cx.window_stack().unwrap_or_else(|| cx.windows());
+        for w in windows.into_iter().filter_map(|w| w.downcast::<Browser>()) {
+            let handled = w.update(cx, |app, w, cx| {
+                if app.page.is_none() {
+                    w.activate_window();
+                    app.run(target, w, cx);
+                    true
+                } else {
+                    false
+                }
+            });
+            if handled.is_ok_and(|done| done) {
+                return;
+            }
+        }
+        let folder = cx.global::<Settings>().first_folder();
+        launch_and(Tabs::new(folder), Some(target), cx);
+    });
+    cx.on_action(|open: &DockOpen, cx| {
+        cx.activate(true);
+        let path = open.0.clone();
+        let windows = cx.window_stack().unwrap_or_else(|| cx.windows());
+        for w in windows.into_iter().filter_map(|w| w.downcast::<Browser>()) {
+            let focused = w.update(cx, |app, w, _| {
+                if app.page.is_none() && app.pane().path() == path.as_path() {
+                    w.activate_window();
+                    true
+                } else {
+                    false
+                }
+            });
+            if focused.is_ok_and(|done| done) {
+                return;
+            }
+        }
+        launch(Tabs::new(path), cx);
+    });
     let bar = BAR.iter();
     cx.set_menus(bar.map(|(name, lines)| Menu::new(tr(name)).items(build(lines))));
     let made = platform::menubar::adopt();
@@ -362,7 +622,60 @@ pub fn install(cx: &mut App) {
     cx.set_global(Bar {
         items: vec![new; table().len()],
         toolbar_hidden: false,
+        shortcuts,
     });
+    cx.set_global(Dock::default());
+    sync_dock(cx);
+}
+
+fn dock_labels(folders: &[PathBuf]) -> Vec<String> {
+    let base: Vec<String> = folders.iter().map(|p| paths::shown(p)).collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for name in &base {
+        *counts.entry(name.as_str()).or_default() += 1;
+    }
+    folders
+        .iter()
+        .zip(base.iter())
+        .map(|(path, name)| {
+            if counts.get(name.as_str()).copied().unwrap_or(0) > 1
+                && let Some(parent) = path.parent()
+            {
+                format!("{name} — {}", paths::shown(parent))
+            } else {
+                name.clone()
+            }
+        })
+        .collect()
+}
+
+pub fn sync_dock(cx: &mut App) {
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return;
+    };
+    let folders = settings.layout.dock_folders();
+    if cx
+        .try_global::<Dock>()
+        .is_some_and(|d| d.0.as_deref() == Some(folders.as_slice()))
+    {
+        return;
+    }
+    let labels = dock_labels(&folders);
+    let mut items = vec![
+        MenuItem::action(tr("New Found Window"), DockCommand("New Window")),
+        MenuItem::action(tr("Find…"), DockCommand("Find")),
+        MenuItem::separator(),
+        MenuItem::action(tr("Go to Folder…"), DockCommand("Go to Folder…")),
+        MenuItem::action(tr("Command Palette…"), DockCommand("Command Palette…")),
+    ];
+    if !folders.is_empty() {
+        items.push(MenuItem::separator());
+        for (path, label) in folders.iter().cloned().zip(labels) {
+            items.push(MenuItem::action(label, DockOpen(path)));
+        }
+    }
+    cx.set_dock_menu(items);
+    cx.set_global(Dock(Some(folders)));
 }
 pub fn quit(cx: &mut App) {
     cx.global_mut::<session::Windows>().quitting = true;
@@ -385,8 +698,27 @@ impl Browser {
             "Back" => p.history.can(false),
             "Forward" => p.history.can(true),
             "Enclosing Folder" => p.path().parent().is_some(),
-            "Larger Icons" => icons && p.opts.size < 200.,
-            "Smaller Icons" => icons && p.opts.size > 40.,
+            "Larger Icons" => {
+                if icons {
+                    p.opts.size < 200.
+                } else {
+                    self.settings.zoom < settings::ZOOM_MAX - 0.01
+                }
+            }
+            "Smaller Icons" => {
+                if icons {
+                    p.opts.size > 40.
+                } else {
+                    self.settings.zoom > settings::ZOOM_MIN + 0.01
+                }
+            }
+            "Actual Size" => {
+                if icons {
+                    (p.opts.size - 72.).abs() > 0.5
+                } else {
+                    (self.settings.zoom - 1.0).abs() > 0.01
+                }
+            }
             "New Folder" | "New File" => !searching,
             "Paste" | "Move Item Here" => !searching && self.clip.files > 0,
             "Go to Copied Path" => self.clip.text,
@@ -398,7 +730,9 @@ impl Browser {
             | "Last Tab"
             | "Close Other Tabs"
             | "Move Tab to New Window" => self.tabs.open.len() > 1,
-            "Copy Shelf Here" | "Move Shelf Here" => !searching && self.shelf > 0,
+            "Place Shelf Here" | "Copy Shelf Here" | "Move Shelf Here" => {
+                !searching && self.shelf > 0
+            }
             "Clear Shelf" => self.shelf > 0,
             "Duplicate" => n > 0 && !searching,
             "Open in New Tab" | "Add to Sidebar" => n > 0 && p.has_folder(),
@@ -431,10 +765,13 @@ impl Browser {
         match cmd {
             "Two Panes" => self.panes.len() == 2,
             "Get Info" => self.inspector,
-            "Show Hidden Files" => o.hidden,
+            "Show Hidden Files" => {
+                o.hidden || self.settings.always_hidden == settings::AlwaysHidden::All
+            }
             "Show Folder Sizes" => self.settings.sizes,
             "Folders First" => o.first,
             "Always Show Tab Bar" => !self.settings.hide_tabs,
+            "Show Path Bar" => !self.settings.touches.no_bar,
             _ => {
                 settings::MODES.get(o.mode) == Some(&cmd)
                     || settings::FIELDS.get(o.sort.0) == Some(&cmd)
@@ -513,6 +850,11 @@ impl Browser {
     /// commands that change files stay out of the way.
     fn allows(&self, cmd: &str, w: &Window, cx: &App) -> bool {
         let Some(field) = self.typing_in(w, cx) else {
+            if (self.panel == "Edit Sidebar" || self.page == Some("Sidebar"))
+                && matches!(cmd, "Undo" | "Redo")
+            {
+                return cx.global::<jobs::Jobs>().sidebar_edit(cmd == "Redo");
+            }
             return self.enabled(cmd);
         };
         if editing(cmd).is_some() {
@@ -551,6 +893,7 @@ mod tests {
         for Entry { cmd, key, .. } in entries().filter(|e| !e.key.is_empty()) {
             assert_eq!(seen.insert(key, cmd), None, "{key} is used twice");
             assert!(Keystroke::parse(key).is_ok(), "{key}");
+            assert_eq!(normalize_key(key).as_deref(), Some(*key), "{key}");
         }
         for (key, cmd) in ALSO {
             assert!(!seen.contains_key(key), "{key} is used twice");
@@ -559,6 +902,62 @@ mod tests {
         assert_eq!(glyphs("shift-cmd-n"), "⇧⌘N");
         assert_eq!(glyphs("cmd--"), "⌘-");
         assert_eq!(glyphs("ctrl-shift-tab"), "⌃⇧⇥");
+        assert_eq!(glyphs("alt-cmd-delete"), "⌥⌘⌦");
+        assert_eq!(glyphs("cmd-enter"), "⌘↩");
         assert_eq!(glyphs(""), "");
+    }
+    #[::core::prelude::v1::test]
+    fn custom_shortcuts_normalize_and_detect_conflicts() {
+        assert_eq!(normalize_key("cmd-shift-N").as_deref(), Some("shift-cmd-n"));
+        assert_eq!(normalize_key("f2").as_deref(), Some("f2"));
+        assert_eq!(normalize_key("").as_deref(), Some(""));
+        assert_eq!(normalize_key("a"), None);
+        assert_eq!(normalize_key("shift-a"), None);
+        assert_eq!(normalize_key("cmd-a cmd-b"), None);
+
+        let mut map = HashMap::from([
+            ("New Folder".into(), "cmd-n".into()),
+            ("Rename".into(), "f2".into()),
+            ("Unknown Command".into(), "cmd-u".into()),
+            ("Copy".into(), "cmd-c".into()),
+            ("Cut".into(), "invalid bare".into()),
+        ]);
+        normalize_shortcuts(&mut map);
+        // Taking cmd-n for New Folder automatically unbinds New Window's default cmd-n.
+        assert_eq!(active_key("New Folder", &map), "cmd-n");
+        assert_eq!(active_key("New Window", &map), "");
+        assert_eq!(active_key("Rename", &map), "f2");
+        assert!(!map.contains_key("Unknown Command"));
+        assert!(!map.contains_key("Copy"));
+        assert!(!map.contains_key("Cut"));
+        assert_eq!(
+            conflict("New Window", "cmd-n", &map).map(|e| e.cmd),
+            Some("New Folder")
+        );
+        assert!(conflict("New Folder", "cmd-n", &map).is_none());
+        assert_eq!(shortcut("Rename", &map), "F2");
+        assert_eq!(shortcut("New Window", &map), "");
+        assert!(matches_key("New Folder", "cmd-n", &map));
+        assert!(!matches_key("New Window", "cmd-n", &map));
+        assert!(matches_key("Back", "cmd-left", &map));
+        assert!(matches_base_key("New Folder", "n", &map));
+        assert!(matches_base_key("New File", "n", &map));
+        assert!(!matches_base_key("New Window", "n", &map));
+        // Reassigning a secondary shortcut overrides ALSO lookup.
+        map.insert("Enclosing Folder".into(), "cmd-left".into());
+        assert!(matches_key("Enclosing Folder", "cmd-left", &map));
+        assert!(!matches_key("Back", "cmd-left", &map));
+    }
+    #[::core::prelude::v1::test]
+    fn dock_labels_disambiguate_duplicate_folder_names() {
+        let folders = vec![
+            PathBuf::from("/tmp/Desktop"),
+            PathBuf::from("/tmp/alpha/skills"),
+            PathBuf::from("/tmp/beta/skills"),
+        ];
+        assert_eq!(
+            dock_labels(&folders),
+            vec!["Desktop", "skills — alpha", "skills — beta"]
+        );
     }
 }

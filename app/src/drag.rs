@@ -1,13 +1,28 @@
-//! Files in the hand. Within Found and from other apps the same rules hold:
-//! on one disk they move, across disks or with Option held they are copied.
+//! Ordinary drags move on one disk and copy across disks. Shelf drags follow
+//! the transfer preference. Option always requests a copy outside the Trash.
 use super::*;
 use theme::look;
 
 #[derive(Clone, Default)]
-pub struct Drag(pub Arc<Vec<(PathBuf, bool)>>);
+pub struct Drag {
+    pub files: Arc<Vec<(PathBuf, bool)>>,
+    from_shelf: bool,
+}
 impl Drag {
+    pub fn new(files: Vec<(PathBuf, bool)>) -> Self {
+        Self {
+            files: Arc::new(files),
+            from_shelf: false,
+        }
+    }
+    pub fn shelf(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self {
+            files: Arc::new(paths.into_iter().map(|p| (p, false)).collect()),
+            from_shelf: true,
+        }
+    }
     pub fn paths(&self) -> Vec<PathBuf> {
-        self.0.iter().map(|(p, _)| p.clone()).collect()
+        self.files.iter().map(|(p, _)| p.clone()).collect()
     }
 }
 impl Render for Drag {
@@ -23,8 +38,8 @@ impl Render for Drag {
             .max_w(px(260.))
             .bg(t.accent)
             .text_size(px(12.))
-            .text_color(view::on_accent(t))
-            .child(match &self.0[..] {
+            .text_color(view::on_accent(&t))
+            .child(match &self.files[..] {
                 [(one, _)] => div().truncate().child(name(one)),
                 all => div().child(locale::count(all.len())),
             })
@@ -34,7 +49,7 @@ pub fn source(cell: Stateful<Div>, drag: Drag) -> Stateful<Div> {
     cell.on_drag(drag, |files, _, _, cx| cx.new(|_| files.clone()))
         .external_drag_payload(|drag: &Drag, _, _| {
             Some(ExternalDragPayload::Files(FileDragPaths::new(
-                drag.0.iter().cloned(),
+                drag.files.iter().cloned(),
             )))
         })
 }
@@ -59,9 +74,17 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
     let show = |style: StyleRefinement, fits: bool| {
         if fits { style.bg(wash()) } else { style }
     };
+    let shelf_copy = cx.global::<Settings>().shelf_action != settings::ShelfAction::Move;
     cell.drag_over::<Drag>(move |s, d, w, _| {
-        let files = d.0.iter().map(|(p, _)| p.as_path());
-        show(s, fits(files, &inner, w.modifiers().alt))
+        let files = d.files.iter().map(|(p, _)| p.as_path());
+        show(
+            s,
+            fits(
+                files,
+                &inner,
+                w.modifiers().alt || (d.from_shelf && shelf_copy),
+            ),
+        )
     })
     .drag_over::<ExternalPaths>(move |s, d, w, _| {
         let files = d.0.iter().map(PathBuf::as_path);
@@ -69,7 +92,22 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
     })
     .on_drop(cx.listener(move |app, d: &Drag, w, cx| {
         cx.stop_propagation();
-        app.receive(d.paths(), drop.clone(), w, cx)
+        if d.from_shelf && drop != customize::trash() {
+            let action = if w.modifiers().alt {
+                settings::ShelfAction::Copy
+            } else {
+                app.settings.shelf_action
+            };
+            if fits(
+                d.files.iter().map(|(p, _)| p.as_path()),
+                &drop,
+                action != settings::ShelfAction::Move,
+            ) {
+                app.place_shelf(d.paths(), drop.clone(), action, w, cx);
+            }
+        } else {
+            app.receive(d.paths(), drop.clone(), w, cx)
+        }
     }))
     .on_drop(cx.listener(move |app, d: &ExternalPaths, w, cx| {
         cx.stop_propagation();

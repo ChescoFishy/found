@@ -8,7 +8,17 @@ use unicode_segmentation::UnicodeSegmentation;
 use view::*;
 
 const MOST: usize = 60;
-const ROW: f32 = 42.;
+const ROW: f32 = 44.;
+const INPUT_HEIGHT: f32 = 54.;
+const FOOTER_HEIGHT: f32 = 32.;
+const TOP_PAD: f32 = 6.;
+
+/// Leave room for whole results above the shortcut hint.
+fn palette_height(window_height: f32) -> f32 {
+    let frame = INPUT_HEIGHT + TOP_PAD + FOOTER_HEIGHT + 2.;
+    let rows = ((window_height - 96. - frame) / ROW).floor().clamp(1., 8.);
+    frame + rows * ROW
+}
 
 #[derive(Clone)]
 enum Target {
@@ -34,6 +44,7 @@ pub struct Palette {
     /// What the matches are for, or will be once `ranking` is done.
     query: Option<String>,
     matches: Vec<Match>,
+    revision: u64,
     /// The state of the pane the matches were made from.
     ticket: u64,
     cursor: usize,
@@ -194,6 +205,7 @@ impl Browser {
             let matches = work.await;
             this.update(cx, |app, cx| {
                 let f = &mut app.palette;
+                f.revision += 1;
                 f.matches = matches;
                 f.ticket = ticket;
                 f.cursor = 0;
@@ -296,12 +308,13 @@ impl Browser {
         )
         .track_scroll(&self.palette.scroll)
         .size_full();
+        let results = self.scrolled("palette-scroll", results, &self.palette.scroll, cx);
         let nothing = count == 0 && self.palette.ranking.is_none();
         let typed = self.input.read(cx).content.clone();
         col()
             .w(px(580f32.min(f32::from(room.width) - 24.)))
-            .h(px(420f32.min(f32::from(room.height) - 96.)))
-            .rounded(px(22.))
+            .h(px(palette_height(f32::from(room.height))))
+            .rounded(theme::round(22.))
             .bg(t.panel)
             .text_color(t.ink)
             .border_1()
@@ -312,7 +325,7 @@ impl Browser {
             .on_mouse_down_out(cx.listener(|app, _, w, cx| app.dismiss(w, cx)))
             .child(
                 row()
-                    .h(px(54.))
+                    .h(px(INPUT_HEIGHT))
                     .flex_shrink_0()
                     .pl(px(18.))
                     .pr(px(16.))
@@ -332,8 +345,8 @@ impl Browser {
                     .aria_label(tr("Command Palette"))
                     .flex_1()
                     .min_h_0()
-                    .px(px(10.))
-                    .pt(px(6.))
+                    .pl(px(10.))
+                    .pt(px(TOP_PAD))
                     .when_else(
                         nothing,
                         |d| {
@@ -348,25 +361,33 @@ impl Browser {
             )
             .child(
                 div()
+                    .h(px(FOOTER_HEIGHT))
+                    .flex_shrink_0()
                     .px(px(20.))
-                    .pt(px(8.))
-                    .pb(px(11.))
+                    .pt(px(6.))
                     .text_size(px(11.))
                     .text_color(t.soft)
                     .truncate()
-                    .child(tr("Return to open · ⌘Return for new tab · Esc to close")),
+                    .when(
+                        self.palette
+                            .matches
+                            .get(self.palette.cursor)
+                            .is_some_and(|m| !matches!(m.candidate.target, Target::Command(_))),
+                        |d| d.child(tr("⌘Return opens in a new tab")),
+                    ),
             )
     }
     fn match_row(&mut self, i: usize, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
         let on = i == self.palette.cursor;
         let count = self.palette.matches.len();
+        let revision = self.palette.revision;
         let hit = &self.palette.matches[i];
         let item = hit.candidate.clone();
         let style = HighlightStyle {
             font_weight: Some(FontWeight::BOLD),
             // On the selection the accent could not be told from it.
-            color: (!on).then(|| t.accent.into()),
+            color: (!on).then(|| t.accent_text.into()),
             ..Default::default()
         };
         let marks = marked(&item.title, &hit.positions);
@@ -378,7 +399,7 @@ impl Browser {
             (t.ink, t.soft)
         };
         let shortcut = match item.target {
-            Target::Command(cmd) => menu::shortcut(cmd),
+            Target::Command(cmd) => menu::shortcut(cmd, &self.settings.shortcuts),
             _ => String::new(),
         };
         let icon = match &item.target {
@@ -386,7 +407,7 @@ impl Browser {
             _ => symbol_in(24., item.symbol, 15., soft),
         };
         div()
-            .id(("match", i))
+            .id(("match", revision * MOST as u64 + i as u64))
             .role(Role::ListBoxOption)
             .aria_label(item.title)
             .aria_selected(on)
@@ -394,14 +415,15 @@ impl Browser {
             .aria_size_of_set(count)
             .when(on, |d| d.aria_active_descendant())
             .w_full()
-            .h(px(ROW + 2.))
+            .h(px(ROW))
             .pb(px(2.))
+            .pr(px(13.))
             .child(
                 row()
                     .size_full()
                     .px(px(8.))
                     .gap(px(10.))
-                    .rounded(px(8.))
+                    .rounded(theme::round(8.))
                     .text_color(ink)
                     .when(on, |d| d.bg(t.selection))
                     .when(!on, |d| d.hover(move |s| s.bg(t.hover)))
@@ -427,16 +449,18 @@ impl Browser {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(12.))
+                            .text_size(px(11.))
                             .text_color(soft)
                             .child(shortcut),
                     ),
             )
             .on_click(cx.listener(move |app, e: &ClickEvent, w, cx| {
-                app.palette.cursor = i;
-                if e.click_count() >= 2 || e.is_keyboard() {
-                    app.activate_match(e.modifiers().platform, w, cx)
+                // Never run a different command if the query changed mid-click.
+                if app.palette.ranking.is_some() || app.palette.revision != revision {
+                    return;
                 }
+                app.palette.cursor = i;
+                app.activate_match(e.modifiers().platform, w, cx);
                 cx.notify()
             }))
     }
@@ -445,6 +469,16 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn results_fit_between_input_and_shortcut_hint() {
+        for height in [380., 480., 540., 660., 900.] {
+            let panel = palette_height(height);
+            let list = panel - INPUT_HEIGHT - TOP_PAD - FOOTER_HEIGHT - 2.;
+            assert!(panel <= height - 96.);
+            assert_eq!(list % ROW, 0.);
+            assert!((ROW..=8. * ROW).contains(&list));
+        }
+    }
     fn candidate(title: &str, target: Target, score: i32) -> Candidate {
         Candidate {
             title: title.into(),

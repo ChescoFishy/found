@@ -1,6 +1,7 @@
 use super::*;
 use browser::History;
 use serde::{Deserialize, Serialize};
+use settings::ShelfAction;
 use theme::look;
 use view::*;
 #[derive(Default)]
@@ -8,12 +9,50 @@ pub struct Shelf(pub Vec<PathBuf>);
 impl Global for Shelf {}
 /// Put files on the shelf, each only once.
 pub fn keep(paths: Vec<PathBuf>, cx: &mut App) {
-    let shelf = &mut cx.global_mut::<Shelf>().0;
-    for path in paths {
-        if !shelf.contains(&path) {
-            shelf.push(path)
-        }
+    cx.global_mut::<Shelf>().add(paths);
+}
+impl Shelf {
+    fn add(&mut self, paths: Vec<PathBuf>) {
+        let mut seen: HashSet<_> = self.0.iter().cloned().collect();
+        self.0
+            .extend(paths.into_iter().filter(|path| seen.insert(path.clone())));
     }
+    fn drag_all(&self) -> drag::Drag {
+        drag::Drag::shelf(self.0.iter().cloned())
+    }
+}
+#[::core::prelude::v1::test]
+fn shelf_drag_includes_each_dropped_path_once_in_order() {
+    let mut shelf = Shelf::default();
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    shelf.add(vec![folder.clone(), folder.clone()]);
+    assert_eq!(shelf.0.len(), 1);
+    shelf.add(vec![file.clone(), folder.clone()]);
+    assert_eq!(shelf.0.len(), 2);
+    assert_eq!(shelf.drag_all().paths(), [folder, file]);
+}
+/// Both the toolbar icon and the open shelf collect paths without transferring files.
+pub fn shelf_target(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
+    let wash = Rgba {
+        a: 0.18,
+        ..look().accent
+    };
+    shelf_receiver(
+        cell.drag_over::<drag::Drag>(move |s, _, _, _| s.bg(wash))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(wash)),
+        cx,
+    )
+}
+pub fn shelf_receiver(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
+    cell.on_drop(cx.listener(|_, d: &drag::Drag, _, cx| {
+        cx.stop_propagation();
+        keep(d.paths(), cx)
+    }))
+    .on_drop(cx.listener(|_, d: &ExternalPaths, _, cx| {
+        cx.stop_propagation();
+        keep(d.0.to_vec(), cx)
+    }))
 }
 /// Take away what is no longer there, without waiting for a slow disk.
 pub fn prune_shelf(cx: &mut Cx) {
@@ -234,6 +273,7 @@ impl Browser {
     }
     pub fn tab_bar(&self, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
+        let (accent, pressed) = (t.accent, t.pressed);
         let many = self.tabs.open.len() > 1;
         let tabs = self.tabs.open.iter().enumerate().map(|(i, tab)| {
             let on = self.tabs.index == i;
@@ -252,12 +292,10 @@ impl Browser {
                 .px(px(24.))
                 .rounded_full()
                 .text_color(ink)
-                .when(on, |d| d.bg(t.pressed))
-                .when(!on, |d| d.hover(move |s| s.bg(t.hover)))
                 .on_drag(TabDrag(i, title.clone()), |d, _, _, cx| {
                     cx.new(|_| d.clone())
                 })
-                .drag_over::<TabDrag>(move |s, _, _, _| s.border_1().border_color(t.accent))
+                .drag_over::<TabDrag>(move |s, _, _, _| s.border_1().border_color(accent))
                 .on_drop(cx.listener(move |app, from: &TabDrag, _, cx| app.move_tab(from.0, i, cx)))
                 // Files held over a tab for a moment open it, to go on inside.
                 .on_drag_move(
@@ -299,7 +337,7 @@ impl Browser {
                             .rounded_full()
                             .invisible()
                             .group_hover("tab", |s| s.visible())
-                            .hover(move |s| s.bg(t.pressed))
+                            .hover(move |s| s.bg(pressed))
                             .child(symbol("xmark", 8., ink))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -310,6 +348,16 @@ impl Browser {
                             ),
                     )
                 })
+                .when(on && t.theme.modern, theme::raised)
+                .highlight(
+                    rgba(0),
+                    match on {
+                        true if t.theme.modern => t.tool,
+                        true => t.pressed,
+                        false => t.hover,
+                    },
+                    on,
+                )
         });
         row()
             .id("tabs")
@@ -340,11 +388,10 @@ impl Browser {
                     .size(px(28.))
                     .justify_center()
                     .rounded_full()
-                    .bg(t.button)
-                    .hover(move |s| s.bg(t.pressed))
                     .child(symbol("plus", 12., t.ink))
                     .tooltip(tip(tr("New Tab")))
-                    .on_click(cx.listener(|app, _, w, cx| app.run("New Tab", w, cx))),
+                    .on_click(cx.listener(|app, _, w, cx| app.run("New Tab", w, cx)))
+                    .highlight(t.button, t.pressed, false),
             )
     }
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Cx) {
@@ -404,30 +451,88 @@ impl Browser {
         m.add(tr("New Tab"), |app, w, cx| app.run("New Tab", w, cx));
         m.open(w, cx)
     }
+    pub fn place_shelf(
+        &mut self,
+        files: Vec<PathBuf>,
+        into: PathBuf,
+        action: ShelfAction,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        let then = jobs::Then {
+            shelf: true,
+            ..Default::default()
+        };
+        if action != ShelfAction::Ask {
+            return self.transfer(files, into, action == ShelfAction::Move, then, cx);
+        }
+        let subject = match files.as_slice() {
+            [file] => name(file),
+            _ => locale::count(files.len()),
+        };
+        let answer = w.prompt(PromptLevel::Info,
+            &locale::trf("Copy or move %@ to %@?", &[&subject, &paths::short(&into)]),
+            Some(&tr("Copy keeps the originals. Move removes them from their original location after transfer.")),
+            &[PromptButton::ok(tr("Copy")), PromptButton::new(tr("Move")), PromptButton::cancel(tr("Cancel"))], cx);
+        cx.spawn(async move |this, cx| {
+            let moving = match answer.await {
+                Ok(0) => false,
+                Ok(1) => true,
+                _ => return,
+            };
+            this.update(cx, |app, cx| app.transfer(files, into, moving, then, cx))
+                .ok();
+        })
+        .detach();
+    }
     /// The files gathered so far, above the bar of the pane they would go to.
-    pub fn shelf_bar(&mut self, cx: &mut Cx) -> Stateful<Div> {
+    pub fn shelf_bar(&mut self, width: f32, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
+        let bar = shelf_target(
+            row()
+                .id("shelf-bar")
+                .role(Role::Group)
+                .aria_label(tr("Shelf"))
+                .h(px(42.))
+                .flex_shrink_0()
+                .px(px(10.))
+                .gap(px(8.))
+                .border_t_1()
+                .border_color(t.divider)
+                .bg(t.bar)
+                .text_size(px(11.)),
+            cx,
+        );
         let shelf = cx.global::<Shelf>().0.clone();
         let n = shelf.len();
-        let small = |title: &str, cmd, cx: &mut Cx| {
-            button(tr(title), cmd, cx)
-                .h(px(20.))
-                .px(px(9.))
-                .text_size(px(11.))
+        let label = tr(match self.settings.shelf_action {
+            ShelfAction::Copy => "Copy Here",
+            ShelfAction::Move => "Move Here",
+            ShelfAction::Ask => "Place Here…",
+        });
+        let place = if self.enabled("Place Shelf Here") {
+            main_button(label, "Place Shelf Here", cx)
+        } else {
+            disabled_button(label, "Place Shelf Here")
         };
-        let chips = shelf.into_iter().enumerate().map(|(i, path)| {
+        let all = cx.global::<Shelf>().drag_all();
+        let pressed = t.pressed;
+        let chips = shelf.into_iter().map(|path| {
+            let id = ElementId::Path(Arc::from(path.as_path()));
             let file = path.clone();
             let chip = row()
-                .id(("shelf-item", i))
+                .id(id.clone())
                 .role(Role::ListItem)
                 .aria_label(name(&path))
                 .flex_shrink_0()
-                .h(px(24.))
-                .px(px(6.))
+                .h(px(28.))
+                .pl(px(7.))
+                .pr(px(4.))
                 .gap(px(5.))
-                .rounded(px(6.))
-                .bg(t.hover)
-                .hover(move |s| s.bg(t.pressed))
+                .rounded(theme::round(6.))
                 .child(self.picture_at(&path, 16., cx))
                 .child(
                     div()
@@ -442,61 +547,74 @@ impl Browser {
                         .id("take-off")
                         .role(Role::Button)
                         .aria_label(tr("Remove from Shelf"))
-                        .child(symbol("xmark", 8., t.soft))
+                        .size(px(18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .hover(move |s| s.bg(pressed))
+                        .tooltip(tip(tr("Remove from Shelf")))
+                        .child(symbol("xmark", 9., t.soft))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.global_mut::<Shelf>().0.retain(|p| p != &file)
                         })),
                 )
                 .tooltip(tip(paths::short(&path)));
-            drag::source(chip, drag::Drag(Arc::new(vec![(path, false)])))
+            let chip =
+                drag::source(chip, drag::Drag::shelf([path])).highlight(t.button, t.pressed, false);
+            theme::arrive(
+                chip,
+                ElementId::NamedChild(Arc::new(id), "arrival".into()),
+                point(9., 0.),
+                t.theme.standard,
+            )
         });
         let chips = chips.collect::<Vec<_>>();
-        let wash = Rgba {
-            a: 0.18,
-            ..t.accent
-        };
-        row()
-            .id("shelf-bar")
-            .role(Role::Group)
-            .aria_label(tr("Shelf"))
-            .h(px(38.))
-            .flex_shrink_0()
-            .px(px(10.))
-            .gap(px(8.))
-            .border_t_1()
-            .border_color(t.line)
-            .bg(t.bar)
-            .text_size(px(11.))
-            .drag_over::<drag::Drag>(move |s, _, _, _| s.bg(wash))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(wash))
-            .on_drop(cx.listener(|_, d: &drag::Drag, _, cx| {
-                cx.stop_propagation();
-                keep(d.paths(), cx)
-            }))
-            .on_drop(cx.listener(|_, d: &ExternalPaths, _, cx| {
-                cx.stop_propagation();
-                keep(d.0.to_vec(), cx)
-            }))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(t.soft)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(locale::trf("Shelf (%d)", &[&n])),
-            )
-            .child(
-                row()
-                    .id("shelf")
-                    .role(Role::List)
-                    .overflow_x_scroll()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(6.))
-                    .children(chips),
-            )
-            .child(small("Copy Here", "Copy Shelf Here", cx))
-            .child(small("Move Here", "Move Shelf Here", cx))
-            .child(small("Clear", "Clear Shelf", cx))
+        bar.child(drag::source(
+            row()
+                .id("shelf-select-all")
+                .role(Role::Button)
+                .aria_label(tr("Select Everything"))
+                .aria_description(locale::trf("Shelf (%d)", &[&n]))
+                .cursor_grab()
+                .flex_shrink_0()
+                .h(px(28.))
+                .px(px(6.))
+                .gap(px(5.))
+                .rounded(theme::round(6.))
+                .hover(move |s| s.bg(pressed))
+                .font_weight(FontWeight::MEDIUM)
+                .child(symbol("square.stack.3d.up", 15., t.accent))
+                .when(width >= 440., |d| d.child(tr("Select Everything")))
+                .child(theme::emphasize(
+                    div().text_color(t.soft).child(n.to_string()),
+                    ("shelf-count", n),
+                ))
+                .tooltip(tip(format!(
+                    "{} — {}",
+                    tr("Select Everything"),
+                    tr("Drag all shelf items")
+                ))),
+            all,
+        ))
+        .child(
+            row()
+                .id("shelf")
+                .track_scroll(&self.shelf_scroll)
+                .role(Role::List)
+                .overflow_x_scroll()
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.))
+                .children(chips),
+        )
+        .child(place.h(px(24.)).px(px(10.)).text_size(px(11.)))
+        .child(
+            button(tr("Clear"), "Clear Shelf", cx)
+                .h(px(24.))
+                .px(px(8.))
+                .text_size(px(11.)),
+        )
     }
     /// Every tab of the other windows moves into this one.
     fn merge_windows(&mut self, cx: &mut Cx) {
@@ -616,6 +734,13 @@ impl Browser {
             }
             "Add to Shelf" => keep(p.paths(), cx),
             "Clear Shelf" => cx.global_mut::<Shelf>().0.clear(),
+            "Place Shelf Here" if self.enabled(cmd) => self.place_shelf(
+                cx.global::<Shelf>().0.clone(),
+                p.path().to_owned(),
+                self.settings.shelf_action,
+                w,
+                cx,
+            ),
             "Copy Shelf Here" | "Move Shelf Here" => self.transfer(
                 cx.global::<Shelf>().0.clone(),
                 p.path().to_owned(),
@@ -653,6 +778,10 @@ impl Browser {
             ),
             "Always Show Tab Bar" => {
                 self.settings.hide_tabs = !self.settings.hide_tabs;
+                self.save(cx)
+            }
+            "Show Path Bar" => {
+                self.settings.touches.no_bar ^= true;
                 self.save(cx)
             }
             _ => return false,

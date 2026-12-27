@@ -60,35 +60,78 @@ fn fold(widths: &[f32], room: f32) -> (usize, bool) {
     (folded, false)
 }
 
+impl Look {
+    /// Keep the pane, popovers and theme samples on the same geometry.
+    pub fn path_bar(&self) -> theme::Bar {
+        let b = &self.theme.bar;
+        if self.pill_path {
+            let height = b.height.max(32.);
+            theme::Bar {
+                height,
+                margin: b.margin.max(8.),
+                corner: height / 2.,
+                step_corner: 10.,
+                line: false,
+                // Some themes use the same color for the bar and window.
+                outlined: b.outlined || b.corner < b.height / 2.,
+                ..*b
+            }
+        } else if b.corner >= b.height / 2. {
+            theme::Bar {
+                margin: 0.,
+                corner: 0.,
+                line: true,
+                step_corner: 5.,
+                ..*b
+            }
+        } else {
+            theme::Bar { ..*b }
+        }
+    }
+}
+
 impl Browser {
     pub fn pane_bar(&self, i: usize, w: &Window, cx: &mut Cx) -> AnyElement {
         let p = &self.panes[i];
         let t = look();
-        let b = &t.theme.bar;
+        let b = t.path_bar();
         let active = self.active == i;
         let two = self.panes.len() == 2;
         let editing = active && self.panel == "Go to Folder";
-        let paste = self.clip.files > 0 && !editing;
+        let message = active && self.message.is_some();
+        let paste =
+            (self.clip.files > 0 && !editing && p.width >= if message { 300. } else { 180. })
+                .then(|| self.paste_title());
         let slider = p.opts.mode == 0 && p.query.is_empty() && p.width >= 400. && !editing;
         let status = if editing { None } else { Some(self.status(i)) };
         let words = status.as_ref().map_or(0., |(text, symbol)| {
-            text_width(text, b.size, FontWeight::NORMAL, t, w)
+            text_width(text, b.size, FontWeight::NORMAL, &t, w)
                 + if symbol.is_empty() { 0. } else { 18. }
         });
-        let fixed = 24.
-            + 34.
-            + if slider { 102. } else { 0. }
-            + if paste && p.width >= 460. {
-                130.
-            } else if paste {
-                36.
+        let padding = if t.pill_path { 12. } else { 10. };
+        let inner = p.width - 2. * (b.margin + padding + f32::from(b.outlined)) - f32::from(i == 1);
+        // View options and each optional control include their preceding gap.
+        let paste_width = paste.as_ref().map_or(0., |title| {
+            if p.width >= 460. {
+                43. + text_width(title, b.size, FontWeight::NORMAL, &t, w).min(150.)
             } else {
-                0.
-            };
-        let words = words.min((p.width - fixed) * 0.6).max(0.);
-        let room = p.width - 2. * b.margin - fixed - words - 12.;
+                38.
+            }
+        });
+        let fixed = 32. + paste_width + if slider { 100. } else { 0. };
+        let available = inner - fixed - 12.;
+        let words = words
+            .min(available * 0.6)
+            .min(available - if message { 0. } else { 60. })
+            .max(0.);
+        let status = status.filter(|_| words > 0.);
+        let room = if status.is_some() {
+            available - words
+        } else {
+            inner - fixed
+        };
         let left = if editing {
-            self.path_editor(cx)
+            self.path_editor(room, cx)
         } else {
             self.trail(i, room, w, cx)
         };
@@ -102,8 +145,7 @@ impl Browser {
                 .aria_label(tr("View options"))
                 .justify_center()
                 .size(px(22.))
-                .rounded(px(5.))
-                .hover(move |s| s.bg(t.hover))
+                .rounded(theme::round(5.))
                 .child(symbol(
                     "slider.horizontal.3",
                     11.,
@@ -114,55 +156,64 @@ impl Browser {
                     app.activate(i, cx);
                     app.run("View Options", w, cx)
                 }))
+                .highlight(rgba(0), t.hover, false)
         };
         let bar = row()
             .id(("bar", i))
             .relative()
             .h(px(b.height))
             .flex_shrink_0()
-            .pl(px(10.))
-            .pr(px(10.))
+            .px(px(padding))
             .gap(px(10.))
             .m(px(b.margin))
             .rounded(px(b.corner))
-            .bg(t.bar)
+            .bg(t.bar_fill())
             .font_family(t.theme.details)
             .text_size(px(b.size))
             .text_color(t.soft)
             .when(b.outlined, |d| d.border_1().border_color(t.line))
-            .when(b.line && b.top, |d| d.border_b_1().border_color(t.line))
-            .when(b.line && !b.top, |d| d.border_t_1().border_color(t.line))
+            .when(b.line && b.top, |d| d.border_b_1().border_color(t.divider))
+            .when(b.line && !b.top, |d| d.border_t_1().border_color(t.divider))
             // Where the keyboard is, when there are two to choose from.
             .when(two && active, |d| {
                 let mark = div().absolute().bg(t.accent);
-                d.child(if b.corner > 0. {
-                    mark.left(px(10.))
-                        .right(px(10.))
+                d.child(
+                    mark.left(px(b.corner))
+                        .right(px(b.corner))
                         .h(px(2.))
-                        .map(|m| if b.top { m.bottom_0() } else { m.top_0() })
-                } else {
-                    mark.left_0()
-                        .right_0()
-                        .h(px(2.))
-                        .map(|m| if b.top { m.bottom_0() } else { m.top_0() })
-                })
+                        .map(|m| if b.top { m.bottom_0() } else { m.top_0() }),
+                )
             })
             .child(left)
-            .when(paste, |d| {
-                d.child(self.paste_button(i, p.width >= 460., cx))
+            .when_some(paste, |d, title| {
+                d.child(theme::arrive(
+                    self.paste_button(i, title, p.width >= 460., cx),
+                    "paste-in",
+                    point(3., 0.),
+                    t.theme.quick,
+                ))
             })
             .when_some(status, |d, (text, icon)| {
-                d.child(
-                    row()
-                        .id("status")
-                        .role(Role::Status)
-                        .aria_label(text.clone())
-                        .flex_shrink_0()
-                        .max_w(px(words + 2.))
-                        .gap(px(5.))
-                        .when(!icon.is_empty(), |d| d.child(symbol(icon, 11., t.soft)))
-                        .child(div().truncate().child(text)),
-                )
+                let status = row()
+                    .id("status")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .tooltip(tip(text.clone()))
+                    .flex_shrink_0()
+                    .max_w(px(words + 2.))
+                    .gap(px(5.))
+                    .when(!icon.is_empty(), |d| d.child(symbol(icon, 11., t.soft)))
+                    .child(div().truncate().child(text));
+                if message {
+                    d.child(theme::arrive(
+                        status,
+                        ("news", self.news),
+                        point(0., 3.),
+                        t.theme.quick,
+                    ))
+                } else {
+                    d.child(status)
+                }
             })
             .child(options)
             .when(slider, |d| {
@@ -188,9 +239,9 @@ impl Browser {
             )
             .into_any_element()
     }
-    fn paste_button(&self, i: usize, words: bool, cx: &mut Cx) -> Stateful<Div> {
+    fn paste_button(&self, i: usize, title: String, words: bool, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
-        let title = self.paste_title();
+        let pressed = t.pressed;
         row()
             .id("paste")
             .role(Role::Button)
@@ -202,7 +253,7 @@ impl Browser {
             .rounded_full()
             .bg(t.button)
             .text_color(t.ink)
-            .hover(move |s| s.bg(t.pressed))
+            .hover(move |s| s.bg(pressed))
             .child(symbol("doc.on.clipboard", 10., t.ink))
             .when(words, |d| {
                 d.child(div().max_w(px(150.)).truncate().child(title.clone()))
@@ -222,8 +273,9 @@ impl Browser {
         pane: Option<usize>,
         cx: &mut Cx,
     ) -> Stateful<Div> {
-        let t = look();
-        let part = (size - 40.) / 160.;
+        let part = ((size - 40.) / 160.).clamp(0., 1.);
+        let kind = Slider::IconSize(pane);
+        let focused = self.active_slider == Some(kind);
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
         let seen = bounds.clone();
         let app = cx.entity();
@@ -251,34 +303,13 @@ impl Browser {
             .w(px(width))
             .h(px(20.))
             .flex_shrink_0()
+            .cursor_pointer()
             .child(
                 canvas(move |b, _, _| seen.set(b), |_, _, _, _| {})
                     .absolute()
                     .size_full(),
             )
-            .child(div().w_full().h(px(3.)).rounded_full().bg(t.pressed))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .h(px(3.))
-                    .top(px(8.5))
-                    .w(relative(part))
-                    .rounded_full()
-                    .bg(t.accent),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(part * (width - 12.)))
-                    .top(px(4.))
-                    .size(px(12.))
-                    .rounded_full()
-                    .bg(rgb(0xFFFFFF))
-                    .shadow_sm()
-                    .border_1()
-                    .border_color(t.line),
-            )
+            .children(track(part, width, focused))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, e: &MouseDownEvent, _, cx| {
@@ -286,12 +317,396 @@ impl Browser {
                     if let Some(i) = pane {
                         app.activate(i, cx)
                     }
+                    app.active_slider = Some(kind);
                     let track = bounds.get();
-                    app.grab = Some(Grab::IconSize(track));
-                    let part = (e.position.x - track.left()) / track.size.width;
-                    app.resize_icons(settings::size_at(part), cx)
+                    if track.size.width > px(0.) {
+                        app.grab = Some(Grab::IconSize(track));
+                        let part = slider_part(e.position.x, track);
+                        app.resize_icons(settings::size_at(part), cx)
+                    }
+                    cx.notify()
                 }),
             )
+    }
+    pub fn zoom_slider(
+        &self,
+        id: impl Into<ElementId>,
+        zoom: f32,
+        width: f32,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let span = settings::ZOOM_MAX - settings::ZOOM_MIN;
+        let part = ((zoom - settings::ZOOM_MIN) / span).clamp(0., 1.);
+        let focused = self.active_slider == Some(Slider::Zoom);
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let seen = bounds.clone();
+        let app = cx.entity();
+        let by = |step: f32| {
+            let app = app.clone();
+            move |_: Option<&_>, _: &mut Window, cx: &mut App| {
+                app.update(cx, |app, cx| app.set_zoom(zoom + step, true, cx))
+            }
+        };
+        row()
+            .id(id)
+            .role(Role::Slider)
+            .aria_label(tr("Zoom"))
+            .aria_numeric_value((zoom * 100.).round().into())
+            .aria_min_numeric_value((settings::ZOOM_MIN * 100.).into())
+            .aria_max_numeric_value((settings::ZOOM_MAX * 100.).into())
+            .on_a11y_action(AccessibleAction::Increment, by(0.1))
+            .on_a11y_action(AccessibleAction::Decrement, by(-0.1))
+            .relative()
+            .w(px(width))
+            .h(px(20.))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .child(
+                canvas(move |b, _, _| seen.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .children(track(part, width, focused))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    app.active_slider = Some(Slider::Zoom);
+                    let track = bounds.get();
+                    if track.size.width > px(0.) {
+                        app.grab = Some(Grab::Zoom(track));
+                        let part = slider_part(e.position.x, track);
+                        app.set_zoom(settings::zoom_at(part), false, cx)
+                    }
+                    cx.notify()
+                }),
+            )
+    }
+    /// A slider in steps, for how much of something there is.
+    pub fn level_slider(
+        &self,
+        kind: Slider,
+        label: String,
+        level: u8,
+        width: f32,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let part = f32::from(level) / f32::from(theme::STEPS);
+        let focused = self.active_slider == Some(kind);
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let seen = bounds.clone();
+        let app = cx.entity();
+        let to = |level: u8| {
+            let app = app.clone();
+            move |_: Option<&_>, _: &mut Window, cx: &mut App| {
+                app.update(cx, |app, cx| app.set_level(kind, level, true, cx))
+            }
+        };
+        row()
+            .id(SharedString::from(label.clone()))
+            .role(Role::Slider)
+            .aria_label(label)
+            .aria_numeric_value(level.into())
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(theme::STEPS.into())
+            .on_a11y_action(AccessibleAction::Increment, to(level + 1))
+            .on_a11y_action(AccessibleAction::Decrement, to(level.saturating_sub(1)))
+            .relative()
+            .w(px(width))
+            .h(px(20.))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .child(
+                canvas(move |b, _, _| seen.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .children(track(part, width, focused))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    app.active_slider = Some(kind);
+                    let track = bounds.get();
+                    if track.size.width > px(0.) {
+                        app.grab = Some(Grab::Level(kind, track));
+                        let part = slider_part(e.position.x, track);
+                        app.set_level(kind, theme::level_at(part), false, cx)
+                    }
+                    cx.notify()
+                }),
+            )
+    }
+    /// Handles arrow keys (and Home/End/Escape/Tab) for any active or visible slider.
+    pub fn slider_key(&mut self, k: &Keystroke, cx: &mut Cx) -> bool {
+        let m = k.modifiers;
+        if m.platform || m.control || m.alt {
+            return false;
+        }
+        let key = k.key.as_str();
+        if self.page == Some("Views") && key == "tab" {
+            self.active_slider = Some(match self.active_slider {
+                Some(Slider::IconSize(None)) => Slider::Zoom,
+                Some(Slider::Zoom) => Slider::IconSize(None),
+                _ if m.shift => Slider::Zoom,
+                _ => Slider::IconSize(None),
+            });
+            cx.notify();
+            return true;
+        }
+        if self.page == Some("Themes") && key == "tab" {
+            let rows = theme::get(self.settings.theme, look().dark, self.settings.touches).rows
+                != theme::Rows::Plain;
+            self.active_slider = Some(match self.active_slider {
+                Some(Slider::Gradient) if rows => Slider::RowContrast,
+                Some(Slider::RowContrast) => Slider::Gradient,
+                _ if rows && !m.shift => Slider::RowContrast,
+                _ => Slider::Gradient,
+            });
+            cx.notify();
+            return true;
+        }
+        let target = if let Some(slider) = self.active_slider {
+            let valid = match slider {
+                Slider::IconSize(None) => {
+                    self.page == Some("Views")
+                        || self.panel == "View Options"
+                            && self.settings.get(self.pane().base()).mode == 0
+                }
+                Slider::IconSize(Some(i)) => {
+                    self.page.is_none()
+                        && self.panel.is_empty()
+                        && self
+                            .panes
+                            .get(i)
+                            .is_some_and(|p| p.opts.mode == 0 && p.query.is_empty())
+                }
+                Slider::RowContrast => {
+                    self.page == Some("Themes")
+                        && theme::get(self.settings.theme, look().dark, self.settings.touches).rows
+                            != theme::Rows::Plain
+                }
+                Slider::Gradient => self.page == Some("Themes"),
+                Slider::Zoom => {
+                    self.page == Some("Views")
+                        || self.panel == "View Options"
+                            && self.settings.get(self.pane().base()).mode != 0
+                }
+            };
+            if valid {
+                Some(slider)
+            } else {
+                self.active_slider = None;
+                None
+            }
+        } else {
+            None
+        };
+        let target = target.or_else(|| {
+            (self.panel == "View Options" && matches!(key, "left" | "right")).then(|| {
+                let slider = if self.settings.get(self.pane().base()).mode == 0 {
+                    Slider::IconSize(None)
+                } else {
+                    Slider::Zoom
+                };
+                self.active_slider = Some(slider);
+                slider
+            })
+        });
+        let Some(slider) = target else {
+            return false;
+        };
+        match key {
+            "left" | "down" | "right" | "up" | "home" | "end" => {
+                let inc = matches!(key, "right" | "up");
+                match slider {
+                    Slider::IconSize(pane) => {
+                        let current = if self.page.is_some() {
+                            self.settings.base.size
+                        } else if self.panel == "View Options" {
+                            self.settings.get(self.pane().base()).size
+                        } else if let Some(i) = pane {
+                            self.activate(i, cx);
+                            self.panes[i].opts.size
+                        } else {
+                            self.pane().opts.size
+                        };
+                        let step = if m.shift { 2. } else { 8. };
+                        let next = match key {
+                            "home" => 40.,
+                            "end" => 200.,
+                            _ if inc => current + step,
+                            _ => current - step,
+                        };
+                        self.resize_icons(next.round(), cx);
+                    }
+                    Slider::RowContrast | Slider::Gradient => {
+                        let t = theme::get(self.settings.theme, look().dark, self.settings.touches);
+                        let now = if slider == Slider::Gradient {
+                            t.gradient
+                        } else {
+                            t.row_contrast
+                        };
+                        let next = match key {
+                            "home" => 0,
+                            "end" => theme::STEPS,
+                            _ if inc => now + 1,
+                            _ => now.saturating_sub(1),
+                        };
+                        self.set_level(slider, next, true, cx);
+                    }
+                    Slider::Zoom => {
+                        let step = if m.shift { 0.01 } else { 0.05 };
+                        let raw = match key {
+                            "home" => settings::ZOOM_MIN,
+                            "end" => settings::ZOOM_MAX,
+                            _ if inc => self.settings.zoom + step,
+                            _ => self.settings.zoom - step,
+                        };
+                        let next = (raw * 100.).round() / 100.;
+                        self.set_zoom(next, true, cx);
+                    }
+                }
+                true
+            }
+            "escape" | "enter" if self.panel != "View Options" => {
+                self.active_slider = None;
+                cx.notify();
+                true
+            }
+            "enter" => {
+                self.active_slider = None;
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+    /// Floating zoom control over the main file panel while zooming.
+    pub fn zoom_bar(&self, i: usize, cx: &mut Cx) -> Option<AnyElement> {
+        if self.zoom_bar != Some(i) {
+            return None;
+        }
+        let t = look();
+        let p = &self.panes[i];
+        let icons = p.opts.mode == 0 && p.query.is_empty();
+        let (label, can_out, can_in, is_default) = if icons {
+            let size = p.opts.size.round() as u32;
+            (
+                format!("{size} px"),
+                p.opts.size > 40.5,
+                p.opts.size < 199.5,
+                (p.opts.size - 72.).abs() <= 0.5,
+            )
+        } else {
+            let pct = (self.settings.zoom * 100.).round() as u32;
+            (
+                format!("{pct}%"),
+                self.settings.zoom > settings::ZOOM_MIN + 0.01,
+                self.settings.zoom < settings::ZOOM_MAX - 0.01,
+                (self.settings.zoom - 1.0).abs() <= 0.01,
+            )
+        };
+        let (hover, pressed) = (t.hover, t.pressed);
+        let step_btn = |id: &'static str,
+                        icon: &'static str,
+                        cmd: &'static str,
+                        on: bool,
+                        tip_key: &'static str| {
+            row()
+                .id((id, i))
+                .role(Role::Button)
+                .aria_label(tr(tip_key))
+                .justify_center()
+                .size(px(22.))
+                .rounded_full()
+                .child(symbol(icon, 10., if on { t.ink } else { t.faint }))
+                .when(on, |d| {
+                    d.hover(move |s| s.bg(hover))
+                        .active(move |s| s.bg(pressed))
+                        .tooltip(tip(tr(tip_key)))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            app.activate(i, cx);
+                            app.run(cmd, w, cx)
+                        }))
+                })
+        };
+        let pill = row()
+            .id(("zoom-pill", i))
+            .occlude()
+            .h(px(30.))
+            .px(px(5.))
+            .gap(px(2.))
+            .rounded_full()
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.line)
+            .shadow_lg()
+            .font_family(t.theme.details)
+            .text_size(px(12.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                app.zoom_hovered = *hovered;
+                if *hovered {
+                    app.zoom_hide = None;
+                } else {
+                    app.schedule_zoom_hide(900, cx);
+                }
+            }))
+            .child(step_btn(
+                "zoom-out",
+                "minus",
+                "Smaller Icons",
+                can_out,
+                "Zoom Out",
+            ))
+            .child(
+                row()
+                    .id(("zoom-reset", i))
+                    .role(Role::Button)
+                    .aria_label(tr("Reset to Actual Size"))
+                    .justify_center()
+                    .min_w(px(48.))
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded_full()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if is_default { t.soft } else { t.ink })
+                    .when(!is_default, |d| {
+                        d.hover(move |s| s.bg(hover))
+                            .active(move |s| s.bg(pressed))
+                            .tooltip(tip(tr("Reset to Actual Size")))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                app.activate(i, cx);
+                                app.run("Actual Size", w, cx)
+                            }))
+                    })
+                    .child(label),
+            )
+            .child(step_btn(
+                "zoom-in",
+                "plus",
+                "Larger Icons",
+                can_in,
+                "Zoom In",
+            ));
+        Some(
+            div()
+                .absolute()
+                .bottom(px(14.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(theme::arrive(
+                    pill,
+                    ("zoom-bar", i),
+                    point(0., 6.),
+                    t.theme.quick,
+                ))
+                .into_any_element(),
+        )
     }
     /// "2 of 30 selected · 4 MB", what was just done, or what is going on.
     fn status(&self, i: usize) -> (String, &'static str) {
@@ -314,7 +729,8 @@ impl Browser {
         } else {
             parts.push(trf("%1$d of %2$d selected", &[&p.selected.len(), &n]));
             if p.picked.sized {
-                parts.push(platform::bytes(Some(p.picked.bytes)).to_string())
+                parts
+                    .push(platform::size_text(Some(p.picked.bytes), p.picked.estimated).to_string())
             }
         }
         if p.width >= 640.
@@ -329,7 +745,7 @@ impl Browser {
     fn trail(&self, i: usize, room: f32, w: &Window, cx: &mut Cx) -> AnyElement {
         let p = &self.panes[i];
         let t = look();
-        let b = &t.theme.bar;
+        let b = t.path_bar();
         let target = self.target(i);
         let strong = self.active == i || self.panes.len() == 1;
         let steps = steps(&target);
@@ -347,7 +763,7 @@ impl Browser {
                     FontWeight::NORMAL
                 };
                 let text = if named {
-                    text_width(&s.name, b.size, weight, t, w)
+                    text_width(&s.name, b.size, weight, &t, w)
                 } else {
                     0.
                 };
@@ -365,13 +781,14 @@ impl Browser {
             .take(folded + usize::from(first_too))
             .map(|s| s.path.clone())
             .collect();
+        let hover = t.hover;
         let mark = || {
             if b.slash {
                 row()
                     .w(px(CHEVRON))
                     .flex_shrink_0()
                     .justify_center()
-                    .text_color(t.faint)
+                    .text_color(t.soft)
                     .child("/")
             } else {
                 symbol_in(CHEVRON, "chevron.right", 7.5, t.soft)
@@ -408,7 +825,7 @@ impl Browser {
                         .flex_shrink_0()
                         .justify_center()
                         .rounded(px(b.step_corner))
-                        .hover(move |s| s.bg(t.hover))
+                        .hover(move |s| s.bg(hover))
                         .child("…")
                         .on_click(cx.listener(move |app, _, w, cx| {
                             app.activate(i, cx);
@@ -444,8 +861,6 @@ impl Browser {
                 .max_w(px(widths[j]))
                 .when_else(is_last, |d| d.min_w_0(), |d| d.flex_shrink_0())
                 .rounded(px(b.step_corner))
-                .when(b.plates, |d| d.bg(t.hover))
-                .hover(move |s| s.bg(if b.plates { t.pressed } else { t.hover }))
                 .text_color(color)
                 .when(is_last && strong, |d| d.font_weight(FontWeight::MEDIUM))
                 .when_some(step.symbol, |d, s| {
@@ -484,7 +899,11 @@ impl Browser {
                         app.go(path.clone(), cx)
                     }
                 }));
-            line = line.child(drag::target(crumb, step.path, cx))
+            line = line.child(drag::target(crumb, step.path, cx).highlight(
+                if b.plates { t.hover } else { rgba(0) },
+                if b.plates { t.pressed } else { t.hover },
+                false,
+            ))
         }
         let menu = target;
         line.child(
@@ -509,19 +928,26 @@ impl Browser {
         .into_any_element()
     }
     /// The path as text in place of its steps, with folders that match above.
-    fn path_editor(&self, cx: &mut Cx) -> AnyElement {
+    fn path_editor(&self, room: f32, cx: &mut Cx) -> AnyElement {
         let t = look();
-        let copied = self.clip.text;
+        // Keep the field usable in a narrow split pane.
+        let copied = self.clip.text && room >= if self.edit.missing { 340. } else { 260. };
         row()
             .relative()
             .flex_1()
             .min_w_0()
             .gap(px(6.))
-            .child(field(&self.input).h(px(20.)).flex_1().min_w_0())
-            .when(self.edit.missing, |d| {
+            .child(
+                field(&self.input)
+                    .h(px(20.))
+                    .flex_1()
+                    .min_w_0()
+                    .when(self.edit.missing, |d| d.border_color(t.danger)),
+            )
+            .when(self.edit.missing && room > 180., |d| {
                 d.child(
                     div()
-                        .text_color(rgb(0xE0383E))
+                        .text_color(t.danger)
                         .flex_shrink_0()
                         .child(tr("Not found")),
                 )
@@ -535,6 +961,7 @@ impl Browser {
             })
             .child(button(tr("Go"), "Accept", cx).h(px(20.)).text_size(px(11.)))
             .children((!self.edit.options.is_empty()).then(|| {
+                let hover = t.hover;
                 let above = !t.theme.bar.top;
                 let list = col()
                     .id("suggestions")
@@ -543,7 +970,7 @@ impl Browser {
                     .occlude()
                     .min_w(px(280.))
                     .p(px(4.))
-                    .rounded(px(9.))
+                    .rounded(theme::round(9.))
                     .bg(t.panel)
                     .border_1()
                     .border_color(t.line)
@@ -565,11 +992,11 @@ impl Browser {
                                     .h(px(24.))
                                     .px(px(7.))
                                     .gap(px(6.))
-                                    .rounded(px(5.))
+                                    .rounded(theme::round(5.))
                                     .text_size(px(12.))
                                     .text_color(if on { t.chosen } else { t.ink })
                                     .when(on, |d| d.bg(t.selection))
-                                    .when(!on, |d| d.hover(move |s| s.bg(t.hover)))
+                                    .when(!on, |d| d.hover(move |s| s.bg(hover)))
                                     .child(symbol(
                                         "folder",
                                         11.,
@@ -606,6 +1033,46 @@ impl Browser {
         }
     }
 }
+/// Converts a window-space pointer X into a normalized `0.0..=1.0` position
+/// along a slider whose 12 px thumb travels inside `track`.
+/// What a slider looks like: the way, how much of it is used, and the thumb.
+fn track(part: f32, width: f32, focused: bool) -> [Div; 3] {
+    let t = look();
+    let way = || div().h(px(3.)).rounded_full();
+    [
+        way().w_full().bg(t.pressed),
+        way()
+            .absolute()
+            .left_0()
+            .top(px(8.5))
+            .w(px(6. + part * (width - 12.)))
+            .bg(t.accent),
+        div()
+            .absolute()
+            .left(px(part * (width - 12.)))
+            .top(px(4.))
+            .size(px(12.))
+            .rounded_full()
+            .bg(rgb(0xFFFFFF))
+            .shadow_sm()
+            .when_else(
+                focused,
+                |d| d.border_2().border_color(t.accent),
+                |d| d.border_1().border_color(t.line),
+            ),
+    ]
+}
+pub fn slider_part(x: Pixels, track: Bounds<Pixels>) -> f32 {
+    let thumb = px(12.);
+    let usable = track.size.width - thumb;
+    if usable > px(0.) {
+        ((x - (track.left() + thumb / 2.)) / usable).clamp(0., 1.)
+    } else if track.size.width > px(0.) {
+        ((x - track.left()) / track.size.width).clamp(0., 1.)
+    } else {
+        0.
+    }
+}
 pub fn text_width(text: &str, size: f32, weight: FontWeight, t: &Look, w: &Window) -> f32 {
     let run = TextRun {
         len: text.len(),
@@ -631,6 +1098,27 @@ pub fn text_width(text: &str, size: f32, weight: FontWeight, t: &Look, w: &Windo
 mod tests {
     use super::*;
     #[::core::prelude::v1::test]
+    fn path_shape_keeps_themes_position_and_controls() {
+        for (id, theme) in theme::all().enumerate() {
+            for pill in [false, true] {
+                let look = theme::get(
+                    id,
+                    false,
+                    theme::Touches {
+                        pill_path: Some(pill),
+                        ..Default::default()
+                    },
+                );
+                let b = look.path_bar();
+                assert_eq!(b.top, theme.bar.top);
+                assert_eq!(b.corner == b.height / 2., pill, "{}", theme.name);
+                if pill {
+                    assert!(b.margin > 0. && b.height >= 32. && !b.line);
+                }
+            }
+        }
+    }
+    #[::core::prelude::v1::test]
     fn a_path_starts_close_to_you() {
         let h = home();
         assert_eq!(steps(&h.join("a/b")).len(), 3);
@@ -650,5 +1138,14 @@ mod tests {
         assert_eq!(fold(&widths, 200.), (2, false));
         assert_eq!(fold(&widths, 90.), (3, true));
         assert_eq!(fold(&widths[..1], 5.), (0, false));
+    }
+    #[::core::prelude::v1::test]
+    fn slider_position_aligns_with_thumb_centers_and_clamps() {
+        let track = Bounds::new(point(px(100.), px(20.)), size(px(130.), px(20.)));
+        assert_eq!(slider_part(px(80.), track), 0.);
+        assert_eq!(slider_part(px(106.), track), 0.);
+        assert!((slider_part(px(165.), track) - 0.5).abs() < 1e-4);
+        assert_eq!(slider_part(px(224.), track), 1.);
+        assert_eq!(slider_part(px(260.), track), 1.);
     }
 }

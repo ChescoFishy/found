@@ -77,11 +77,13 @@ impl Icons {
     }
 }
 
-/// Previews come in a few sizes and are scaled to fit, so resizing icons asks
-/// for a new one at most twice.
+/// Pictures come in a few sizes and are scaled to fit, so resizing icons seldom
+/// asks for new ones. macOS has drawings of their own for the smallest.
 fn drawn(side: f32) -> f32 {
     match side {
-        s if s <= 32. => s,
+        s if s <= 16. => 16.,
+        s if s <= 24. => 24.,
+        s if s <= 32. => 32.,
         s if s <= 64. => 64.,
         s if s <= 128. => 128.,
         _ => 200.,
@@ -145,8 +147,6 @@ impl Browser {
         } else {
             platform::extension(&e.name).to_lowercase()
         };
-        // An application's extension says nothing about its icon.
-        let shared = key(("type", &kind), size);
         let own = |what: &str| key((what, whole(&e.path), e.changed), size);
         let mut shown = None;
         let mut folder = Folder::Plain;
@@ -184,7 +184,7 @@ impl Browser {
         let t = theme::look();
         if e.is_folder()
             && folder != Folder::Own
-            && let Some(art) = theme::folder(t, side)
+            && let Some(art) = theme::folder(&t, side)
         {
             return div()
                 .relative()
@@ -194,23 +194,31 @@ impl Browser {
                 .when(folder == Folder::Locked, |d| d.child(lock(side)));
         }
         if shown.is_none() {
-            match self.known(shared) {
-                Some(k) => shown = k.picture.clone(),
-                None => {
-                    let sample = e.is_folder();
-                    let read = move || {
-                        let picture = if sample {
-                            platform::plain_folder(size)
-                        } else {
-                            platform::type_icon(&kind, size)
-                        };
-                        Some((picture?, Folder::Plain))
-                    };
-                    self.read_icon(shared, read, false, cx)
-                }
-            }
+            shown = self.shared(&kind, size, cx)
         }
         framed(shown, previewed, side)
+    }
+    /// The icon of everything with this ending, or of folders for "/".
+    fn shared(&mut self, kind: &str, size: f32, cx: &mut Cx) -> Option<Picture> {
+        let key = key(("type", kind), size);
+        if let Some(k) = self.known(key) {
+            return k.picture.clone();
+        }
+        let kind = kind.to_owned();
+        let read = move || {
+            let picture = if kind == "/" {
+                platform::plain_folder(size)
+            } else {
+                platform::type_icon(&kind, size)
+            };
+            Some((picture?, Folder::Plain))
+        };
+        self.read_icon(key, read, false, cx);
+        None
+    }
+    /// A folder like any other, for the previews of the themes.
+    pub fn sample_folder(&mut self, side: f32, cx: &mut Cx) -> Option<Picture> {
+        self.shared("/", drawn(side), cx)
     }
     /// The same for a file of which only the path is known.
     pub fn picture_at(&mut self, path: &Path, side: f32, cx: &mut Cx) -> Div {
@@ -224,7 +232,7 @@ impl Browser {
                 (None, Folder::Own)
             }
         };
-        match theme::folder(theme::look(), side).filter(|_| folder != Folder::Own) {
+        match theme::folder(&theme::look(), side).filter(|_| folder != Folder::Own) {
             Some(art) => div()
                 .size(px(side))
                 .flex_shrink_0()

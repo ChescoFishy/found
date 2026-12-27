@@ -16,9 +16,10 @@ async fn search(
     root: PathBuf,
     text: String,
     options: settings::Options,
+    hidden: listing::Hidden,
     tx: async_channel::Sender<Snapshot>,
 ) {
-    let engine = Search::start(&root, &text, options.hidden);
+    let engine = Search::start_with_hidden(&root, &text, hidden);
     let (notify, updates) = operations::notifier();
     engine.set_notifier(notify);
     while updates.recv().await.is_ok() {
@@ -92,8 +93,10 @@ impl Browser {
         p.opts = self.settings.get(&root);
         p.opts.mode = 1;
         p.columns = 1;
-        p.sizes = self.settings.sizes;
+        p.hidden = self.settings.hidden_for(p.opts);
+        p.sizes = self.settings.folder_sizes();
         let options = p.opts;
+        let hidden = p.hidden;
         let delay = cx.background_executor().timer(Duration::from_millis(45));
         p.search_task = Some(cx.spawn(async move |this, cx| {
             delay.await;
@@ -120,7 +123,7 @@ impl Browser {
             let (tx, rx) = async_channel::bounded(1);
             let _worker = cx
                 .background_executor()
-                .spawn(search(root, query, options, tx));
+                .spawn(search(root, query, options, hidden, tx));
             while let Ok(Snapshot { rows, index, done }) = rx.recv().await {
                 let current = this.update(cx, |app, cx| {
                     let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) else {
@@ -210,9 +213,11 @@ impl Browser {
             .px(px(11.))
             .gap(px(7.))
             .rounded_full()
-            .bg(t.button)
+            .bg(t.tool_fill())
             .border_1()
-            .border_color(if typing { t.accent } else { rgba(0) })
+            .border_color(rgba(0))
+            .when(t.theme.modern, theme::raised)
+            .when(typing, |d| d.border_color(t.accent))
             .cursor_text()
             .tooltip(tip(tr("Search this folder")))
             .child(symbol("magnifyingglass", 13., t.soft))

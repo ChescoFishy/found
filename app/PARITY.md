@@ -38,7 +38,7 @@ with what the window said, always on throwaway copies.
 24. Shortcuts, visits and views follow a folder that was renamed or moved
     elsewhere, also while the app was closed.
 25. Customizing the toolbar by dragging.
-26. The ten themes. All were looked at; Drift and Cyanotype were compared with
+26. The ten themes shared with the Swift app. All were looked at; Drift and Cyanotype were compared with
     Found side by side, light and dark.
 27. Settings and view options.
 28. Menus with their shortcuts, checkmarks and unavailable commands.
@@ -60,8 +60,9 @@ with what the window said, always on throwaway copies.
 10. View options that reach the folders inside, or all folders.
 11. Files on USB sticks: tests on images with exFAT and FAT32, not in the window.
 
-VoiceOver itself was never used, only the tree it reads. Pinching and scrolling
-were only tried with posted events, not on a trackpad.
+VoiceOver itself was never used, only the tree it reads. Pinching, scrolling,
+swiping back and forward and force clicks were only tried with made-up events,
+not on a trackpad.
 
 ## Missing or different (13)
 

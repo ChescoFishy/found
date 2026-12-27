@@ -93,6 +93,14 @@ pub fn bytes(n: Option<u64>) -> SharedString {
         sizes.entry(n).or_insert_with(|| print().into()).clone()
     })
 }
+pub fn size_text(n: Option<u64>, estimated: bool) -> SharedString {
+    let text = bytes(n);
+    if estimated && n.is_some() {
+        format!("> {text}").into()
+    } else {
+        text
+    }
+}
 pub fn language() -> String {
     NSLocale::preferredLanguages()
         .firstObject()

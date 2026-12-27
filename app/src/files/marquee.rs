@@ -33,6 +33,7 @@ impl Browser {
     /// The pointer moved: select what the rectangle now touches.
     pub fn sweep(&mut self, m: &mut Marquee, at: Point<Pixels>) {
         let density = self.settings.density;
+        let zoom = self.settings.zoom;
         let Some(p) = self.panes.get_mut(m.pane) else {
             return;
         };
@@ -51,7 +52,7 @@ impl Browser {
         let hit = if p.opts.mode == 0 {
             p.grid.inside([left, top, right, bottom], p.rows.len())
         } else {
-            let height = theme::row_height(density);
+            let height = theme::row_height_at(density, zoom);
             let first = ((top - 4.) / height).max(0.) as usize;
             let end = ((((bottom - 4.) / height).max(0.)) as usize + 1).min(p.rows.len());
             (first.min(end)..end).collect()

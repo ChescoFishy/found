@@ -108,7 +108,14 @@ impl Browser {
                         "Modified",
                         platform::date(e.modified, self.settings.dates).to_string(),
                     ),
-                ]
+                    (
+                        "Last Opened",
+                        platform::date(e.accessed, self.settings.dates).to_string(),
+                    ),
+                ];
+                if e.opens > 0 {
+                    d.facts.push(("Times Opened", e.opens.to_string()));
+                }
             }
             _ => d.title = locale::count(chosen.len()),
         }
@@ -189,9 +196,9 @@ impl Browser {
             .w(px(INSPECTOR))
             .flex_shrink_0()
             .h_full()
-            .bg(if t.id == 0 { t.list } else { t.window })
+            .bg(if t.theme.modern { t.list } else { t.window })
             .border_l_1()
-            .border_color(t.line)
+            .border_color(t.divider)
             .font_family(t.theme.details)
             .overflow_y_scroll();
         if d.title.is_empty() {
@@ -274,7 +281,12 @@ impl Browser {
         panel
             .p(px(16.))
             .gap(px(10.))
-            .child(pile)
+            .child(theme::arrive(
+                pile,
+                ("info-preview", self.pane().selected.revision),
+                point(0., 4.),
+                t.theme.quick,
+            ))
             .child(
                 div()
                     .text_center()

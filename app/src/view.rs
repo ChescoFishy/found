@@ -23,14 +23,26 @@ pub fn symbol_in(width: f32, name: &str, size: f32, color: Rgba) -> Div {
     symbol(name, size, color).w(px(width))
 }
 /// A push button as in dialogs. It runs a command by name.
-pub fn button(label: impl Into<SharedString>, cmd: &'static str, cx: &mut Cx) -> Stateful<Div> {
+pub fn button(label: impl Into<SharedString>, cmd: &'static str, cx: &mut Cx) -> theme::Highlight {
     let t = look();
+    let button = t.button;
     push(label.into(), cmd, cx)
-        .bg(t.button)
-        .hover(move |s| s.bg(t.pressed))
+        .active(move |s| s.bg(button))
+        .highlight(t.button, t.pressed, false)
 }
-/// Without its color, which gpui lets change only once under the pointer.
+/// Keep the label readable and remove the action while it is unavailable.
+pub fn disabled_button(label: impl Into<SharedString>, cmd: &'static str) -> theme::Highlight {
+    let t = look();
+    button_body(label.into(), cmd)
+        .aria_description(tr("Unavailable"))
+        .text_color(t.soft)
+        .highlight(t.button, t.button, false)
+}
+
 fn push(label: SharedString, cmd: &'static str, cx: &mut Cx) -> Stateful<Div> {
+    button_body(label, cmd).on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
+}
+fn button_body(label: SharedString, cmd: &'static str) -> Stateful<Div> {
     let t = look();
     row()
         .id(SharedString::from(cmd))
@@ -43,16 +55,14 @@ fn push(label: SharedString, cmd: &'static str, cx: &mut Cx) -> Stateful<Div> {
         .rounded_full()
         .text_color(t.ink)
         .text_size(px(13.))
-        .active(move |s| s.opacity(0.7))
         .child(label)
-        .on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
 }
 /// A framed field, for the one that is being typed in.
 pub fn field(input: &Entity<input::TextInput>) -> Div {
     let t = look();
     row()
         .px(px(5.))
-        .rounded(px(5.))
+        .rounded(theme::round(5.))
         .border_1()
         .border_color(t.accent)
         .bg(t.field)
@@ -64,21 +74,17 @@ pub fn main_button(
     label: impl Into<SharedString>,
     cmd: &'static str,
     cx: &mut Cx,
-) -> Stateful<Div> {
+) -> theme::Highlight {
     let t = look();
+    let accent = t.accent;
     push(label.into(), cmd, cx)
-        .bg(t.accent)
-        .text_color(on_accent(t))
-        .hover(move |s| s.opacity(0.9))
+        .active(move |s| s.bg(accent))
+        .text_color(t.on_accent)
+        .highlight(t.accent, t.accent_hover, false)
 }
 /// White or black, whichever reads better on the accent.
 pub fn on_accent(t: &theme::Look) -> Rgba {
-    let c = t.accent;
-    if 0.299 * c.r + 0.587 * c.g + 0.114 * c.b > 0.62 {
-        rgb(0x000000)
-    } else {
-        rgb(0xFFFFFF)
-    }
+    t.on_accent
 }
 /// The words that show up while the pointer rests on something.
 pub struct Tip(pub SharedString);
@@ -93,7 +99,7 @@ impl Render for Tip {
             .border_1()
             .border_color(t.line)
             .shadow_md()
-            .rounded(px(5.))
+            .rounded(theme::round(5.))
             .px(px(7.))
             .py(px(3.))
             .child(self.0.clone())
@@ -104,9 +110,20 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
+/// Which slider currently holds keyboard focus for arrow-key adjustments.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slider {
+    IconSize(Option<usize>),
+    Zoom,
+    RowContrast,
+    Gradient,
+}
+
 /// What the pointer holds on to between pressing and letting go.
 #[derive(Clone)]
 pub enum Grab {
+    /// The strip at the top, which moves the window.
+    Window,
     Sidebar,
     /// The line between two panes.
     Split,
@@ -115,6 +132,9 @@ pub enum Grab {
     Column(usize, f32, f32),
     Marquee(Box<files::Marquee>),
     IconSize(Bounds<Pixels>),
+    Zoom(Bounds<Pixels>),
+    /// One of the sliders in steps.
+    Level(Slider, Bounds<Pixels>),
     /// The thumb of a scroll bar and how far from its top it was grabbed.
     Scroll(UniformListScrollHandle, f32),
 }
@@ -124,22 +144,22 @@ pub const INSPECTOR: f32 = 245.;
 
 impl Browser {
     pub fn side_width(&self) -> f32 {
-        if self.sidebar {
-            self.settings
-                .side_width
-                .clamp(*SIDEBAR.start(), *SIDEBAR.end())
-        } else {
-            0.
-        }
+        (self.full_side_width() * self.side_open).round()
+    }
+    pub fn full_side_width(&self) -> f32 {
+        self.settings
+            .side_width
+            .clamp(*SIDEBAR.start(), *SIDEBAR.end())
+    }
+    fn info_width(&self) -> f32 {
+        (INSPECTOR * self.info_open).round()
     }
     fn inspects(&self, w: &Window) -> bool {
         self.inspector && f32::from(w.viewport_size().width) > 720.
     }
     /// How wide each pane is. Everything in a pane is laid out from this.
     fn pane_widths(&self, w: &Window) -> [f32; 2] {
-        let room = f32::from(w.viewport_size().width)
-            - self.side_width()
-            - if self.inspects(w) { INSPECTOR } else { 0. };
+        let room = f32::from(w.viewport_size().width) - self.side_width() - self.info_width();
         if self.panes.len() < 2 {
             return [room, 0.];
         }
@@ -155,6 +175,14 @@ impl Browser {
         }
         let x = f32::from(e.position.x);
         match grab {
+            Grab::Window => {
+                // macOS takes over from here, and may keep the release.
+                self.grab = None;
+                if !w.is_fullscreen() {
+                    w.start_window_move()
+                }
+                return;
+            }
             Grab::Sidebar => self.settings.side_width = x.clamp(*SIDEBAR.start(), *SIDEBAR.end()),
             Grab::Split => {
                 let [a, b] = self.pane_widths(w);
@@ -174,17 +202,26 @@ impl Browser {
                 self.sweep(&mut m, e.position);
                 self.grab = Some(Grab::Marquee(m))
             }
-            Grab::IconSize(track) => {
-                let part = (e.position.x - track.left()) / track.size.width;
+            Grab::IconSize(track) if track.size.width > px(0.) => {
+                let part = bar::slider_part(e.position.x, track);
                 self.resize_icons(settings::size_at(part), cx)
             }
+            Grab::Zoom(track) if track.size.width > px(0.) => {
+                let part = bar::slider_part(e.position.x, track);
+                self.set_zoom(settings::zoom_at(part), false, cx)
+            }
+            Grab::Level(slider, track) if track.size.width > px(0.) => {
+                let part = bar::slider_part(e.position.x, track);
+                self.set_level(slider, theme::level_at(part), false, cx)
+            }
+            Grab::IconSize(_) | Grab::Zoom(_) | Grab::Level(..) => {}
             Grab::Scroll(list, from) => files::scroll_to(&list, e.position.y, from),
         }
         cx.notify()
     }
     fn let_go(&mut self, cx: &mut Cx) {
         match self.grab.take() {
-            Some(Grab::Sidebar) => self.save(cx),
+            Some(Grab::Sidebar | Grab::Zoom(_) | Grab::Level(..)) => self.save(cx),
             Some(Grab::Column(..)) => {
                 let columns = self.pane().opts.columns;
                 self.change_view(cx, |o| o.columns = columns)
@@ -193,6 +230,47 @@ impl Browser {
             _ => {}
         }
         cx.notify()
+    }
+    /// Window-wide drag and slider-focus listeners that still fire over
+    /// `.occlude()` overlays (like View Options or dialogs) and outside window bounds.
+    fn grab_events(&self, cx: &mut Cx) -> impl IntoElement {
+        let on_move = cx.listener(|app, e: &MouseMoveEvent, w, cx| {
+            if app.grab.is_some() {
+                app.dragged(e, w, cx);
+            }
+        });
+        let on_up = cx.listener(|app, e: &MouseUpEvent, _, cx| {
+            if e.button == MouseButton::Left && app.grab.is_some() {
+                app.let_go(cx);
+            }
+        });
+        let on_down = cx.listener(|app, _: &MouseDownEvent, _, cx| {
+            if app.active_slider.take().is_some() {
+                cx.notify();
+            }
+        });
+        canvas(
+            |_, _, _| {},
+            move |_, _, w, _| {
+                w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Capture {
+                        on_move(e, w, cx);
+                    }
+                });
+                w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Capture {
+                        on_up(e, w, cx);
+                    }
+                });
+                w.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Capture {
+                        on_down(e, w, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
     /// A thin place to take hold of, over the line between two parts.
     fn handle(&self, id: &'static str, left: f32, grab: Grab, cx: &mut Cx) -> Stateful<Div> {
@@ -213,9 +291,24 @@ impl Browser {
             )
     }
 }
+/// Holding this moves the window. macOS is told to leave it to the app, or it
+/// would also move when something in the strip is dragged.
+pub fn moves_window(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
+    cell.window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _, _, _| app.grab = Some(Grab::Window)),
+        )
+        .on_click(|e, w, _| {
+            if e.click_count() == 2 {
+                w.titlebar_double_click()
+            }
+        })
+}
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        let t = theme::apply(self.settings.theme, w);
+        let t = theme::apply(self.settings.theme, self.settings.touches, w);
+        theme::begin_frame(self.settings.still, cx);
         self.front = w.is_window_active();
         self.icons.draw();
         let full = Some(w.is_fullscreen());
@@ -236,27 +329,27 @@ impl Render for Browser {
             .on_key_down(
                 cx.listener(|app, e, w, cx| platform::timing::part("Key", || app.key(e, w, cx))),
             )
-            .on_mouse_move(cx.listener(Self::dragged))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|app, _, _, cx| {
-                    if app.grab.is_some() {
-                        app.let_go(cx)
-                    }
-                }),
-            );
-        if self.panel.is_empty() && !self.focus.is_focused(w) {
+            .child(self.grab_events(cx));
+        let typing_filter =
+            self.page == Some("Shortcuts") && self.input.focus_handle(cx).is_focused(w);
+        if self.panel.is_empty() && !typing_filter && !self.focus.is_focused(w) {
             w.focus(&self.focus, cx)
         }
         for p in &mut self.panes {
             p.pick()
         }
         platform::timing::part("Menus", || self.sync_menus(w, cx));
+        self.prepare_editor();
         if let Some(page) = self.page {
             return base
-                .child(self.settings_window(page, cx))
+                .child(self.settings_window(page, w, cx))
                 .children(self.floating(w, cx));
         }
+        if !cx.has_active_drag() {
+            self.shelf_preview = None;
+        }
+        self.side_open = theme::opening("sidebar-slide", self.sidebar, w);
+        self.info_open = theme::opening("info-slide", self.inspects(w), w);
         self.dress(w);
         self.rename_made(w, cx);
         let widths = self.pane_widths(w);
@@ -277,22 +370,52 @@ impl Render for Browser {
         let panes: Vec<_> = (0..self.panes.len())
             .map(|i| self.pane_view(i, w, cx))
             .collect();
-        let sidebar = self.sidebar.then(|| self.side(w, cx).into_any_element());
+        let sidebar = (side > 0.).then(|| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .w(px(side))
+                .h_full()
+                .overflow_hidden()
+                .opacity(self.side_open)
+                .child(self.side(w, cx))
+        });
         base.flex()
-            .bg(theme::background())
-            .on_pinch(cx.listener(|app, e: &PinchEvent, _, cx| {
-                let size = app.pane().opts.size;
-                app.resize_icons(size * (1. + e.delta), cx)
-            }))
+            .bg(t.window)
+            // The buttons at the side of a mouse, and a swipe with three fingers.
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|app, _, w, cx| app.run("Back", w, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|app, _, w, cx| app.run("Forward", w, cx)),
+            )
             .children(sidebar)
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    // There only the sidebar lets the desktop through.
+                    .when(t.theme.modern, |d| d.bg(t.bar))
                     .child(self.toolbar(w, cx))
-                    .when(self.needs_strip(w), |d| d.child(self.search_strip(cx)))
-                    .when(self.shows_tabs(), |d| d.child(self.tab_bar(cx)))
+                    .when(self.needs_strip(w), |d| {
+                        d.child(theme::arrive(
+                            self.search_strip(cx),
+                            "search-strip",
+                            point(0., -5.),
+                            t.theme.quick,
+                        ))
+                    })
+                    .when(self.shows_tabs(), |d| {
+                        d.child(theme::arrive(
+                            self.tab_bar(cx),
+                            "tab-strip",
+                            point(0., -4.),
+                            t.theme.quick,
+                        ))
+                    })
                     .child(
                         div()
                             .relative()
@@ -304,14 +427,35 @@ impl Render for Browser {
                             .when(self.panes.len() == 2, |d| {
                                 d.child(self.handle("split", split - side, Grab::Split, cx))
                             })
-                            .when(self.inspects(w), |d| d.child(self.inspector_panel(cx))),
+                            .when(self.info_width() > 0., |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_shrink_0()
+                                        .w(px(self.info_width()))
+                                        .h_full()
+                                        .opacity(self.info_open)
+                                        .overflow_hidden()
+                                        .child(self.inspector_panel(cx)),
+                                )
+                            }),
                     ),
             )
-            .when(self.sidebar, |d| {
+            .child(
+                div()
+                    .absolute()
+                    .left(px(if w.is_fullscreen() { 12. } else { 95. }))
+                    .top(px(
+                        (self.top() - if t.theme.compact { 28. } else { 36. }) / 2.
+                    ))
+                    .child(self.side_button(cx)),
+            )
+            .when(self.side_open == 1., |d| {
                 d.child(self.handle("side-edge", side, Grab::Sidebar, cx))
             })
-            .children(self.progress(cx))
+            .children(self.progress(w, cx))
             .children(self.floating(w, cx))
+            .children(self.shelf_drop_box(w, cx))
     }
 }
 impl Browser {
@@ -348,24 +492,56 @@ impl Browser {
     }
     /// Dialogs, popovers and the palette. What is typed in place has none.
     fn floating(&self, w: &Window, cx: &mut Cx) -> Vec<AnyElement> {
-        let still = self.settings.still;
         let quick = look().theme.quick;
-        let layer = |id: &'static str| div().id(id).absolute().inset_0().occlude();
+        // The window can still be moved by its top with something over it. The
+        // sheet for the toolbar begins below that.
+        let top = match self.page {
+            Some(_) => 30.,
+            None if self.panel == "Customize Toolbar" => 0.,
+            None => self.top(),
+        };
+        let hold = |cx: &mut Cx| {
+            let strip = div().id("window-top").absolute().top_0().left_0().right_0();
+            moves_window(strip, cx).h(px(top))
+        };
+        let layer = |id: &'static str, cx: &mut Cx| {
+            let all = div().id(id).absolute().inset_0().occlude();
+            all.child(hold(cx))
+        };
         let dim = rgba(0x000000_33);
         let mut all = vec![];
+        // Keep the sheet mounted while editing its name or icon. Closing the
+        // popover should neither reset its scrolling nor replay its entrance.
+        if self.page.is_none()
+            && (self.panel == "Edit Sidebar"
+                || self.custom.in_editor()
+                    && matches!(self.panel, "Sidebar Name" | "Icon and Color"))
+        {
+            let sheet = div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(self.editor_sheet(cx));
+            all.push(
+                layer("shade", cx)
+                    .bg(dim)
+                    .child(theme::arrive(sheet, "Edit Sidebar", point(0., 6.), quick))
+                    .into_any_element(),
+            );
+        }
         match self.panel {
             "" | "Find" | "Rename" | "Go to Folder" => {}
-            "Sidebar Name" if !self.custom.in_editor() => {}
+            "Sidebar Name" | "Edit Sidebar" => {}
             "Command Palette" => {
                 let card = theme::arrive(
                     div().child(self.dialog(w, cx)),
                     self.panel,
                     point(0., -8.),
                     quick,
-                    still,
                 );
                 // As high as macOS puts Spotlight.
-                let layer = layer("palette").flex().justify_center().items_start();
+                let layer = layer("palette", cx).flex().justify_center().items_start();
                 all.push(layer.pt(px(76.)).child(card).into_any_element())
             }
             "View Options" => {
@@ -374,33 +550,20 @@ impl Browser {
                     self.panel,
                     point(0., 6.),
                     quick,
-                    still,
                 );
                 all.push(
-                    layer("popover")
+                    layer("popover", cx)
                         .on_any_mouse_down(cx.listener(|app, _, w, cx| app.dismiss(w, cx)))
                         .child(self.by_the_bar(card, w))
                         .into_any_element(),
                 )
             }
             "Icon and Color" => {
-                if self.custom.in_editor() {
-                    all.push(
-                        layer("shade")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(dim)
-                            .child(self.editor_sheet(cx))
-                            .into_any_element(),
-                    )
-                }
                 let card = theme::arrive(
                     div().child(self.dialog(w, cx)),
                     self.panel,
                     point(-6., 0.),
                     quick,
-                    still,
                 );
                 let place = anchored()
                     .position(self.custom.at() + point(px(12.), px(-20.)))
@@ -411,7 +574,7 @@ impl Browser {
                             .child(card),
                     );
                 all.push(
-                    layer("popover")
+                    layer("popover", cx)
                         .on_any_mouse_down(cx.listener(|app, _, w, cx| app.close_look(w, cx)))
                         .child(place)
                         .into_any_element(),
@@ -419,11 +582,6 @@ impl Browser {
             }
             _ => {
                 let bar = self.panel == "Customize Toolbar";
-                // Naming something in the editor leaves the editor as it is.
-                let key = match self.panel {
-                    "Sidebar Name" => "Edit Sidebar",
-                    panel => panel,
-                };
                 let card = theme::arrive(
                     div()
                         .size_full()
@@ -433,13 +591,12 @@ impl Browser {
                         .when(!bar, |d| d.items_center())
                         .when(bar, |d| d.items_start())
                         .child(self.dialog(w, cx)),
-                    key,
+                    self.panel,
                     point(0., 6.),
                     quick,
-                    still,
                 );
                 all.push(
-                    layer("shade")
+                    layer("shade", cx)
                         .flex()
                         .justify_center()
                         .bg(dim)
@@ -456,39 +613,66 @@ impl Browser {
         }
         all
     }
+    /// Distance from the top or bottom of the window to View Options.
+    /// The card also uses this to keep its scrolling area inside the window.
+    pub fn view_options_offset(&self, w: &Window) -> f32 {
+        let bar = look().path_bar();
+        let height = if self.shows_bar(self.active) {
+            bar.height + 2. * bar.margin + 6.
+        } else {
+            8.
+        };
+        if bar.top {
+            let tabs = if self.shows_tabs() { 34. } else { 0. };
+            let search = if self.needs_strip(w) { 38. } else { 0. };
+            self.top() + tabs + search + height
+        } else {
+            height
+        }
+    }
     /// The view options stand over the button that opens them.
     fn by_the_bar(&self, card: AnyElement, w: &Window) -> Div {
-        let bar = &look().theme.bar;
         let widths = self.pane_widths(w);
         let edge = self.side_width() + widths[..=self.active].iter().sum::<f32>();
-        let slider = self.pane().opts.mode == 0 && self.pane().query.is_empty();
-        let height = bar.height + 2. * bar.margin + 6.;
-        let right = f32::from(w.viewport_size().width) - edge;
+        let slider = self.shows_bar(self.active)
+            && self.pane().opts.mode == 0
+            && self.pane().query.is_empty()
+            && widths[self.active] >= 400.;
+        let width = f32::from(w.viewport_size().width);
+        let right = width - edge + if slider { 60. } else { 8. };
+        let offset = px(self.view_options_offset(w));
         div()
             .absolute()
-            .right(px((right + if slider { 60. } else { 8. }).max(8.)))
-            .map(|d| {
-                if bar.top {
-                    let tabs = if self.shows_tabs() { 36. } else { 0. };
-                    d.top(px(self.top() + tabs + height))
-                } else {
-                    d.bottom(px(height))
-                }
-            })
+            // In a narrow left pane the 390-point card can extend into its neighbor.
+            .right(px(right.clamp(8., (width - 398.).max(8.))))
+            .when_else(
+                look().theme.bar.top,
+                |d| d.top(offset),
+                |d| d.bottom(offset),
+            )
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(card)
     }
+    /// Whether a pane has its strip with the path. Turned off it still comes
+    /// back for as long as it has something to ask or to say.
+    pub fn shows_bar(&self, i: usize) -> bool {
+        look().bar_shown
+            || self.active == i && (self.panel == "Go to Folder" || self.message.is_some())
+    }
     /// One pane: its files and, below or above them, its bar.
-    fn pane_view(&mut self, i: usize, w: &Window, cx: &mut Cx) -> AnyElement {
+    fn pane_view(&mut self, i: usize, w: &mut Window, cx: &mut Cx) -> AnyElement {
         // Gathered files wait in the pane they would go to.
-        let shelf = self.shelf > 0 && self.active == i;
-        let shelf = shelf.then(|| self.shelf_bar(cx).into_any_element());
+        let shelf = (self.shelf > 0 && self.active == i).then(|| {
+            self.shelf_bar(self.pane_widths(w)[i], cx)
+                .into_any_element()
+        });
         let p = &self.panes[i];
         let t = look();
-        let bar = self.pane_bar(i, w, cx);
+        let strip = t.path_bar();
+        let shows_bar = self.shows_bar(i);
+        let bar = shows_bar.then(|| self.pane_bar(i, w, cx));
         let files = self.body(i, cx);
         let from = match p.heading {
-            _ if p.arrival == 0 => 0.,
             Heading::Inward => t.theme.travel,
             Heading::Outward => -t.theme.travel,
             Heading::Elsewhere => 0.,
@@ -498,39 +682,34 @@ impl Browser {
             .flex_1()
             .min_h_0()
             .m(px(t.theme.margin))
-            .when(t.theme.bar.top, |d| d.mt_0())
-            .when(!t.theme.bar.top && t.theme.bar.margin == 0., |d| {
-                d.when(t.theme.margin > 0., |d| d.mb(px(t.theme.margin / 2.)))
+            .when(strip.top && shows_bar, |d| d.mt_0())
+            .when(shows_bar && !strip.top && shelf.is_none(), |d| {
+                if strip.margin > 0. {
+                    d.mb_0()
+                } else if t.theme.margin > 0. {
+                    d.mb(px(t.theme.margin / 2.))
+                } else {
+                    d
+                }
             })
             .rounded(px(t.theme.corner))
             .overflow_hidden()
             .bg(t.list)
             .when(t.theme.outlined, |d| d.border_1().border_color(t.line))
-            .when_some(t.fade, |d, [middle, end]| {
-                d.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(theme::over(t.list, middle), 0.),
-                    linear_color_stop(theme::over(t.list, end), 1.),
-                ))
-            })
             .child(theme::arrive(
                 files,
-                ("arrival", (p.arrival << 1) + i as u64),
+                (
+                    "arrival",
+                    (p.arrival << 3) | ((p.opts.mode as u64) << 1) | i as u64,
+                ),
                 point(from, 0.),
                 t.theme.standard,
-                self.settings.still,
             ));
         let files = files.into_any_element();
-        let parts: Vec<_> = if t.theme.bar.top {
-            [Some(bar), Some(files), shelf]
-                .into_iter()
-                .flatten()
-                .collect()
+        let parts: Vec<_> = if strip.top {
+            [bar, Some(files), shelf].into_iter().flatten().collect()
         } else {
-            [Some(files), shelf, Some(bar)]
-                .into_iter()
-                .flatten()
-                .collect()
+            [Some(files), shelf, bar].into_iter().flatten().collect()
         };
         col()
             .id(("pane", i))
@@ -540,18 +719,36 @@ impl Browser {
             .flex_shrink_0()
             .min_w_0()
             .h_full()
-            .when(i == 1, |d| d.border_l_1().border_color(t.line))
+            .when(i == 1, |d| d.border_l_1().border_color(t.divider))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, _, _, cx| app.activate(i, cx)),
             )
+            .on_any_mouse_down(cx.listener(move |app, e: &MouseDownEvent, w, cx| {
+                if matches!(e.button, MouseButton::Navigate(_)) {
+                    app.leave_field(w, cx);
+                    app.activate(i, cx)
+                }
+            }))
+            .relative()
             .children(parts)
+            // The bar says which of two panes has the keyboard. Without it:
+            .when(
+                !shows_bar && self.panes.len() == 2 && self.active == i,
+                |d| {
+                    let mark = div().absolute().top_0().left_0().right_0();
+                    d.child(mark.h(px(2.)).bg(t.accent))
+                },
+            )
             .into_any_element()
     }
     pub fn activate(&mut self, i: usize, cx: &mut Cx) {
         if self.active != i && i < self.panes.len() {
             if self.panel == "Find" {
                 self.panel = ""
+            }
+            if matches!(self.active_slider, Some(Slider::IconSize(Some(other))) if other != i) {
+                self.active_slider = None;
             }
             self.active = i;
             self.free_space(cx);

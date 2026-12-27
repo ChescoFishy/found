@@ -4,14 +4,23 @@ use super::*;
 use locale::trf;
 use view::{button, col, row, symbol};
 
-pub const PAGES: [(&str, &str); 5] = [
+pub const PAGES: [(&str, &str); 6] = [
     ("General", "gearshape"),
     ("Views", "square.grid.2x2"),
     ("Files", "doc"),
     ("Sidebar", "sidebar.leading"),
+    ("Shortcuts", "keyboard"),
     ("Themes", "paintpalette"),
 ];
-const LABEL: f32 = 190.;
+
+fn sort_direction_words(field: usize) -> [(&'static str, bool); 2] {
+    match field {
+        0 | 4 => [("A to Z", true), ("Z to A", false)],
+        3 => [("Largest first", false), ("Smallest first", true)],
+        6 => [("Most first", false), ("Fewest first", true)],
+        _ => [("Newest first", false), ("Oldest first", true)],
+    }
+}
 
 /// The window is as high as its page, like every settings window of macOS.
 fn as_high_as_needed() -> impl IntoElement {
@@ -19,7 +28,13 @@ fn as_high_as_needed() -> impl IntoElement {
     const REST: f32 = 30. + 57. + 40.;
     let measure = |b: Bounds<Pixels>, w: &mut Window, cx: &mut App| {
         let now = w.viewport_size();
-        let height = (b.size.height + px(REST)).clamp(px(200.), px(760.)).ceil();
+        // AppKit keeps the top edge fixed when resizing. Scroll long pages
+        // before their last controls slip behind the Dock or off screen.
+        let limit = w.display(cx).map_or(px(760.), |display| {
+            let visible = display.visible_bounds();
+            (visible.bottom() - w.bounds().top() - px(8.)).clamp(px(200.), px(760.))
+        });
+        let height = (b.size.height + px(REST)).ceil().clamp(px(200.), limit);
         if (now.height - height).abs() > px(1.) {
             w.defer(cx, move |w, _| w.resize(size(now.width, height)))
         }
@@ -34,11 +49,11 @@ impl Browser {
         self.save(cx);
         cx.notify()
     }
-    pub fn settings_window(&self, page: &'static str, cx: &mut Cx) -> AnyElement {
+    pub fn settings_window(&mut self, page: &'static str, w: &Window, cx: &mut Cx) -> AnyElement {
         let t = theme::look();
         let tabs = PAGES.map(|(name, icon)| {
             let on = name == page;
-            let color = if on { t.accent } else { t.soft };
+            let color = if on { t.accent_text } else { t.soft };
             col()
                 .id(name)
                 .role(Role::Tab)
@@ -50,35 +65,37 @@ impl Browser {
                 .min_w(px(66.))
                 .h(px(48.))
                 .px(px(6.))
-                .rounded(px(8.))
-                .when(on, |d| d.bg(t.pressed))
-                .hover(move |s| s.bg(t.hover))
+                .rounded(theme::round(8.))
                 .text_size(px(11.))
                 .text_color(color)
                 .child(symbol(icon, 17., color))
                 .child(tr(name))
                 .on_click(cx.listener(move |app, _, w, cx| {
+                    app.leave_field(w, cx);
+                    app.hotkeys.cancel();
+                    app.active_slider = None;
                     app.page = Some(name);
+                    if name == "Shortcuts" {
+                        app.prepare_shortcuts_page(cx);
+                    }
                     w.set_window_title(&tr(name));
                     cx.notify()
                 }))
+                .highlight(rgba(0), if on { t.pressed } else { t.hover }, on)
         });
         let body = match page {
             "General" => self.general(cx).into_any_element(),
-            "Views" => self
-                .view_form(LABEL, self.settings.base, cx)
-                .gap()
-                .note(tr("For all folders without their own settings."))
-                .into_any_element(),
+            "Views" => self.views_page(cx).into_any_element(),
             "Files" => self.files_page(cx).into_any_element(),
-            "Sidebar" => self.sidebar_page(cx).into_any_element(),
+            "Sidebar" => self.sidebar_editor(cx).into_any_element(),
+            "Shortcuts" => self.shortcuts_page(w, cx).into_any_element(),
             _ => self.theme_picker(cx).into_any_element(),
         };
         col()
             .size_full()
             .bg(t.panel)
             .child(
-                div()
+                view::moves_window(div().id("settings-top"), cx)
                     .h(px(30.))
                     .w_full()
                     .flex_shrink_0()
@@ -86,7 +103,6 @@ impl Browser {
                     .items_center()
                     .justify_center()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .window_control_area(WindowControlArea::Drag)
                     .child(tr(page)),
             )
             .child(
@@ -108,7 +124,12 @@ impl Browser {
                     .overflow_y_scroll()
                     .px(px(26.))
                     .py(px(20.))
-                    .child(div().relative().child(body).child(as_high_as_needed())),
+                    .child(theme::arrive(
+                        div().relative().child(body).child(as_high_as_needed()),
+                        page,
+                        point(0., 4.),
+                        t.theme.quick,
+                    )),
             )
             .into_any_element()
     }
@@ -118,7 +139,7 @@ impl Browser {
             let home = home();
             let now = app.settings.start.clone();
             let mut folders = vec![
-                (tr("The last folder used"), None),
+                (tr("Last used folder"), None),
                 (tr("Home"), Some(home.clone())),
             ];
             for place in ["Desktop", "Documents", "Downloads"] {
@@ -146,16 +167,13 @@ impl Browser {
         };
         let tabs = |app: &Browser| {
             let fresh = app.settings.fresh_tabs;
-            [
-                ("The folder on show", false),
-                ("The same as new windows", true),
-            ]
-            .map(|(title, value)| {
-                choice(tr(title), fresh == value, move |app, _, cx| {
-                    app.set(cx, |s| s.fresh_tabs = value)
+            [("Current folder", false), ("Same as new windows", true)]
+                .map(|(title, value)| {
+                    choice(tr(title), fresh == value, move |app, _, cx| {
+                        app.set(cx, |s| s.fresh_tabs = value)
+                    })
                 })
-            })
-            .into()
+                .into()
         };
         let changes = |app: &Browser| {
             let all = app.settings.everywhere;
@@ -171,7 +189,8 @@ impl Browser {
             .into()
         };
         let own = s.own_views();
-        Form::new(LABEL)
+        Form::default()
+            .section(tr("Startup & Windows"))
             .row(
                 tr("New windows open:"),
                 row().child(menu_button("start", start, self, cx)),
@@ -180,77 +199,51 @@ impl Browser {
                 tr("New tabs open:"),
                 row().child(menu_button("tabs", tabs, self, cx)),
             )
-            .row(
-                tr("At launch:"),
-                checkbox(
-                    "restore",
-                    tr("Reopen windows and tabs from last time"),
-                    !s.no_restore,
-                    cx,
-                    |app, _, cx| {
-                        app.set(cx, |s| s.no_restore = !s.no_restore);
-                        session::Windows::save_all(cx)
-                    },
-                ),
+            .toggle(
+                "restore",
+                tr("Reopen windows and tabs from last time"),
+                !s.no_restore,
+                cx,
+                |app, _, cx| {
+                    app.set(cx, |s| s.no_restore = !s.no_restore);
+                    session::Windows::save_all(cx)
+                },
             )
-            .row(
-                tr("Tabs:"),
-                checkbox(
-                    "tab-bar",
-                    tr("Always show the tab bar"),
-                    !s.hide_tabs,
-                    cx,
-                    |app, _, cx| app.set(cx, |s| s.hide_tabs = !s.hide_tabs),
-                ),
+            .toggle(
+                "tab-bar",
+                tr("Always show the tab bar"),
+                !s.hide_tabs,
+                cx,
+                |app, _, cx| app.set(cx, |s| s.hide_tabs = !s.hide_tabs),
             )
-            .gap()
+            .section(tr("Folder Settings"))
             .row(
                 tr("When you change the view:"),
                 row().child(menu_button("changes", changes, self, cx)),
             )
-            .note(tr(
-                "Folders with their own settings always keep them. Press ⌘J in a folder to see and change them.",
-            ))
+            .note(tr("Press ⌘J to change the view for one folder."))
             .when(own > 0, |f| {
                 let text = if own == 1 {
                     tr("1 folder has its own settings")
                 } else {
                     trf("%d folders have their own settings", &[&own])
                 };
-                f.status(String::new(), text, tr("Forget All"), "Forget All", cx)
+                f.status(String::new(), text, tr("Reset Views"), "Forget All", cx)
             })
-            .gap()
+            .section(tr("Interface"))
+            .toggle(
+                "motion",
+                tr("Animate changes"),
+                !s.still,
+                cx,
+                |app, _, cx| app.set(cx, |s| s.still = !s.still),
+            )
             .row(
-                tr("Motion:"),
-                checkbox("motion", tr("Animate changes"), !s.still, cx, |app, _, cx| {
-                    app.set(cx, |s| s.still = !s.still)
-                }),
-            )
-            .status(
                 tr("Toolbar:"),
-                tr("Buttons, order and labels"),
-                tr("Customize…"),
-                "Customize Toolbar…",
-                cx,
+                row().child(button(tr("Customize Toolbar…"), "Customize Toolbar…", cx)),
             )
     }
-    fn sidebar_page(&self, cx: &mut Cx) -> Form {
-        Form::new(LABEL)
-            .row(tr("Icon size:"), row().child(self.size_button(cx)))
-            .row(tr("Most Used:"), row().child(self.used_button(cx)))
-            .status(
-                tr("Sections and folders:"),
-                String::new(),
-                tr("Edit Sidebar…"),
-                "Edit Sidebar…",
-                cx,
-            )
-            .note(tr(
-                "You can also right-click anything in the sidebar, or drag it to another place.",
-            ))
-    }
-    fn files_page(&self, cx: &mut Cx) -> Form {
-        let s = &self.settings;
+    fn views_page(&self, cx: &mut Cx) -> Form {
         let rows = |app: &Browser| {
             let now = app.settings.density;
             [("Compact", -1), ("Standard", 0), ("Comfortable", 1)]
@@ -261,6 +254,124 @@ impl Browser {
                 })
                 .into()
         };
+        let o = self.settings.base;
+        let modes = ["square.grid.2x2", "list.bullet", "rectangle.split.3x1"];
+        let modes = (0..3).map(|i| (MODES[i], modes[i], o.mode == i)).collect();
+        let sorts = move |app: &Browser| {
+            let now = app.settings.base.sort.0;
+            context::SORT
+                .map(|name| {
+                    let n = FIELDS.iter().position(|f| *f == name).unwrap();
+                    choice(tr(name), now == n, move |app, _, cx| {
+                        app.change_view(cx, |o| o.sort = (n, n == 0 || n == 4))
+                    })
+                })
+                .into()
+        };
+        let directions = move |app: &Browser| {
+            let (n, up) = app.settings.base.sort;
+            sort_direction_words(n)
+                .map(|(title, value)| {
+                    choice(tr(title), up == value, move |app, _, cx| {
+                        app.change_view(cx, |o| o.sort.1 = value)
+                    })
+                })
+                .into()
+        };
+        let ids = ["", "modified", "created", "size", "kind", "opened", "opens"];
+        let col_check = |field: usize, cx: &mut Cx| {
+            let on = o.columns.iter().any(|c| c.field == field && c.on);
+            div().w(px(170.)).flex_shrink_0().child(checkbox(
+                ids[field],
+                tr(FIELDS[field]),
+                on,
+                cx,
+                move |app, _, cx| app.change_view(cx, |o| o.toggle(field)),
+            ))
+        };
+        let pairs = [(1, 2), (5, 6), (3, 4)];
+        let mut form = Form::default()
+            .section(tr("Layout"))
+            .row(tr("View:"), segments(modes, cx))
+            .row(
+                tr("Row height:"),
+                row().child(menu_button("density", rows, self, cx)),
+            )
+            .row(
+                tr("Icon size:"),
+                row()
+                    .gap(px(8.))
+                    .child(self.size_slider("icon-size", o.size, 130., None, cx))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(px(11.))
+                            .text_color(theme::look().soft)
+                            .child(format!("{} px", o.size.round() as u32)),
+                    )
+                    .when((o.size - 72.).abs() > 0.5, |d| {
+                        d.child(reset_button(
+                            "reset-global-icon-size",
+                            trf("Reset to %@", &[&"72 px"]),
+                            cx,
+                            |app, _, cx| app.resize_icons(72., cx),
+                        ))
+                    }),
+            )
+            .row(
+                tr("List zoom:"),
+                row()
+                    .gap(px(8.))
+                    .child(self.zoom_slider("list-zoom", self.settings.zoom, 130., cx))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(px(11.))
+                            .text_color(theme::look().soft)
+                            .child(format!("{}%", (self.settings.zoom * 100.).round() as u32)),
+                    )
+                    .when((self.settings.zoom - 1.0).abs() > 0.005, |d| {
+                        d.child(reset_button(
+                            "reset-global-zoom",
+                            trf("Reset to %@", &[&"100%"]),
+                            cx,
+                            |app, _, cx| app.set_zoom(1.0, true, cx),
+                        ))
+                    }),
+            )
+            .section(tr("Sorting"))
+            .row(
+                tr("Sort by:"),
+                row().child(menu_button("sort", sorts, self, cx)),
+            )
+            .row(
+                tr("Order:"),
+                row().child(menu_button("direction", directions, self, cx)),
+            )
+            .toggle("first", tr("Folders first"), o.first, cx, |app, _, cx| {
+                app.change_view(cx, |o| o.first = !o.first)
+            })
+            .section(tr("List Columns"));
+        for (i, (left, right)) in pairs.into_iter().enumerate() {
+            let label = if i == 0 {
+                tr("Show columns:")
+            } else {
+                String::new()
+            };
+            form = form.row(
+                label,
+                row()
+                    .gap(px(12.))
+                    .child(col_check(left, cx))
+                    .child(col_check(right, cx)),
+            );
+        }
+        form.note(tr("For all folders without their own settings."))
+    }
+    fn files_page(&self, cx: &mut Cx) -> Form {
+        let s = &self.settings;
         let dates = |app: &Browser| {
             let now = app.settings.dates;
             let time = std::time::SystemTime::now()
@@ -276,46 +387,128 @@ impl Browser {
                 })
                 .collect()
         };
-        Form::new(LABEL)
-            .row(
-                tr("Row height:"),
-                row().child(menu_button("density", rows, self, cx)),
+        let hidden = |app: &Browser| {
+            let now = app.settings.hidden_mode();
+            [
+                ("Hide", AlwaysHidden::Off),
+                ("Dot files (.)", AlwaysHidden::Dotfiles),
+                ("All hidden files", AlwaysHidden::All),
+            ]
+            .map(|(title, value)| {
+                choice(tr(title), now == value, move |app, _, cx| {
+                    app.set(cx, |s| s.set_hidden_mode(value))
+                })
+            })
+            .into()
+        };
+        let hidden_note = match s.hidden_mode() {
+            AlwaysHidden::Off => tr(
+                "Files starting with “.” and system-hidden items stay hidden. Press ⇧⌘. anytime to show them.",
+            ),
+            AlwaysHidden::Dotfiles => tr(
+                "Always shows files starting with “.” while keeping system folders like Library hidden. Press ⇧⌘. to show everything.",
+            ),
+            AlwaysHidden::All => tr(
+                "Always shows all hidden files in every folder, including files starting with “.” and Library.",
+            ),
+        };
+        let shelf = |app: &Browser| {
+            [
+                ("Ask Every Time", ShelfAction::Ask),
+                ("Copy", ShelfAction::Copy),
+                ("Move", ShelfAction::Move),
+            ]
+            .map(|(title, action)| {
+                choice(
+                    tr(title),
+                    app.settings.shelf_action == action,
+                    move |app, _, cx| app.set(cx, |s| s.shelf_action = action),
+                )
+            })
+            .into()
+        };
+        let sizes = |app: &Browser| {
+            let now = app.settings.folder_sizes();
+            [
+                ("Off", FolderSizes::Off),
+                ("Estimated (fast)", FolderSizes::Estimated),
+                ("Exact", FolderSizes::Exact),
+            ]
+            .map(|(title, value)| {
+                choice(tr(title), now == value, move |app, _, cx| {
+                    app.set(cx, |s| s.set_folder_sizes(value))
+                })
+            })
+            .into()
+        };
+        let sizes_note = match s.folder_sizes() {
+            FolderSizes::Off => tr(
+                "Folders show “–” in the Size column. Get Info (⌘I) still calculates exact sizes.",
+            ),
+            FolderSizes::Estimated => tr(
+                "Stops early on very large folders (shown with “>”) and skips network and cloud drives.",
+            ),
+            FolderSizes::Exact => tr(
+                "Reads every file inside each folder. May take a while on large folders or ask macOS for access.",
+            ),
+        };
+        let tracked = found_core::access::count();
+        let tracked_text = match tracked {
+            0 => tr("No items tracked yet"),
+            1 => tr("1 item tracked"),
+            n => trf("%d items tracked", &[&n]),
+        };
+        Form::default()
+            .section(tr("Display"))
+            .toggle(
+                "extensions",
+                tr("Show file extensions"),
+                !s.hide_extensions,
+                cx,
+                |app, _, cx| app.set(cx, |s| s.hide_extensions = !s.hide_extensions),
             )
             .row(
                 tr("Dates:"),
                 row().child(menu_button("dates", dates, self, cx)),
             )
-            .gap()
             .row(
-                tr("Names:"),
-                checkbox(
-                    "extensions",
-                    tr("Show name extensions"),
-                    !s.hide_extensions,
-                    cx,
-                    |app, _, cx| app.set(cx, |s| s.hide_extensions = !s.hide_extensions),
-                ),
+                tr("Hidden files:"),
+                row().child(menu_button("always-hidden", hidden, self, cx)),
             )
+            .note(hidden_note)
+            .section(tr("Shelf"))
+            .row(tr("Transfer files:"), row().child(menu_button("shelf-action", shelf, self, cx)))
+            .note(tr("Copy keeps the originals. Move removes them from their original location after transfer."))
+            .section(tr("Folder Sizes"))
             .row(
-                tr("Sizes:"),
-                checkbox("sizes", tr("Show folder sizes"), s.sizes, cx, |app, w, cx| {
-                    app.run("Show Folder Sizes", w, cx)
-                }),
+                tr("Calculate sizes:"),
+                row().child(menu_button("sizes", sizes, self, cx)),
             )
-            .note(tr(
-                "Adding up a folder reads everything in it. macOS may ask for access to some of your folders.",
-            ))
+            .note(sizes_note)
+            .section(tr("Open History"))
+            .when_else(
+                tracked > 0,
+                |f| {
+                    f.status(
+                        tr("Activity:"),
+                        tracked_text.clone(),
+                        tr("Clear"),
+                        "Clear Open History",
+                        cx,
+                    )
+                },
+                |f| {
+                    f.row(
+                        tr("Activity:"),
+                        div().pt(px(2.)).child(tracked_text.clone()),
+                    )
+                },
+            )
+            .note(tr("Used for Recently Opened and Most Opened."))
     }
-    /// Everything that can differ between folders, for all of them or for one.
-    fn view_form(&self, label: f32, o: Options, cx: &mut Cx) -> Form {
-        let page = self.page.is_some();
-        let shown = move |app: &Browser| {
-            if page {
-                app.settings.base
-            } else {
-                app.settings.get(app.pane().base())
-            }
-        };
+    /// Everything that can differ for one folder in View Options (⌘J).
+    fn view_form(&self, o: Options, b: Options, cx: &mut Cx) -> Form {
+        let shown = |app: &Browser| app.settings.get(app.pane().base());
         let sorts = move |app: &Browser| {
             let now = shown(app).sort.0;
             context::SORT
@@ -330,12 +523,7 @@ impl Browser {
         // "Ascending" takes a moment to think about; what comes first does not.
         let directions = move |app: &Browser| {
             let (n, up) = shown(app).sort;
-            let words = match n {
-                0 | 4 => [("A to Z", true), ("Z to A", false)],
-                3 => [("Largest first", false), ("Smallest first", true)],
-                _ => [("Newest first", false), ("Oldest first", true)],
-            };
-            words
+            sort_direction_words(n)
                 .map(|(title, value)| {
                     choice(tr(title), up == value, move |app, _, cx| {
                         app.change_view(cx, |o| o.sort.1 = value)
@@ -345,58 +533,184 @@ impl Browser {
         };
         let modes = ["square.grid.2x2", "list.bullet", "rectangle.split.3x1"];
         let modes = (0..3).map(|i| (MODES[i], modes[i], o.mode == i)).collect();
-        let mut form = Form::new(label)
-            .row(tr("View:"), segments(modes, cx))
+        let global_all_hidden = self.settings.always_hidden == AlwaysHidden::All;
+        let reset_mode = (o.mode != b.mode).then(|| {
+            let default_mode = b.mode;
+            reset_button(
+                "reset-view-mode",
+                tr("Reset to default"),
+                cx,
+                move |app, _, cx| app.change_view(cx, |o| o.mode = default_mode),
+            )
+        });
+        let reset_sort = (o.sort.0 != b.sort.0).then(|| {
+            let default_sort = b.sort;
+            reset_button(
+                "reset-view-sort",
+                trf("Reset to %@", &[&tr(FIELDS[default_sort.0])]),
+                cx,
+                move |app, _, cx| app.change_view(cx, |o| o.sort = default_sort),
+            )
+        });
+        let reset_dir = (o.sort.0 == b.sort.0 && o.sort.1 != b.sort.1).then(|| {
+            let default_up = b.sort.1;
+            let words = sort_direction_words(b.sort.0);
+            let dir_name = words
+                .into_iter()
+                .find(|(_, v)| *v == default_up)
+                .map_or("", |(t, _)| t);
+            reset_button(
+                "reset-view-dir",
+                trf("Reset to %@", &[&tr(dir_name)]),
+                cx,
+                move |app, _, cx| app.change_view(cx, |o| o.sort.1 = default_up),
+            )
+        });
+        let reset_first = (o.first != b.first).then(|| {
+            let default_first = b.first;
+            reset_button(
+                "reset-view-first",
+                tr("Reset to default"),
+                cx,
+                move |app, _, cx| app.change_view(cx, |o| o.first = default_first),
+            )
+        });
+        let reset_hidden = (!global_all_hidden && o.hidden != b.hidden).then(|| {
+            let default_hidden = b.hidden;
+            reset_button(
+                "reset-view-hidden",
+                tr("Reset to default"),
+                cx,
+                move |app, _, cx| app.change_view(cx, |o| o.hidden = default_hidden),
+            )
+        });
+        let form = Form::compact()
+            .row(
+                tr("View:"),
+                row()
+                    .gap(px(6.))
+                    .child(segments(modes, cx))
+                    .children(reset_mode),
+            )
             .gap()
             .row(
                 tr("Sort by:"),
-                row().child(menu_button("sort", sorts, self, cx)),
+                row()
+                    .gap(px(6.))
+                    .child(menu_button("sort", sorts, self, cx))
+                    .children(reset_sort),
             )
             .row(
-                "",
-                row().child(menu_button("direction", directions, self, cx)),
+                tr("Order:"),
+                row()
+                    .gap(px(6.))
+                    .child(menu_button("direction", directions, self, cx))
+                    .children(reset_dir),
             )
-            .row(
-                "",
-                checkbox("first", tr("Folders first"), o.first, cx, |app, _, cx| {
-                    app.change_view(cx, |o| o.first = !o.first)
-                }),
+            .toggle("first", tr("Folders first"), o.first, cx, |app, _, cx| {
+                app.change_view(cx, |o| o.first = !o.first)
+            })
+            .with_reset(reset_first)
+            .when_else(
+                global_all_hidden,
+                |f| f.note(tr("All hidden files are always shown in Settings.")),
+                |f| {
+                    f.toggle(
+                        "hidden",
+                        tr("Show hidden files"),
+                        o.hidden,
+                        cx,
+                        |app, _, cx| app.change_view(cx, |o| o.hidden = !o.hidden),
+                    )
+                    .with_reset(reset_hidden)
+                },
             )
-            .row(
-                "",
-                checkbox(
-                    "hidden",
-                    tr("Show hidden files"),
-                    o.hidden,
+            .gap();
+        let (slider_label, slider_control) = if o.mode == 0 {
+            let reset_size = ((o.size - b.size).abs() > 0.5).then(|| {
+                let default_size = b.size;
+                let text = format!("{} px", default_size.round() as u32);
+                reset_button(
+                    "reset-view-icon-size",
+                    trf("Reset to %@", &[&text]),
                     cx,
-                    |app, _, cx| app.change_view(cx, |o| o.hidden = !o.hidden),
-                ),
-            )
-            .gap()
-            .row(
+                    move |app, _, cx| app.change_view(cx, |o| o.size = default_size),
+                )
+            });
+            (
                 tr("Icon size:"),
-                self.size_slider("icon-size", o.size, 130., None, cx),
-            );
-        for field in 1..5 {
-            let on = o.columns.iter().any(|c| c.field == field && c.on);
-            let ids = ["", "modified", "created", "size", "kind"];
-            let label = if field == 1 {
-                tr("List columns:")
-            } else {
-                String::new()
-            };
-            form = form.row(
-                label,
-                checkbox(ids[field], tr(FIELDS[field]), on, cx, move |app, _, cx| {
-                    app.change_view(cx, |o| o.toggle(field))
-                }),
+                row()
+                    .gap(px(6.))
+                    .child(self.size_slider("icon-size", o.size, 130., None, cx))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(px(11.))
+                            .text_color(theme::look().soft)
+                            .child(format!("{} px", o.size.round() as u32)),
+                    )
+                    .children(reset_size),
             )
+        } else {
+            let reset_zoom = ((self.settings.zoom - 1.0).abs() > 0.005).then(|| {
+                reset_button(
+                    "reset-view-zoom",
+                    trf("Reset to %@", &[&"100%"]),
+                    cx,
+                    |app, _, cx| app.set_zoom(1.0, true, cx),
+                )
+            });
+            (
+                tr("Zoom:"),
+                row()
+                    .gap(px(6.))
+                    .child(self.zoom_slider("view-zoom", self.settings.zoom, 130., cx))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(px(11.))
+                            .text_color(theme::look().soft)
+                            .child(format!("{}%", (self.settings.zoom * 100.).round() as u32)),
+                    )
+                    .children(reset_zoom),
+            )
+        };
+        let mut form = form
+            .row(slider_label, slider_control)
+            .section(tr("List Columns"));
+        for field in 1..FIELDS.len() {
+            let on = o.columns.iter().any(|c| c.field == field && c.on);
+            let default_on = b.columns.iter().any(|c| c.field == field && c.on);
+            let ids = ["", "modified", "created", "size", "kind", "opened", "opens"];
+            let reset_col = (on != default_on).then(|| {
+                reset_button(
+                    ("reset-col", field),
+                    tr("Reset to default"),
+                    cx,
+                    move |app, _, cx| {
+                        app.change_view(cx, |o| {
+                            for c in &mut o.columns {
+                                if c.field == field {
+                                    c.on = default_on;
+                                }
+                            }
+                        })
+                    },
+                )
+            });
+            form = form
+                .toggle(ids[field], tr(FIELDS[field]), on, cx, move |app, _, cx| {
+                    app.change_view(cx, |o| o.toggle(field))
+                })
+                .with_reset(reset_col)
         }
         form
     }
     /// How one folder is shown. What is changed here holds for this folder,
     /// also when changing the view elsewhere means all folders.
-    pub fn view_options(&self, cx: &mut Cx) -> Div {
+    pub fn view_options(&self, w: &Window, cx: &mut Cx) -> Stateful<Div> {
         let t = theme::look();
         let folder = self.pane().base();
         let s = &self.settings;
@@ -404,18 +718,16 @@ impl Browser {
         let others = s.exceptions(folder);
         let source = s.source(folder);
         let o = s.get(folder);
+        let b = s.baseline(folder);
         let form = self
-            .view_form(125., o, cx)
+            .view_form(o, b, cx)
             .gap()
-            .row(
-                "",
-                checkbox(
-                    "inside",
-                    tr("Also apply to folders inside"),
-                    inside,
-                    cx,
-                    |app, _, cx| app.option("Apply Inside", cx),
-                ),
+            .toggle(
+                "inside",
+                tr("Also apply to folders inside"),
+                inside,
+                cx,
+                |app, _, cx| app.option("Apply Inside", cx),
             )
             .when(inside && others > 0, |f| {
                 let text = if others == 1 {
@@ -423,18 +735,32 @@ impl Browser {
                 } else {
                     trf("%d folders inside keep their own", &[&others])
                 };
-                f.status(String::new(), text, tr("Replace"), "Replace Inside", cx)
+                f.status(
+                    String::new(),
+                    text,
+                    tr("Apply to All"),
+                    "Replace Inside",
+                    cx,
+                )
             });
         let wide = |title: &str, cmd, on: bool, cx: &mut Cx| {
-            button(tr(title), cmd, cx)
-                .w_full()
-                .when(!on, |d| d.opacity(0.4))
+            if on {
+                button(tr(title), cmd, cx)
+            } else {
+                view::disabled_button(tr(title), cmd)
+            }
+            .w_full()
         };
+        // In a low window it scrolls, so its title stays in reach.
+        let most = w.viewport_size().height - px(self.view_options_offset(w) + 8.);
         col()
+            .id("view-options-panel")
+            .max_h(most)
+            .overflow_y_scroll()
             .w(px(390.))
             .p(px(18.))
             .gap(px(14.))
-            .rounded(px(12.))
+            .rounded(theme::round(12.))
             .bg(t.panel)
             .border_1()
             .border_color(t.line)
@@ -467,7 +793,7 @@ impl Browser {
                         cx,
                     ))
                     .child(wide(
-                        "Back to Global Settings",
+                        "Use Default View",
                         "Use Global",
                         source != Source::Global,
                         cx,
@@ -499,6 +825,24 @@ impl Browser {
     /// with files goes to the one last used.
     pub fn run_in_settings(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
         match cmd {
+            "Ask to Reset" | "Reset Sidebar" if self.page == Some("Sidebar") => {
+                self.leave_field(w, cx);
+                self.customize(cmd, w, cx);
+            }
+            "Reset Shortcuts" if self.page == Some("Shortcuts") => {
+                self.reset_all_shortcuts(cx);
+            }
+            "Replace Shortcut" if self.page == Some("Shortcuts") => {
+                self.resolve_shortcut_conflict(cx);
+            }
+            "Cancel Shortcut Conflict" if self.page == Some("Shortcuts") => {
+                self.hotkeys.cancel();
+            }
+            "Undo" | "Redo" if self.page == Some("Sidebar") => {
+                if cx.global::<jobs::Jobs>().sidebar_edit(cmd == "Redo") {
+                    self.undo(cmd == "Redo", cx)
+                }
+            }
             "Dismiss" => self.dismiss(w, cx),
             "Close" => w.remove_window(),
             "Minimize" => w.minimize_window(),
@@ -509,14 +853,26 @@ impl Browser {
             "Quit Found" => menu::quit(cx),
             "About Found" => self.panel = cmd,
             "Always Show Tab Bar" => self.set(cx, |s| s.hide_tabs = !s.hide_tabs),
+            "Show Path Bar" => self.set(cx, |s| s.touches.no_bar ^= true),
+            "Save Theme" => self.prompt("Save Theme", String::new(), w, cx),
+            "Apply Theme Edit" if self.theme_prompt_open() => self.accept_theme(w, cx),
+            "Use Theme’s Own" => self.set(cx, |s| s.touches = Default::default()),
             "New Window" => {
                 let start = self.settings.start.clone().unwrap_or_else(home);
                 launch(Tabs::new(start), cx)
             }
             _ if let Some(theme) = theme::index(cmd) => self.set(cx, |s| s.theme = theme),
             _ if MODES.contains(&cmd) => self.option(cmd, cx),
-            "Forget All" | "Show Folder Sizes" => self.option(cmd, cx),
-            "Edit Sidebar" | "Customize Toolbar" | "Reset Toolbar" => cx.defer(move |cx| {
+            "Forget All" | "Show Folder Sizes" | "Clear Open History" => self.option(cmd, cx),
+            "Edit Sidebar" => {
+                self.leave_field(w, cx);
+                if !self.panel.is_empty() {
+                    self.dismiss(w, cx);
+                }
+                self.page = Some("Sidebar");
+                w.set_window_title(&tr("Sidebar"));
+            }
+            "Customize Toolbar" | "Reset Toolbar" => cx.defer(move |cx| {
                 let windows = cx.window_stack().unwrap_or_else(|| cx.windows());
                 for w in windows.into_iter().filter_map(|w| w.downcast::<Browser>()) {
                     let done = w.update(cx, |app, w, cx| {
@@ -538,8 +894,23 @@ impl Browser {
     /// One window for all settings. Asked for again, it comes to the front.
     pub fn open_settings(page: &'static str, cx: &mut App) {
         let open = cx.global::<session::Windows>().settings;
-        if let Some(open) = open
-            && open.update(cx, |_, w, _| w.activate_window()).is_ok()
+        if let Some(open) = open.and_then(|w| w.downcast::<Browser>())
+            && open
+                .update(cx, |app, w, cx| {
+                    if page != "General" && app.page != Some(page) {
+                        app.leave_field(w, cx);
+                        if !app.panel.is_empty() {
+                            app.dismiss(w, cx);
+                        }
+                        app.hotkeys.cancel();
+                        app.active_slider = None;
+                        app.page = Some(page);
+                        w.set_window_title(&tr(page));
+                        cx.notify();
+                    }
+                    w.activate_window()
+                })
+                .is_ok()
         {
             return;
         }
@@ -550,6 +921,7 @@ impl Browser {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(10.))),
             }),
+            app_owns_titlebar_drag: true,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             is_resizable: false,
             is_minimizable: false,

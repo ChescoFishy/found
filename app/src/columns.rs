@@ -109,11 +109,12 @@ impl Browser {
         }
         let Some(path) = next else { return };
         let o = p.opts;
+        let hidden = p.hidden;
         let ticket = p.ticket;
         let folder = path.clone();
         let task = cx.background_executor().spawn(async move {
             let watch = platform::watch::Watch::new(&folder, []).ok();
-            (listing::list(&folder, o.hidden, o.order()), watch)
+            (listing::list_with_hidden(&folder, hidden, o.order()), watch)
         });
         cx.spawn(async move |this, cx| {
             let (rows, watch) = task.await;
@@ -203,11 +204,11 @@ impl Browser {
                     self.scrolled(("column-bar", n), list, scroll, cx)
                 };
                 drag::target(div().id(("place", n)), path, cx)
-                    .w(px(WIDTH))
+                    .w(px((WIDTH * self.settings.zoom.max(1.0)).round()))
                     .flex_shrink_0()
                     .h_full()
                     .border_r_1()
-                    .border_color(t.line)
+                    .border_color(t.divider)
                     .child(inside)
                     // An empty part of a column means its folder.
                     .on_mouse_down(
@@ -242,6 +243,7 @@ impl Browser {
                 .id(("columns", i))
                 .size_full()
                 .overflow_x_scroll()
+                .restrict_scroll_to_axis()
                 .track_scroll(&p.across)
                 .children(columns),
         )

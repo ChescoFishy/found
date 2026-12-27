@@ -388,6 +388,9 @@ pub fn eject(path: &Path) -> Result<(), String> {
         .unmountAndEjectDeviceAtURL_error(&url)
         .map_err(|e| e.to_string())
 }
+pub fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
 pub fn more_contrast() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
 }

@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::name::SortKey;
-use crate::{name, size, sys};
+use crate::{access, name, size, sys};
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -22,6 +22,8 @@ pub struct Entry {
     /// True for bundle/package directories (e.g. `.app`), cached once so sorts
     /// and the UI do not check per comparison or on the main thread.
     pub is_package: bool,
+    /// True when `size` is a lower-bound estimate from a budgeted folder walk.
+    pub size_estimated: bool,
     /// Byte offset of the extension inside `name` (or `name.len()` if none),
     /// packed into the padding after the bools so Kind sorts avoid rescanning.
     ext_start: u32,
@@ -32,7 +34,34 @@ pub struct Entry {
     pub created: i64,
     /// Inode status change time (ctime), nanoseconds since 1970.
     pub changed: i64,
+    /// Most recent access/open time (max of filesystem atime and Found open log), ms since 1970.
+    pub accessed: i64,
+    /// How many times this item was opened or visited in Found.
+    pub opens: u32,
     key: SortKey,
+}
+
+/// Which hidden files a listing or search includes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hidden {
+    /// Hide both dotfiles (`.` prefix) and system-hidden items (`UF_HIDDEN`).
+    #[default]
+    None,
+    /// Show files and folders starting with `.`, keeping other hidden items hidden.
+    Dotfiles,
+    /// Show all hidden items.
+    All,
+}
+
+impl Hidden {
+    #[inline]
+    pub fn shows(self, name: &[u8], is_hidden: bool) -> bool {
+        match self {
+            Hidden::None => !is_hidden,
+            Hidden::Dotfiles => !is_hidden || name.first() == Some(&b'.'),
+            Hidden::All => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,6 +71,8 @@ pub enum SortBy {
     Created,
     Size,
     Kind,
+    Accessed,
+    Opens,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,11 +99,15 @@ impl Entry {
         let is_dir = if is_symlink { path.is_dir() } else { item.is_dir };
         let is_package = is_dir && name::is_package_name(&name);
         let ext_start = ext_offset(name.as_bytes());
-        let size = if is_dir {
-            size::cached(&path)
+        let (size, size_estimated) = if is_dir {
+            match size::cached_info(&path) {
+                Some(m) => (Some(m.bytes), m.estimated),
+                None => (None, false),
+            }
         } else {
-            Some(item.size)
+            (Some(item.size), false)
         };
+        let stats = access::get(&path).unwrap_or_default();
         let key = name::sort_key(&name);
         Entry {
             path,
@@ -81,11 +116,14 @@ impl Entry {
             is_symlink,
             is_hidden: item.is_hidden,
             is_package,
+            size_estimated,
             ext_start,
             size,
             modified: item.modified,
             created: item.created,
             changed: item.changed,
+            accessed: item.accessed.max(stats.last_ms),
+            opens: stats.count,
             key,
         }
     }
@@ -95,12 +133,25 @@ impl Entry {
         let is_dir = if is_symlink { path.is_dir() } else { meta.is_dir() };
         let is_package = is_dir && name::is_package_name(&name);
         let ext_start = ext_offset(name.as_bytes());
+        let (size, size_estimated) = if is_dir {
+            match size::cached_info(&path) {
+                Some(m) => (Some(m.bytes), m.estimated),
+                None => (None, false),
+            }
+        } else {
+            (Some(meta.len()), false)
+        };
+        let stats = access::get(&path).unwrap_or_default();
+        let fs_accessed = sys::system_time_to_millis(meta.accessed());
         Entry {
-            size: if is_dir { size::cached(&path) } else { Some(meta.len()) },
+            size,
+            size_estimated,
             is_hidden: sys::is_hidden(&name, meta),
             modified: sys::system_time_to_millis(meta.modified()),
             created: sys::system_time_to_millis(meta.created()),
             changed: meta.ctime().wrapping_mul(1_000_000_000).wrapping_add(meta.ctime_nsec()),
+            accessed: fs_accessed.max(stats.last_ms),
+            opens: stats.count,
             key: name::sort_key(&name),
             is_dir,
             is_symlink,
@@ -142,8 +193,12 @@ pub(crate) fn dir_prefix(dir: &Path) -> Vec<u8> {
 }
 
 pub fn list(dir: &Path, show_hidden: bool, order: Order) -> io::Result<Vec<Entry>> {
+    list_with_hidden(dir, if show_hidden { Hidden::All } else { Hidden::None }, order)
+}
+
+pub fn list_with_hidden(dir: &Path, hidden: Hidden, order: Order) -> io::Result<Vec<Entry>> {
     let prefix = dir_prefix(dir);
-    let (arena, records) = list_arena(dir, show_hidden, order)?;
+    let (arena, records) = list_arena(dir, hidden, order)?;
     let mut entries = Vec::with_capacity(records.len());
     for r in records {
         let name_bytes = &arena[r.name_off..r.name_off + r.name_len as usize];
@@ -163,11 +218,14 @@ pub fn list(dir: &Path, show_hidden: bool, order: Order) -> io::Result<Vec<Entry
             is_symlink: r.is_symlink,
             is_hidden: r.is_hidden,
             is_package: r.is_package,
+            size_estimated: r.size_estimated,
             ext_start,
             size: if r.size < 0 { None } else { Some(r.size as u64) },
             modified: r.modified,
             created: r.created,
             changed: r.changed,
+            accessed: r.accessed,
+            opens: r.opens,
             key: r.key,
         });
     }
@@ -184,10 +242,13 @@ struct ArenaEntry {
     modified: i64,
     created: i64,
     changed: i64,
+    accessed: i64,
+    opens: u32,
     is_dir: bool,
     is_symlink: bool,
     is_hidden: bool,
     is_package: bool,
+    size_estimated: bool,
     key: SortKey,
 }
 
@@ -226,7 +287,7 @@ fn ext_offset(bytes: &[u8]) -> u32 {
 /// paths are only built once, in their final order.
 fn list_arena(
     dir: &Path,
-    show_hidden: bool,
+    hidden: Hidden,
     order: Order,
 ) -> io::Result<(Box<[u8]>, Vec<ArenaEntry>)> {
     let prefix = dir_prefix(dir);
@@ -239,7 +300,7 @@ fn list_arena(
             arena.reserve(batch * 28);
             records.reserve(batch);
         }
-        if !show_hidden && item.is_hidden {
+        if !hidden.shows(item.name, item.is_hidden) {
             return true;
         }
         let name_off = arena.len();
@@ -265,18 +326,30 @@ fn list_arena(
             }
         };
         let is_package = is_dir && name::is_package_name(name_str);
-        let size = if is_dir {
+        let (size, size_estimated) = if is_dir {
             if size::has_cached() {
                 temp_path.clear();
                 temp_path.extend_from_slice(&prefix);
                 temp_path.extend_from_slice(item.name);
                 let p = Path::new(std::ffi::OsStr::from_bytes(&temp_path));
-                size::cached(p).map_or(-1, |sz| sz as i64)
+                match size::cached_info(p) {
+                    Some(m) => (m.bytes as i64, m.estimated),
+                    None => (-1, false),
+                }
             } else {
-                -1
+                (-1, false)
             }
         } else {
-            item.size as i64
+            (item.size as i64, false)
+        };
+        let stats = if access::has_any() {
+            temp_path.clear();
+            temp_path.extend_from_slice(&prefix);
+            temp_path.extend_from_slice(item.name);
+            let p = Path::new(std::ffi::OsStr::from_bytes(&temp_path));
+            access::get(p).unwrap_or_default()
+        } else {
+            access::Stats::default()
         };
         let key = name::sort_key(name_str);
         let ext_off = ext_offset(item.name);
@@ -289,10 +362,13 @@ fn list_arena(
             modified: item.modified,
             created: item.created,
             changed: item.changed,
+            accessed: item.accessed.max(stats.last_ms),
+            opens: stats.count,
             is_dir,
             is_symlink,
             is_hidden: item.is_hidden,
             is_package,
+            size_estimated,
             key,
         });
         true
@@ -316,6 +392,8 @@ fn list_arena(
             SortBy::Kind => (!a.is_folder()).cmp(&(!b.is_folder())).then_with(|| {
                 cmp_ext_ignore_ascii_case(a.extension_bytes(&arena), b.extension_bytes(&arena))
             }),
+            SortBy::Accessed => a.accessed.cmp(&b.accessed),
+            SortBy::Opens => a.opens.cmp(&b.opens).then_with(|| a.accessed.cmp(&b.accessed)),
         };
         let main = if order.ascending { main } else { main.reverse() };
         if main == Ordering::Equal { by_name() } else { main }
@@ -347,6 +425,8 @@ pub fn sort(entries: &mut [Entry], order: Order) {
             SortBy::Kind => (!a.is_folder()).cmp(&(!b.is_folder())).then_with(|| {
                 cmp_ext_ignore_ascii_case(a.extension_bytes(), b.extension_bytes())
             }),
+            SortBy::Accessed => a.accessed.cmp(&b.accessed),
+            SortBy::Opens => a.opens.cmp(&b.opens).then_with(|| a.accessed.cmp(&b.accessed)),
         };
         let main = if order.ascending { main } else { main.reverse() };
         if main == Ordering::Equal { by_name() } else { main }
@@ -480,11 +560,20 @@ mod tests {
             }
 
             // Also check list_arena matches list across every sort mode.
-            for by in [SortBy::Name, SortBy::Modified, SortBy::Created, SortBy::Size, SortBy::Kind] {
+            for by in [
+                SortBy::Name,
+                SortBy::Modified,
+                SortBy::Created,
+                SortBy::Size,
+                SortBy::Kind,
+                SortBy::Accessed,
+                SortBy::Opens,
+            ] {
                 for (ascending, folders_first) in [(true, true), (true, false), (false, true), (false, false)] {
                     let ord = Order { by, ascending, folders_first };
                     let expected = list(&dir, show_hidden, ord).unwrap();
-                    let (arena, records) = list_arena(&dir, show_hidden, ord).unwrap();
+                    let hidden = if show_hidden { Hidden::All } else { Hidden::None };
+                    let (arena, records) = list_arena(&dir, hidden, ord).unwrap();
                     assert_eq!(records.len(), expected.len());
                     for (e, r) in expected.iter().zip(records.iter()) {
                         let r_name = &arena[r.name_off..r.name_off + r.name_len as usize];
@@ -517,6 +606,65 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert_eq!(before[0].modified, after[0].modified);
         assert_ne!(before[0].changed, after[0].changed);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dotfiles_mode_shows_leading_dot_without_uf_hidden() {
+        let dir = sys::test_dir("dotfiles-filter");
+        fs::write(dir.join("visible.txt"), "a").unwrap();
+        fs::write(dir.join(".env"), "b").unwrap();
+        fs::write(dir.join("system_hidden.txt"), "c").unwrap();
+        let status = std::process::Command::new("/usr/bin/chflags")
+            .arg("hidden")
+            .arg(dir.join("system_hidden.txt"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let none = list_with_hidden(&dir, Hidden::None, BY_NAME).unwrap();
+        let dots = list_with_hidden(&dir, Hidden::Dotfiles, BY_NAME).unwrap();
+        let all = list_with_hidden(&dir, Hidden::All, BY_NAME).unwrap();
+
+        assert_eq!(names(&none), ["visible.txt"]);
+        assert_eq!(names(&dots), [".env", "visible.txt"]);
+        assert!(dots[0].is_hidden);
+        assert_eq!(names(&all), [".env", "system_hidden.txt", "visible.txt"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sorts_by_most_opened_and_last_opened() {
+        let dir = sys::test_dir("sort-access");
+        let a = dir.join("a.txt");
+        let b = dir.join("b.txt");
+        let c = dir.join("c.txt");
+        fs::write(&a, "1").unwrap();
+        fs::write(&b, "2").unwrap();
+        fs::write(&c, "3").unwrap();
+
+        let future = 4_000_000_000_000i64;
+        access::record(&a, future + 100);
+        access::record(&b, future + 200);
+        access::record(&b, future + 200);
+        access::record(&b, future + 200);
+        access::record(&c, future + 500);
+
+        let by_recent = list(
+            &dir,
+            false,
+            Order { by: SortBy::Accessed, ascending: false, folders_first: true },
+        )
+        .unwrap();
+        assert_eq!(names(&by_recent), ["c.txt", "b.txt", "a.txt"]);
+
+        let by_opens = list(
+            &dir,
+            false,
+            Order { by: SortBy::Opens, ascending: false, folders_first: true },
+        )
+        .unwrap();
+        assert_eq!(names(&by_opens), ["b.txt", "c.txt", "a.txt"]);
         fs::remove_dir_all(dir).unwrap();
     }
 }

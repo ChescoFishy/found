@@ -53,12 +53,45 @@ impl Render for Shortcut {
             .text_size(px(12.))
             .px(px(12.))
             .py(px(4.))
-            .rounded(px(7.))
+            .rounded(theme::round(7.))
             .shadow_md()
             .child(self.1.clone())
     }
 }
 impl Layout {
+    pub(super) fn icons(&self, side: &theme::Side) -> Icons {
+        match self.style {
+            IconStyle::Theme => side.icons,
+            IconStyle::Outline => Icons::Outline,
+            IconStyle::Filled => Icons::Filled,
+            IconStyle::Tile => Icons::Tile(5.),
+        }
+    }
+    fn icon_extent(&self, side: &theme::Side) -> f32 {
+        let step = f32::from(self.size);
+        let tile = if matches!(self.icons(side), Icons::Tile(_)) {
+            6.
+        } else {
+            0.
+        };
+        side.icon + tile + step * 2.
+    }
+    fn icon_width(&self, side: &theme::Side) -> f32 {
+        (20. + 3. * f32::from(self.size)).max(self.icon_extent(side))
+    }
+    pub(super) fn row_height(&self, side: &theme::Side) -> f32 {
+        let step = f32::from(self.size);
+        let content = self
+            .icon_extent(side)
+            .max(((side.size + step * 2.) * 1.2).ceil());
+        let usual = side.row + if step > 0. { 8. } else { step * 4. };
+        // Leave a point on either side of centered content inside the stroke.
+        let stroke = match side.mark {
+            theme::Mark::Outline { width, .. } | theme::Mark::Underline { width, .. } => width,
+            _ => 0.,
+        };
+        (usual + 4. * f32::from(self.spacing)).max(content + 2. * (stroke + 1.))
+    }
     /// Put a place or a section in front of another one, or last.
     pub(super) fn drop_at(&mut self, source: &Selection, dest: &Selection) {
         match (&source.path, &dest.path) {
@@ -233,7 +266,7 @@ impl Browser {
         selection: Selection,
         cx: &mut Cx,
     ) -> Stateful<Div> {
-        let t = look();
+        let accent = look().accent;
         let title = selection.title(&self.settings.layout, &self.custom.disks);
         let cell = cell.on_drag(Shortcut(selection.clone(), title), |drag, _, _, cx| {
             cx.new(|_| drag.clone())
@@ -244,19 +277,55 @@ impl Browser {
             if fixed && d.0.path.is_some() {
                 return s;
             }
-            s.border_t_2().border_color(t.accent)
+            s.border_t_2().border_color(accent)
         })
         .on_drop(cx.listener(move |app, drag: &Shortcut, _, cx| {
             cx.stop_propagation();
             if !fixed || drag.0.path.is_none() {
-                app.layout_edit(cx, |l| l.drop_at(&drag.0, &selection))
+                app.layout_edit(cx, |l| l.drop_at(&drag.0, &selection));
+                if app.editing_sidebar() {
+                    app.custom.selection = drag.0.clone();
+                    app.reveal_edit();
+                }
             }
         }))
     }
     fn name_field(&self) -> Div {
         view::field(&self.input).h(px(22.)).flex_1().min_w_0()
     }
-    fn sidebar_row(&self, id: u64, place: &Place, cx: &mut Cx) -> Stateful<Div> {
+    pub(super) fn sidebar_icon(&self, place: &Place, chosen: bool) -> Div {
+        let t = look();
+        let side = &t.theme.side;
+        let step = f32::from(self.settings.layout.size);
+        let disks = &self.custom.disks;
+        let ink = if chosen { t.side_chosen } else { t.side_ink };
+        // A color someone picked wins over the theme's, a little nearer to the
+        // ink where it could not be seen otherwise.
+        let under = theme::over(t.sidebar, t.window);
+        let under = if chosen {
+            theme::over(t.side_selection, under)
+        } else {
+            under
+        };
+        let color = match place.color() {
+            Some(color) => theme::Look::legible(color, under, ink),
+            // macOS takes the color out of windows that wait behind others.
+            None if t.theme.modern && !self.front => theme::Look::legible(t.side_soft, under, ink),
+            None if chosen && !t.theme.modern => ink,
+            None if chosen => theme::Look::legible(t.side_icon, under, ink),
+            None => t.side_icon,
+        };
+        place_icon(
+            place.symbol(disks),
+            side.icon + step * 2.,
+            color,
+            under,
+            self.settings.layout.icons(side),
+        )
+        .w(px(self.settings.layout.icon_width(side)))
+        .flex_shrink_0()
+    }
+    fn sidebar_row(&self, id: u64, place: &Place, height: f32, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
         let side = &t.theme.side;
         let selection = Selection::place(id, &place.path);
@@ -267,18 +336,6 @@ impl Browser {
         let chosen = path == self.pane().base();
         let naming = self.is_naming(&selection, false);
         let ink = if chosen { t.side_chosen } else { t.side_ink };
-        // A color someone picked wins over the theme's, a little nearer to the
-        // ink where it could not be seen otherwise.
-        let under = theme::over(t.sidebar, t.window);
-        let color = match place.color() {
-            Some(color) if chosen => {
-                theme::Look::legible(color, theme::over(t.side_selection, under), ink)
-            }
-            Some(color) => theme::Look::legible(color, under, ink),
-            None if chosen && t.id > 0 => ink,
-            None => t.side_icon,
-        };
-        let icon = place_icon(place.symbol(disks), side.icon + step * 2., color, under);
         let (menu, tab, eject) = (selection.clone(), path.clone(), path.clone());
         let ejectable = disks.iter().any(|d| d.path == path && d.ejectable);
         let cell = row()
@@ -287,23 +344,15 @@ impl Browser {
             .aria_label(title.clone())
             .aria_selected(chosen)
             .relative()
-            .h(px(side.row + if step > 0. { 8. } else { step * 4. }))
+            .h(px(height))
             .flex_shrink_0()
             .px(px(10.))
             .gap(px(6.))
             .text_size(px(side.size + step * 2.))
             .font_weight(side.weight)
             .text_color(ink)
-            .when(chosen, |d| {
-                d.child(theme::plate(
-                    side.mark,
-                    0.,
-                    t.side_selection,
-                    Some(t.accent),
-                    [false; 2],
-                ))
-            })
-            .child(icon.relative().w(px(20. + step * 3.)))
+            .when(chosen, |d| d.child(sidebar_selection()))
+            .child(self.sidebar_icon(place, chosen).relative())
             .child(if naming {
                 self.name_field()
             } else {
@@ -319,7 +368,11 @@ impl Browser {
                         .w(px(22.))
                         .h_full()
                         .justify_center()
-                        .child(symbol("eject.fill", 10., t.side_soft))
+                        .child(symbol(
+                            "eject.fill",
+                            10.,
+                            if chosen { ink } else { t.side_soft },
+                        ))
                         .tooltip(tip(tr("Eject")))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             cx.stop_propagation();
@@ -361,15 +414,15 @@ impl Browser {
         if id == MOST_USED {
             return cell;
         }
-        let t = look();
+        let accent = look().accent;
         cell.drag_over::<drag::Drag>(move |s, d, _, _| {
-            if d.0.iter().any(|(_, dir)| *dir) {
-                s.border_b_2().border_color(t.accent)
+            if d.files.iter().any(|(_, dir)| *dir) {
+                s.border_b_2().border_color(accent)
             } else {
                 s
             }
         })
-        .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_b_2().border_color(t.accent))
+        .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_b_2().border_color(accent))
         .on_drop(cx.listener(move |app, d: &drag::Drag, _, cx| {
             cx.stop_propagation();
             app.pin(d.paths(), id, cx)
@@ -387,7 +440,14 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let paths = task.await;
             this.update(cx, |app, cx| {
-                app.layout_edit(cx, |l| l.place(paths, id, None))
+                let added = paths.first().map(|p| Selection::place(id, p));
+                app.layout_edit(cx, |l| l.place(paths, id, None));
+                if app.editing_sidebar()
+                    && let Some(added) = added
+                {
+                    app.custom.selection = added;
+                    app.reveal_edit();
+                }
             })
             .ok();
         })
@@ -453,10 +513,12 @@ impl Browser {
         let cell = self.shortcut(cell, this, cx);
         self.pins(cell, id, cx)
     }
-    pub fn side(&mut self, w: &Window, cx: &mut Cx) -> impl IntoElement + use<> {
+    pub fn side(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement + use<> {
         self.settle_used();
         let t = look();
+        let accent = t.accent;
         let l = &self.settings.layout;
+        let row_height = theme::distance("place-height", l.row_height(&t.theme.side), w);
         let mut list = col()
             .id("places-list")
             .role(Role::List)
@@ -477,12 +539,30 @@ impl Browser {
             }
             list = list.child(self.sidebar_header(s, first, cx));
             first = false;
-            if s.collapsed {
+            let open = theme::opening(("fold", s.id), !s.collapsed, w);
+            if open == 0. {
                 continue;
             }
-            for p in &places {
-                list = list.child(self.sidebar_row(s.id, p, cx))
-            }
+            let height = row_height * places.len() as f32 + if s.id == MOST_USED { 0. } else { 5. };
+            let mut group = col()
+                .id(("places", s.id))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .h(px(height * open))
+                .opacity(open)
+                .children(places.iter().map(|p| {
+                    self.sidebar_row(s.id, p, row_height, cx)
+                        .rounded(sidebar_corner())
+                        .highlight(
+                            rgba(0),
+                            if p.path == self.pane().base() {
+                                rgba(0)
+                            } else {
+                                t.hover
+                            },
+                            false,
+                        )
+                }));
             if s.id != MOST_USED {
                 // Behind the last one there has to be a place to drop too.
                 let id = s.id;
@@ -492,7 +572,7 @@ impl Browser {
                     .flex_shrink_0()
                     .drag_over::<Shortcut>(move |s, d, _, _| {
                         if d.0.path.is_some() {
-                            s.border_t_2().border_color(t.accent)
+                            s.border_t_2().border_color(accent)
                         } else {
                             s
                         }
@@ -503,21 +583,21 @@ impl Browser {
                             app.layout_edit(cx, |l| l.drop_at(&drag.0, &Selection::header(id)))
                         }
                     }));
-                list = list.child(self.pins(end, id, cx))
+                group = group.child(self.pins(end, id, cx))
             }
+            list = list.child(group);
         }
-        let full = w.is_fullscreen();
         col()
             .id("places")
             .role(Role::Navigation)
             .aria_label(tr("Sidebar"))
-            .w(px(self.side_width()))
+            .w(px(self.full_side_width()))
             .flex_shrink_0()
             .h_full()
-            .bg(t.sidebar)
+            .bg(t.side_fill())
             .font_family(t.theme.family)
             .border_r_1()
-            .border_color(t.line)
+            .border_color(t.divider)
             .on_hover(cx.listener(|app, inside: &bool, _, cx| {
                 app.custom.hovered = *inside;
                 if !inside {
@@ -532,12 +612,9 @@ impl Browser {
                 }),
             )
             .child(
-                row()
-                    .h(px(t.toolbar()))
-                    .flex_shrink_0()
-                    .pl(px(if full { 12. } else { 95. }))
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(self.side_button(cx)),
+                view::moves_window(row().id("side-top"), cx)
+                    .h(px(self.top()))
+                    .flex_shrink_0(),
             )
             .child(list)
     }
@@ -560,6 +637,11 @@ impl Browser {
     }
     /// All that can be done to something in the sidebar, also without dragging.
     fn place_menu(&mut self, on: Selection, w: &Window, cx: &mut Cx) {
+        self.custom.selection = if on.section == MOST_USED {
+            Selection::header(MOST_USED)
+        } else {
+            on.clone()
+        };
         let mut m = Choices::default();
         match on.path.clone() {
             Some(path) if on.section == MOST_USED => {
@@ -756,26 +838,51 @@ pub(super) fn plain_icon(name: &str, size: f32, color: Rgba) -> Div {
     let known = platform::symbol(name, size, color).is_some();
     symbol(if known { name } else { "folder" }, size, color)
 }
+// The list already provides the horizontal gutter. Selection and hover
+// should both span the entire clickable row, including its inner padding.
+pub(super) fn sidebar_selection() -> AnyElement {
+    let t = look();
+    theme::emphasize(
+        theme::plate(
+            t.theme.side.mark,
+            0.,
+            t.side_selection,
+            Some(t.side_mark),
+            [false; 2],
+        ),
+        "place-selection",
+    )
+}
+pub(super) fn sidebar_corner() -> Pixels {
+    match look().theme.side.mark {
+        theme::Mark::Fill { corner, .. } | theme::Mark::Outline { corner, .. } => px(corner),
+        theme::Mark::Underline { .. } => px(0.),
+    }
+}
 /// A symbol as the theme wants it: a line drawing, filled, or cut out of a tile.
-pub(super) fn place_icon(name: &str, size: f32, color: Rgba, under: Rgba) -> Div {
-    let filled = format!("{name}.fill");
-    let known = |name: &str| platform::symbol(name, size, color).is_some();
-    let filled = if known(&filled) { &filled } else { name };
-    match look().theme.side.icons {
-        Icons::Outline => plain_icon(name, size, color),
-        Icons::Filled => symbol(filled, size, color),
-        Icons::Tile(corner) => row().justify_center().child(
+fn place_icon(name: &str, size: f32, color: Rgba, under: Rgba, icons: Icons) -> Div {
+    if icons == Icons::Outline {
+        return plain_icon(name, size, color);
+    }
+    let filled = |size, color| {
+        let variant = format!("{name}.fill");
+        if platform::symbol(&variant, size, color).is_some() {
+            symbol(&variant, size, color)
+        } else {
+            plain_icon(name, size, color)
+        }
+    };
+    if let Icons::Tile(corner) = icons {
+        row().justify_center().child(
             row()
                 .size(px(size + 6.))
                 .justify_center()
                 .rounded(px(corner))
                 .bg(color)
-                .child(symbol(
-                    filled,
-                    size * 0.72,
-                    theme::over(under, rgb(0xFFFFFF)),
-                )),
-        ),
+                .child(filled(size * 0.72, theme::over(under, rgb(0xFFFFFF)))),
+        )
+    } else {
+        filled(size, color)
     }
 }
 #[cfg(test)]
@@ -784,6 +891,47 @@ mod tests {
     fn order(l: &Layout, id: u64) -> Vec<&str> {
         let s = l.section(id).unwrap();
         s.items.iter().map(|p| p.path.to_str().unwrap()).collect()
+    }
+    #[::core::prelude::v1::test]
+    fn sidebar_rows_fit_their_icons_in_every_theme() {
+        let mut layout = Layout::default();
+        for theme in theme::all() {
+            let side = &theme.side;
+            assert_eq!(side.mark.inset(), 0., "{}", theme.name);
+            let border = match side.mark {
+                theme::Mark::Outline { width, .. } | theme::Mark::Underline { width, .. } => width,
+                _ => 0.,
+            };
+            for style in [
+                IconStyle::Theme,
+                IconStyle::Outline,
+                IconStyle::Filled,
+                IconStyle::Tile,
+            ] {
+                layout.style = style;
+                for size in -1..=1 {
+                    layout.size = size;
+                    let extra = if matches!(layout.icons(side), Icons::Tile(_)) {
+                        6.
+                    } else {
+                        0.
+                    };
+                    let height = side.icon + 2. * f32::from(size) + extra;
+                    assert!(layout.icon_width(side) >= height, "{}", theme.name);
+                    let mut previous = 0.;
+                    for spacing in -1..=1 {
+                        layout.spacing = spacing;
+                        let row = layout.row_height(side);
+                        assert!(
+                            row >= height + 2. * (border + 1.) && row >= previous,
+                            "{}",
+                            theme.name
+                        );
+                        previous = row;
+                    }
+                }
+            }
+        }
     }
     #[::core::prelude::v1::test]
     fn dropping_goes_in_front_or_last() {

@@ -95,7 +95,15 @@ impl Choices {
     }
 }
 
-pub const SORT: [&str; 5] = ["Name", "Kind", "Date Modified", "Date Created", "Size"];
+pub const SORT: [&str; 7] = [
+    "Name",
+    "Kind",
+    "Date Modified",
+    "Date Created",
+    "Recently Opened",
+    "Most Opened",
+    "Size",
+];
 
 impl Browser {
     pub fn paste_title(&self) -> String {
@@ -173,6 +181,7 @@ impl Browser {
                     let files = paths.clone();
                     let mark = Some(Mark::App(path.clone()));
                     m.line(title, true, Some(false), mark, move |_, _, _| {
+                        settings::record_access(&files);
                         platform::open_with(path, files)
                     });
                 }

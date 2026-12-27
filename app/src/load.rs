@@ -2,23 +2,55 @@
 //! the last one it asked for; its ticket says which that is.
 use super::*;
 use platform::watch::Watch;
-use settings::Options;
-use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+use settings::{FolderSizes, Options};
+use std::time::{Duration, Instant};
 
 /// The rows of a folder, with those of the folders opened inside it.
-fn tree(root: &Path, o: Options, expanded: &HashSet<PathBuf>) -> std::io::Result<Vec<Entry>> {
-    let rows = listing::list(root, o.hidden, o.order())?;
+fn tree(
+    root: &Path,
+    o: Options,
+    hidden: listing::Hidden,
+    expanded: &HashSet<PathBuf>,
+) -> std::io::Result<Vec<Entry>> {
+    let rows = listing::list_with_hidden(root, hidden, o.order())?;
     if expanded.is_empty() {
         return Ok(rows);
     }
     let mut flat = Vec::with_capacity(rows.len());
     for r in rows {
         let inside = (r.is_folder() && expanded.contains(&r.path))
-            .then(|| tree(&r.path, o, expanded).unwrap_or_default());
+            .then(|| tree(&r.path, o, hidden, expanded).unwrap_or_default());
         flat.push(r);
         flat.extend(inside.into_iter().flatten())
     }
     Ok(flat)
+}
+fn apply_sizes(
+    base: &[Entry],
+    root: &Path,
+    o: Options,
+    hidden: listing::Hidden,
+    open: &HashSet<PathBuf>,
+) -> Option<(Arc<Vec<Entry>>, Index)> {
+    let rows = if !open.is_empty() && o.order().by == SortBy::Size {
+        tree(root, o, hidden, open).ok()?
+    } else {
+        let mut rows = base.to_vec();
+        for e in &mut rows {
+            if e.is_dir
+                && let Some(m) = found_core::size::cached_info(&e.path)
+            {
+                e.size = Some(m.bytes);
+                e.size_estimated = m.estimated;
+            }
+        }
+        if o.order().by == SortBy::Size {
+            listing::sort(&mut rows, o.order());
+        }
+        rows
+    };
+    let places = index(&rows);
+    Some((Arc::new(rows), places))
 }
 pub type Index = HashMap<PathBuf, usize>;
 pub fn index(rows: &[Entry]) -> Index {
@@ -66,7 +98,7 @@ impl Pane {
     /// they come in later and in the order asked for at first.
     pub fn is_whole(&self) -> bool {
         !self.loading
-            && !self.sizes
+            && self.sizes == FolderSizes::Off
             && self.error.is_none()
             && self.watch.is_some()
             && self.query.is_empty()
@@ -77,9 +109,7 @@ impl Pane {
     pub fn stop(&mut self) {
         self.watch = None;
         self.search_task = None;
-        if let Some(cancel) = self.cancel.take() {
-            cancel.store(true, Relaxed)
-        }
+        self.size_task = None;
     }
 }
 struct Reading {
@@ -110,29 +140,30 @@ impl Browser {
         }
         p.after_watch = None;
         p.opts = o;
-        p.sizes = self.settings.sizes;
+        p.hidden = self.settings.hidden_for(o);
+        p.sizes = self.settings.folder_sizes();
+        let hidden = p.hidden;
         let sizes = p.sizes;
         let expanded = p.expanded.clone();
         let above: Vec<_> = p.before.iter().map(|l| l.path.clone()).collect();
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        p.cancel = Some(cancel.clone());
         let (root, open) = (path.clone(), expanded.clone());
         let task = cx.background_executor().spawn(async move {
             let around = expanded.iter().chain(&above).cloned();
             let watch = Watch::new(&path, around).ok();
-            let rows = tree(&path, o, &expanded);
+            let rows = tree(&path, o, hidden, &expanded);
             // The columns that led here may have changed too.
             let above = above
                 .into_iter()
                 .map(|dir| {
-                    let rows = listing::list(&dir, o.hidden, o.order());
+                    let rows = listing::list_with_hidden(&dir, hidden, o.order());
                     (dir, rows.map(Arc::new).unwrap_or_default())
                 })
                 .collect();
             let list = rows.as_deref().unwrap_or_default();
+            let show_sizes = sizes != FolderSizes::Off;
             let dirs = list
                 .iter()
-                .filter(|e| sizes && e.is_dir && !e.is_symlink)
+                .filter(|e| show_sizes && e.is_dir && !e.is_symlink)
                 .map(|e| e.path.clone())
                 .collect();
             Reading {
@@ -153,6 +184,7 @@ impl Browser {
                 watch,
                 dirs,
             } = task.await;
+            let base_rows = rows.as_ref().ok().cloned().unwrap_or_default();
             let watch = this.update(cx, |app, cx| {
                 let i = app.panes.iter().position(|p| p.ticket == ticket)?;
                 let p = &mut app.panes[i];
@@ -168,6 +200,55 @@ impl Browser {
                     p.watch = Some(stop);
                     watch
                 });
+                if !dirs.is_empty() {
+                    let base = base_rows.clone();
+                    let root = root.clone();
+                    let open = open.clone();
+                    p.size_task = Some(cx.spawn(async move |this, cx| {
+                        let (tx, rx) = async_channel::bounded(1);
+                        let _worker = cx.background_executor().spawn(async move {
+                            let job = match sizes {
+                                FolderSizes::Estimated => found_core::size::start_estimated(dirs),
+                                _ => found_core::size::start(dirs),
+                            };
+                            let (notifier, news) = operations::notifier();
+                            job.set_notifier(notifier);
+                            let mut last = Instant::now();
+                            while news.recv().await.is_ok() {
+                                let done = job.0.is_finished();
+                                if !done && last.elapsed() < Duration::from_millis(80) {
+                                    continue;
+                                }
+                                last = Instant::now();
+                                if let Some(snap) = apply_sizes(&base, &root, o, hidden, &open)
+                                    && tx.send(snap).await.is_err()
+                                {
+                                    break;
+                                }
+                                if done {
+                                    break;
+                                }
+                            }
+                        });
+                        while let Ok((rows, index)) = rx.recv().await {
+                            let current = this.update(cx, |app, cx| {
+                                let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket)
+                                else {
+                                    return false;
+                                };
+                                p.show(rows, &index, cx);
+                                cx.notify();
+                                true
+                            });
+                            cx.background_executor()
+                                .spawn(async move { drop(index) })
+                                .detach();
+                            if !current.unwrap_or(false) {
+                                break;
+                            }
+                        }
+                    }));
+                }
                 app.follow_in(i, cx);
                 app.free_space(cx);
                 cx.notify();
@@ -182,33 +263,6 @@ impl Browser {
                 let this = this.clone();
                 cx.spawn(async move |cx| follow(this, watch, ticket, cx).await)
                     .detach();
-            }
-            if dirs.is_empty() {
-                return;
-            }
-            let task = cx.background_executor().spawn(async move {
-                let job = found_core::size::start(dirs);
-                let (notifier, news) = operations::notifier();
-                job.set_notifier(notifier);
-                while !job.0.is_finished() {
-                    if cancel.load(Relaxed) || news.recv().await.is_err() {
-                        break;
-                    }
-                }
-                let rows = tree(&root, o, &open)
-                    .ok()
-                    .filter(|_| !cancel.load(Relaxed))?;
-                let places = self::index(&rows);
-                Some((Arc::new(rows), places))
-            });
-            if let Some((rows, index)) = task.await {
-                this.update(cx, |app, cx| {
-                    if let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) {
-                        p.show(rows, &index, cx);
-                        cx.notify()
-                    }
-                })
-                .ok();
             }
         })
         .detach();

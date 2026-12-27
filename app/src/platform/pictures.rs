@@ -7,7 +7,7 @@ use objc2_app_kit::{
     NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage,
     NSImageSymbolConfiguration,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSURL};
 use objc2_quick_look_thumbnailing::{
     QLThumbnailGenerationRequest, QLThumbnailGenerationRequestRepresentationTypes,
     QLThumbnailGenerator, QLThumbnailRepresentation,
@@ -139,10 +139,10 @@ pub fn icon(path: &Path, side: f32) -> Option<Picture> {
 pub fn icon_of(path: &Path, side: f32) -> Option<(Picture, Folder)> {
     autoreleasepool(|_| {
         let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path.to_str()?));
-        let picture = fitted(&image, side)?;
         if !path.is_dir() {
-            return Some((picture, Folder::Own));
+            return Some((fitted(&image, side)?, Folder::Own));
         }
+        let picture = finder_folder(path, side).or_else(|| fitted(&image, side))?;
         // 16 by 16 pixels are enough to tell folders apart. The upper part of
         // one with a symbol or a badge on it is still that of the plain one.
         let (this, plain) = (small(&image)?, small(&*plain()?)?);
@@ -155,6 +155,38 @@ pub fn icon_of(path: &Path, side: f32) -> Option<(Picture, Folder)> {
             Folder::Plain
         };
         Some((picture, folder))
+    })
+}
+/// A folder as Finder draws it: with paper in it unless it is empty, and in the
+/// color of its tag. NSWorkspace only knows the empty blue one. Nothing for
+/// links and packages, which it does know.
+fn finder_folder(path: &Path, side: f32) -> Option<Picture> {
+    let real = path.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if !real || found_core::name::is_package_name(&name) || !is_allowed(path) {
+        return None;
+    }
+    let kinds = QLThumbnailGenerationRequestRepresentationTypes::Icon;
+    // Only as a directory does it keep the symbol of Downloads and the like.
+    quick_look(&*file_url(path, true)?, side, kinds, 5)
+}
+/// Whether macOS lets Found look inside. This never makes it ask you, which
+/// drawing an icon must not do; Quick Look would.
+fn is_allowed(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn sandbox_check(
+            process: libc::pid_t,
+            action: *const libc::c_char,
+            filter: libc::c_int,
+            ...
+        ) -> libc::c_int;
+    }
+    /// The filter is a path, and a refusal is not written to the system's log.
+    const PATH_QUIETLY: libc::c_int = 1 | 0x4000_0000;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).is_ok_and(|p| {
+        let action = c"file-read-data".as_ptr();
+        unsafe { sandbox_check(libc::getpid(), action, PATH_QUIETLY, p.as_ptr()) == 0 }
     })
 }
 /// Asks without opening the folder, which could make macOS ask you first.
@@ -172,9 +204,12 @@ fn small(image: &NSImage) -> Option<Vec<u8>> {
     let picture = pixels(image, 16. / SCALE, 16. / SCALE, None)?;
     picture.image.as_bytes(0).map(<[u8]>::to_vec)
 }
-/// What every folder looks like until its own icon has been read.
+/// What every folder looks like until its own icon has been read. Most are not
+/// empty, so it is that of one every Mac has with something in it.
 pub fn plain_folder(side: f32) -> Option<Picture> {
-    autoreleasepool(|_| fitted(&*plain()?, side))
+    autoreleasepool(|_| {
+        finder_folder(Path::new("/usr/share"), side).or_else(|| fitted(&*plain()?, side))
+    })
 }
 /// The icon files of a type share, by the ending of the name alone.
 pub fn type_icon(extension: &str, side: f32) -> Option<Picture> {
@@ -191,35 +226,40 @@ pub fn type_icon(extension: &str, side: f32) -> Option<Picture> {
 /// A picture of what is inside, as Quick Look draws it, or nothing for files
 /// that only have an icon. Blocks until it is there.
 pub fn thumbnail(path: &Path, side: f32) -> Option<Picture> {
+    let kinds = QLThumbnailGenerationRequestRepresentationTypes::Thumbnail;
+    autoreleasepool(|_| quick_look(&*file_url(path, false)?, side, kinds, 20))
+}
+fn quick_look(
+    url: &NSURL,
+    side: f32,
+    kinds: QLThumbnailGenerationRequestRepresentationTypes,
+    seconds: u64,
+) -> Option<Picture> {
     use block2::RcBlock;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    autoreleasepool(|_| {
-        let url = file_url(path, false)?;
-        let request = unsafe {
-            QLThumbnailGenerationRequest::initWithFileAtURL_size_scale_representationTypes(
-                QLThumbnailGenerationRequest::alloc(),
-                &url,
-                NSSize::new(side.into(), side.into()),
-                SCALE.into(),
-                QLThumbnailGenerationRequestRepresentationTypes::Thumbnail,
-            )
-        };
-        let done = RcBlock::new(
-            move |found: *mut QLThumbnailRepresentation, _: *mut objc2_foundation::NSError| {
-                // Quick Look passes either a live object or nil.
-                let picture =
-                    unsafe { found.as_ref() }.and_then(|r| fitted(&*unsafe { r.NSImage() }, side));
-                let _ = tx.try_send(picture);
-            },
-        );
-        unsafe {
-            QLThumbnailGenerator::sharedGenerator()
-                .generateBestRepresentationForRequest_completionHandler(&request, &done)
-        };
-        Some(())
-    })?;
+    let request = unsafe {
+        QLThumbnailGenerationRequest::initWithFileAtURL_size_scale_representationTypes(
+            QLThumbnailGenerationRequest::alloc(),
+            url,
+            NSSize::new(side.into(), side.into()),
+            SCALE.into(),
+            kinds,
+        )
+    };
+    let done = RcBlock::new(
+        move |found: *mut QLThumbnailRepresentation, _: *mut objc2_foundation::NSError| {
+            // Quick Look passes either a live object or nil.
+            let picture =
+                unsafe { found.as_ref() }.and_then(|r| fitted(&*unsafe { r.NSImage() }, side));
+            let _ = tx.try_send(picture);
+        },
+    );
+    unsafe {
+        QLThumbnailGenerator::sharedGenerator()
+            .generateBestRepresentationForRequest_completionHandler(&request, &done)
+    };
     // A broken plug-in must not keep this thread for good.
-    rx.recv_timeout(std::time::Duration::from_secs(20))
+    rx.recv_timeout(std::time::Duration::from_secs(seconds))
         .ok()
         .flatten()
 }
@@ -263,4 +303,36 @@ pub fn has_symbol(name: &str) -> bool {
     let _ = NSImage::class();
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
         .is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// White pixels in the upper half, where the paper looks out.
+    fn paper(p: &Picture) -> usize {
+        let bytes = p.image.as_bytes(0).unwrap();
+        let upper = &bytes[..bytes.len() / 2];
+        let white = |c: &&[u8; 4]| c.iter().all(|v| *v > 245);
+        upper.as_chunks::<4>().0.iter().filter(white).count()
+    }
+    #[::core::prelude::v1::test]
+    fn folders_have_paper_in_them_unless_empty() {
+        let dir = std::env::temp_dir().join(format!("found-icons-{}", std::process::id()));
+        let [empty, full] = ["empty", "full"].map(|n| dir.join(n));
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(full.join("inside")).unwrap();
+        std::os::unix::fs::symlink(&full, dir.join("link")).unwrap();
+        for side in [16., 24., 32., 128.] {
+            let (picture, kind) = icon_of(&full, side).unwrap();
+            assert!(paper(&picture) > 0 && kind == Folder::Plain, "{side}");
+            assert_eq!((picture.width, picture.height), (side, side));
+            assert_eq!(paper(&icon_of(&empty, side).unwrap().0), 0, "{side}");
+            assert!(paper(&plain_folder(side).unwrap()) > 0, "{side}");
+        }
+        // A link keeps its arrow, and what is refused is never looked into.
+        assert!(finder_folder(&dir.join("link"), 32.).is_none());
+        assert!(icon_of(&dir.join("link"), 32.).is_some());
+        assert!(is_allowed(&full));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

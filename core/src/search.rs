@@ -9,8 +9,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::job::Notifier;
-use crate::listing::{dir_prefix, join_bytes, Entry};
-use crate::{name, sys};
+use crate::listing::{dir_prefix, join_bytes, Entry, Hidden};
+use crate::{access, name, sys};
 
 /// Nobody reads past this many; it bounds memory for one-letter searches.
 const MAX_RESULTS: usize = 10_000;
@@ -176,6 +176,8 @@ pub struct Query {
     pub exts: Vec<String>,
     pub sizes: Vec<SizeFilter>,
     pub min_modified_ms: Option<i64>,
+    pub min_accessed_ms: Option<i64>,
+    pub min_opens: Option<u32>,
 }
 
 impl Query {
@@ -237,16 +239,29 @@ impl Query {
                 None => false,
             },
             "date" | "fecha" => {
-                let folded = name::fold(val);
-                let span = match folded.as_str() {
-                    "today" | "hoy" => DAY_MS,
-                    "week" | "semana" => 7 * DAY_MS,
-                    "month" | "mes" => 30 * DAY_MS,
-                    "year" | "ano" => 365 * DAY_MS,
-                    _ => return false,
+                let Some(cutoff) = parse_date_cutoff(val, now_ms) else {
+                    return false;
                 };
-                let cutoff = now_ms.saturating_sub(span);
                 self.min_modified_ms = Some(self.min_modified_ms.map_or(cutoff, |prev| prev.max(cutoff)));
+                true
+            }
+            "opened" | "accessed" | "abierto" | "accedido" => {
+                let folded = name::fold(val);
+                if matches!(folded.as_str(), "most" | "mas") {
+                    self.min_opens = Some(self.min_opens.map_or(1, |prev| prev.max(1)));
+                    return true;
+                }
+                let Some(cutoff) = parse_date_cutoff(val, now_ms) else {
+                    return false;
+                };
+                self.min_accessed_ms = Some(self.min_accessed_ms.map_or(cutoff, |prev| prev.max(cutoff)));
+                true
+            }
+            "opens" | "aperturas" | "visitas" => {
+                let Some(min) = parse_min_count(val) else {
+                    return false;
+                };
+                self.min_opens = Some(self.min_opens.map_or(min, |prev| prev.max(min)));
                 true
             }
             _ => false,
@@ -259,15 +274,41 @@ impl Query {
             && self.exts.is_empty()
             && self.sizes.is_empty()
             && self.min_modified_ms.is_none()
+            && self.min_accessed_ms.is_none()
+            && self.min_opens.is_none()
     }
 
-    fn matches_item(&self, item: &sys::BulkItem<'_>, name_str: &str, folded_name: &str) -> bool {
+    fn matches_item(
+        &self,
+        item: &sys::BulkItem<'_>,
+        name_str: &str,
+        folded_name: &str,
+        prefix: &[u8],
+    ) -> bool {
         if !self.words.is_empty() && !self.words.iter().all(|w| folded_name.contains(w.as_str())) {
             return false;
         }
         if let Some(min_mod) = self.min_modified_ms {
             if item.modified < min_mod {
                 return false;
+            }
+        }
+        if self.min_accessed_ms.is_some() || self.min_opens.is_some() {
+            let stats = if access::has_any() {
+                let path = join_bytes(prefix, item.name);
+                access::get(&path).unwrap_or_default()
+            } else {
+                access::Stats::default()
+            };
+            if let Some(min_acc) = self.min_accessed_ms {
+                if item.accessed.max(stats.last_ms) < min_acc {
+                    return false;
+                }
+            }
+            if let Some(min_opens) = self.min_opens {
+                if stats.count < min_opens {
+                    return false;
+                }
             }
         }
         if !self.sizes.is_empty() {
@@ -295,6 +336,29 @@ impl Query {
     }
 }
 
+fn parse_date_cutoff(val: &str, now_ms: i64) -> Option<i64> {
+    let folded = name::fold(val);
+    let span = match folded.as_str() {
+        "today" | "hoy" => DAY_MS,
+        "week" | "semana" => 7 * DAY_MS,
+        "month" | "mes" => 30 * DAY_MS,
+        "year" | "ano" => 365 * DAY_MS,
+        _ => return None,
+    };
+    Some(now_ms.saturating_sub(span))
+}
+
+fn parse_min_count(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix(">=") {
+        rest.trim().parse::<u32>().ok()
+    } else if let Some(rest) = s.strip_prefix('>') {
+        rest.trim().parse::<u32>().ok().map(|n| n.saturating_add(1))
+    } else {
+        s.parse::<u32>().ok()
+    }
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -303,7 +367,7 @@ fn now_millis() -> i64 {
 
 struct Shared {
     query: Query,
-    show_hidden: bool,
+    hidden: Hidden,
     stop: AtomicBool,
     finished: AtomicBool,
     results: Mutex<Vec<Entry>>,
@@ -325,6 +389,10 @@ impl Search {
     /// Start searching under `root` for `query` (words plus optional `kind:`,
     /// `ext:`, `size:`, `date:` filters in English or Spanish).
     pub fn start(root: &Path, query: &str, show_hidden: bool) -> Search {
+        Self::start_with_hidden(root, query, if show_hidden { Hidden::All } else { Hidden::None })
+    }
+
+    pub fn start_with_hidden(root: &Path, query: &str, hidden: Hidden) -> Search {
         let parsed = Query::parse(query, now_millis());
         let mut folders = VecDeque::new();
         if !parsed.is_empty() {
@@ -332,7 +400,7 @@ impl Search {
         }
         let shared = Arc::new(Shared {
             query: parsed,
-            show_hidden,
+            hidden,
             stop: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             results: Mutex::default(),
@@ -433,7 +501,7 @@ impl Shared {
             if self.stop.load(Relaxed) {
                 return false;
             }
-            if !self.show_hidden && item.is_hidden {
+            if !self.hidden.shows(item.name, item.is_hidden) {
                 return true;
             }
             let owned_name;
@@ -448,7 +516,7 @@ impl Shared {
             if need_fold {
                 name::fold_into(name_str, folded);
             }
-            if self.query.matches_item(item, name_str, folded) {
+            if self.query.matches_item(item, name_str, folded, &prefix) {
                 let path = join_bytes(&prefix, item.name);
                 found.push(Entry::from_bulk(path, item));
             }
@@ -581,6 +649,33 @@ mod tests {
         assert_eq!(find(&dir, "reuni\u{00f3}n a\u{00f1}o", false), [nfd]);
         assert_eq!(find(&dir, "strasse ubung", false), [sharp]);
         assert_eq!(find(&dir, "stra\u{00df}e", false), [sharp]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn searches_with_opened_and_opens_filters() {
+        let dir = sys::test_dir("search-access");
+        let a = dir.join("frequent.txt");
+        let b = dir.join("once.txt");
+        let c = dir.join("never.txt");
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        fs::write(&c, "c").unwrap();
+
+        let now = now_millis();
+        access::record(&a, now);
+        access::record(&a, now);
+        access::record(&a, now);
+        access::record(&b, now);
+
+        assert_eq!(find(&dir, "opens:>1", false), ["frequent.txt"]);
+        assert_eq!(find(&dir, "opened:most", false), ["frequent.txt", "once.txt"]);
+        assert_eq!(find(&dir, "abierto:más", false), ["frequent.txt", "once.txt"]);
+        assert_eq!(find(&dir, "accessed:today opens:>=2", false), ["frequent.txt"]);
+
+        let q = Query::parse("opened:week opens:>=3", 1_800_000_000_000);
+        assert_eq!(q.min_accessed_ms, Some(1_800_000_000_000 - 7 * DAY_MS));
+        assert_eq!(q.min_opens, Some(3));
         fs::remove_dir_all(dir).unwrap();
     }
 }

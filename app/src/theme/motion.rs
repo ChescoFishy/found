@@ -1,8 +1,28 @@
 //! How Found moves: short, and never in the way. The next folder comes in from
-//! the side you are heading to. gpui plays only these fades when macOS asks for
-//! reduced motion, and nothing at all with animations turned off.
+//! the side you are heading to. Reduce Motion leaves only short fades.
 use super::*;
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Motion {
+    Off,
+    Fade,
+    Full,
+}
+
+thread_local! {
+    // Like the current Look, chosen once before drawing each window.
+    static MOTION: Cell<Motion> = const { Cell::new(Motion::Full) };
+}
+pub fn begin_frame(still: bool, cx: &App) {
+    MOTION.set(if still || cx.reduce_motion() {
+        Motion::Off
+    } else if platform::reduce_motion() {
+        Motion::Fade
+    } else {
+        Motion::Full
+    });
+}
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Heading {
@@ -18,6 +38,9 @@ fn settle(curve: [f32; 4]) -> impl Fn(f32) -> f32 {
         3. * (1. - s).powi(2) * s * a + 3. * (1. - s) * s * s * b + s.powi(3)
     };
     move |t| {
+        if t <= 0. || t >= 1. {
+            return t.clamp(0., 1.);
+        }
         let (mut low, mut high) = (0f32, 1f32);
         for _ in 0..12 {
             let middle = (low + high) / 2.;
@@ -37,11 +60,12 @@ pub fn arrive<T: Styled + IntoElement + 'static>(
     key: impl Into<ElementId>,
     from: Point<f32>,
     ms: u64,
-    still: bool,
 ) -> AnyElement {
-    if still {
-        return content.into_any_element();
-    }
+    let (from, ms) = match MOTION.get() {
+        Motion::Off => return content.into_any_element(),
+        Motion::Fade => (point(0., 0.), ms.min(90)),
+        Motion::Full => (from, ms),
+    };
     let easing = settle(look().theme.curve);
     content
         .with_animation(
@@ -58,6 +82,173 @@ pub fn arrive<T: Styled + IntoElement + 'static>(
         )
         .into_any_element()
 }
+/// Leave text and hit targets fully visible while a new selection settles.
+pub fn emphasize(element: Div, key: impl Into<ElementId>) -> AnyElement {
+    if MOTION.get() == Motion::Off {
+        return element.into_any_element();
+    }
+    let theme = look().theme;
+    let duration = Duration::from_millis(theme.quick.min(110));
+    element
+        .with_animation(
+            key,
+            Animation::new(duration).with_easing(settle(theme.curve)),
+            |d, part| d.opacity(0.72 + 0.28 * part),
+        )
+        .into_any_element()
+}
+
+trait Interpolate: Copy + PartialEq {
+    fn toward(self, end: Self, amount: f32) -> Self;
+}
+impl Interpolate for f32 {
+    fn toward(self, end: Self, amount: f32) -> Self {
+        self + (end - self) * amount
+    }
+}
+impl Interpolate for Rgba {
+    fn toward(self, end: Self, amount: f32) -> Self {
+        // Interpolate premultiplied colors so a transparent starting color
+        // cannot darken the first frames of a hover.
+        let a = self.a.toward(end.a, amount);
+        if a == 0. {
+            return part(end, 0.);
+        }
+        let mix = |x: f32, y: f32| (x * self.a).toward(y * end.a, amount) / a;
+        Rgba {
+            r: mix(self.r, end.r),
+            g: mix(self.g, end.g),
+            b: mix(self.b, end.b),
+            a,
+        }
+    }
+}
+
+/// A reversible transition. Start at rest, and on a second click continue
+/// from the visible value. No timers or frames remain after landing.
+struct Tween<T> {
+    from: T,
+    to: T,
+    since: Instant,
+}
+impl<T: Interpolate> Tween<T> {
+    fn new(target: T, now: Instant) -> Self {
+        Self {
+            from: target,
+            to: target,
+            since: now,
+        }
+    }
+    fn sample(&mut self, target: T, now: Instant, ms: u64, curve: [f32; 4]) -> T {
+        if ms == 0 {
+            *self = Self::new(target, now);
+            return target;
+        }
+        let elapsed = now.duration_since(self.since);
+        let value = if self.from == self.to || elapsed >= Duration::from_millis(ms) {
+            self.from = self.to;
+            self.to
+        } else {
+            let part = settle(curve)(elapsed.as_secs_f32() * 1000. / ms as f32);
+            self.from.toward(self.to, part)
+        };
+        if target != self.to {
+            self.from = value;
+            self.to = target;
+            self.since = now;
+        }
+        value
+    }
+    fn draw(&mut self, target: T, ms: u64, w: &Window) -> T {
+        let value = self.sample(target, Instant::now(), ms, look().theme.curve);
+        if value != target {
+            w.request_animation_frame();
+        }
+        value
+    }
+}
+
+/// Layout and hit testing use the same opening fraction. GPUI drops this
+/// state with the window or section, including when a section is deleted.
+pub fn opening(id: impl Into<ElementId>, open: bool, w: &mut Window) -> f32 {
+    distance(id, f32::from(open), w)
+}
+pub fn distance(id: impl Into<ElementId>, target: f32, w: &mut Window) -> f32 {
+    let ms = if MOTION.get() == Motion::Full {
+        look().theme.standard
+    } else {
+        0
+    };
+    w.with_global_id(id.into(), |id, w| {
+        w.with_element_state(id, |old: Option<Tween<f32>>, w| {
+            let mut tween = old.unwrap_or_else(|| Tween::new(target, Instant::now()));
+            (tween.draw(target, ms, w), tween)
+        })
+    })
+}
+
+/// Keep hover local to the control so identically named buttons in different
+/// panes are independent. Never move the target under the pointer.
+#[derive(IntoElement)]
+pub struct Highlight {
+    control: Stateful<Div>,
+    base: Rgba,
+    tint: Rgba,
+    selected: bool,
+}
+pub trait HighlightExt {
+    fn highlight(self, base: Rgba, tint: Rgba, selected: bool) -> Highlight;
+}
+impl HighlightExt for Stateful<Div> {
+    fn highlight(self, base: Rgba, tint: Rgba, selected: bool) -> Highlight {
+        Highlight {
+            control: self,
+            base,
+            tint,
+            selected,
+        }
+    }
+}
+impl Styled for Highlight {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.control.style()
+    }
+}
+impl RenderOnce for Highlight {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self {
+            control,
+            base,
+            tint,
+            selected,
+        } = self;
+        let id = Element::id(&control).unwrap();
+        let (hover, color) = w.with_global_id(id, |id, w| {
+            w.with_element_state(id, |old: Option<(Rc<Cell<bool>>, Tween<Rgba>)>, w| {
+                let (hover, mut tween) = old.unwrap_or_else(|| {
+                    (
+                        Rc::new(Cell::new(false)),
+                        Tween::new(if selected { tint } else { base }, Instant::now()),
+                    )
+                });
+                let ms = match MOTION.get() {
+                    Motion::Off => 0,
+                    Motion::Fade => 80,
+                    Motion::Full => look().theme.quick,
+                };
+                let color = tween.draw(if selected || hover.get() { tint } else { base }, ms, w);
+                ((hover.clone(), color), (hover, tween))
+            })
+        });
+        let view = w.current_view();
+        control.bg(color).on_hover(move |inside, _, cx| {
+            if hover.replace(*inside) != *inside && !selected && base != tint {
+                cx.notify(view)
+            }
+        })
+    }
+}
+
 #[::core::prelude::v1::test]
 fn curves_start_and_end_where_they_should() {
     for theme in all() {
@@ -65,4 +256,30 @@ fn curves_start_and_end_where_they_should() {
         assert!(ease(0.) < 0.01 && ease(1.) > 0.99);
         assert!(ease(0.5) > 0.5, "{} leaves late", theme.name);
     }
+}
+
+#[::core::prelude::v1::test]
+fn reversing_continues_from_the_visible_position_and_stops() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    for theme in all() {
+        let mut slide = Tween::new(0f32, start);
+        let mut sample = |target, time| slide.sample(target, at(time), 200, theme.curve);
+        assert_eq!(sample(1., 0), 0.);
+        let halfway = sample(1., 65);
+        assert!(halfway > 0. && halfway < 1.);
+        assert_eq!(sample(0., 65), halfway);
+        assert!(sample(0., 80) < halfway);
+        assert_eq!(sample(0., 265), 0.);
+        assert_eq!(sample(0., 300), 0.);
+        assert_eq!(slide.sample(1., at(310), 0, theme.curve), 1.);
+        assert_eq!(slide.sample(1., at(311), 200, theme.curve), 1.);
+    }
+}
+#[::core::prelude::v1::test]
+fn transparent_highlights_keep_their_color() {
+    let white = rgb(0xffffff);
+    assert_eq!(rgba(0).toward(white, 0.5), part(white, 0.5));
+    assert_eq!(white.toward(rgba(0), 0.5), part(white, 0.5));
+    assert_eq!(rgba(0).toward(rgba(0), 0.5), rgba(0));
 }

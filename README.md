@@ -40,9 +40,11 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 - Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T); windows and tabs come back at the next launch
 - Undo for moves, copies, renames and trash
 - View, order, icon size and list columns for all folders in Settings (⌘,) or for one folder and those inside it (⌘J)
+- Gather files with ⇧⌘S or drop them on the Shelf toolbar icon. Its badge counts each folder once. Drag an individual item or use the Select Everything handle to drag the whole shelf. Choose Copy, Move, or Ask Every Time in Settings → Files → Shelf. Hold Option while dragging to copy.
 - A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
+- Trackpad gestures: swipe with two fingers to go back and forward (or three, as set in System Settings > Trackpad > More Gestures), force click a file for Quick Look. The side buttons of a mouse go back and forward too.
 - Icons that resize with a pinch, ⌘+ and ⌘−, or the slider
-- A sidebar of your own: sections, order, names, icons and colors (right-click it, or View > Edit Sidebar…), and a Most Used section that fills itself
+- Customize the sidebar in Settings > Sidebar or View > Edit Sidebar. Drag folders and sections or use the arrows to reorder them. Choose icon style, size, row spacing and how many folders appear in Most Used. Select a folder to change its sidebar name, symbol or color.
 - A command palette (⌘K) for folders, files and every menu command
 
 ## Settings
@@ -55,6 +57,10 @@ The app draws its own tabs. `app/src/session.rs` saves the open windows and tabs
 
 ## Look and motion
 
-Files are the only color in the window; everything around them stays quiet. Shared colors and sizes live in `app/src/theme.rs`, animations in `app/src/theme/motion.rs`. With Reduce Motion on, movement becomes a short fade.
+Found and Lumen share a translucent sidebar, raised toolbar buttons, alternating rows and subtle gradients. Found keeps neutral grays and the system accent. Lumen adds a cool blue tint. Settings and View Options (⌘J) use the same grouped controls and switches in every theme. Shared colors and sizes live in `app/src/theme.rs`, animations in `app/src/theme/motion.rs`. Panels and sections ease open and closed, and controls respond to hover and selection. With Reduce Motion on, changes use short fades or happen immediately. Turn off Animate changes in Settings > General to disable these effects.
 
 View > Theme, or Settings > Themes with a preview of each, changes the whole look, not just the colors: surfaces, type, density, how a chosen row is marked, folders, where the path sits and how things move. A theme is one entry in `app/src/theme/table.rs`; Found's own look uses the system's colors. The row height in Settings makes a theme's own rows a little lower or higher. A test checks that the text of every theme has enough contrast.
+
+In Settings > Themes, choose a base theme and customize the accent, selection color and sidebar tint with swatches or six-digit hex colors. Save Theme stores a named copy of the base and all adjustments. Apply restores a saved copy. Removing a copy leaves the current window unchanged. Use Theme’s Own clears the adjustments without deleting saved copies.
+
+Below the previews you can also adjust path bar visibility (also View > Show Path Bar), its pill shape, rows plain, with lines or alternating and how much they differ, the dividers between parts, and gradients. These are in `app/src/theme/options.rs`. Until one is touched the theme decides, and they stay when the theme changes. A hidden path bar still comes back for Go to Folder and for messages.

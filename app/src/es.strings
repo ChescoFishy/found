@@ -11,6 +11,7 @@
 "Go" = "Ir";
 "Window" = "Ventana";
 "New Window" = "Nueva ventana";
+"New Found Window" = "Nueva ventana de Found";
 "New Tab" = "Nueva pestaña";
 "New Folder" = "Nueva carpeta";
 "New File" = "Nuevo archivo";
@@ -36,6 +37,7 @@
 "Delete Immediately…" = "Eliminar inmediatamente…";
 "Empty Trash…" = "Vaciar papelera…";
 "Find" = "Buscar";
+"Find…" = "Buscar…";
 "Undo" = "Deshacer";
 "Redo" = "Rehacer";
 "Cut" = "Cortar";
@@ -50,11 +52,28 @@
 "as Columns" = "Como columnas";
 "Larger Icons" = "Íconos más grandes";
 "Smaller Icons" = "Íconos más pequeños";
+"Actual Size" = "Tamaño real";
+"Zoom In" = "Acercar";
+"Zoom Out" = "Alejar";
+"Reset to Actual Size" = "Restablecer al tamaño real";
+"Zoom:" = "Zoom:";
+"List zoom:" = "Zoom de lista:";
 "Sort By" = "Ordenar por";
+"Filter By" = "Filtrar por";
+"All Items" = "Todos los ítems";
+"Recently Opened" = "Abiertos recientemente";
+"Most Opened" = "Más abiertos";
+"Show All Items" = "Mostrar todos los ítems";
+"Nothing opened recently here" = "Nada abierto recientemente aquí";
+"No items in this folder were accessed in the last 30 days." = "Ningún ítem de esta carpeta se abrió en los últimos 30 días.";
+"Nothing opened here yet" = "Aún no se abrió nada aquí";
+"Open files or folders here to see them in Most Opened." = "Abre archivos o carpetas aquí para verlos en Más abiertos.";
 "Two Panes" = "Dos paneles";
 "Toggle Sidebar" = "Mostrar u ocultar barra lateral";
 "Show Hidden Files" = "Mostrar archivos ocultos";
+"Always Show Dot Files" = "Mostrar siempre archivos con punto";
 "Show Folder Sizes" = "Mostrar tamaño de las carpetas";
+"Estimate Folder Sizes" = "Estimar tamaño de las carpetas";
 "Back" = "Atrás";
 "Forward" = "Adelante";
 "Back/Forward" = "Atrás/Adelante";
@@ -70,6 +89,8 @@
 "Name" = "Nombre";
 "Date Modified" = "Fecha de modificación";
 "Date Created" = "Fecha de creación";
+"Last Opened" = "Última apertura";
+"Times Opened" = "Veces abierto";
 "Size" = "Tamaño";
 "Kind" = "Clase";
 "Location" = "Ubicación";
@@ -166,7 +187,7 @@
 /* Command palette */
 "Command Palette…" = "Paleta de comandos…";
 "Jump to folder, item, or command…" = "Ir a una carpeta, ítem o comando…";
-"Return to open · ⌘Return for new tab · Esc to close" = "Intro para abrir · ⌘Intro en pestaña nueva · Esc para cerrar";
+"⌘Return opens in a new tab" = "⌘Intro abre en una pestaña nueva";
 "In this folder" = "En esta carpeta";
 
 /* Batch rename */
@@ -217,6 +238,13 @@
 "Filter with kind:image, ext:pdf, size:>10mb, date:week" = "Filtra con tipo:imagen, ext:pdf, tamaño:>10mb, fecha:semana";
 
 /* Shelf */
+"Select Everything" = "Seleccionar todo";
+"Drag all shelf items" = "Arrastrar todos los elementos del estante";
+"Ask Every Time" = "Preguntar siempre";
+"Transfer files:" = "Transferir archivos:";
+"Place Here…" = "Colocar aquí…";
+"Copy or move %@ to %@?" = "¿Copiar o mover %@ a %@?";
+"Copy keeps the originals. Move removes them from their original location after transfer." = "Copiar conserva los originales. Mover los quita de su ubicación original tras la transferencia.";
 "Drop files here to add them." = "Suelta archivos aquí para agregarlos.";
 "Shelf (%d)" = "Estante (%d)";
 "Add to Shelf" = "Agregar al estante";
@@ -311,13 +339,13 @@
 "Show Removed Folders Again" = "Volver a mostrar las carpetas quitadas";
 "Clear History" = "Borrar historial";
 "Forget which folders you opened, here and in the command palette." = "Olvida qué carpetas abriste, aquí y en la paleta de comandos.";
-"Fills itself with the folders you open most" = "Se llena sola con las carpetas que más abres";
+"Folders you open most often" = "Carpetas que más abres";
 "Drag sections and folders to arrange them. Double-click a name to change it here; the folder keeps its own." = "Arrastra secciones y carpetas para ordenarlas. Haz doble clic en un nombre para cambiarlo aquí; la carpeta conserva el suyo.";
 "Show “%@” in the sidebar" = "Mostrar “%@” en la barra lateral";
 "Reset to Default…" = "Restablecer…";
 "Reset Sidebar" = "Restablecer barra lateral";
 "Reset the sidebar?" = "¿Restablecer la barra lateral?";
-"Your sections, names, icons and order go away. Your folders are not touched." = "Se pierden tus secciones, nombres, íconos y orden. Tus carpetas no se tocan.";
+"This removes sidebar customizations. Your folders stay where they are." = "Se eliminará la personalización de la barra lateral. Tus carpetas seguirán en su lugar.";
 "Reset" = "Restablecer";
 "Accent Color" = "Color de énfasis";
 "Sidebar" = "Barra lateral";
@@ -346,7 +374,7 @@
 "Forget Folder" = "Olvidar carpeta";
 "View Options" = "Opciones de visualización";
 "Toolbar:" = "Barra de herramientas:";
-"Buttons, order and labels" = "Botones, orden y etiquetas";
+"Loading folder…" = "Cargando carpeta…";
 "Customize…" = "Personalizar…";
 
 /* Settings and view options */
@@ -356,18 +384,18 @@
 "Files" = "Archivos";
 "New windows open:" = "Las ventanas nuevas abren:";
 "New tabs open:" = "Las pestañas nuevas abren:";
-"The last folder used" = "La última carpeta usada";
-"The folder on show" = "La carpeta que estás viendo";
-"The same as new windows" = "Lo mismo que las ventanas nuevas";
+"Last used folder" = "La última carpeta usada";
+"Current folder" = "La carpeta que estás viendo";
+"Same as new windows" = "Lo mismo que las ventanas nuevas";
 "Other…" = "Otra…";
 "Choose" = "Elegir";
 "When you change the view:" = "Al cambiar la vista:";
 "Remember it for that folder" = "Recordarla para esa carpeta";
 "Change it in all folders" = "Cambiarla en todas las carpetas";
-"Folders with their own settings always keep them. Press ⌘J in a folder to see and change them." = "Las carpetas con ajustes propios siempre los conservan. Presiona ⌘J en una carpeta para verlos y cambiarlos.";
+"Press ⌘J to change the view for one folder." = "Presiona ⌘J para cambiar la vista de una carpeta.";
 "1 folder has its own settings" = "1 carpeta tiene ajustes propios";
 "%d folders have their own settings" = "%d carpetas tienen ajustes propios";
-"Forget All" = "Olvidar todos";
+"Reset Views" = "Restablecer vistas";
 "Motion:" = "Movimiento:";
 "Animate changes" = "Animar los cambios";
 "For all folders without their own settings." = "Para todas las carpetas sin ajustes propios.";
@@ -379,6 +407,8 @@
 "Oldest first" = "Lo más antiguo primero";
 "Largest first" = "Lo más grande primero";
 "Smallest first" = "Lo más pequeño primero";
+"Most first" = "Más abiertos primero";
+"Fewest first" = "Menos abiertos primero";
 "Folders first" = "Carpetas primero";
 "Folders First" = "Carpetas primero";
 "Show hidden files" = "Mostrar archivos ocultos";
@@ -390,9 +420,44 @@
 "Comfortable" = "Amplia";
 "Dates:" = "Fechas:";
 "Names:" = "Nombres:";
-"Show name extensions" = "Mostrar las extensiones";
+"Show file extensions" = "Mostrar extensiones de archivo";
+"Startup & Windows" = "Inicio y ventanas";
+"Folder Settings" = "Ajustes de carpetas";
+"Interface" = "Interfaz";
+"Layout" = "Diseño";
+"Sorting" = "Orden";
+"Order:" = "Orden:";
+"List Columns" = "Columnas de la lista";
+"Show columns:" = "Mostrar columnas:";
+"Display" = "Visualización";
+"Hidden files:" = "Archivos ocultos:";
+"Hide" = "Ocultar";
+"Dot files (.)" = "Archivos con punto (.)";
+"All hidden files" = "Todos los archivos ocultos";
+"Files starting with “.” and system-hidden items stay hidden. Press ⇧⌘. anytime to show them." = "Los archivos que empiezan con “.” y los del sistema permanecen ocultos. Presiona ⇧⌘. en cualquier momento para mostrarlos.";
+"Always shows files starting with “.” while keeping system folders like Library hidden. Press ⇧⌘. to show everything." = "Muestra siempre los archivos que empiezan con “.” y mantiene ocultas carpetas del sistema como Biblioteca. Presiona ⇧⌘. para mostrar todo.";
+"Always shows all hidden files in every folder, including files starting with “.” and Library." = "Muestra siempre todos los archivos ocultos en cada carpeta, incluidos los que empiezan con “.” y Biblioteca.";
+"All hidden files are always shown in Settings." = "Todos los archivos ocultos se muestran siempre desde Ajustes.";
+"Calculate sizes:" = "Calcular tamaños:";
+"Folders show “–” in the Size column. Get Info (⌘I) still calculates exact sizes." = "Las carpetas muestran “–” en la columna Tamaño. Obtener información (⌘I) sigue calculando el tamaño exacto.";
+"Stops early on very large folders (shown with “>”) and skips network and cloud drives." = "Se detiene antes en carpetas muy grandes (se muestra con “>”) y omite discos de red y en la nube.";
+"Reads every file inside each folder. May take a while on large folders or ask macOS for access." = "Lee cada archivo dentro de cada carpeta. Puede tardar en carpetas grandes o pedir permiso a macOS.";
+"Open History" = "Historial de apertura";
+"Activity:" = "Actividad:";
+"No items tracked yet" = "Aún no hay ítems registrados";
+"1 item tracked" = "1 ítem registrado";
+"%d items tracked" = "%d ítems registrados";
+"Used for Recently Opened and Most Opened." = "Se usa para Abiertos recientemente y Más abiertos.";
+"Hide by default" = "Ocultar por omisión";
+"Always show dot files" = "Mostrar siempre los que empiezan con punto";
+"Always show all" = "Mostrar siempre todos";
+"Press ⇧⌘. to show or hide hidden files." = "Presiona ⇧⌘. para mostrar u ocultar archivos ocultos.";
 "Sizes:" = "Tamaños:";
+"Off" = "Desactivado";
+"Estimated (fast)" = "Estimado (rápido)";
+"Exact" = "Exacto";
 "Show folder sizes" = "Mostrar el tamaño de las carpetas";
+"Estimated skips network drives and limits large scans. Exact counts every file." = "Estimado omite discos de red y limita las búsquedas grandes. Exacto cuenta cada archivo.";
 "Adding up a folder reads everything in it. macOS may ask for access to some of your folders." = "Para sumar una carpeta hay que leer todo su contenido. macOS puede pedir acceso a algunas de tus carpetas.";
 "View options" = "Opciones de visualización";
 "Options for This Folder" = "Opciones de esta carpeta";
@@ -404,7 +469,7 @@
 "1 folder inside keeps its own" = "1 carpeta de adentro conserva los suyos";
 "%d folders inside keep their own" = "%d carpetas de adentro conservan los suyos";
 "Use as Default for All Folders" = "Usar en todas las carpetas";
-"Back to Global Settings" = "Volver a los ajustes generales";
+"Use Default View" = "Usar vista predeterminada";
 "Remembered for “%@”" = "Recordado para “%@”";
 "Use as Default" = "Usar en todas las carpetas";
 "Apply to Folders Inside" = "Aplicar a las carpetas de adentro";
@@ -417,7 +482,7 @@
 "Collapse" = "Contraer";
 "Customize Toolbar" = "Personalizar barra de herramientas";
 "Delete Immediately" = "Eliminar inmediatamente";
-"Drag your favorite items into the toolbar…" = "Arrastra tus ítems favoritos a la barra de herramientas…";
+"Drag items to or from the toolbar" = "Arrastra ítems a la barra o fuera de ella";
 "Enclosing folders" = "Carpetas contenedoras";
 "Expand" = "Desplegar";
 "File manager for macOS" = "Gestor de archivos para macOS";
@@ -427,7 +492,7 @@
 "Icon and Text" = "Ícono y texto";
 "More" = "Más";
 "Most Used:" = "Más usadas:";
-"OK" = "Aceptar";
+"Apply to All" = "Aplicar a todas";
 "Preparing %@…" = "Preparando %@…";
 "Reload" = "Volver a cargar";
 "Send to Other Pane" = "Enviar al otro panel";
@@ -441,3 +506,75 @@
 "This folder can’t be opened" = "No se puede abrir esta carpeta";
 "Toolbar" = "Barra de herramientas";
 "Unavailable" = "No disponible";
+"Icon style" = "Estilo de íconos";
+"Row spacing" = "Espaciado de filas";
+"Match theme" = "Según el tema";
+"Outline" = "Contorno";
+"Filled" = "Relleno";
+"Tiles" = "Mosaicos";
+
+/* Keyboard shortcuts */
+"Shortcuts" = "Atajos";
+"Filter shortcuts" = "Filtrar atajos";
+"All" = "Todos";
+"Custom" = "Personalizados";
+"No customized shortcuts yet." = "Aún no hay atajos personalizados.";
+"No matching shortcuts." = "No hay atajos que coincidan.";
+"Include ⌘, ⌃, or ⌥, or use a function key." = "Incluye ⌘, ⌃ u ⌥, o usa una tecla de función.";
+"“%1$@” is already used by “%2$@”." = "“%1$@” ya se usa para “%2$@”.";
+"Press a key combination. Esc to cancel, ⌫ to clear." = "Presiona una combinación de teclas. Esc para cancelar, ⌫ para quitar.";
+"All shortcuts are using defaults." = "Todos los atajos usan los valores predeterminados.";
+"1 customized shortcut" = "1 atajo personalizado";
+"%d customized shortcuts" = "%d atajos personalizados";
+"Reset All" = "Restablecer todo";
+"Type shortcut…" = "Escribe el atajo…";
+"Shortcut for %@" = "Atajo para %@";
+"Reset to default" = "Restablecer predeterminado";
+"Reset to %@" = "Restablecer a %@";
+"Clear shortcut" = "Quitar atajo";
+"Search by key" = "Buscar por tecla";
+"Stop searching by key" = "Dejar de buscar por tecla";
+"Press a shortcut to search…" = "Presiona un atajo para buscar…";
+"Press keys…" = "Presiona teclas…";
+"No command uses “%@”." = "Ningún comando usa “%@”.";
+"Press any key combination to filter. Esc to exit." = "Presiona una combinación de teclas para filtrar. Esc para salir.";
+
+/* Theme options */
+"Soft light on tinted glass, the way macOS 27 draws its own windows." = "Luz suave sobre vidrio teñido, como macOS 27 dibuja sus propias ventanas.";
+"Adjust the Theme" = "Ajustar el tema";
+"Path bar:" = "Barra de ruta:";
+"Show the bar with the path and status" = "Mostrar la barra con la ruta y el estado";
+"Show Path Bar" = "Mostrar barra de ruta";
+"Rows:" = "Filas:";
+"Plain" = "Lisas";
+"Lines" = "Con líneas";
+"Alternating" = "Alternadas";
+"Row contrast:" = "Contraste de filas:";
+"Row contrast" = "Contraste de filas";
+"Dividers:" = "Divisores:";
+"Hidden" = "Ocultos";
+"Soft" = "Suaves";
+"Strong" = "Marcados";
+"Gradients:" = "Degradados:";
+"Gradients" = "Degradados";
+"These stay as they are when you choose another theme." = "Se mantienen al elegir otro tema.";
+"Use Theme’s Own" = "Usar los del tema";
+
+/* Custom themes */
+"Pill-shaped path bar" = "Barra de ruta en forma de cápsula";
+"Custom themes" = "Temas personalizados";
+"Accent color" = "Color de acento";
+"Selection color" = "Color de selección";
+"Sidebar tint" = "Tinte de la barra lateral";
+"Current theme" = "Tema actual";
+"Save Theme…" = "Guardar tema…";
+"Save Theme" = "Guardar tema";
+"Remove theme" = "Quitar tema";
+"Remove “%@” from your saved themes?" = "¿Quitar «%@» de tus temas guardados?";
+"Enter a name of up to 40 characters." = "Escribe un nombre de hasta 40 caracteres.";
+"That name is already in use." = "Ese nombre ya está en uso.";
+"Enter six hexadecimal digits, such as #1474DF." = "Escribe seis dígitos hexadecimales, como #1474DF.";
+"Apply" = "Aplicar";
+"In use" = "En uso";
+"Save" = "Guardar";
+"Custom…" = "Personalizar…";

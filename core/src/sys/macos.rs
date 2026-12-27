@@ -23,6 +23,7 @@ const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
 const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
 const ATTR_CMN_MODTIME: u32 = 0x0000_0400;
 const ATTR_CMN_CHGTIME: u32 = 0x0000_0800;
+const ATTR_CMN_ACCTIME: u32 = 0x0000_1000;
 const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
 const ATTR_CMN_FILEID: u32 = 0x0200_0000;
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
@@ -167,6 +168,7 @@ pub struct BulkItem<'a> {
     pub modified: i64,
     pub created: i64,
     pub changed: i64,
+    pub accessed: i64,
     pub dev: u64,
     pub ino: u64,
     pub link_count: u64,
@@ -233,6 +235,7 @@ fn bulk_item_from_meta<'a>(name: &'a [u8], meta: &Metadata) -> BulkItem<'a> {
         modified: system_time_to_millis(meta.modified()),
         created: system_time_to_millis(meta.created()),
         changed: meta.ctime().wrapping_mul(1_000_000_000).wrapping_add(meta.ctime_nsec()),
+        accessed: system_time_to_millis(meta.accessed()),
         dev: meta.dev(),
         ino: meta.ino(),
         link_count: meta.nlink(),
@@ -293,6 +296,7 @@ pub fn read_dir_bulk_batched(
                     | ATTR_CMN_CRTIME
                     | ATTR_CMN_MODTIME
                     | ATTR_CMN_CHGTIME
+                    | ATTR_CMN_ACCTIME
                     | ATTR_CMN_FLAGS,
                 volattr: 0,
                 dirattr: 0,
@@ -323,6 +327,7 @@ pub fn read_dir_bulk_batched(
                     | ATTR_CMN_CRTIME
                     | ATTR_CMN_MODTIME
                     | ATTR_CMN_CHGTIME
+                    | ATTR_CMN_ACCTIME
                     | ATTR_CMN_FLAGS,
                 volattr: 0,
                 dirattr: 0,
@@ -482,6 +487,14 @@ fn scan_bulk_loop<const IS_SIZE: bool>(
                 changed = timespec_to_nanos(ts);
             }
 
+            let mut accessed = 0i64;
+            if !IS_SIZE && returned.commonattr & ATTR_CMN_ACCTIME != 0 {
+                let ts =
+                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
+                cursor += std::mem::size_of::<Timespec>();
+                accessed = timespec_to_millis(ts);
+            }
+
             let mut flags = 0u32;
             if returned.commonattr & ATTR_CMN_FLAGS != 0 {
                 flags = unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) };
@@ -547,6 +560,7 @@ fn scan_bulk_loop<const IS_SIZE: bool>(
                 modified,
                 created,
                 changed,
+                accessed,
                 dev,
                 ino,
                 link_count,
@@ -734,6 +748,50 @@ pub fn is_companion(path: &Path) -> bool {
     let Some(owner) = name.strip_prefix(b"._").filter(|n| !n.is_empty()) else { return false };
     let owner = path.with_file_name(OsStr::from_bytes(owner));
     owner.symlink_metadata().is_ok() && !keeps_attributes(&owner)
+}
+
+/// Whether `path` sits on a local disk (`MNT_LOCAL`). False for network mounts
+/// like SMB or NFS; true if the check itself fails.
+pub fn is_local_volume(path: &Path) -> bool {
+    const ATTR_VOL_INFO: u32 = 0x8000_0000;
+    const ATTR_VOL_MOUNTFLAGS: u32 = 0x0000_4000;
+    const MNT_LOCAL: u32 = 0x0000_1000;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Answer {
+        length: u32,
+        flags: u32,
+    }
+    let Ok(path) = c_path(path) else { return true };
+    let mut wanted = AttrList {
+        bitmapcount: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: 0,
+        volattr: ATTR_VOL_INFO | ATTR_VOL_MOUNTFLAGS,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut answer = Answer::default();
+    let size = std::mem::size_of::<Answer>();
+    // SAFETY: both structures live through the call and `size` is that of the answer.
+    let failed = unsafe {
+        getattrlist(path.as_ptr(), &mut wanted, std::ptr::from_mut(&mut answer).cast(), size, 0)
+    } != 0;
+    failed || answer.flags & MNT_LOCAL != 0
+}
+
+/// Cloud-backed macOS folders where recursive walks can trigger remote fetches.
+pub fn is_cloud_storage(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    const CLOUD: &[u8] = b"/Library/CloudStorage";
+    const ICLOUD: &[u8] = b"/Library/Mobile Documents";
+    [CLOUD, ICLOUD].into_iter().any(|needle| {
+        bytes.windows(needle.len()).enumerate().any(|(i, w)| {
+            w == needle
+                && (i + needle.len() == bytes.len() || bytes[i + needle.len()] == b'/')
+        })
+    })
 }
 
 /// Whether the disk itself has room for extended attributes. Yes if in doubt.

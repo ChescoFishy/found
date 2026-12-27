@@ -150,6 +150,7 @@ impl Browser {
                 }
             }
             if !files.is_empty() {
+                settings::record_access(&files);
                 platform::open(files)
             }
             folders
@@ -268,7 +269,24 @@ impl Browser {
             return platform::end_preview();
         }
         self.previewed = self.preview_target();
+        if !self.previewed.is_empty() {
+            settings::record_access(&self.previewed);
+        }
         platform::preview(self.previewed.clone())
+    }
+    /// A click pressed deeper opens Quick Look, once for each press. If it is
+    /// open already it follows what the click has just selected.
+    pub fn force_click(&mut self, w: &mut Window, cx: &mut Cx) {
+        let path = self.pressed.take();
+        let chosen = path.is_some_and(|path| self.pane().selected.contains(&path));
+        if !chosen || cx.has_active_drag() {
+            return;
+        }
+        self.forced = true;
+        if !platform::previewing() {
+            self.current().pick();
+            self.run("Quick Look", w, cx)
+        }
     }
     /// All that is chosen, beginning with the one the keyboard is on.
     fn preview_target(&self) -> Vec<PathBuf> {

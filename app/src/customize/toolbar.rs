@@ -78,7 +78,7 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
 const MENUS: &[(&str, &str)] = &[
     ("Sort By", "arrow.up.arrow.down"),
     ("Tags", "tag"),
-    ("Shelf", "tray"),
+    ("Shelf", "tray.full"),
     ("Other Pane", "arrow.left.arrow.right"),
 ];
 const MODES: [(&str, &str, &str); 3] = [
@@ -184,6 +184,7 @@ impl Default for Toolbar {
                 Flexible,
                 Modes,
                 command("Two Panes"),
+                Menu("Shelf".into()),
                 command("New Folder"),
                 Search,
                 command("Get Info"),
@@ -268,6 +269,64 @@ impl Render for ToolDrag {
     }
 }
 
+fn shelf_bounds(anchor: Bounds<Pixels>, window_width: Pixels) -> Bounds<Pixels> {
+    let width = px(248.).min((window_width - px(16.)).max(anchor.size.width));
+    let left = (anchor.center().x - width / 2.)
+        .min(window_width - width - px(8.))
+        .max(px(8.));
+    Bounds::new(point(left, anchor.origin.y), size(width, px(116.)))
+}
+
+#[::core::prelude::v1::test]
+fn shelf_box_covers_the_button_and_stays_on_screen() {
+    for x in [8., 380., 752.] {
+        let button = Bounds::new(point(px(x), px(6.)), size(px(40.), px(32.)));
+        let area = shelf_bounds(button, px(800.));
+        assert!(area.contains(&button.center()));
+        assert!(area.contains(&point(button.center().x, px(100.))));
+        assert!(area.left() >= px(8.) && area.right() <= px(792.));
+    }
+}
+
+/// The toolbar glyph beneath the expanding drop box.
+#[derive(IntoElement)]
+struct ShelfIcon {
+    open: bool,
+    ink: Rgba,
+}
+
+impl RenderOnce for ShelfIcon {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        let open = theme::opening("shelf-icon-open", self.open, w);
+        let accent = look().accent;
+        let layer = || row().absolute().inset_0().justify_center();
+        div()
+            .relative()
+            .size(px(22.))
+            .when(open < 1., |d| {
+                d.child(
+                    layer()
+                        .opacity(1. - open)
+                        .child(symbol("tray.full", 16., self.ink)),
+                )
+            })
+            .when(open > 0., |d| {
+                d.child(
+                    layer()
+                        .opacity(open)
+                        .child(symbol("tray", 19., accent).relative().top(px(4. * open))),
+                )
+                .child(
+                    layer().opacity(open).child(
+                        symbol("arrow.down", 11., accent)
+                            .relative()
+                            .top(px(-10. + 5. * open)),
+                    ),
+                )
+            })
+    }
+}
+
 impl Browser {
     fn customizing(&self) -> bool {
         self.panel == "Customize Toolbar"
@@ -287,10 +346,10 @@ impl Browser {
         let wanted = self.panel == "Find" || !self.pane().query.is_empty();
         wanted && (self.settings.layout.toolbar.hidden || self.layout_tools(w).1 == 0.)
     }
-    pub fn side_button(&self, cx: &mut Cx) -> Stateful<Div> {
+    pub fn side_button(&self, cx: &mut Cx) -> Div {
         let t = look();
         let side = if t.theme.compact { 28. } else { 36. };
-        row()
+        let button = row()
             .id("toggle-sidebar")
             .role(Role::Button)
             .aria_label(tr("Toggle Sidebar"))
@@ -298,17 +357,21 @@ impl Browser {
             .flex_shrink_0()
             .justify_center()
             .rounded_full()
-            .bg(t.button)
-            .hover(move |s| s.bg(t.pressed))
             .child(symbol("sidebar.leading", 16., t.ink))
             .tooltip(tip(tr("Toggle Sidebar")))
             // A press here is not one on the title bar, which moves the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|app, _, w, cx| app.run("Toggle Sidebar", w, cx)))
+            .on_click(cx.listener(|app, _, w, cx| app.run("Toggle Sidebar", w, cx)));
+        if t.theme.modern {
+            self.plate()
+                .child(button.highlight(rgba(0), t.hover, false))
+        } else {
+            div().child(button.highlight(t.button, t.pressed, false))
+        }
     }
     fn tool_width(&self, tool: &Tool, w: &Window) -> f32 {
         let labels = self.settings.layout.toolbar.labels;
-        let text = |text: &str, size| bar::text_width(text, size, FontWeight::NORMAL, look(), w);
+        let text = |text: &str, size| bar::text_width(text, size, FontWeight::NORMAL, &look(), w);
         match tool {
             Space => 16.,
             Flexible | Search => 0.,
@@ -342,7 +405,7 @@ impl Browser {
             .collect();
         let search = items.iter().position(|t| *t == Search);
         let title = paths::shown(self.pane().base());
-        let title = bar::text_width(&title, 15., FontWeight::SEMIBOLD, look(), w);
+        let title = bar::text_width(&title, 15., FontWeight::SEMIBOLD, &look(), w);
         let room = self.toolbar_width(w) - title.min(180.) - 20.;
         fit(&widths, search, room)
     }
@@ -351,11 +414,8 @@ impl Browser {
     }
     /// Where the toolbar can begin: after the sidebar, or the window's buttons.
     fn lead(&self, w: &Window) -> f32 {
-        match (self.sidebar, w.is_fullscreen()) {
-            (true, _) => 8.,
-            (_, true) => 56.,
-            _ => 140.,
-        }
+        let buttons = if w.is_fullscreen() { 56. } else { 140. };
+        (buttons - self.side_width()).max(8.)
     }
     pub fn toolbar(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         let t = look();
@@ -369,8 +429,7 @@ impl Browser {
             .font_family(t.theme.family)
             .font_weight(FontWeight::SEMIBOLD)
             .child(paths::shown(self.pane().base()));
-        let line = row()
-            .id("toolbar")
+        let line = view::moves_window(row().id("toolbar"), cx)
             .role(Role::Toolbar)
             .aria_label(tr("Toolbar"))
             .h(px(self.top()))
@@ -378,12 +437,7 @@ impl Browser {
             .pl(px(self.lead(w)))
             .pr(px(12.))
             .gap(px(8.))
-            .window_control_area(WindowControlArea::Drag)
-            .on_click(|e, w, _| {
-                if e.click_count() == 2 {
-                    w.titlebar_double_click()
-                }
-            })
+            .when(t.gradient > 0, |d| d.bg(t.head_fill()))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|app, _, w, cx| {
@@ -391,21 +445,6 @@ impl Browser {
                     app.toolbar_menu(w, cx)
                 }),
             );
-        let line = if self.sidebar {
-            line
-        } else {
-            // In place of the sidebar's own, right of the window's buttons.
-            let left = self.lead(w) - 44.;
-            line.relative().child(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(
-                        (self.top() - if t.theme.compact { 28. } else { 36. }) / 2.
-                    ))
-                    .child(self.side_button(cx)),
-            )
-        };
         if bar.hidden {
             return line
                 .child(title.text_center().text_size(px(13.)))
@@ -471,7 +510,8 @@ impl Browser {
             .h(px(if t.theme.compact { 28. } else { 36. }))
             .flex_shrink_0()
             .rounded_full()
-            .bg(t.button)
+            .bg(t.tool_fill())
+            .when(t.theme.modern, theme::raised)
     }
     /// One button of a group, without what it does.
     fn press(
@@ -498,11 +538,12 @@ impl Browser {
             .rounded_full()
             .text_color(ink)
             .when(on, |d| {
-                d.child(div().absolute().inset(px(3.)).rounded_full().bg(t.pressed))
+                d.child(theme::emphasize(
+                    div().absolute().inset(px(3.)).rounded_full().bg(t.pressed),
+                    "tool-selection",
+                ))
             })
-            .when(enabled, |d| {
-                d.hover(move |s| s.bg(t.hover)).active(|s| s.opacity(0.6))
-            })
+            .when(enabled, |d| d.active(|s| s.opacity(0.6)))
             .when_else(
                 labels == 2,
                 |d| {
@@ -510,7 +551,16 @@ impl Browser {
                         .text_size(px(13.))
                         .child(div().relative().child(label.clone()))
                 },
-                |d| d.child(symbol(icon, 16., ink).relative()),
+                |d| {
+                    if icon == "tray.full" {
+                        d.child(ShelfIcon {
+                            open: self.shelf_preview.is_some(),
+                            ink,
+                        })
+                    } else {
+                        d.child(symbol(icon, 16., ink).relative())
+                    }
+                },
             )
             .when(labels == 1, |d| {
                 // Below the plate, as wide as it is or wider.
@@ -529,6 +579,78 @@ impl Browser {
                 .mb(px(0.))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+    fn preview_shelf<T: 'static>(&mut self, event: &DragMoveEvent<T>, cx: &mut Cx) {
+        let over = event.bounds.contains(&event.event.position);
+        if over && self.shelf_preview.is_none() {
+            self.shelf_preview = Some(event.bounds);
+            cx.notify();
+        }
+    }
+
+    // The whole destination accepts drops immediately, even while its face is growing.
+    pub fn shelf_drop_box(&self, w: &mut Window, cx: &mut Cx) -> Option<Stateful<Div>> {
+        let open = theme::opening("shelf-drop-box", self.shelf_preview.is_some(), w);
+        let anchor = self.shelf_preview?;
+        let bounds = shelf_bounds(anchor, w.viewport_size().width);
+        let t = look();
+        let leave = move |app: &mut Browser, position: Point<Pixels>, cx: &mut Cx| {
+            if !bounds.contains(&position) && app.shelf_preview.take().is_some() {
+                cx.notify();
+            }
+        };
+        let target = div()
+            .id("shelf-drop-box")
+            .absolute()
+            .left(bounds.origin.x)
+            .top(bounds.origin.y)
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .occlude()
+            .role(Role::Group)
+            .aria_label(tr("Drop files here to add them."))
+            .on_drag_move(
+                cx.listener(move |app, e: &DragMoveEvent<drag::Drag>, _, cx| {
+                    leave(app, e.event.position, cx)
+                }),
+            )
+            .on_drag_move(
+                cx.listener(move |app, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    leave(app, e.event.position, cx)
+                }),
+            );
+        let face = col()
+            .absolute()
+            .left((anchor.origin.x - bounds.origin.x) * (1. - open))
+            .top_0()
+            .w(anchor.size.width + (bounds.size.width - anchor.size.width) * open)
+            .h(anchor.size.height + (bounds.size.height - anchor.size.height) * open)
+            .overflow_hidden()
+            .rounded(px(14.))
+            .shadow_lg()
+            .border_2()
+            .border_color(t.accent)
+            .bg(theme::over(
+                Rgba {
+                    a: 0.10,
+                    ..t.accent
+                },
+                t.panel,
+            ))
+            .items_center()
+            .justify_center()
+            .gap(px(7.))
+            .text_color(t.ink)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .child(symbol("tray.and.arrow.down", 30., t.accent))
+            .child(
+                div()
+                    .opacity(open)
+                    .child(tr("Drop files here to add them.")),
+            );
+        Some(session::shelf_receiver(target.child(face), cx))
     }
     fn tool(&self, i: usize, tool: &Tool, search: f32, cx: &mut Cx) -> AnyElement {
         let t = look();
@@ -572,6 +694,11 @@ impl Browser {
                                         .bg(t.line),
                                 )
                             })
+                            .highlight(
+                                rgba(0),
+                                if self.enabled(cmd) { t.hover } else { rgba(0) },
+                                false,
+                            )
                     }))
             }
             Modes => {
@@ -584,6 +711,7 @@ impl Browser {
                             .when(!editing, |d| {
                                 d.on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
                             })
+                            .highlight(rgba(0), t.hover, false)
                     }))
             }
             Command(c) => {
@@ -611,12 +739,55 @@ impl Browser {
                 };
                 let useful = match kind {
                     "Tags" => self.enabled("Copy"),
-                    "Shelf" => self.enabled("Copy") || self.shelf > 0,
                     "Other Pane" => self.enabled("Copy to Other Pane"),
                     _ => true,
                 };
+                let shelf = kind == "Shelf" && !editing;
+                let title = if shelf {
+                    locale::trf("Shelf (%d)", &[&self.shelf])
+                } else {
+                    tool.title()
+                };
                 self.press(kind, tool.label(), icon, useful || editing, false, cx)
-                    .tooltip(tip(tool.title()))
+                    .tooltip(tip(if shelf && self.shelf == 0 {
+                        tr("Drop files here to add them.")
+                    } else {
+                        title.clone()
+                    }))
+                    .when(shelf, |cell| {
+                        let count = self.shelf;
+                        session::shelf_target(cell.aria_label(title), cx)
+                            .on_drag_move(cx.listener(
+                                |app, e: &DragMoveEvent<drag::Drag>, _, cx| {
+                                    app.preview_shelf(e, cx)
+                                },
+                            ))
+                            .on_drag_move(cx.listener(
+                                |app, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                                    app.preview_shelf(e, cx)
+                                },
+                            ))
+                            .when(count > 0, |cell| {
+                                cell.child(
+                                    div().absolute().top(px(-2.)).right(px(-1.)).child(
+                                        theme::emphasize(
+                                            row()
+                                                .justify_center()
+                                                .min_w(px(15.))
+                                                .h(px(15.))
+                                                .px(px(3.))
+                                                .rounded_full()
+                                                .bg(t.accent)
+                                                .text_color(t.on_accent)
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(count.to_string()),
+                                            ("shelf-badge", count),
+                                        ),
+                                    ),
+                                )
+                            })
+                    })
                     .when(useful && !editing, |d| {
                         d.on_click(cx.listener(move |app, _, w, cx| {
                             let mut m = Choices::default();
@@ -679,29 +850,46 @@ impl Browser {
             ),
         };
         if !editing {
-            return cell.into_any_element();
+            return match tool {
+                Command(c) if self.enabled(c) => {
+                    cell.highlight(rgba(0), t.hover, false).into_any_element()
+                }
+                Folder(_) | Menu(_) | Share => {
+                    cell.highlight(rgba(0), t.hover, false).into_any_element()
+                }
+                _ => cell.into_any_element(),
+            };
         }
-        // While the sheet is open everything can be picked up, spaces too.
-        let empty = tool.repeats();
-        cell.when(empty, |d| {
-            d.my(px(8.))
-                .min_w(px(16.))
-                .rounded(px(6.))
-                .border_1()
-                .border_dashed()
-                .border_color(t.faint)
-        })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_drag(ToolDrag(tool.clone(), Some(i)), |d, _, _, cx| {
-            cx.new(|_| d.clone())
-        })
-        .drag_over::<ToolDrag>(move |s, _, _, _| s.border_l_2().border_color(t.accent))
-        .on_drop(cx.listener(move |app, d: &ToolDrag, _, cx| {
-            cx.stop_propagation();
-            app.layout_edit(cx, |l| l.toolbar.drop_at(d.0.clone(), d.1, Some(i)))
-        }))
-        .when(labels == 1, |d| d.mb(px(0.)))
-        .into_any_element()
+        // While the sheet is open everything can be picked up, spaces too. What
+        // takes hold lies over the item, whose own buttons would keep the press.
+        let accent = t.accent;
+        let hold = div()
+            .id(("hold", i))
+            .absolute()
+            .inset_0()
+            .occlude()
+            .tooltip(tip(tool.title()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_drag(ToolDrag(tool.clone(), Some(i)), |d, _, _, cx| {
+                cx.new(|_| d.clone())
+            })
+            .drag_over::<ToolDrag>(move |s, _, _, _| s.border_l_2().border_color(accent))
+            .on_drop(cx.listener(move |app, d: &ToolDrag, _, cx| {
+                cx.stop_propagation();
+                app.layout_edit(cx, |l| l.toolbar.drop_at(d.0.clone(), d.1, Some(i)))
+            }));
+        cell.relative()
+            .when(tool.repeats(), |d| {
+                d.my(px(8.))
+                    .min_w(px(16.))
+                    .rounded(theme::round(6.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(t.faint)
+            })
+            .when(labels == 1, |d| d.mb(px(0.)))
+            .child(hold)
+            .into_any_element()
     }
     fn tool_lines(&self, m: &mut Choices, kind: &str) {
         match kind {
@@ -877,7 +1065,7 @@ impl Browser {
                 div()
                     .w(px(if tool == Space { 22. } else { 44. }))
                     .h(px(26.))
-                    .rounded(px(5.))
+                    .rounded(theme::round(5.))
                     .border_1()
                     .border_dashed()
                     .border_color(t.faint)
@@ -897,8 +1085,7 @@ impl Browser {
                 .py(px(5.))
                 .gap(px(4.))
                 .items_center()
-                .rounded(px(8.))
-                .hover(move |s| s.bg(t.hover))
+                .rounded(theme::round(8.))
                 .child(face)
                 .child(
                     div()
@@ -914,6 +1101,7 @@ impl Browser {
                         l.toolbar.drop_at(add.clone(), None, Some(usize::MAX))
                     })
                 }))
+                .highlight(rgba(0), t.hover, false)
         });
         let words = |app: &Browser| {
             let now = app.settings.layout.toolbar.labels;
@@ -933,9 +1121,7 @@ impl Browser {
                     app.layout_edit(cx, |l| l.toolbar.drop_at(d.0.clone(), d.1, None))
                 }
             }))
-            .child(dialog::heading(tr(
-                "Drag your favorite items into the toolbar…",
-            )))
+            .child(dialog::heading(tr("Drag items to or from the toolbar")))
             .child(row().flex_wrap().items_start().children(cells))
             .child(
                 row()
@@ -943,7 +1129,7 @@ impl Browser {
                     .child(tr("Show"))
                     .child(settings::menu_button("labels", words, self, cx))
                     .child(div().flex_1())
-                    .child(view::button(tr("Reset"), "Reset Toolbar", cx))
+                    .child(view::button(tr("Reset Toolbar"), "Reset Toolbar", cx))
                     .child(view::main_button(tr("Done"), "Dismiss", cx)),
             )
             .into_any_element()

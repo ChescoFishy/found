@@ -81,6 +81,8 @@ pub struct Picked {
     pub folders: usize,
     /// All of them have a size, so `bytes` leaves nothing out.
     pub sized: bool,
+    /// At least one selected folder size is a lower-bound estimate.
+    pub estimated: bool,
     /// All of them are in the same folder.
     pub together: bool,
 }
@@ -88,6 +90,7 @@ pub struct Picked {
 pub struct Pane {
     pub query: String,
     pub search_task: Option<Task<()>>,
+    pub size_task: Option<Task<()>>,
     pub history: History,
     pub rows: Arc<Vec<Entry>>,
     /// Tells one listing from another.
@@ -103,10 +106,10 @@ pub struct Pane {
     pub loading: bool,
     pub columns: usize,
     pub opts: settings::Options,
+    pub hidden: listing::Hidden,
     pub watch: Option<platform::Cancellation>,
     pub expanded: HashSet<PathBuf>,
-    pub sizes: bool,
-    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub sizes: settings::FolderSizes,
     pub width: f32,
     pub grid: files::Grid,
     /// The columns of the list that fit, by field, and how wide they are.
@@ -125,6 +128,7 @@ pub struct Pane {
 impl Pane {
     pub fn new(path: PathBuf) -> Self {
         Self {
+            arrival: revision(),
             history: History {
                 path,
                 ..Default::default()
@@ -185,16 +189,18 @@ impl Pane {
             sized: true,
             ..Default::default()
         };
+        let show_sizes = self.sizes != settings::FolderSizes::Off;
         let mut files = Vec::with_capacity(self.selected.len());
         for e in self.chosen() {
             p.folders += usize::from(e.is_folder());
             p.bytes += e.size.unwrap_or(0);
-            p.sized &= e.size.is_some() && (!e.is_dir || self.sizes);
+            p.sized &= e.size.is_some() && (!e.is_dir || show_sizes);
+            p.estimated |= e.is_dir && show_sizes && e.size_estimated;
             files.push((e.path.clone(), e.is_dir));
         }
         let parent = files.first().and_then(|(p, _)| p.parent());
         p.together = files.iter().all(|(p, _)| p.parent() == parent);
-        p.drag = drag::Drag(Arc::new(files));
+        p.drag = drag::Drag::new(files);
         self.picked = p
     }
     /// How many lines are on show, which is how far a page goes.
@@ -256,7 +262,7 @@ impl Browser {
         p.query.clear();
         p.search_task = None;
         p.heading = heading;
-        p.arrival += 1;
+        p.arrival = revision();
         replace_rows(p, Arc::default(), cx);
         // Going out leaves the folder one comes from chosen.
         let inside = from.strip_prefix(p.path()).ok();
@@ -276,6 +282,7 @@ impl Browser {
         let path = p.path().to_owned();
         if new {
             self.settings.layout.visit(&path);
+            settings::record_access(std::slice::from_ref(&path));
         }
         self.settings.last = Some(path);
         self.save(cx);
@@ -323,6 +330,9 @@ impl Browser {
                 _ => {}
             }
             return cx.notify();
+        }
+        if self.panel == "Sidebar Name" && matches!(cmd, "Dismiss" | "Ask to Reset") {
+            self.accept_name(true, w, cx);
         }
         if self.customize(cmd, w, cx) || self.workspace_action(cmd, w, cx) {
             return;
@@ -380,6 +390,33 @@ impl Browser {
         let m = k.modifiers;
         let key = k.key.as_str();
         if self.page.is_some() {
+            if self.theme_prompt_open() {
+                match key {
+                    "enter" if !m.modified() => self.accept_theme(w, cx),
+                    "escape" => self.dismiss(w, cx),
+                    _ => {}
+                }
+                return;
+            }
+            if self.slider_key(k, cx) {
+                return;
+            }
+            if self.page == Some("Sidebar") {
+                self.customize_key(k, w, cx);
+            } else if self.page == Some("Shortcuts")
+                && key == "escape"
+                && !m.modified()
+                && self.input.focus_handle(cx).is_focused(w)
+            {
+                if !self.input.read(cx).content.is_empty() {
+                    self.input.update(cx, |input, cx| {
+                        input.set(String::new(), 0, w, cx);
+                    });
+                } else {
+                    w.focus(&self.focus, cx);
+                }
+                cx.notify();
+            }
             return;
         }
         if matches!(self.panel, "Find" | "Command Palette") {
@@ -387,6 +424,9 @@ impl Browser {
         }
         if !self.panel.is_empty() {
             return self.panel_key(k, w, cx);
+        }
+        if self.slider_key(k, cx) {
+            return;
         }
         if key == "escape" && !self.pane().query.is_empty() {
             return self.end_search(cx);

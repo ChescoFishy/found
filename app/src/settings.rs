@@ -5,14 +5,39 @@ use serde::{Deserialize, Serialize};
 
 mod form;
 mod pages;
+mod shortcuts;
 pub use form::*;
+pub use shortcuts::HotkeyEditor;
 pub const MODES: [&str; 3] = ["as Icons", "as List", "as Columns"];
-pub const FIELDS: [&str; 5] = ["Name", "Date Modified", "Date Created", "Size", "Kind"];
+pub const FIELDS: [&str; 7] = [
+    "Name",
+    "Date Modified",
+    "Date Created",
+    "Size",
+    "Kind",
+    "Recently Opened",
+    "Most Opened",
+];
+pub const LOCATION: usize = FIELDS.len();
 /// The sizes the keys and the pinch stop at.
 const STEPS: [f32; 7] = [40., 56., 72., 96., 128., 160., 200.];
+pub const ZOOM_MIN: f32 = 0.8;
+pub const ZOOM_MAX: f32 = 1.6;
+const ZOOM_STEPS: [f32; 7] = [0.8, 0.9, 1.0, 1.15, 1.3, 1.45, 1.6];
+fn default_zoom() -> f32 {
+    1.0
+}
 /// From how far along the slider is.
 pub fn size_at(part: f32) -> f32 {
     (40. + 160. * part.clamp(0., 1.)).round()
+}
+pub fn zoom_at(part: f32) -> f32 {
+    let raw = ZOOM_MIN + (ZOOM_MAX - ZOOM_MIN) * part.clamp(0., 1.);
+    if (raw - 1.0).abs() < 0.03 {
+        1.0
+    } else {
+        (raw * 100.).round() / 100.
+    }
 }
 /// A column of the list. Its field is a place in `FIELDS`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,16 +47,86 @@ pub struct Column {
     pub on: bool,
 }
 pub fn narrowest(field: usize) -> f32 {
-    if matches!(field, 1 | 2) { 130. } else { 60. }
+    if matches!(field, 1 | 2 | 5) {
+        130.
+    } else {
+        60.
+    }
+}
+const COLUMN_COUNT: usize = FIELDS.len() - 1;
+const DEFAULT_COLUMNS: [Column; COLUMN_COUNT] = [
+    Column {
+        field: 1,
+        width: 160.,
+        on: true,
+    },
+    Column {
+        field: 2,
+        width: 160.,
+        on: false,
+    },
+    Column {
+        field: 5,
+        width: 160.,
+        on: false,
+    },
+    Column {
+        field: 6,
+        width: 90.,
+        on: false,
+    },
+    Column {
+        field: 3,
+        width: 80.,
+        on: true,
+    },
+    Column {
+        field: 4,
+        width: 140.,
+        on: true,
+    },
+];
+fn upgrade_columns(raw: Vec<Column>) -> [Column; COLUMN_COUNT] {
+    if raw.len() == COLUMN_COUNT {
+        return raw.try_into().unwrap();
+    }
+    let mut out = Vec::with_capacity(COLUMN_COUNT);
+    for c in raw.into_iter().take(COLUMN_COUNT) {
+        out.push(c);
+    }
+    for def in DEFAULT_COLUMNS {
+        if out.len() >= COLUMN_COUNT {
+            break;
+        }
+        if !out.iter().any(|c| c.field == def.field) {
+            out.push(def);
+        }
+    }
+    while out.len() < COLUMN_COUNT {
+        out.push(DEFAULT_COLUMNS[out.len()]);
+    }
+    out.try_into().unwrap()
+}
+fn deserialize_columns<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<[Column; COLUMN_COUNT], D::Error> {
+    Ok(upgrade_columns(Vec::<Column>::deserialize(d)?))
+}
+fn deserialize_opt_columns<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<[Column; COLUMN_COUNT]>, D::Error> {
+    Ok(Option::<Vec<Column>>::deserialize(d)?.map(upgrade_columns))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Options {
     pub mode: usize,
     pub sort: (usize, bool),
     pub first: bool,
     pub hidden: bool,
     pub size: f32,
-    pub columns: [Column; 4],
+    #[serde(deserialize_with = "deserialize_columns")]
+    pub columns: [Column; COLUMN_COUNT],
 }
 impl Default for Options {
     fn default() -> Self {
@@ -41,13 +136,7 @@ impl Default for Options {
             first: true,
             hidden: false,
             size: 72.,
-            columns: [
-                (1, 160., true),
-                (2, 160., false),
-                (3, 80., true),
-                (4, 140., true),
-            ]
-            .map(|(field, width, on)| Column { field, width, on }),
+            columns: DEFAULT_COLUMNS,
         }
     }
 }
@@ -71,6 +160,8 @@ impl Options {
                 SortBy::Created,
                 SortBy::Size,
                 SortBy::Kind,
+                SortBy::Accessed,
+                SortBy::Opens,
             ][self.sort.0],
             ascending: self.sort.1,
             folders_first: self.first,
@@ -85,17 +176,46 @@ struct Patch {
     first: Option<bool>,
     hidden: Option<bool>,
     size: Option<f32>,
-    columns: Option<[Column; 4]>,
+    #[serde(deserialize_with = "deserialize_opt_columns")]
+    columns: Option<[Column; COLUMN_COUNT]>,
     inside: bool,
     reset: bool,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FolderSizes {
+    #[default]
+    Off,
+    Estimated,
+    Exact,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlwaysHidden {
+    #[default]
+    Off,
+    Dotfiles,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum ShelfAction {
+    Copy,
+    Move,
+    #[default]
+    Ask,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: usize,
+    /// What was changed about whichever theme is on.
+    pub touches: theme::Touches,
+    pub saved_themes: Vec<theme::Preset>,
     pub layout: customize::Layout,
     pub no_restore: bool,
     pub hide_tabs: bool,
+    pub shelf_action: ShelfAction,
     pub fresh_tabs: bool,
     pub start: Option<PathBuf>,
     pub last: Option<PathBuf>,
@@ -105,21 +225,32 @@ pub struct Settings {
     pub known: HashMap<PathBuf, platform::identity::Identity>,
     pub everywhere: bool,
     pub density: i8,
+    #[serde(default = "default_zoom")]
+    pub zoom: f32,
     pub dates: usize,
     pub hide_extensions: bool,
+    pub always_hidden: AlwaysHidden,
     pub sizes: bool,
+    pub estimate_sizes: bool,
     pub still: bool,
     /// How wide the sidebar is.
     pub side_width: f32,
+    /// User-customized command shortcuts (command name -> GPUI keystroke or "" for unbound).
+    pub shortcuts: HashMap<String, String>,
+    #[serde(skip)]
+    pub access_epoch: u64,
 }
 impl Global for Settings {}
 impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: 0,
+            touches: Default::default(),
+            saved_themes: Vec::new(),
             layout: Default::default(),
             no_restore: false,
             hide_tabs: false,
+            shelf_action: ShelfAction::default(),
             fresh_tabs: false,
             start: None,
             last: None,
@@ -128,11 +259,16 @@ impl Default for Settings {
             known: Default::default(),
             everywhere: false,
             density: 0,
+            zoom: 1.0,
             dates: 0,
             hide_extensions: false,
+            always_hidden: AlwaysHidden::Off,
             sizes: false,
+            estimate_sizes: false,
             still: false,
             side_width: 210.,
+            shortcuts: Default::default(),
+            access_epoch: 0,
         }
     }
 }
@@ -183,6 +319,50 @@ fn relocate(folders: &mut HashMap<PathBuf, Patch>, from: &Path, to: &Path) {
     }
 }
 impl Settings {
+    pub fn folder_sizes(&self) -> FolderSizes {
+        if !self.sizes {
+            FolderSizes::Off
+        } else if self.estimate_sizes {
+            FolderSizes::Estimated
+        } else {
+            FolderSizes::Exact
+        }
+    }
+    pub fn set_folder_sizes(&mut self, mode: FolderSizes) {
+        match mode {
+            FolderSizes::Off => self.sizes = false,
+            FolderSizes::Estimated => {
+                self.sizes = true;
+                self.estimate_sizes = true;
+            }
+            FolderSizes::Exact => {
+                self.sizes = true;
+                self.estimate_sizes = false;
+            }
+        }
+    }
+    pub fn hidden_mode(&self) -> AlwaysHidden {
+        if self.always_hidden == AlwaysHidden::All || self.base.hidden {
+            AlwaysHidden::All
+        } else if self.always_hidden == AlwaysHidden::Dotfiles {
+            AlwaysHidden::Dotfiles
+        } else {
+            AlwaysHidden::Off
+        }
+    }
+    pub fn set_hidden_mode(&mut self, mode: AlwaysHidden) {
+        self.always_hidden = mode;
+        self.base.hidden = mode == AlwaysHidden::All;
+    }
+    pub fn hidden_for(&self, o: Options) -> listing::Hidden {
+        if o.hidden || self.always_hidden == AlwaysHidden::All {
+            listing::Hidden::All
+        } else if self.always_hidden == AlwaysHidden::Dotfiles {
+            listing::Hidden::Dotfiles
+        } else {
+            listing::Hidden::None
+        }
+    }
     /// Where a window begins that no other one leads to.
     pub fn first_folder(&self) -> PathBuf {
         let folder = self.start.clone().or_else(|| self.last.clone());
@@ -210,7 +390,9 @@ impl Settings {
     }
     pub fn moved(&mut self, from: &Path, to: &Path) {
         self.layout.moved(from, to);
-        relocate(&mut self.folders, from, to)
+        relocate(&mut self.folders, from, to);
+        found_core::access::moved(from, to);
+        save_access();
     }
     /// The folders that have a view of their own.
     pub fn viewed(&self) -> impl Iterator<Item = &PathBuf> {
@@ -262,6 +444,10 @@ impl Settings {
     pub fn get(&self, path: &Path) -> Options {
         self.inherited(path, true)
     }
+    /// What this folder inherits before its own per-field overrides.
+    pub fn baseline(&self, path: &Path) -> Options {
+        self.inherited(path, false)
+    }
     fn set(&mut self, path: PathBuf, o: Options) {
         let b = self.inherited(&path, false);
         let p = self.folders.entry(path.clone()).or_default();
@@ -275,9 +461,20 @@ impl Settings {
             self.folders.remove(&path);
         }
     }
+    pub fn set_shortcut(&mut self, cmd: &str, key: &str) {
+        let default = menu::entries().find(|e| e.cmd == cmd).map_or("", |e| e.key);
+        if key == default {
+            self.shortcuts.remove(cmd);
+        } else {
+            self.shortcuts.insert(cmd.to_owned(), key.to_owned());
+        }
+    }
+    pub fn reset_shortcuts(&mut self) {
+        self.shortcuts.clear();
+    }
     /// Saved indices can refer to fields that no longer exist.
     pub fn normalize(&mut self) {
-        fn columns(mut list: [Column; 4]) -> Option<[Column; 4]> {
+        fn columns(mut list: [Column; COLUMN_COUNT]) -> Option<[Column; COLUMN_COUNT]> {
             let mut seen = [false; FIELDS.len()];
             for c in &mut list {
                 if c.field == 0 || std::mem::replace(seen.get_mut(c.field)?, true) {
@@ -288,7 +485,22 @@ impl Settings {
             Some(list)
         }
         self.layout.normalize();
+        self.touches.normalize();
+        if self.theme >= theme::all().count() {
+            self.theme = 0;
+        }
+        self.saved_themes.retain_mut(|p| {
+            p.touches.normalize();
+            p.name = p.name.trim().to_owned();
+            !p.name.is_empty() && p.theme < theme::all().count()
+        });
+        menu::normalize_shortcuts(&mut self.shortcuts);
         self.dates = self.dates.min(3);
+        if !self.zoom.is_finite() || self.zoom <= 0. {
+            self.zoom = 1.0;
+        } else {
+            self.zoom = self.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        }
         let defaults = Options::default();
         if self.base.mode >= MODES.len() {
             self.base.mode = defaults.mode;
@@ -339,15 +551,74 @@ pub fn writer<T: Serialize + Send + 'static>(file: &'static str) -> std::sync::m
     });
     tx
 }
+#[derive(Clone, Serialize, Deserialize)]
+struct AccessEntry {
+    path: PathBuf,
+    count: u32,
+    last: i64,
+}
+pub fn load_access(layout: &customize::Layout) {
+    let path = data_dir().join("access.json");
+    if let Ok(bytes) = std::fs::read(path)
+        && let Ok(entries) = serde_json::from_slice::<Vec<AccessEntry>>(&bytes)
+    {
+        found_core::access::seed(entries.into_iter().map(|e| {
+            (
+                e.path,
+                found_core::access::Stats {
+                    count: e.count,
+                    last_ms: e.last,
+                },
+            )
+        }));
+    }
+    found_core::access::seed(layout.visit_stats());
+}
+pub fn record_access(paths: &[PathBuf]) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let mut changed = false;
+    for path in paths {
+        if path.is_absolute() {
+            found_core::access::record(path, now_ms);
+            changed = true;
+        }
+    }
+    if changed {
+        save_access();
+    }
+}
+pub fn save_access() {
+    static WRITER: std::sync::LazyLock<std::sync::mpsc::Sender<Vec<AccessEntry>>> =
+        std::sync::LazyLock::new(|| writer("access.json"));
+    let entries: Vec<_> = found_core::access::snapshot()
+        .into_iter()
+        .map(|(path, s)| AccessEntry {
+            path,
+            count: s.count,
+            last: s.last_ms,
+        })
+        .collect();
+    let _ = WRITER.send(entries);
+}
+pub fn clear_access() {
+    found_core::access::clear();
+    save_access();
+}
 impl Browser {
     pub fn save(&self, cx: &mut Cx) {
         static WRITER: std::sync::LazyLock<std::sync::mpsc::Sender<Settings>> =
             std::sync::LazyLock::new(|| writer("settings.json"));
         let _ = WRITER.send(self.settings.clone());
         cx.set_global(self.settings.clone());
+        menu::sync_dock(cx);
+        menu::sync_shortcuts(cx);
     }
     pub fn sync(&mut self, cx: &mut Cx) {
+        let prev_epoch = self.settings.access_epoch;
         self.settings = cx.global::<Settings>().clone();
+        let access_cleared = prev_epoch != self.settings.access_epoch;
         for i in 0..self.panes.len() {
             let p = &mut self.panes[i];
             let before = p.opts;
@@ -357,15 +628,18 @@ impl Browser {
             }
             let turned = before.mode != next.mode;
             let reordered = before.by() != next.by();
-            let other = before.hidden != next.hidden || p.sizes != self.settings.sizes;
+            let next_hidden = self.settings.hidden_for(next);
+            let next_sizes = self.settings.folder_sizes();
+            let other = p.hidden != next_hidden || p.sizes != next_sizes || access_cleared;
             let whole = p.is_whole();
             if turned {
+                p.heading = theme::Heading::Elsewhere;
                 p.fold();
                 p.scroll = Default::default();
                 p.expanded.clear();
                 p.reveal = true;
             }
-            if reordered && !p.query.is_empty() && before.hidden == next.hidden {
+            if reordered && !p.query.is_empty() && p.hidden == next_hidden {
                 self.resort(i, next, cx)
             } else if reordered || turned || other {
                 if whole && !other {
@@ -412,6 +686,105 @@ impl Browser {
             cx.notify()
         }
     }
+    pub fn set_zoom(&mut self, zoom: f32, save: bool, cx: &mut Cx) {
+        let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        if (self.settings.zoom - zoom).abs() > 0.001 || save {
+            self.settings.zoom = zoom;
+            if save {
+                self.save(cx);
+            } else {
+                cx.set_global(self.settings.clone());
+            }
+            cx.notify();
+        }
+    }
+    /// The theme options that are sliders. While one is dragged nothing is saved.
+    pub fn set_level(&mut self, slider: view::Slider, level: u8, save: bool, cx: &mut Cx) {
+        let touches = &mut self.settings.touches;
+        let level = Some(level.min(theme::STEPS));
+        match slider {
+            view::Slider::RowContrast => touches.contrast = level,
+            view::Slider::Gradient => touches.gradient = level,
+            _ => return,
+        }
+        if save {
+            self.save(cx)
+        } else {
+            cx.set_global(self.settings.clone())
+        }
+        cx.notify()
+    }
+    pub fn show_zoom_bar(&mut self, cx: &mut Cx) {
+        self.zoom_bar = Some(self.active);
+        self.schedule_zoom_hide(1800, cx);
+    }
+    pub fn schedule_zoom_hide(&mut self, delay_ms: u64, cx: &mut Cx) {
+        self.zoom_hide = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(delay_ms))
+                .await;
+            this.update(cx, |app, cx| {
+                if !app.zoom_hovered && app.pinch.is_none() {
+                    app.zoom_bar = None;
+                    app.zoom_hide = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+    /// Two-finger trackpad pinch-to-zoom across all views: resizes thumbnails in
+    /// Icons view and scales rows/icons/text in List and Columns views. Persists
+    /// once when the gesture ends so mid-pinch frames stay smooth.
+    pub fn pinch(&mut self, e: &PinchEvent, cx: &mut Cx) {
+        if self.page.is_some() || (!self.panel.is_empty() && self.panel != "Find") {
+            self.pinch = None;
+            return;
+        }
+        let scale = (1. + e.delta).clamp(0.5, 2.0);
+        if self.pane().opts.mode == 0 && self.pane().query.is_empty() {
+            if e.phase == TouchPhase::Started || self.pinch.is_none() {
+                self.pinch = Some(self.pane().opts.size);
+            }
+            let next = (self.pinch.unwrap_or(self.pane().opts.size) * scale).clamp(40., 200.);
+            self.pinch = Some(next);
+            let rounded = next.round();
+            if self.pane().opts.size != rounded {
+                self.current().opts.size = rounded;
+            }
+            self.show_zoom_bar(cx);
+            if e.phase == TouchPhase::Ended {
+                let final_size = self.pinch.take().unwrap_or(rounded).round();
+                self.current().opts.size = final_size;
+                self.change_view(cx, |o| o.size = final_size);
+                self.schedule_zoom_hide(1800, cx);
+            }
+            cx.notify();
+        } else {
+            if e.phase == TouchPhase::Started || self.pinch.is_none() {
+                self.pinch = Some(self.settings.zoom);
+            }
+            let next = (self.pinch.unwrap_or(self.settings.zoom) * scale).clamp(ZOOM_MIN, ZOOM_MAX);
+            let shown = if (next - 1.0).abs() < 0.02 { 1.0 } else { next };
+            self.pinch = Some(next);
+            if (self.settings.zoom - shown).abs() > 0.001 {
+                self.settings.zoom = shown;
+            }
+            self.show_zoom_bar(cx);
+            if e.phase == TouchPhase::Ended {
+                let final_zoom = self.pinch.take().unwrap_or(shown);
+                let final_zoom = if (final_zoom - 1.0).abs() < 0.03 {
+                    1.0
+                } else {
+                    (final_zoom * 100.).round() / 100.
+                };
+                self.settings.zoom = final_zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+                self.save(cx);
+                self.schedule_zoom_hide(1800, cx);
+            }
+            cx.notify();
+        }
+    }
     /// The commands that change settings. Anything else does nothing.
     pub fn option(&mut self, cmd: &str, cx: &mut Cx) {
         let path = self.pane().base().to_owned();
@@ -454,6 +827,10 @@ impl Browser {
             }
             "Replace Inside" => s.folders.retain(|a, _| a == &path || !a.starts_with(&path)),
             "Forget All" => s.folders.clear(),
+            "Clear Open History" => {
+                clear_access();
+                s.access_epoch = s.access_epoch.wrapping_add(1);
+            }
             "Show Folder Sizes" => s.sizes = !s.sizes,
             // One switch for hidden files: a folder says otherwise only in its
             // own view options.
@@ -462,17 +839,49 @@ impl Browser {
                     .ancestors()
                     .find(|a| s.folders.get(*a).is_some_and(|p| p.hidden.is_some()))
                     .map(Path::to_owned);
-                match own {
-                    Some(own) => {
+                if s.always_hidden == AlwaysHidden::All {
+                    s.always_hidden = AlwaysHidden::Off;
+                    s.base.hidden = false;
+                    if let Some(own) = own {
                         let mut o = s.get(&own);
-                        o.hidden = !o.hidden;
+                        o.hidden = false;
                         s.set(own, o)
                     }
-                    None => s.base.hidden = !s.base.hidden,
+                } else {
+                    match own {
+                        Some(own) => {
+                            let mut o = s.get(&own);
+                            o.hidden = !o.hidden;
+                            s.set(own, o)
+                        }
+                        None => s.base.hidden = !s.base.hidden,
+                    }
                 }
             }
             _ => {
-                let size = self.pane().opts.size;
+                let p = self.pane();
+                let icons = p.opts.mode == 0 && p.query.is_empty();
+                if !icons && matches!(cmd, "Larger Icons" | "Smaller Icons" | "Actual Size") {
+                    let z = self.settings.zoom;
+                    self.settings.zoom = match cmd {
+                        "Larger Icons" => ZOOM_STEPS
+                            .iter()
+                            .find(|s| **s > z + 0.01)
+                            .copied()
+                            .unwrap_or(ZOOM_MAX),
+                        "Smaller Icons" => ZOOM_STEPS
+                            .iter()
+                            .rev()
+                            .find(|s| **s < z - 0.01)
+                            .copied()
+                            .unwrap_or(ZOOM_MIN),
+                        _ => 1.0,
+                    };
+                    self.show_zoom_bar(cx);
+                    return self.save(cx);
+                }
+                let show_zoom = matches!(cmd, "Larger Icons" | "Smaller Icons" | "Actual Size");
+                let size = p.opts.size;
                 let change: Box<dyn FnOnce(&mut Options)> =
                     if let Some(n) = MODES.iter().position(|s| *s == cmd) {
                         Box::new(move |o| o.mode = n)
@@ -499,9 +908,13 @@ impl Browser {
                                 let next = next.copied().unwrap_or(40.);
                                 Box::new(move |o| o.size = next)
                             }
+                            "Actual Size" => Box::new(|o| o.size = 72.),
                             _ => return,
                         }
                     };
+                if show_zoom {
+                    self.show_zoom_bar(cx);
+                }
                 return self.change_view(cx, change);
             }
         }
@@ -531,6 +944,19 @@ mod tests {
     fn settings_of_another_version_still_open() {
         let s: Settings = serde_json::from_str(r#"{"theme": 3, "gone": 1}"#).unwrap();
         assert_eq!((s.theme, s.side_width), (3, 210.));
+        assert_eq!(s.shelf_action, ShelfAction::Ask);
+    }
+    #[::core::prelude::v1::test]
+    fn shelf_transfer_preference_survives_restart() {
+        for shelf_action in [ShelfAction::Ask, ShelfAction::Copy, ShelfAction::Move] {
+            let s = Settings {
+                shelf_action,
+                ..Default::default()
+            };
+            let saved = serde_json::to_vec(&s).unwrap();
+            let loaded: Settings = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(loaded.shelf_action, shelf_action);
+        }
     }
     #[::core::prelude::v1::test]
     fn damaged_view_settings_cannot_index_past_the_fields() {
@@ -568,5 +994,93 @@ mod tests {
         assert_eq!(s.get(child).mode, 1);
         assert_eq!(s.get(child).size, 100.);
         assert_eq!(s.get(Path::new("/ab")).size, 72.);
+    }
+    #[::core::prelude::v1::test]
+    fn folder_size_modes_and_always_hidden_persist_and_compose() {
+        let mut s = Settings::default();
+        assert_eq!(s.folder_sizes(), FolderSizes::Off);
+        assert_eq!(s.hidden_for(s.base), listing::Hidden::None);
+
+        s.set_folder_sizes(FolderSizes::Estimated);
+        assert!(s.sizes && s.estimate_sizes);
+        assert_eq!(s.folder_sizes(), FolderSizes::Estimated);
+
+        s.set_folder_sizes(FolderSizes::Exact);
+        assert!(s.sizes && !s.estimate_sizes);
+        assert_eq!(s.folder_sizes(), FolderSizes::Exact);
+
+        s.set_folder_sizes(FolderSizes::Off);
+        assert!(!s.sizes);
+        assert_eq!(s.folder_sizes(), FolderSizes::Off);
+
+        // Older settings.json with only "sizes": true stays Exact.
+        let legacy: Settings = serde_json::from_str(r#"{"sizes": true}"#).unwrap();
+        assert_eq!(legacy.folder_sizes(), FolderSizes::Exact);
+        assert_eq!(legacy.always_hidden, AlwaysHidden::Off);
+
+        s.set_hidden_mode(AlwaysHidden::Dotfiles);
+        assert_eq!(s.hidden_mode(), AlwaysHidden::Dotfiles);
+        assert!(!s.base.hidden);
+        assert_eq!(s.hidden_for(s.base), listing::Hidden::Dotfiles);
+        let mut o = s.base;
+        o.hidden = true;
+        assert_eq!(s.hidden_for(o), listing::Hidden::All);
+
+        s.set_hidden_mode(AlwaysHidden::All);
+        assert_eq!(s.hidden_mode(), AlwaysHidden::All);
+        assert!(s.base.hidden);
+        assert_eq!(s.hidden_for(s.base), listing::Hidden::All);
+
+        s.set_hidden_mode(AlwaysHidden::Off);
+        assert_eq!(s.hidden_mode(), AlwaysHidden::Off);
+        assert!(!s.base.hidden);
+        assert_eq!(s.hidden_for(s.base), listing::Hidden::None);
+
+        // Older 4-column settings.json upgrades cleanly with Last Opened & Times Opened added.
+        let legacy_cols: Settings = serde_json::from_str(
+            r#"{"base":{"columns":[
+                {"field":1,"width":180,"on":true},
+                {"field":2,"width":160,"on":false},
+                {"field":3,"width":90,"on":true},
+                {"field":4,"width":140,"on":true}
+            ]}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_cols.base.columns.len(), FIELDS.len() - 1);
+        assert_eq!(legacy_cols.base.columns[0].width, 180.);
+        assert!(
+            legacy_cols
+                .base
+                .columns
+                .iter()
+                .any(|c| c.field == 5 && !c.on)
+        );
+        assert!(
+            legacy_cols
+                .base
+                .columns
+                .iter()
+                .any(|c| c.field == 6 && !c.on)
+        );
+    }
+    #[::core::prelude::v1::test]
+    fn custom_shortcuts_persist_and_reset_cleanly() {
+        let mut s = Settings::default();
+        s.set_shortcut("Rename", "f2");
+        s.set_shortcut("New Tab", "");
+        s.set_shortcut("Copy", "cmd-c");
+        assert_eq!(s.shortcuts.get("Rename").map(String::as_str), Some("f2"));
+        assert_eq!(s.shortcuts.get("New Tab").map(String::as_str), Some(""));
+        assert!(!s.shortcuts.contains_key("Copy"));
+
+        let json = serde_json::to_string(&s).unwrap();
+        let mut loaded: Settings = serde_json::from_str(&json).unwrap();
+        loaded.normalize();
+        assert_eq!(loaded.shortcuts, s.shortcuts);
+
+        loaded.set_shortcut("Rename", "");
+        assert!(!loaded.shortcuts.contains_key("Rename"));
+        loaded.reset_shortcuts();
+        assert!(loaded.shortcuts.is_empty());
     }
 }

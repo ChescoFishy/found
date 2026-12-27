@@ -5,15 +5,16 @@ impl Browser {
     pub(super) fn header(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
         let p = &self.panes[i];
         let t = look();
+        let accent = t.accent;
         let titles = std::iter::once((0, 0.)).chain(p.fields.iter().copied());
         let compact = p.room() < COMPACT;
         let cells: Vec<_> = titles
             .map(|(field, width)| {
                 let sorted = p.opts.sort.0 == field;
                 let up = p.opts.sort.1;
-                let ends = field == 3 || compact && field != 0;
+                let ends = field == 3 || field == 6 || compact && field != 0;
                 let title = tr(match field {
-                    5 => "Location",
+                    settings::LOCATION => "Location",
                     1 if compact => "Modified",
                     field => FIELDS[field],
                 });
@@ -45,21 +46,27 @@ impl Browser {
                             t.soft,
                         ))
                     })
-                    .when(field < 5, |d| {
+                    .when(field < FIELDS.len(), |d| {
                         d.on_click(cx.listener(move |app, _, w, cx| {
                             app.activate(i, cx);
                             app.run(FIELDS[field], w, cx)
                         }))
                     })
                     .when_some(at.filter(|_| !compact), |d, at| {
-                        d.on_drag(ColumnDrag(at), |d, _, _, cx| cx.new(|_| d.clone()))
+                        d.on_drag(ColumnDrag(field), |d, _, _, cx| cx.new(|_| d.clone()))
                             .drag_over::<ColumnDrag>(move |s, _, _, _| {
-                                s.border_l_2().border_color(t.accent)
+                                s.border_l_2().border_color(accent)
                             })
                             .on_drop(cx.listener(move |app, from: &ColumnDrag, _, cx| {
-                                let from = from.0;
+                                app.activate(i, cx);
                                 app.change_view(cx, |o| {
-                                    let end = if from < at { at } else { from };
+                                    // Split panes can have different column orders.
+                                    let Some(from) =
+                                        o.columns.iter().position(|c| c.field == from.0)
+                                    else {
+                                        return;
+                                    };
+                                    let end = from.max(at);
                                     let start = from.min(at);
                                     if from < at {
                                         o.columns[start..=end].rotate_left(1)
@@ -84,7 +91,7 @@ impl Browser {
                                             .top(px(7.))
                                             .bottom(px(7.))
                                             .w(px(1.))
-                                            .bg(t.line),
+                                            .bg(t.divider),
                                     )
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -109,7 +116,7 @@ impl Browser {
             .pl(px(28.))
             .pr(px(14.))
             .border_b_1()
-            .border_color(t.line)
+            .border_color(t.divider)
             .text_size(px(t.theme.detail_size - 1.))
             .font_family(t.theme.family)
             .font_weight(FontWeight::MEDIUM)

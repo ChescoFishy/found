@@ -6,10 +6,12 @@ impl Browser {
     pub fn scrolled(
         &self,
         id: impl Into<ElementId>,
-        list: impl IntoElement,
+        mut list: UniformList,
         scroll: &UniformListScrollHandle,
         cx: &mut Cx,
     ) -> Div {
+        // Or gpui scrolls it up and down when the fingers go to the side.
+        list.style().restrict_scroll_to_axis = Some(true);
         let t = look();
         let same = |other: &UniformListScrollHandle| std::rc::Rc::ptr_eq(&other.0, &scroll.0);
         let held = matches!(&self.grab, Some(Grab::Scroll(other, _)) if same(other));
@@ -29,7 +31,7 @@ impl Browser {
                         .w(px(if held { 9. } else { 7. }))
                         .h_full()
                         .rounded_full()
-                        .bg(t.faint)
+                        .bg(if held { t.ink } else { t.faint })
                         .when(!held, |d| {
                             d.invisible().group_hover("scrolled", |s| s.visible())
                         }),

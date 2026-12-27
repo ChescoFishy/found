@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Default)]
 pub struct Grid {
     pub columns: usize,
+    pub side: f32,
     pub slot: f32,
     pub width: f32,
     pub height: f32,
@@ -18,16 +19,21 @@ const BELOW: f32 = 8.;
 impl Grid {
     pub fn new(side: f32, room: f32) -> Self {
         let g = &look().theme.grid;
-        let width = (side + g.padding).max(g.narrowest);
-        let inside = (room - g.margin * 2.).max(width);
+        // A single large thumbnail must still fit the pane. Reduce margins
+        // first, then scale the displayed icon without changing the preference.
+        let margin = g.margin.min(((room - side - 14.) / 2.).max(0.));
+        let inside = (room - margin * 2.).max(0.);
+        let width = (side + g.padding).max(g.narrowest).min(inside);
+        let side = side.min((width - 14.).max(1.));
         let columns = ((inside / (width + 4.)) as usize).max(1);
         Self {
             columns,
+            side,
             slot: inside / columns as f32,
             width,
             height: side + ABOVE + BETWEEN + 2. * line_of(g.size) + BELOW,
             gap: g.gap,
-            margin: g.margin,
+            margin,
         }
     }
     /// The items a rectangle touches, given from the top left of the first.
@@ -97,6 +103,9 @@ fn fit_two_lines(
     weight: FontWeight,
     w: &Window,
 ) -> (String, f32) {
+    use unicode_segmentation::UnicodeSegmentation;
+    // Measure the same single paragraph that the label will actually render.
+    let text = text.replace(['\n', '\r'], " ");
     let measure = |text: &str| {
         let run = TextRun {
             len: text.len(),
@@ -109,7 +118,7 @@ fn fit_two_lines(
             underline: None,
             strikethrough: None,
         };
-        let text = SharedString::from(text.replace('\n', " "));
+        let text = SharedString::from(text.to_owned());
         let system = w.text_system();
         let lines = system.shape_text(text, px(size), &[run], Some(px(width)), None);
         let line = lines.ok()?.into_iter().next()?;
@@ -128,14 +137,17 @@ fn fit_two_lines(
     if let Some(wide) = measure(&text) {
         return (text, wide);
     }
-    let chars: Vec<_> = text.chars().collect();
-    let end: String = chars[chars.len().saturating_sub(12)..].iter().collect();
+    // Wide glyphs or a narrow pane can leave fewer than twelve characters
+    // for the whole label. Shorten the suffix too, keeping graphemes intact.
+    let chars: Vec<_> = text.graphemes(true).collect();
     let shorter = |n: usize| {
-        let start: String = chars[..n].iter().collect();
+        let tail = (n / 2).min(12);
+        let start = chars[..n - tail].concat();
+        let end = chars[chars.len() - tail..].concat();
         format!("{}…{end}", start.trim_end())
     };
-    let mut best = (shorter(1), width);
-    let (mut low, mut high) = (2, chars.len().saturating_sub(12));
+    let mut best = ("…".to_owned(), width);
+    let (mut low, mut high) = (1, chars.len().saturating_sub(1));
     while low <= high {
         let middle = (low + high) / 2;
         let attempt = shorter(middle);
@@ -155,7 +167,7 @@ impl Browser {
         let rows = p.rows.clone();
         let e = &rows[j];
         let g = p.grid;
-        let side = p.opts.size;
+        let side = g.side;
         let chosen = p.selected.contains(&e.path);
         let shade = self.shade(i, chosen);
         let renaming = self.renaming(i, &e.path);
@@ -199,8 +211,19 @@ impl Browser {
         } else {
             t.ink
         };
+        let surface = theme::over(t.list, t.window);
+        let dot_bg = if whole {
+            theme::over(back, surface)
+        } else {
+            surface
+        };
+        let hover_bg = if bare.a > 0.01 {
+            theme::over(t.hover, bare)
+        } else {
+            t.hover
+        };
         let picture = self.picture(e, side, cx);
-        let dots = self.dots(e, t.list, cx);
+        let dots = self.dots(e, dot_bg, cx);
         let plate = div()
             .absolute()
             .when_else(
@@ -214,18 +237,22 @@ impl Browser {
                 },
             )
             .rounded(px(t.theme.grid.corner))
-            .bg(back)
+            .when_else(
+                whole && shade == Shade::Chosen,
+                |d| d.bg(t.chosen_fill()),
+                |d| d.bg(back),
+            )
             .border(px(ring.0))
             .border_color(ring.1)
             .when(shade == Shade::Plain, |d| {
-                d.group_hover("cell", |s| s.bg(t.hover))
+                d.group_hover("cell", |s| s.bg(hover_bg))
             });
         let size = t.theme.grid.size;
         let words = if renaming {
             div().w_full().child(field(&self.input)).into_any_element()
         } else {
             let text = self.shown_name(e);
-            let room = g.width - 12. - dots.as_ref().map_or(0., |_| 24.);
+            let room = (g.width - 12. - dots.as_ref().map_or(0., |_| 24.)).max(1.);
             let (text, wide) = two_lines(text, room, size, t.weight(e.is_folder()), w);
             row()
                 .max_w_full()
@@ -241,7 +268,11 @@ impl Browser {
                         .px(px(5.))
                         .py(px(1.))
                         .rounded(px(t.theme.grid.label_corner))
-                        .bg(label)
+                        .when_else(
+                            !whole && shade == Shade::Chosen,
+                            |d| d.bg(t.chosen_fill()),
+                            |d| d.bg(label),
+                        )
                         .text_center()
                         .child(self.styled(text, e, shade)),
                 )
@@ -259,7 +290,11 @@ impl Browser {
             .w(px(g.width))
             .h(px(g.height))
             .items_center()
-            .child(plate)
+            .child(if chosen {
+                theme::emphasize(plate, "icon-selection")
+            } else {
+                plate.into_any_element()
+            })
             .child(
                 div()
                     .relative()
@@ -279,7 +314,6 @@ impl Browser {
                     .text_size(px(size))
                     .line_height(px(line_of(size)))
                     .text_color(ink)
-                    .when(faint, |d| d.opacity(0.45))
                     .child(words),
             )
             .when(!renaming, |d| {
@@ -301,6 +335,7 @@ mod tests {
     fn a_rectangle_finds_the_icons_it_touches() {
         let g = Grid {
             columns: 3,
+            side: 60.,
             slot: 100.,
             width: 80.,
             height: 90.,
@@ -319,6 +354,12 @@ mod tests {
         let g = Grid::new(72., 600.);
         assert!(g.columns >= 2);
         assert!((g.slot * g.columns as f32 + 2. * g.margin - 600.).abs() < 0.1);
-        assert_eq!(Grid::new(200., 50.).columns, 1);
+        for room in [50., 150., 210., 240.] {
+            let g = Grid::new(200., room);
+            assert_eq!(g.columns, 1);
+            assert!(g.side + 14. <= g.width);
+            assert!(g.width <= g.slot);
+            assert_eq!(g.slot + 2. * g.margin, room);
+        }
     }
 }

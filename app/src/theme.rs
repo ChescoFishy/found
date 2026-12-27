@@ -4,15 +4,20 @@
 use super::*;
 use std::{
     cell::{Cell, RefCell},
+    rc::Rc,
     sync::LazyLock,
 };
 
+mod custom;
+pub use custom::Preset;
 mod folders;
 mod motion;
+mod options;
 mod picker;
 mod table;
 pub use folders::folder;
 pub use motion::*;
+pub use options::{Dividers, Rows, STEPS, Touches, level_at, raised, round};
 
 const SYSTEM: &str = ".SystemUIFont";
 const ROUNDED: &str = ".AppleSystemUIFontRounded";
@@ -26,9 +31,17 @@ const EXPANDED: &str = "Verdana";
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mark {
     Fill { inset: f32, corner: f32 },
-    Edge { width: f32 },
     Outline { inset: f32, corner: f32, width: f32 },
     Underline { inset: f32, width: f32 },
+}
+impl Mark {
+    pub fn inset(self) -> f32 {
+        match self {
+            Self::Fill { inset, .. }
+            | Self::Outline { inset, .. }
+            | Self::Underline { inset, .. } => inset,
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum GridMark {
@@ -91,8 +104,6 @@ pub struct Bar {
 }
 struct Colors {
     window: u32,
-    window_middle: u32,
-    window_end: u32,
     sidebar: u32,
     list: u32,
     bar: u32,
@@ -131,6 +142,9 @@ pub struct Theme {
     pub compact: bool,
     /// Lets the desktop shine through whatever is less than opaque.
     pub glass: bool,
+    /// As macOS 27 draws its own windows: the system's accent, only the sidebar
+    /// lets the desktop through, raised toolbar buttons.
+    pub modern: bool,
     /// Space around the files, which makes them a sheet on the window.
     pub margin: f32,
     pub corner: f32,
@@ -146,19 +160,17 @@ pub struct Theme {
     /// How far a folder travels as it comes in.
     pub travel: f32,
 }
-/// Found's own look: the system's colors and type.
-static FOUND: Theme = Theme {
+/// Found and Lumen share this layout and motion. Lumen overrides only the palette and description.
+const FOUND: Theme = Theme {
     name: "Found",
     idea: "Quiet and native; the files bring the color.",
     colors: [
         Colors {
-            window: 0xF6F6F6_FF,
-            window_middle: 0xF6F6F6_FF,
-            window_end: 0xF6F6F6_FF,
-            sidebar: 0xF0F0F1_FF,
+            window: 0xF6F6F6_99,
+            sidebar: 0xF0F0F1_80,
             list: 0xFFFFFF_FF,
             bar: 0xF6F6F6_FF,
-            stripe: 0,
+            stripe: 0x000000_09,
             card: 0,
             ink: 0x000000_D9,
             ink_soft: 0x000000_8C,
@@ -178,13 +190,11 @@ static FOUND: Theme = Theme {
             sidebar_selection_ink: 0x000000_D9,
         },
         Colors {
-            window: 0x282828_FF,
-            window_middle: 0x282828_FF,
-            window_end: 0x282828_FF,
-            sidebar: 0x2B2B2D_FF,
+            window: 0x282828_99,
+            sidebar: 0x2B2B2D_80,
             list: 0x1E1E1E_FF,
             bar: 0x282828_FF,
-            stripe: 0,
+            stripe: 0xFFFFFF_0A,
             card: 0,
             ink: 0xFFFFFF_D9,
             ink_soft: 0xFFFFFF_8C,
@@ -208,49 +218,50 @@ static FOUND: Theme = Theme {
     details: SYSTEM,
     name_size: 13.,
     name_weight: FontWeight::NORMAL,
-    folder_weight: FontWeight::NORMAL,
+    folder_weight: FontWeight::MEDIUM,
     detail_size: 12.,
     compact: false,
-    glass: false,
+    glass: true,
+    modern: true,
     margin: 0.,
     corner: 0.,
     outlined: false,
     side: Side {
         icons: Icons::Outline,
-        icon: 13.,
-        row: 24.,
+        icon: 14.,
+        row: 28.,
         size: 13.,
         weight: FontWeight::NORMAL,
         header: 11.,
         header_weight: FontWeight::SEMIBOLD,
         mark: Mark::Fill {
-            inset: 10.,
+            inset: 0.,
             corner: 8.,
         },
     },
     list: List {
-        row: 26.,
+        row: 28.,
         gap: 0.,
         icon: 20.,
         lines: false,
         mark: Mark::Fill {
-            inset: 10.,
+            inset: 8.,
             corner: 8.,
         },
     },
     grid: Grid {
         mark: GridMark::Plate,
         size: 12.,
-        padding: 32.,
+        padding: 36.,
         narrowest: 116.,
-        gap: 6.,
+        gap: 8.,
         margin: 14.,
         corner: 12.,
-        label_corner: 5.,
+        label_corner: 6.,
     },
     bar: Bar {
         top: false,
-        height: 30.,
+        height: 32.,
         margin: 0.,
         corner: 0.,
         line: true,
@@ -258,15 +269,22 @@ static FOUND: Theme = Theme {
         size: 11.,
         plates: false,
         slash: false,
-        step_corner: 5.,
+        step_corner: 6.,
     },
     quick: 140,
     standard: 220,
     curve: [0.2, 0.85, 0.25, 1.],
-    travel: 40.,
+    travel: 32.,
 };
 pub fn all() -> impl Iterator<Item = &'static Theme> {
     std::iter::once(&FOUND).chain(&table::THEMES)
+}
+/// In the order they are offered. An index is saved, so new ones go last in `all`.
+pub fn listed() -> impl Iterator<Item = (usize, &'static Theme)> {
+    all()
+        .enumerate()
+        .filter(|t| t.1.modern)
+        .chain(all().enumerate().filter(|t| !t.1.modern))
 }
 pub fn index(name: &str) -> Option<usize> {
     all().position(|t| t.name.eq_ignore_ascii_case(name))
@@ -275,22 +293,29 @@ pub fn index(name: &str) -> Option<usize> {
 pub struct Look {
     pub id: usize,
     pub dark: bool,
+    pub(super) contrast: bool,
     pub theme: &'static Theme,
     pub window: Rgba,
-    /// Where the window's color passes through and ends, if it changes on the way.
-    pub fade: Option<[Rgba; 2]>,
     pub sidebar: Rgba,
     pub list: Rgba,
     pub bar: Rgba,
     pub stripe: Option<Rgba>,
+    pub row_line: Option<Rgba>,
     pub card: Option<Rgba>,
     pub ink: Rgba,
     /// Dates, sizes, extensions, status.
     pub soft: Rgba,
     /// Marks that carry no text.
     pub faint: Rgba,
+    /// Around things that float, and inside of controls.
     pub line: Rgba,
+    /// Between the parts of the window.
+    pub divider: Rgba,
     pub accent: Rgba,
+    pub accent_text: Rgba,
+    pub on_accent: Rgba,
+    pub accent_hover: Rgba,
+    pub danger: Rgba,
     pub selection: Rgba,
     pub chosen: Rgba,
     pub chosen_soft: Rgba,
@@ -304,12 +329,25 @@ pub struct Look {
     pub panel: Rgba,
     /// Toolbar buttons, and what a text field stands on.
     pub button: Rgba,
+    pub tool: Rgba,
     pub field: Rgba,
     pub side_ink: Rgba,
     pub side_soft: Rgba,
     pub side_icon: Rgba,
     pub side_selection: Rgba,
     pub side_chosen: Rgba,
+    pub side_mark: Rgba,
+    /// Where gradients begin or end; the other end is the plain color.
+    side_top: Rgba,
+    head_top: Rgba,
+    bar_end: Rgba,
+    /// The options in force, the theme's own where none was chosen.
+    pub bar_shown: bool,
+    pub pill_path: bool,
+    pub rows: Rows,
+    pub row_contrast: u8,
+    pub dividers: Dividers,
+    pub gradient: u8,
 }
 fn part(color: Rgba, alpha: f32) -> Rgba {
     Rgba { a: alpha, ..color }
@@ -324,7 +362,7 @@ pub fn over(top: Rgba, under: Rgba) -> Rgba {
         a: 1.,
     }
 }
-fn resolve(id: usize, dark: bool, contrast: bool) -> Look {
+fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
     let theme = all().nth(id).unwrap_or(&FOUND);
     let c = &theme.colors[usize::from(dark)];
     let paint = |color: u32| (color != 0).then(|| rgba(color));
@@ -352,19 +390,25 @@ fn resolve(id: usize, dark: bool, contrast: bool) -> Look {
     let mut look = Look {
         id,
         dark,
+        contrast,
         theme,
         window,
-        fade: (c.window != c.window_end).then(|| [rgba(c.window_middle), rgba(c.window_end)]),
         sidebar: rgba(c.sidebar),
         list,
         bar: rgba(c.bar),
         stripe: paint(c.stripe),
+        row_line: None,
         card: paint(c.card),
         ink: rgba(c.ink),
         soft: strong(c.ink_soft, c.ink),
         faint: strong(c.ink_faint, c.ink_soft),
         line: strong(c.line, c.ink_soft),
+        divider: rgba(0),
         accent: rgba(c.accent),
+        accent_text: rgba(c.accent),
+        on_accent: rgba(c.ink),
+        accent_hover: rgba(c.accent),
+        danger: if dark { rgb(0xFF8989) } else { rgb(0xBA202B) },
         selection: rgba(c.selection),
         chosen: rgba(c.selection_ink),
         chosen_soft: strong(c.selection_ink_soft, c.selection_ink),
@@ -382,29 +426,49 @@ fn resolve(id: usize, dark: bool, contrast: bool) -> Look {
         } else {
             rgba(0x000000_0D)
         },
+        tool: match (theme.modern, dark) {
+            (true, false) => rgba(0xFFFFFF_FF),
+            (true, true) if id == 0 => rgb(0x3C3C3C),
+            (true, true) => rgb(0x363A42),
+            (false, false) => rgba(0x000000_0D),
+            (false, true) => rgba(0xFFFFFF_17),
+        },
         field: if dark {
             rgba(0x000000_40)
         } else {
             rgba(0xFFFFFF_E0)
         },
         side_ink: rgba(c.sidebar_ink),
-        side_soft: rgba(c.sidebar_ink_soft),
+        side_soft: strong(c.sidebar_ink_soft, c.sidebar_ink),
         side_icon: rgba(c.sidebar_icon),
         side_selection: rgba(c.sidebar_selection),
         side_chosen: rgba(c.sidebar_selection_ink),
+        side_mark: rgba(c.selection_mark),
+        side_top: rgba(c.sidebar),
+        head_top: rgba(0),
+        bar_end: rgba(c.bar),
+        bar_shown: true,
+        pill_path: false,
+        rows: Rows::Plain,
+        row_contrast: 0,
+        dividers: Dividers::Soft,
+        gradient: 0,
     };
     if list.a < 0.01 {
         look.panel = part(window, 1.)
     }
-    if id == 0
+    if theme.modern
+        && (touches.accent.is_none() || touches.selection.is_none())
         && let Some([accent, selection]) = platform::accent(dark)
     {
-        (look.accent, look.mark, look.side_icon) = (accent, accent, accent);
+        (look.accent, look.mark, look.side_icon, look.side_mark) = (accent, accent, accent, accent);
         if dark {
             look.side_icon = vivid(accent)
         }
         look.selection = selection;
     }
+    look.touch(touches);
+    look.balance_contrast(touches.accent.is_some());
     look
 }
 /// macOS strengthens the accent on the dark material of a sidebar.
@@ -418,7 +482,125 @@ fn vivid(c: Rgba) -> Rgba {
         a: c.a,
     }
 }
+/// Preserve the original hue where possible. Resolve once per appearance,
+/// after macOS has supplied its accent and selection colors.
+fn readable(color: Rgba, surfaces: &[Rgba], minimum: f32) -> Rgba {
+    let mut bgs = smallvec::SmallVec::<[f32; 16]>::with_capacity(surfaces.len());
+    let mut ok = true;
+    for &bg in surfaces {
+        let bg_l = luminance(bg);
+        bgs.push(bg_l);
+        if ok && ratio(luminance(over(color, bg)), bg_l) < minimum {
+            ok = false;
+        }
+    }
+    if ok {
+        return color;
+    }
+    let end = if ratio(0., bgs[0]) > ratio(1., bgs[0]) {
+        rgb(0)
+    } else {
+        rgb(0xFFFFFF)
+    };
+    let start = over(color, surfaces[0]);
+    (1..=100)
+        .map(|step| over(part(end, step as f32 / 100.), start))
+        .find(|&ink| {
+            // `over` always returns an opaque color (`a == 1.0`), so `over(ink, bg) == ink`.
+            let ink_l = luminance(ink);
+            bgs.iter().all(|&bg_l| ratio(ink_l, bg_l) >= minimum)
+        })
+        .unwrap_or(end)
+}
+
+fn foreground(bg: Rgba) -> Rgba {
+    let l = luminance(bg);
+    if ratio(0., l) > ratio(1., l) {
+        rgb(0)
+    } else {
+        rgb(0xFFFFFF)
+    }
+}
+
 impl Look {
+    fn balance_contrast(&mut self, custom_accent: bool) {
+        // Check glass against the desktop color that reduces contrast most.
+        let window = over(self.window, if self.dark { rgb(0xFFFFFF) } else { rgb(0) });
+        let list = over(self.list, window);
+        let bar = over(self.bar, window);
+        let side = over(self.sidebar, window);
+        let sides = [side, over(self.side_top, window)];
+        let side_selected = sides.map(|bg| over(self.side_selection, bg));
+        // The toolbar of a modern theme stands on the color of the bar.
+        let head = over(self.head_top, if self.theme.modern { bar } else { window });
+        let selected = over(self.selection, list);
+        let surfaces = [
+            list,
+            window,
+            bar,
+            self.panel,
+            head,
+            over(self.bar_end, window),
+            over(self.hover, list),
+            over(self.idle, list),
+            over(self.button, self.panel),
+            over(self.hover, self.panel),
+            self.stripe.map_or(list, |c| over(c, list)),
+            self.card.map_or(list, |c| over(c, list)),
+        ];
+        self.ink = readable(self.ink, &surfaces, 4.5);
+        self.side_chosen = readable(self.side_chosen, &side_selected, 4.5);
+        self.soft = readable(self.soft, &surfaces, 4.5);
+        self.faint = readable(self.faint, &surfaces, 3.);
+        self.side_ink = readable(self.side_ink, &sides, 4.5);
+        self.side_soft = readable(self.side_soft, &sides, 4.5);
+        self.side_icon = readable(self.side_icon, &sides, 3.);
+        self.chosen = readable(self.chosen, &[selected], 4.5);
+        self.chosen_soft = readable(self.chosen_soft, &[selected], 4.5);
+        self.accent = readable(self.accent, &[list, bar, self.panel, window], 3.);
+        if custom_accent {
+            self.mark = self.accent;
+        }
+        self.side_mark = readable(self.side_mark, &side_selected, 3.);
+        self.on_accent = foreground(self.accent);
+        // Move the fill away from its label so hovering never dims the text.
+        let tint = if self.on_accent == rgb(0) {
+            rgb(0xFFFFFF)
+        } else {
+            rgb(0)
+        };
+        self.accent_hover = over(part(tint, 0.12), self.accent);
+        self.accent_text = readable(
+            self.accent,
+            &[
+                self.panel,
+                over(self.pressed, self.panel),
+                over(self.hover, self.panel),
+            ],
+            4.5,
+        );
+        self.danger = readable(
+            self.danger,
+            &[
+                self.panel,
+                over(self.button, self.panel),
+                over(self.pressed, self.panel),
+                bar,
+            ],
+            4.5,
+        );
+    }
+
+    /// A white switch thumb disappears on very light accents, including Broadside's white.
+    pub fn switch_thumb(&self) -> Rgba {
+        let white = rgb(0xFFFFFF);
+        if contrast(white, self.accent) >= 3. {
+            white
+        } else {
+            self.on_accent
+        }
+    }
+
     /// The name of a file or folder in a list.
     pub fn weight(&self, folder: bool) -> FontWeight {
         if folder {
@@ -430,45 +612,67 @@ impl Look {
     /// The color of someone's own choosing where it can be seen, and otherwise
     /// as little nearer to `ink` as it takes.
     pub fn legible(color: Rgba, on: Rgba, ink: Rgba) -> Rgba {
+        let on_l = luminance(on);
         (0..=10)
             .map(|step| over(part(ink, step as f32 / 10.), color))
-            .find(|c| contrast(*c, on) >= 2.5)
+            .find(|c| ratio(luminance(*c), on_l) >= 3.)
             .unwrap_or(ink)
     }
     pub fn toolbar(&self) -> f32 {
         if self.theme.compact { 43. } else { 52. }
     }
 }
-fn contrast(a: Rgba, b: Rgba) -> f32 {
-    let light = |c: Rgba| {
-        let linear = |v: f32| {
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+fn luminance(c: Rgba) -> f32 {
+    let linear = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
     };
-    let (x, y) = (light(a), light(b));
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+fn ratio(x: f32, y: f32) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
-
-thread_local! {
-    /// Worked out once each. They live as long as the app, there are few.
-    static LOOKS: RefCell<HashMap<(usize, bool, bool), &'static Look>> = RefCell::default();
-    static CURRENT: Cell<Option<&'static Look>> = const { Cell::new(None) };
+fn contrast(a: Rgba, b: Rgba) -> f32 {
+    ratio(luminance(a), luminance(b))
 }
-pub fn get(id: usize, dark: bool) -> &'static Look {
-    let contrast = platform::more_contrast();
+
+/// The theme, whether it is dark, whether macOS asks for more contrast.
+type Key = (usize, bool, bool, Touches);
+thread_local! {
+    static LOOKS: RefCell<HashMap<Key, Rc<Look>>> = RefCell::default();
+    static CURRENT: RefCell<Option<Rc<Look>>> = const { RefCell::new(None) };
+}
+pub fn reset_cache() {
+    LOOKS.with_borrow_mut(HashMap::clear);
+}
+pub(super) fn get_with_contrast(
+    id: usize,
+    dark: bool,
+    contrast: bool,
+    touches: Touches,
+) -> Rc<Look> {
     LOOKS.with_borrow_mut(|all| {
-        *all.entry((id, dark, contrast))
-            .or_insert_with(|| Box::leak(Box::new(resolve(id, dark, contrast))))
+        // Sliders and custom colors can produce arbitrarily many combinations.
+        // Keep enough room for every theme across all slider steps without thrashing.
+        if all.len() >= 256 {
+            all.clear();
+        }
+        all.entry((id, dark, contrast, touches))
+            .or_insert_with(|| Rc::new(resolve(id, dark, contrast, touches)))
+            .clone()
     })
 }
+pub fn get(id: usize, dark: bool, touches: Touches) -> Rc<Look> {
+    get_with_contrast(id, dark, platform::more_contrast(), touches)
+}
 /// The look of the window being drawn.
-pub fn look() -> &'static Look {
-    CURRENT.get().unwrap_or_else(|| get(0, false))
+pub fn look() -> Rc<Look> {
+    CURRENT
+        .with_borrow(Clone::clone)
+        .unwrap_or_else(|| get(0, false, Touches::default()))
 }
 pub fn is_dark(w: &Window) -> bool {
     matches!(
@@ -477,22 +681,23 @@ pub fn is_dark(w: &Window) -> bool {
     )
 }
 /// Choose the look before drawing a window. Returns it.
-pub fn apply(id: usize, w: &Window) -> &'static Look {
-    let look = get(id, is_dark(w));
-    CURRENT.set(Some(look));
+pub fn apply(id: usize, touches: Touches, w: &Window) -> Rc<Look> {
+    let look = get(id, is_dark(w), touches);
+    CURRENT.replace(Some(look.clone()));
     look
 }
 
 /// The shape behind a chosen row. `joins` says whether the rows above and below
 /// are chosen too: rows that touch become one shape.
-pub fn plate(mark: Mark, gap: f32, fill: Rgba, line: Option<Rgba>, joins: [bool; 2]) -> Div {
+pub fn plate(
+    mark: Mark,
+    gap: f32,
+    fill: impl Into<Background>,
+    line: Option<Rgba>,
+    joins: [bool; 2],
+) -> Div {
     let [above, below] = joins.map(|j| j && gap == 0.);
-    let inset = match mark {
-        Mark::Fill { inset, .. } | Mark::Outline { inset, .. } | Mark::Underline { inset, .. } => {
-            inset
-        }
-        Mark::Edge { .. } => 0.,
-    };
+    let inset = mark.inset();
     let corner = match mark {
         Mark::Fill { corner, .. } | Mark::Outline { corner, .. } => corner,
         _ => 0.,
@@ -503,21 +708,12 @@ pub fn plate(mark: Mark, gap: f32, fill: Rgba, line: Option<Rgba>, joins: [bool;
         .right(px(inset))
         .top(px(gap / 2.))
         .bottom(px(gap / 2.))
-        .bg(fill)
+        .bg(fill.into())
         .when(!above, |d| d.rounded_t(px(corner)))
         .when(!below, |d| d.rounded_b(px(corner)));
     let Some(line) = line else { return part };
     match mark {
         Mark::Fill { .. } => part,
-        Mark::Edge { width } => part.child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(px(width))
-                .bg(line),
-        ),
         Mark::Underline { width, .. } => part.child(
             div()
                 .absolute()
@@ -534,69 +730,112 @@ pub fn plate(mark: Mark, gap: f32, fill: Rgba, line: Option<Rgba>, joins: [bool;
             .border_color(line),
     }
 }
+pub fn list_icon(zoom: f32) -> f32 {
+    (look().theme.list.icon * zoom).round().max(12.)
+}
+pub fn name_size(zoom: f32) -> f32 {
+    ((look().theme.name_size * zoom * 2.).round() / 2.).max(10.)
+}
+pub fn detail_size(zoom: f32) -> f32 {
+    ((look().theme.detail_size * zoom * 2.).round() / 2.).max(9.)
+}
 /// The height of a row. No theme lets the icons or letters of two rows touch.
-pub fn row_height(density: i8) -> f32 {
+pub fn row_height_at(density: i8, zoom: f32) -> f32 {
     let t = look().theme;
     let step = match density {
         -1 => -4.,
         1 => 8.,
         _ => 0.,
     };
-    (t.list.row + step).max(t.list.icon.max((t.name_size * 1.2).ceil()) + 2.) + t.list.gap
+    let icon = (t.list.icon * zoom).round().max(12.);
+    let name = ((t.name_size * zoom * 2.).round() / 2.).max(10.);
+    ((t.list.row + step) * zoom)
+        .round()
+        .max(icon.max((name * 1.2).ceil()) + 2.)
+        + t.list.gap
 }
-/// The window behind everything, which one theme lets fade along the way.
-pub fn background() -> Background {
-    let t = look();
-    match t.fade {
-        Some([middle, _]) => linear_gradient(
-            180.,
-            linear_color_stop(t.window, 0.),
-            linear_color_stop(middle, 1.),
-        ),
-        None => t.window.into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A theme in every appearance: as it is, and with each option turned up.
+    fn looks(id: usize) -> impl Iterator<Item = Look> {
+        let full = Some(STEPS);
+        let options = [
+            Touches::default(),
+            Touches {
+                gradient: full,
+                ..Default::default()
+            },
+            Touches {
+                rows: Some(Rows::Alternating),
+                contrast: full,
+                gradient: full,
+                ..Default::default()
+            },
+        ];
+        options.into_iter().flat_map(move |touches| {
+            [(false, false), (false, true), (true, false), (true, true)]
+                .map(|(dark, strong)| resolve(id, dark, strong, touches))
+        })
+    }
     #[::core::prelude::v1::test]
     fn text_can_be_read_in_every_theme() {
         for (id, theme) in all().enumerate() {
             assert_eq!(index(theme.name), Some(id));
-            for t in [false, true].map(|dark| resolve(id, dark, false)) {
-                let window = part(t.window, 1.);
+            for t in looks(id) {
+                let window = over(t.window, if t.dark { rgb(0xFFFFFF) } else { rgb(0) });
                 let list = over(t.list, window);
                 let bar = over(t.bar, window);
                 let side = over(t.sidebar, window);
+                let head = over(t.head_top, if theme.modern { bar } else { window });
                 for (ink, on) in [
                     (t.ink, list),
                     (t.ink, t.panel),
                     (t.ink, over(t.idle, list)),
                     (t.ink, over(t.hover, list)),
                     (t.ink, bar),
-                    (t.ink, t.stripe.unwrap_or(list)),
-                    (t.ink, t.card.unwrap_or(list)),
+                    (t.ink, t.stripe.map_or(list, |c| over(c, list))),
+                    (t.ink, t.card.map_or(list, |c| over(c, list))),
                     (t.chosen, over(t.selection, list)),
                     (t.side_ink, side),
+                    (t.side_ink, over(t.side_top, window)),
+                    (
+                        t.side_chosen,
+                        over(t.side_selection, over(t.side_top, window)),
+                    ),
+                    (t.ink, head),
+                    (t.ink, over(t.tool, head)),
+                    (t.ink, over(t.bar_end, window)),
                     (t.side_chosen, over(t.side_selection, side)),
                 ] {
                     let ratio = contrast(over(ink, on), on);
                     assert!(ratio >= 4.5, "{} {ink:?} on {on:?}: {ratio}", theme.name);
                 }
-                // Found's own look takes these from the system's colors.
-                if id == 0 {
-                    continue;
-                }
                 for (ink, on, needed) in [
                     (t.soft, list, 4.5),
+                    (t.soft, window, 4.5),
+                    (t.soft, t.panel, 4.5),
+                    (t.soft, over(t.button, t.panel), 4.5),
+                    (t.faint, list, 3.),
+                    (t.faint, t.panel, 3.),
+                    (t.accent_text, t.panel, 4.5),
+                    (t.accent_text, over(t.pressed, t.panel), 4.5),
+                    (t.danger, bar, 4.5),
+                    (t.danger, over(t.button, t.panel), 4.5),
+                    (t.danger, over(t.pressed, t.panel), 4.5),
+                    (t.on_accent, t.accent, 4.5),
+                    (t.switch_thumb(), t.accent, 3.),
+                    (t.on_accent, t.accent_hover, 4.5),
                     (t.soft, over(t.idle, list), 4.5),
                     (t.soft, over(t.hover, list), 4.5),
                     (t.soft, bar, 4.5),
-                    (t.soft, t.stripe.unwrap_or(list), 4.5),
-                    (t.soft, t.card.unwrap_or(list), 4.5),
+                    (t.soft, t.stripe.map_or(list, |c| over(c, list)), 4.5),
+                    (t.soft, t.card.map_or(list, |c| over(c, list)), 4.5),
                     (t.chosen_soft, over(t.selection, list), 4.5),
                     (t.side_soft, side, 4.5),
+                    (t.side_soft, over(t.side_top, window), 4.5),
+                    (t.side_icon, over(t.side_top, window), 3.),
+                    (t.soft, over(t.bar_end, window), 4.5),
                     (t.accent, list, 3.),
                     (t.side_icon, side, 3.),
                 ] {
@@ -607,10 +846,25 @@ mod tests {
         }
     }
     #[::core::prelude::v1::test]
+    fn system_colors_can_change_independently_of_appearance() {
+        for dark in [false, true] {
+            for color in [rgb(0xFFDD00), rgb(0x777777), rgb(0x001144)] {
+                let mut t = resolve(0, dark, false, Touches::default());
+                t.accent = color;
+                t.selection = color;
+                t.balance_contrast(false);
+                assert!(contrast(t.chosen, color) >= 4.5);
+                assert!(contrast(t.chosen_soft, color) >= 4.5);
+                assert!(contrast(t.accent_text, t.panel) >= 4.5);
+                assert!(contrast(t.on_accent, t.accent_hover) >= 4.5);
+            }
+        }
+    }
+    #[::core::prelude::v1::test]
     fn a_picked_color_gives_way_only_when_it_has_to() {
         let (white, black) = (rgb(0xFFFFFF), rgb(0x000000));
         assert_eq!(Look::legible(rgb(0x0000FF), white, black), rgb(0x0000FF));
         let yellow = Look::legible(rgb(0xFFFF00), white, black);
-        assert!(contrast(yellow, white) >= 2.5 && yellow != black);
+        assert!(contrast(yellow, white) >= 3. && yellow != black);
     }
 }

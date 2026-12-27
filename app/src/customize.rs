@@ -142,6 +142,16 @@ fn now() -> u64 {
         .as_secs()
 }
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+enum IconStyle {
+    Outline,
+    Filled,
+    Tile,
+    #[default]
+    #[serde(other)]
+    Theme,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Layout {
@@ -150,6 +160,8 @@ pub struct Layout {
     visits: HashMap<PathBuf, Visits>,
     count: usize,
     size: i8,
+    spacing: i8,
+    style: IconStyle,
     toolbar: toolbar::Toolbar,
 }
 impl Default for Layout {
@@ -172,6 +184,8 @@ impl Default for Layout {
             excluded: Default::default(),
             visits: Default::default(),
             size: 0,
+            spacing: 0,
+            style: IconStyle::Theme,
             count: 5,
             toolbar: Default::default(),
         }
@@ -205,6 +219,7 @@ impl Layout {
             }
         }
         self.size = self.size.clamp(-1, 1);
+        self.spacing = self.spacing.clamp(-1, 1);
         if !COUNTS.contains(&self.count) {
             self.count = 5
         }
@@ -288,6 +303,17 @@ impl Layout {
         });
         rows.into_iter().map(|(p, _)| p).collect()
     }
+    pub fn visit_stats(&self) -> impl Iterator<Item = (PathBuf, found_core::access::Stats)> + '_ {
+        self.visits.iter().map(|(p, v)| {
+            (
+                p.clone(),
+                found_core::access::Stats {
+                    count: v.count,
+                    last_ms: (v.last as i64).saturating_mul(1000),
+                },
+            )
+        })
+    }
     pub fn visit(&mut self, path: &Path) {
         if !path.is_absolute() {
             return;
@@ -349,6 +375,21 @@ impl Layout {
             .filter(|p| seen.insert(*p))
             .cloned()
             .collect()
+    }
+    /// Folders shown in the macOS Dock menu: top recent/favorite folders sorted
+    /// alphabetically by display name, just like Finder's Dock menu.
+    pub fn dock_folders(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = self
+            .places()
+            .into_iter()
+            .filter(|p| *p != trash() && *p != Path::new("/"))
+            .take(10)
+            .collect();
+        folders.sort_by_cached_key(|p| {
+            let shown = paths::shown(p);
+            (found_core::name::sort_key(&shown), p.clone())
+        });
+        folders
     }
     pub fn ranked_places(&self) -> Vec<(PathBuf, i32)> {
         let time = now();

@@ -36,6 +36,12 @@ pub struct Jobs {
 }
 impl Global for Jobs {}
 impl Jobs {
+    /// The sidebar editor must never undo a file operation.
+    pub fn sidebar_edit(&self, redo: bool) -> bool {
+        let stack = if redo { &self.redo } else { &self.undo };
+        self.running.iter().all(|j| j.step == Step::New)
+            && matches!(stack.last(), Some(Work::Layout(kept)) if kept.name() == "Edit Sidebar")
+    }
     pub fn can(&self, redo: bool) -> bool {
         self.running.iter().any(|j| j.step != Step::New)
             || !if redo { &self.redo } else { &self.undo }.is_empty()
@@ -428,7 +434,7 @@ impl Browser {
         self.perform(Work::Transfer(action, items, None), then, cx)
     }
     /// A card in the corner for each job that takes a while.
-    pub fn progress(&self, cx: &mut Cx) -> Option<Div> {
+    pub fn progress(&self, w: &mut Window, cx: &mut Cx) -> Option<Div> {
         let t = theme::look();
         let jobs: Vec<_> = cx
             .global::<Jobs>()
@@ -473,6 +479,7 @@ impl Browser {
         let lines = jobs
             .into_iter()
             .map(|(id, title, detail, left, part, done)| {
+                let part = theme::distance(("job-progress", id), part, w);
                 let bar = div()
                     .h(px(4.))
                     .w_full()
@@ -530,14 +537,25 @@ impl Browser {
             .px_4()
             .py_3()
             .gap(px(14.))
-            .rounded(px(18.))
+            .rounded(theme::round(18.))
             .bg(t.panel)
             .border_1()
             .border_color(t.line)
             .shadow_lg()
             .occlude()
             .children(lines.collect::<Vec<_>>());
-        Some(div().absolute().right(px(14.)).bottom(px(42.)).child(card))
+        Some(
+            div()
+                .absolute()
+                .right(px(14.))
+                .bottom(px(42.))
+                .child(theme::arrive(
+                    card,
+                    "progress",
+                    point(0., 7.),
+                    t.theme.standard,
+                )),
+        )
     }
 }
 fn running(id: u64, cx: &mut App) -> Option<&mut Running> {

@@ -65,7 +65,7 @@ pub fn folder(look: &Look, side: f32) -> Option<Arc<Image>> {
     static ART: LazyLock<[[Arc<Image>; 10]; 4]> = LazyLock::new(|| {
         std::array::from_fn(|n| std::array::from_fn(|i| drawing(i + 1, n & 1 != 0, n & 2 != 0)))
     });
-    let id = look.id.checked_sub(1)?;
+    let id = look.id.checked_sub(1).filter(|_| !look.theme.modern)?;
     let kind = usize::from(look.dark) + if side <= 32. { 2 } else { 0 };
     Some(ART[kind][id].clone())
 }

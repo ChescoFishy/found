@@ -21,6 +21,7 @@ mod platform;
 mod search;
 mod session;
 mod settings;
+mod swipe;
 mod theme;
 mod view;
 use browser::Pane;
@@ -35,6 +36,7 @@ use std::{
     sync::Arc,
     time::Instant,
 };
+use theme::HighlightExt;
 
 type Cx<'a> = Context<'a, Browser>;
 struct Browser {
@@ -60,7 +62,10 @@ struct Browser {
     inspector: bool,
     details: inspector::Details,
     custom: customize::Editor,
+    hotkeys: settings::HotkeyEditor,
     shelf: usize,
+    shelf_preview: Option<Bounds<Pixels>>,
+    shelf_scroll: ScrollHandle,
     clip: platform::Clipboard,
     cut: HashSet<PathBuf>,
     rename_after: Option<PathBuf>,
@@ -69,9 +74,25 @@ struct Browser {
     /// What Quick Look shows for this window.
     previewed: Vec<PathBuf>,
     sidebar: bool,
+    side_open: f32,
+    info_open: f32,
     /// Where the line between two panes is, as a part of the whole.
     split: f32,
     grab: Option<view::Grab>,
+    /// Slider currently receiving arrow-key adjustments.
+    active_slider: Option<view::Slider>,
+    /// Accumulator while a two-finger trackpad pinch gesture is active.
+    pinch: Option<f32>,
+    /// Pane showing the transient floating zoom bar.
+    zoom_bar: Option<usize>,
+    zoom_hide: Option<Task<()>>,
+    zoom_hovered: bool,
+    /// Two fingers on their way back or forward.
+    swipe: Option<swipe::Swipe>,
+    /// The file the mouse button went down on, until a force click used it.
+    pressed: Option<PathBuf>,
+    /// That click was a force click, so letting go does nothing more.
+    forced: bool,
     /// Whether the desktop shines through, as last told to the window.
     glass: bool,
     /// How high the window's buttons were last told to stand.
@@ -115,32 +136,42 @@ impl Browser {
             if w.is_window_active() {
                 app.check_clip(cx);
                 app.scan_places(cx);
+            } else if app.hotkeys.is_recording() {
+                app.hotkeys.cancel();
             }
             cx.notify()
         })
         .detach();
         cx.observe_global::<session::Shelf>(|app, cx| {
-            app.shelf = cx.global::<session::Shelf>().0.len();
+            let count = cx.global::<session::Shelf>().0.len();
+            if count > app.shelf {
+                app.shelf_scroll.scroll_to_item(count - 1);
+            }
+            app.shelf = count;
             cx.notify()
         })
         .detach();
         cx.observe_global::<jobs::Jobs>(|app, cx| {
             let now = undoable(cx);
-            if std::mem::replace(&mut app.undoable, now) != now {
+            if std::mem::replace(&mut app.undoable, now) != now || app.editing_sidebar() {
                 cx.notify()
             }
         })
         .detach();
         cx.observe_window_bounds(w, |app, w, cx| app.placed(w, cx))
             .detach();
-        cx.observe_window_appearance(w, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe_window_appearance(w, |_, _, cx| {
+            theme::reset_cache();
+            cx.notify()
+        })
+        .detach();
         let settings = cx.global::<Settings>().clone();
         let mut app = Self {
             window_id: w.window_handle().window_id(),
             tabs,
             page,
             custom: customize::Editor::new(&settings.layout),
+            hotkeys: Default::default(),
             settings,
             panes: vec![Pane::new(path)],
             active: 0,
@@ -155,6 +186,8 @@ impl Browser {
             trouble: Default::default(),
             inspector: false,
             details: Default::default(),
+            shelf_preview: None,
+            shelf_scroll: ScrollHandle::new(),
             shelf: cx.global::<session::Shelf>().0.len(),
             clip: platform::clipboard(),
             cut: Default::default(),
@@ -163,8 +196,18 @@ impl Browser {
             icons: Default::default(),
             previewed: vec![],
             sidebar: true,
+            side_open: 1.,
+            info_open: 0.,
             split: 0.5,
             grab: None,
+            active_slider: None,
+            pinch: None,
+            zoom_bar: None,
+            zoom_hide: None,
+            zoom_hovered: false,
+            swipe: None,
+            pressed: None,
+            forced: false,
             glass: false,
             lights: 0.,
             full: None,
@@ -177,6 +220,25 @@ impl Browser {
             free: None,
             undoable: undoable(cx),
         };
+        if page.is_some() {
+            let this = cx.weak_entity();
+            let id = w.window_handle().window_id();
+            let sub = cx.intercept_keystrokes(move |e, w, cx| {
+                if w.window_handle().window_id() != id {
+                    return;
+                }
+                let handled = this
+                    .update(cx, |app, cx| app.record_shortcut(&e.keystroke, w, cx))
+                    .unwrap_or(false);
+                if handled {
+                    cx.stop_propagation();
+                }
+            });
+            app.hotkeys.keep_interceptor(sub);
+            if page == Some("Shortcuts") {
+                app.prepare_shortcuts_page(cx);
+            }
+        }
         app.scan_places(cx);
         app
     }
@@ -202,6 +264,9 @@ fn name(p: &Path) -> String {
         .unwrap_or_else(|| "Macintosh HD".into())
 }
 fn launch(tabs: Tabs, cx: &mut App) {
+    launch_and(tabs, None, cx);
+}
+fn launch_and(tabs: Tabs, cmd: Option<&'static str>, cx: &mut App) {
     let bounds = match tabs.place {
         Some([x, y, width, height]) => {
             Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
@@ -215,11 +280,20 @@ fn launch(tabs: Tabs, cx: &mut App) {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(18.), px(19.))),
             }),
+            app_owns_titlebar_drag: true,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(640.), px(380.))),
             ..Default::default()
         },
-        move |w, cx| cx.new(|cx| Browser::new(tabs, w, cx)),
+        move |w, cx| {
+            cx.new(|cx| {
+                let mut app = Browser::new(tabs, w, cx);
+                if let Some(cmd) = cmd {
+                    app.run(cmd, w, cx);
+                }
+                app
+            })
+        },
     )
     .detach_and_log_err(cx);
     cx.activate(true);
@@ -254,6 +328,7 @@ fn main() {
             locale::init();
             let mut settings = Settings::read();
             settings.normalize();
+            settings::load_access(&settings.layout);
             let mut windows = if settings.no_restore || explicit.is_some() {
                 vec![]
             } else {

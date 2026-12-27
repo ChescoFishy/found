@@ -6,15 +6,39 @@ use std::sync::atomic::{
     AtomicBool, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Relaxed},
 };
-use std::sync::{Condvar, LazyLock, Mutex};
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::job::{Job, State};
 use crate::listing::{dir_prefix, join_bytes};
 use crate::sys;
 
+/// Size result for one folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Measured {
+    pub bytes: u64,
+    /// True when the walk hit its entry/time budget before reading every
+    /// file inside, so `bytes` is a lower-bound estimate.
+    pub estimated: bool,
+}
+
+/// Per-folder cap used by bounded folder size estimation.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    pub max_entries: usize,
+    pub max_duration: Duration,
+}
+
+impl Budget {
+    pub const DEFAULT: Self = Self {
+        max_entries: 3_000,
+        max_duration: Duration::from_millis(25),
+    };
+}
+
 /// The last known size of each folder. Listings read it so size columns fill in
 /// at once and "sort by size" works on folders; every visit measures again.
-static CACHE: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
+static CACHE: LazyLock<Mutex<HashMap<PathBuf, Measured>>> = LazyLock::new(Default::default);
 static HAS_CACHED: AtomicBool = AtomicBool::new(false);
 
 pub fn has_cached() -> bool {
@@ -22,6 +46,10 @@ pub fn has_cached() -> bool {
 }
 
 pub fn cached(dir: &Path) -> Option<u64> {
+    cached_info(dir).map(|m| m.bytes)
+}
+
+pub fn cached_info(dir: &Path) -> Option<Measured> {
     if !HAS_CACHED.load(Relaxed) {
         return None;
     }
@@ -30,12 +58,12 @@ pub fn cached(dir: &Path) -> Option<u64> {
 
 const MAX_CACHED_FOLDERS: usize = 16_384;
 
-fn cache_insert(dir: PathBuf, size: u64) {
+fn cache_insert(dir: PathBuf, measured: Measured) {
     let mut cache = CACHE.lock().unwrap();
     if cache.len() >= MAX_CACHED_FOLDERS && !cache.contains_key(&dir) {
         cache.clear();
     }
-    cache.insert(dir, size);
+    cache.insert(dir, measured);
     HAS_CACHED.store(true, Relaxed);
 }
 
@@ -44,7 +72,47 @@ struct RootAcc {
     device: u64,
     total: AtomicU64,
     pending: AtomicUsize,
+    entries: AtomicUsize,
+    started: OnceLock<Instant>,
+    budget_hit: AtomicBool,
+    budget: Option<Budget>,
     linked: Mutex<HashSet<(u64, u64)>>,
+}
+
+impl RootAcc {
+    fn new(path: PathBuf, device: u64, pending: usize, budget: Option<Budget>) -> Self {
+        Self {
+            path,
+            device,
+            total: AtomicU64::new(0),
+            pending: AtomicUsize::new(pending),
+            entries: AtomicUsize::new(0),
+            started: OnceLock::new(),
+            budget_hit: AtomicBool::new(false),
+            budget,
+            linked: Mutex::default(),
+        }
+    }
+
+    #[inline]
+    fn budget_exceeded(&self) -> bool {
+        if self.budget_hit.load(Relaxed) {
+            return true;
+        }
+        let Some(budget) = self.budget else {
+            return false;
+        };
+        if self.entries.load(Relaxed) >= budget.max_entries {
+            self.budget_hit.store(true, Relaxed);
+            return true;
+        }
+        let start = *self.started.get_or_init(Instant::now);
+        if start.elapsed() >= budget.max_duration {
+            self.budget_hit.store(true, Relaxed);
+            return true;
+        }
+        false
+    }
 }
 
 struct WorkQueue {
@@ -56,6 +124,23 @@ struct WorkQueue {
 /// Measure `dirs` in parallel — both across multiple folders and within a
 /// single large folder — storing each in the cache as soon as it finishes.
 pub fn start(dirs: Vec<PathBuf>) -> Job {
+    start_inner(dirs, None, false)
+}
+
+/// Estimate `dirs` in parallel using [`Budget::DEFAULT`], skipping network
+/// volumes and cloud-backed folders. Small and medium folders finish within
+/// the budget and are stored as exact sizes; larger ones stop early and are
+/// marked `estimated: true`.
+pub fn start_estimated(dirs: Vec<PathBuf>) -> Job {
+    start_inner(dirs, Some(Budget::DEFAULT), true)
+}
+
+/// Measure `dirs` with an explicit per-folder [`Budget`].
+pub fn start_with_budget(dirs: Vec<PathBuf>, budget: Budget) -> Job {
+    start_inner(dirs, Some(budget), false)
+}
+
+fn start_inner(dirs: Vec<PathBuf>, budget: Option<Budget>, local_only: bool) -> Job {
     Job::start(move |job| {
         job.items_total.store(dirs.len() as u64, Relaxed);
         if dirs.is_empty() {
@@ -69,23 +154,21 @@ pub fn start(dirs: Vec<PathBuf>) -> Job {
             if job.is_cancelled() {
                 return;
             }
+            if local_only && (sys::is_cloud_storage(&path) || !sys::is_local_volume(&path)) {
+                job.items_done.fetch_add(1, Relaxed);
+                continue;
+            }
             let Ok(meta) = std::fs::metadata(&path) else {
                 job.items_done.fetch_add(1, Relaxed);
                 continue;
             };
             if !meta.is_dir() {
-                cache_insert(path, meta.len());
+                cache_insert(path, Measured { bytes: meta.len(), estimated: false });
                 job.items_done.fetch_add(1, Relaxed);
                 continue;
             }
             let idx = roots.len();
-            roots.push(RootAcc {
-                device: sys::device(&meta),
-                total: AtomicU64::new(0),
-                pending: AtomicUsize::new(1),
-                linked: Mutex::default(),
-                path: path.clone(),
-            });
+            roots.push(RootAcc::new(path.clone(), sys::device(&meta), 1, budget));
             initial_tasks.push((idx, path));
         }
         if roots.is_empty() {
@@ -119,20 +202,14 @@ pub fn measure(root: &Path, job: &State) -> Option<u64> {
     }
     let device = sys::device(&root_meta);
 
-    let acc = RootAcc {
-        path: root.to_owned(),
-        device,
-        total: AtomicU64::new(0),
-        pending: AtomicUsize::new(0),
-        linked: Mutex::default(),
-    };
+    let acc = RootAcc::new(root.to_owned(), device, 0, None);
 
     // Scan the top level on this thread first so small/flat folders pay zero
     // thread-spawn overhead.
     let mut subdirs = Vec::new();
     let mut local_total = 0u64;
     let mut local_linked = Vec::new();
-    scan_one(root, device, job, &mut local_total, &mut local_linked, &mut subdirs);
+    scan_one(root, &acc, job, &mut local_total, &mut local_linked, &mut subdirs);
     if job.is_cancelled() {
         return None;
     }
@@ -201,27 +278,33 @@ fn run_worker(
         drop(q);
 
         let root = &roots[root_idx];
-        let mut local_total = 0u64;
         subdirs.clear();
         local_linked.clear();
-        scan_one(&dir, root.device, job, &mut local_total, &mut local_linked, &mut subdirs);
+        if !root.budget_exceeded() {
+            let mut local_total = 0u64;
+            scan_one(&dir, root, job, &mut local_total, &mut local_linked, &mut subdirs);
 
-        if local_total > 0 {
-            root.total.fetch_add(local_total, Relaxed);
-        }
-        if !local_linked.is_empty() {
-            let mut linked = root.linked.lock().unwrap();
-            let mut extra = 0u64;
-            for (id, bytes) in local_linked.drain(..) {
-                if linked.insert(id) {
-                    extra += bytes;
+            if local_total > 0 {
+                root.total.fetch_add(local_total, Relaxed);
+            }
+            if !local_linked.is_empty() {
+                let mut linked = root.linked.lock().unwrap();
+                let mut extra = 0u64;
+                for (id, bytes) in local_linked.drain(..) {
+                    if linked.insert(id) {
+                        extra += bytes;
+                    }
+                }
+                if extra > 0 {
+                    root.total.fetch_add(extra, Relaxed);
                 }
             }
-            if extra > 0 {
-                root.total.fetch_add(extra, Relaxed);
-            }
         }
 
+        let capped = root.budget_hit.load(Relaxed);
+        if capped {
+            subdirs.clear();
+        }
         let added = subdirs.len();
         if added > 0 {
             root.pending.fetch_add(added, Relaxed);
@@ -229,7 +312,13 @@ fn run_worker(
         // Decrement after adding children so pending never hits 0 prematurely.
         let prev = root.pending.fetch_sub(1, AcqRel);
         if publish && prev == 1 && !job.is_cancelled() {
-            cache_insert(root.path.clone(), root.total.load(Relaxed));
+            cache_insert(
+                root.path.clone(),
+                Measured {
+                    bytes: root.total.load(Relaxed),
+                    estimated: root.budget_hit.load(Relaxed),
+                },
+            );
             job.items_done.fetch_add(1, Relaxed);
             job.notify_now();
         }
@@ -250,19 +339,31 @@ fn run_worker(
 
 fn scan_one(
     dir: &Path,
-    device: u64,
+    root: &RootAcc,
     job: &State,
     local_total: &mut u64,
     local_linked: &mut Vec<((u64, u64), u64)>,
     subdirs: &mut Vec<PathBuf>,
 ) {
     let prefix = dir_prefix(dir);
+    let has_budget = root.budget.is_some();
+    let mut seen_here = 0usize;
     let _ = sys::read_dir_bulk(dir, sys::ScanMode::Size, |item| {
         if job.is_cancelled() {
             return false;
         }
+        if has_budget {
+            seen_here += 1;
+            // Flush entry counts in small batches to keep atomic contention low.
+            if seen_here & 63 == 0 {
+                root.entries.fetch_add(64, Relaxed);
+                if root.budget_exceeded() {
+                    return false;
+                }
+            }
+        }
         if item.is_dir {
-            if !item.is_mountpoint && item.dev == device {
+            if !item.is_mountpoint && item.dev == root.device {
                 subdirs.push(join_bytes(&prefix, item.name));
             }
         } else if item.link_count < 2 {
@@ -272,6 +373,17 @@ fn scan_one(
         }
         true
     });
+    if has_budget {
+        let rem = seen_here & 63;
+        if rem > 0 {
+            root.entries.fetch_add(rem, Relaxed);
+            // If we hit the entry budget right at the end of a directory with
+            // unvisited subdirectories, mark it estimated so they aren't missed silently.
+            if !subdirs.is_empty() {
+                root.budget_exceeded();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -288,7 +400,7 @@ mod tests {
         fs::hard_link(dir.join("a/one"), dir.join("a/b/again")).unwrap();
         let job = start(vec![dir.clone()]);
         job.wait();
-        assert_eq!(cached(&dir), Some(150));
+        assert_eq!(cached_info(&dir), Some(Measured { bytes: 150, estimated: false }));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -312,6 +424,43 @@ mod tests {
 
         let state = State::default();
         assert_eq!(measure(&dir, &state), Some(expected));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn budgeted_walk_marks_large_folders_estimated_and_small_ones_exact() {
+        let dir = sys::test_dir("size-budget");
+        let small = dir.join("small");
+        let big = dir.join("big");
+        fs::create_dir_all(&small).unwrap();
+        for f in 0..5 {
+            fs::write(small.join(format!("f_{f}.bin")), [1u8; 40]).unwrap();
+        }
+        for d in 0..10 {
+            let sub = big.join(format!("d_{d}"));
+            fs::create_dir_all(&sub).unwrap();
+            for f in 0..25 {
+                fs::write(sub.join(format!("f_{f}.bin")), [1u8; 100]).unwrap();
+            }
+        }
+        let budget = Budget { max_entries: 64, max_duration: Duration::from_secs(5) };
+        let job = start_with_budget(vec![small.clone(), big.clone()], budget);
+        job.wait();
+        assert_eq!(cached_info(&small), Some(Measured { bytes: 200, estimated: false }));
+        let big_info = cached_info(&big).expect("big folder measured");
+        assert!(big_info.estimated, "expected big folder to hit budget");
+        assert!(big_info.bytes > 0 && big_info.bytes < 10 * 25 * 100);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn detects_local_volume_and_cloud_storage_paths() {
+        let dir = sys::test_dir("size-local");
+        assert!(sys::is_local_volume(&dir));
+        assert!(!sys::is_cloud_storage(&dir));
+        assert!(sys::is_cloud_storage(Path::new("/Users/me/Library/CloudStorage/GoogleDrive")));
+        assert!(sys::is_cloud_storage(Path::new("/Users/me/Library/Mobile Documents/com~apple~CloudDocs")));
+        assert!(!sys::is_cloud_storage(Path::new("/Users/me/Library/CloudStorageBackup")));
         fs::remove_dir_all(dir).unwrap();
     }
 }

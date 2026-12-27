@@ -51,9 +51,11 @@ impl Pane {
         }
         let searching = !self.query.is_empty();
         let mut left = room - 60. - 140.;
-        if searching {
-            self.fields.push((5, 200f32.min(left / 2.)));
-            left -= 200f32.min(left / 2.)
+        // Hide Location before it would crowd out the name in a split pane.
+        if searching && left >= 100. {
+            let width = (left / 2.).min(200.);
+            self.fields.push((settings::LOCATION, width));
+            left -= width;
         }
         if room < COMPACT {
             // As in a phone: only what tells two versions apart.
@@ -63,7 +65,8 @@ impl Pane {
             return;
         }
         for Column { field, width, on } in self.opts.columns {
-            let least = [0., 340., 720., 300., 600.][field] + if searching { 160. } else { 0. };
+            let least =
+                [0., 340., 720., 300., 600., 720., 660.][field] + if searching { 160. } else { 0. };
             if on && room >= least && left >= width {
                 left -= width;
                 self.fields.push((field, width))
@@ -72,7 +75,9 @@ impl Pane {
     }
     /// Inside the margins of the sheet.
     pub fn room(&self) -> f32 {
-        self.width - 2. * look().theme.margin
+        let theme = look().theme;
+        let edge = theme.margin + if theme.outlined { 1. } else { 0. };
+        (self.width - 2. * edge).max(0.)
     }
     pub fn picked_folders(&self) -> usize {
         self.picked.folders
@@ -112,18 +117,9 @@ impl Browser {
         // gpui mixes a translucent color with the one already there.
         let list = theme::over(t.list, t.window);
         let soft = match shade {
-            Shade::Chosen => {
-                let soft = if t.id == 0 {
-                    Rgba {
-                        a: 0.75,
-                        ..t.chosen
-                    }
-                } else {
-                    t.chosen_soft
-                };
-                theme::over(soft, theme::over(t.selection, list))
-            }
-            _ => theme::over(t.soft, list),
+            Shade::Chosen => theme::over(t.chosen_soft, theme::over(t.selection, list)),
+            Shade::Idle => theme::over(t.soft, theme::over(t.idle, list)),
+            Shade::Plain => theme::over(t.soft, list),
         };
         let dim = HighlightStyle {
             color: Some(soft.into()),
@@ -228,26 +224,41 @@ impl Browser {
         let nested = list && p.query.is_empty();
         let faint = e.is_hidden || self.cut.contains(&e.path);
         let fields = if list { p.fields.clone() } else { vec![] };
+        // Keep the disclosure, icon and a readable name inside their column
+        // even when the tree is many levels deep.
+        let name_room = p.room() - fields.iter().map(|(_, w)| *w).sum::<f32>();
+        let indent = (depth as f32 * 16.).min((name_room - 140.).max(0.));
         let compact = p.room() < COMPACT;
-        let sizes = p.sizes;
+        let show_sizes = p.sizes != settings::FolderSizes::Off;
         let renaming = n == p.before.len() && self.renaming(i, &e.path);
-        let height = theme::row_height(self.settings.density);
+        let zoom = self.settings.zoom;
+        let height = theme::row_height_at(self.settings.density, zoom);
+        let icon_size = theme::list_icon(zoom);
+        let name_size = theme::name_size(zoom);
+        let detail_size = theme::detail_size(zoom);
         let mark = t.theme.list.mark;
         let fill = match shade {
             Shade::Plain => None,
             Shade::Chosen => Some((t.selection, t.mark)),
             Shade::Idle => Some((t.idle, t.idle)),
         };
-        let back = t.stripe.filter(|_| list && j % 2 == 1);
+        // Rows that touch are one shape, which a gradient in each would cut up.
+        let paint = |fill: Rgba| match shade {
+            Shade::Chosen if joins == [false; 2] || t.theme.list.gap > 0. => t.chosen_fill(),
+            _ => fill.into(),
+        };
+        // A translucent inactive selection should read as one continuous fill.
+        let back = t.stripe.filter(|_| list && !chosen && j % 2 == 1);
         let soft = if shade == Shade::Chosen {
             t.chosen_soft
         } else {
             t.soft
         };
-        let icon = self.picture(e, t.theme.list.icon, cx);
+        let icon = self.picture(e, icon_size, cx);
+        let surface = theme::over(t.list, t.window);
         let dots = self.dots(
             e,
-            fill.map_or(t.list, |(fill, _)| theme::over(fill, t.list)),
+            fill.map_or(surface, |(fill, _)| theme::over(fill, surface)),
             cx,
         );
         let field = if renaming {
@@ -281,18 +292,20 @@ impl Browser {
             .pr(px(8.))
             .font_family(t.theme.family)
             .font_weight(t.weight(folder))
-            .text_size(px(t.theme.name_size))
-            .when(faint, |d| d.opacity(0.45))
-            .child(icon)
+            .text_size(px(name_size))
+            .child(icon.when(faint, |d| d.opacity(0.45)))
             .child(field);
         let details = fields.into_iter().map(|(field, width)| {
             let text: SharedString = match field {
                 1 if compact => platform::date(e.modified, 4),
                 1 => platform::date(e.modified, self.settings.dates),
                 2 => platform::date(e.created, self.settings.dates),
-                3 if e.is_dir && !sizes => "–".into(),
-                3 => platform::bytes(e.size),
+                3 if e.is_dir && !show_sizes => "–".into(),
+                3 => platform::size_text(e.size, e.size_estimated),
                 4 => SharedString::from(platform::kind(e)),
+                5 => platform::date(e.accessed, self.settings.dates),
+                6 if e.opens == 0 => "–".into(),
+                6 => e.opens.to_string().into(),
                 _ => location(e, self.panes[i].path()).into(),
             };
             div()
@@ -303,9 +316,9 @@ impl Browser {
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .font_family(t.theme.details)
-                .text_size(px(t.theme.detail_size))
+                .text_size(px(detail_size))
                 .text_color(soft)
-                .when(field == 3 || compact, |d| d.text_right())
+                .when(field == 3 || field == 6 || compact, |d| d.text_right())
                 .child(text)
         });
         let cell = row()
@@ -314,17 +327,27 @@ impl Browser {
             .h(px(height))
             .px(px(if list { 14. } else { 16. }))
             .text_color(ink)
-            .when_some(back, |d, stripe| d.bg(stripe))
-            .when(t.theme.list.lines && list, |d| {
-                d.border_b_1().border_color(t.line)
-            })
-            .when_some(fill, |d, (fill, line)| {
+            // In the shape a chosen row has, as in Finder.
+            .when_some(back, |d, stripe| {
                 d.child(theme::plate(
                     mark,
                     t.theme.list.gap,
-                    fill,
-                    Some(line),
-                    joins,
+                    stripe,
+                    None,
+                    [false; 2],
+                ))
+            })
+            .when_some(t.row_line.filter(|_| list), |d, line| {
+                // A border would shorten the selection by a pixel, splitting
+                // the outline of adjacent selected rows.
+                let inset = if t.theme.list.lines { 0. } else { mark.inset() };
+                let rule = div().absolute().bottom_0().h(px(1.)).bg(line);
+                d.child(rule.left(px(inset)).right(px(inset)))
+            })
+            .when_some(fill, |d, (fill, line)| {
+                d.child(theme::emphasize(
+                    theme::plate(mark, t.theme.list.gap, paint(fill), Some(line), joins),
+                    "line-selection",
                 ))
             })
             .when(nested, |d| {
@@ -354,8 +377,7 @@ impl Browser {
                     )
                     .into_any_element()
                 };
-                d.child(div().w(px(depth as f32 * 16.)).flex_shrink_0())
-                    .child(chevron)
+                d.child(div().w(px(indent)).flex_shrink_0()).child(chevron)
             })
             .child(name_part)
             .children(details)
@@ -401,7 +423,7 @@ impl Browser {
         let drag = if chosen && active && p.selected.len() > 1 {
             p.picked.drag.clone()
         } else {
-            drag::Drag(Arc::new(vec![(path.clone(), e.is_dir)]))
+            drag::Drag::new(vec![(path.clone(), e.is_dir)])
         };
         let cell = drag::source(cell, drag);
         let cell = if folder {
@@ -409,7 +431,7 @@ impl Browser {
         } else {
             cell
         };
-        let middle = path.clone();
+        let [middle, pressed] = [path.clone(), path.clone()];
         cell.when(folder, |d| {
             d.on_mouse_down(
                 MouseButton::Middle,
@@ -443,6 +465,8 @@ impl Browser {
                 app.activate(i, cx);
                 app.current().enter(n);
                 let m = event.modifiers;
+                app.forced = false;
+                app.pressed = (event.click_count == 1).then(|| pressed.clone());
                 if event.click_count == 2 && !m.shift {
                     app.current().pick();
                     app.open(m.platform, cx)
@@ -453,8 +477,16 @@ impl Browser {
                 cx.notify()
             }),
         )
+        .on_mouse_pressure(cx.listener(move |app, e: &MousePressureEvent, w, cx| {
+            if e.stage == PressureStage::Force && app.pressed.as_ref() == Some(&path) {
+                app.force_click(w, cx)
+            }
+        }))
         // Several could be about to be dragged: only letting go picks one.
         .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
+            if std::mem::take(&mut app.forced) {
+                return;
+            }
             if chosen && !e.modifiers().modified() && app.pane().selected.len() > 1 {
                 app.current().select(j, Modifiers::default());
                 app.follow(cx);
@@ -515,7 +547,14 @@ impl Browser {
             .flex_1()
             .min_h_0()
             .w_full()
+            .on_pinch(cx.listener(move |app, e: &PinchEvent, _, cx| {
+                app.activate(i, cx);
+                app.pinch(e, cx)
+            }))
+            .child(self.swipes(i, cx))
             .child(content)
+            .children(self.swipe_arrow(i))
+            .children(self.zoom_bar(i, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |app, _, w, cx| {
@@ -564,5 +603,24 @@ fn location(e: &Entry, root: &Path) -> String {
             .collect::<Vec<_>>()
             .join(" › "),
         Err(_) => paths::short(parent),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn narrow_search_panes_leave_room_for_the_name() {
+        let mut pane = Pane::new(PathBuf::new());
+        pane.opts.mode = 1;
+        pane.query = "file".into();
+        for width in [160., 200., 260., 320., 500., 800.] {
+            pane.fit(width);
+            assert!(pane.fields.iter().all(|(_, w)| *w > 0.));
+            let used = pane.fields.iter().map(|(_, w)| *w).sum::<f32>();
+            assert!(used <= (pane.room() - 200.).max(0.));
+        }
+        assert!(pane.fields.contains(&(settings::LOCATION, 200.)));
     }
 }

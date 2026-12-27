@@ -1,15 +1,13 @@
 //! The themes, trait by trait. Colors end in their opacity: 0xRRGGBB_AA.
 use super::*;
 
-pub(super) static THEMES: [Theme; 10] = [
+pub(super) static THEMES: [Theme; 11] = [
     Theme {
         name: "Greenbar",
         idea: "Continuous computer paper, tightly printed, and a highlighter to mark it with.",
         colors: [
             Colors {
                 window: 0xF3F8F2_FF,
-                window_middle: 0xF3F8F2_FF,
-                window_end: 0xF3F8F2_FF,
                 sidebar: 0xDCECDD_FF,
                 list: 0xFCFEFB_FF,
                 bar: 0xDCECDD_FF,
@@ -34,8 +32,6 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x141C18_FF,
-                window_middle: 0x141C18_FF,
-                window_end: 0x141C18_FF,
                 sidebar: 0x1E2C25_FF,
                 list: 0x151D19_FF,
                 bar: 0x1E2C25_FF,
@@ -67,6 +63,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 13.,
         compact: true,
         glass: false,
+        modern: false,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -78,14 +75,20 @@ pub(super) static THEMES: [Theme; 10] = [
             weight: FontWeight(400.),
             header: 12.,
             header_weight: FontWeight(700.),
-            mark: Mark::Edge { width: 4. },
+            mark: Mark::Fill {
+                inset: 0.,
+                corner: 0.,
+            },
         },
         list: List {
             row: 19.,
             gap: 0.,
             icon: 16.,
             lines: false,
-            mark: Mark::Edge { width: 4. },
+            mark: Mark::Fill {
+                inset: 0.,
+                corner: 0.,
+            },
         },
         grid: Grid {
             mark: GridMark::Cell,
@@ -120,8 +123,6 @@ pub(super) static THEMES: [Theme; 10] = [
         colors: [
             Colors {
                 window: 0xC6C6C6_FF,
-                window_middle: 0xC6C6C6_FF,
-                window_end: 0xC6C6C6_FF,
                 sidebar: 0xC6C6C6_FF,
                 list: 0xD6D6D6_FF,
                 bar: 0x00000000,
@@ -146,8 +147,6 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x232323_FF,
-                window_middle: 0x232323_FF,
-                window_end: 0x232323_FF,
                 sidebar: 0x232323_FF,
                 list: 0x131313_FF,
                 bar: 0x00000000,
@@ -179,6 +178,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 11.,
         compact: false,
         glass: false,
+        modern: false,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -191,7 +191,7 @@ pub(super) static THEMES: [Theme; 10] = [
             header: 11.,
             header_weight: FontWeight(500.),
             mark: Mark::Fill {
-                inset: 10.,
+                inset: 0.,
                 corner: 10.,
             },
         },
@@ -239,8 +239,6 @@ pub(super) static THEMES: [Theme; 10] = [
         colors: [
             Colors {
                 window: 0xE2F0F3_57,
-                window_middle: 0xE2F0F3_57,
-                window_end: 0xE2F0F3_57,
                 sidebar: 0xD6E6EB_52,
                 list: 0x00000000,
                 bar: 0xFCFEFE_9E,
@@ -265,8 +263,6 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x06222C_7A,
-                window_middle: 0x06222C_7A,
-                window_end: 0x06222C_7A,
                 sidebar: 0x0A1D26_6B,
                 list: 0x00000000,
                 bar: 0x486774_80,
@@ -298,6 +294,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 12.,
         compact: false,
         glass: true,
+        modern: false,
         margin: 6.,
         corner: 0.,
         outlined: false,
@@ -310,7 +307,7 @@ pub(super) static THEMES: [Theme; 10] = [
             header: 11.5,
             header_weight: FontWeight(400.),
             mark: Mark::Fill {
-                inset: 10.,
+                inset: 0.,
                 corner: 15.,
             },
         },
@@ -357,8 +354,6 @@ pub(super) static THEMES: [Theme; 10] = [
         colors: [
             Colors {
                 window: 0xFFDB6B_FF,
-                window_middle: 0xFFDB6B_FF,
-                window_end: 0xFFDB6B_FF,
                 sidebar: 0x0C6144_FF,
                 list: 0xFFFFFF_FF,
                 bar: 0xFFFFFF_FF,
@@ -383,8 +378,6 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x083D2A_FF,
-                window_middle: 0x083D2A_FF,
-                window_end: 0x083D2A_FF,
                 sidebar: 0x0A533A_FF,
                 list: 0x0F1412_FF,
                 bar: 0x0F1412_FF,
@@ -416,6 +409,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 12.,
         compact: false,
         glass: false,
+        modern: false,
         margin: 10.,
         corner: 8.,
         outlined: false,
@@ -428,7 +422,7 @@ pub(super) static THEMES: [Theme; 10] = [
             header: 12.,
             header_weight: FontWeight(700.),
             mark: Mark::Outline {
-                inset: 8.,
+                inset: 0.,
                 corner: 7.,
                 width: 2.,
             },
@@ -477,8 +471,6 @@ pub(super) static THEMES: [Theme; 10] = [
         colors: [
             Colors {
                 window: 0xB1CCBF_FF,
-                window_middle: 0xB1CCBF_FF,
-                window_end: 0xB1CCBF_FF,
                 sidebar: 0xEEF2EC_FF,
                 list: 0xB1CCBF_FF,
                 bar: 0,
@@ -503,8 +495,6 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x1F312A_FF,
-                window_middle: 0x1F312A_FF,
-                window_end: 0x1F312A_FF,
                 sidebar: 0x1D1815_FF,
                 list: 0x1F312A_FF,
                 bar: 0,
@@ -536,6 +526,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 12.5,
         compact: false,
         glass: false,
+        modern: false,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -548,7 +539,7 @@ pub(super) static THEMES: [Theme; 10] = [
             header: 11.5,
             header_weight: FontWeight(700.),
             mark: Mark::Fill {
-                inset: 10.,
+                inset: 0.,
                 corner: 12.,
             },
         },
@@ -595,8 +586,6 @@ pub(super) static THEMES: [Theme; 10] = [
         colors: [
             Colors {
                 window: 0xE2EFFF_FF,
-                window_middle: 0xE2EFFF_FF,
-                window_end: 0xE2EFFF_FF,
                 sidebar: 0xD5E8FF_FF,
                 list: 0xFBFDFF_FF,
                 bar: 0xEFF7FF_FF,
@@ -622,8 +611,6 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x09264C_FF,
-                window_middle: 0x09264C_FF,
-                window_end: 0x09264C_FF,
                 sidebar: 0x072140_FF,
                 list: 0x0A305D_FF,
                 bar: 0x102F53_FF,
@@ -655,6 +642,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 11.5,
         compact: true,
         glass: false,
+        modern: false,
         margin: 8.,
         corner: 0.,
         outlined: true,
@@ -667,7 +655,7 @@ pub(super) static THEMES: [Theme; 10] = [
             header: 11.,
             header_weight: FontWeight(600.),
             mark: Mark::Outline {
-                inset: 8.,
+                inset: 0.,
                 corner: 0.,
                 width: 1.,
             },
@@ -716,8 +704,6 @@ pub(super) static THEMES: [Theme; 10] = [
         colors: [
             Colors {
                 window: 0xE6E9E0_FF,
-                window_middle: 0xE6E9E0_FF,
-                window_end: 0xE6E9E0_FF,
                 sidebar: 0xD4DCC7_FF,
                 list: 0xEEF1EB_FF,
                 bar: 0xE1E6D9_FF,
@@ -742,8 +728,6 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x232621_FF,
-                window_middle: 0x232621_FF,
-                window_end: 0x232621_FF,
                 sidebar: 0x303828_FF,
                 list: 0x1B1F1A_FF,
                 bar: 0x292F23_FF,
@@ -775,6 +759,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 12.,
         compact: true,
         glass: false,
+        modern: false,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -787,7 +772,7 @@ pub(super) static THEMES: [Theme; 10] = [
             header: 12.,
             header_weight: FontWeight(700.),
             mark: Mark::Fill {
-                inset: 8.,
+                inset: 0.,
                 corner: 3.,
             },
         },
@@ -834,8 +819,6 @@ pub(super) static THEMES: [Theme; 10] = [
         colors: [
             Colors {
                 window: 0xF8FAFF_FF,
-                window_middle: 0xF8FAFF_FF,
-                window_end: 0xF8FAFF_FF,
                 sidebar: 0xFFE4F0_FF,
                 list: 0xF8FAFF_FF,
                 bar: 0xDDE7FF_FF,
@@ -860,8 +843,6 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x191A32_FF,
-                window_middle: 0x191A32_FF,
-                window_end: 0x191A32_FF,
                 sidebar: 0x302035_FF,
                 list: 0x191A32_FF,
                 bar: 0x242F55_FF,
@@ -893,6 +874,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 12.,
         compact: true,
         glass: false,
+        modern: false,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -904,14 +886,20 @@ pub(super) static THEMES: [Theme; 10] = [
             weight: FontWeight(500.),
             header: 12.,
             header_weight: FontWeight(800.),
-            mark: Mark::Edge { width: 6. },
+            mark: Mark::Fill {
+                inset: 0.,
+                corner: 0.,
+            },
         },
         list: List {
             row: 27.,
             gap: 0.,
             icon: 20.,
             lines: false,
-            mark: Mark::Edge { width: 7. },
+            mark: Mark::Fill {
+                inset: 0.,
+                corner: 0.,
+            },
         },
         grid: Grid {
             mark: GridMark::Plate,
@@ -946,10 +934,8 @@ pub(super) static THEMES: [Theme; 10] = [
         colors: [
             Colors {
                 window: 0x9CE4EE_FF,
-                window_middle: 0xFFF0F1_FF,
-                window_end: 0xFFCD9B_FF,
                 sidebar: 0xD8ECEB_FF,
-                list: 0xFFFAEF_29,
+                list: 0xFFFAEF_FF,
                 bar: 0,
                 stripe: 0,
                 card: 0,
@@ -972,10 +958,8 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x003542_FF,
-                window_middle: 0x3B322E_FF,
-                window_end: 0x762F19_FF,
                 sidebar: 0x082933_FF,
-                list: 0x081F28_1F,
+                list: 0x081F28_FF,
                 bar: 0,
                 stripe: 0,
                 card: 0,
@@ -1005,6 +989,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 12.,
         compact: true,
         glass: false,
+        modern: false,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -1017,7 +1002,7 @@ pub(super) static THEMES: [Theme; 10] = [
             header: 11.,
             header_weight: FontWeight(600.),
             mark: Mark::Underline {
-                inset: 8.,
+                inset: 0.,
                 width: 2.,
             },
         },
@@ -1064,8 +1049,6 @@ pub(super) static THEMES: [Theme; 10] = [
         colors: [
             Colors {
                 window: 0xFFFFFF_FF,
-                window_middle: 0xFFFFFF_FF,
-                window_end: 0xFFFFFF_FF,
                 sidebar: 0xFFFFFF_FF,
                 list: 0xFFFFFF_FF,
                 bar: 0,
@@ -1090,8 +1073,6 @@ pub(super) static THEMES: [Theme; 10] = [
             },
             Colors {
                 window: 0x141414_FF,
-                window_middle: 0x141414_FF,
-                window_end: 0x141414_FF,
                 sidebar: 0x141414_FF,
                 list: 0x0B0B0B_FF,
                 bar: 0,
@@ -1123,6 +1104,7 @@ pub(super) static THEMES: [Theme; 10] = [
         detail_size: 12.,
         compact: true,
         glass: false,
+        modern: false,
         margin: 0.,
         corner: 0.,
         outlined: false,
@@ -1175,5 +1157,60 @@ pub(super) static THEMES: [Theme; 10] = [
         standard: 160,
         curve: [0.2, 0.85, 0.25, 1.],
         travel: 10.,
+    },
+    Theme {
+        name: "Lumen",
+        idea: "Soft light on tinted glass, the way macOS 27 draws its own windows.",
+        colors: [
+            Colors {
+                window: 0xE6ECF5_99,
+                sidebar: 0xDCE5F1_80,
+                list: 0xFFFFFF_FF,
+                bar: 0xF6F7FA_FF,
+                stripe: 0x24467A_0C,
+                card: 0,
+                ink: 0x000000_D9,
+                ink_soft: 0x000000_8C,
+                ink_faint: 0x000000_42,
+                line: 0x1C2E4C_1F,
+                accent: 0x007AFF_FF,
+                selection: 0x0064E1_FF,
+                selection_ink: 0xFFFFFF_FF,
+                selection_ink_soft: 0xFFFFFF_FF,
+                selection_mark: 0x007AFF_FF,
+                selection_idle: 0xD6DCE6_FF,
+                hover: 0x1C2E4C_12,
+                sidebar_ink: 0x000000_D9,
+                sidebar_ink_soft: 0x000000_80,
+                sidebar_icon: 0x007AFF_FF,
+                sidebar_selection: 0x1C2E4C_1F,
+                sidebar_selection_ink: 0x000000_D9,
+            },
+            Colors {
+                window: 0x181C26_99,
+                sidebar: 0x222A3A_80,
+                list: 0x191A1F_FF,
+                bar: 0x22242B_FF,
+                stripe: 0xC4D6FF_0D,
+                card: 0,
+                ink: 0xFFFFFF_D9,
+                ink_soft: 0xFFFFFF_8C,
+                ink_faint: 0xFFFFFF_42,
+                line: 0xD6E2FF_1F,
+                accent: 0x0A84FF_FF,
+                selection: 0x0059D1_FF,
+                selection_ink: 0xFFFFFF_FF,
+                selection_ink_soft: 0xFFFFFF_FF,
+                selection_mark: 0x0A84FF_FF,
+                selection_idle: 0x40454F_FF,
+                hover: 0xD6E2FF_12,
+                sidebar_ink: 0xFFFFFF_D9,
+                sidebar_ink_soft: 0xFFFFFF_80,
+                sidebar_icon: 0x0A84FF_FF,
+                sidebar_selection: 0xD6E2FF_26,
+                sidebar_selection_ink: 0xFFFFFF_FF,
+            },
+        ],
+        ..FOUND
     },
 ];
