@@ -30,6 +30,13 @@ impl Picture {
     pub fn bytes(&self) -> usize {
         self.image.as_bytes(0).map_or(0, <[u8]>::len)
     }
+    /// The same all over: a page with nothing on it.
+    pub fn is_empty(&self) -> bool {
+        let bytes = self.image.as_bytes(0).unwrap_or_default();
+        let mut dots = bytes.as_chunks::<4>().0.iter();
+        let first = dots.next();
+        dots.all(|dot| Some(dot) == first)
+    }
     #[cfg(test)]
     pub fn blank(side: u32) -> Self {
         let frame = ::image::Frame::new(::image::RgbaImage::new(side, side));
@@ -232,7 +239,9 @@ pub fn type_icon(extension: &str, side: f32) -> Option<Picture> {
 /// that only have an icon. Blocks until it is there.
 pub fn thumbnail(path: &Path, side: f32) -> Option<Picture> {
     let kinds = QLThumbnailGenerationRequestRepresentationTypes::Thumbnail;
-    autoreleasepool(|_| quick_look(&*file_url(path, false)?, side, kinds, 20))
+    let page = autoreleasepool(|_| quick_look(&*file_url(path, false)?, side, kinds, 20))?;
+    // Its icon says more than an empty page.
+    (!page.is_empty()).then_some(page)
 }
 fn quick_look(
     url: &NSURL,
@@ -296,8 +305,7 @@ pub fn dimensions(path: &Path) -> Option<[i64; 2]> {
             return None;
         }
         let source = CFType::wrap_under_create_rule(source);
-        let facts =
-            CGImageSourceCopyPropertiesAtIndex(source.as_CFTypeRef(), 0, std::ptr::null());
+        let facts = CGImageSourceCopyPropertiesAtIndex(source.as_CFTypeRef(), 0, std::ptr::null());
         if facts.is_null() {
             return None;
         }
