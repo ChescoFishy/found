@@ -601,29 +601,14 @@ impl Browser {
             };
             return room.child(self.picture_at(&path, 96., cx));
         }
-        // The first in front, the others looking out from behind it.
-        let count = entries.len();
-        let icons: Vec<_> = entries
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(n, e)| {
-                div()
-                    .absolute()
-                    .left(px(n as f32 * 26.))
-                    .top(px(n as f32 * 5.))
-                    .child(self.picture(e, 96., cx))
-            })
-            .collect();
-        let behind = (count - 1) as f32;
-        room.child(
-            div()
-                .relative()
-                .flex_shrink_0()
-                .w(px(96. + behind * 26.))
-                .h(px(96. + behind * 5.))
-                .children(icons),
-        )
+        // Next to each other, as large as the narrowest inspector has room for.
+        let side = match entries.len() {
+            1 => 96.,
+            2 => 80.,
+            _ => 56.,
+        };
+        let icons: Vec<_> = entries.iter().map(|e| self.picture(e, side, cx)).collect();
+        room.child(row().gap(px(12.)).children(icons))
     }
     fn text_view(&self, i: usize, text: &Arc<Text>, place: Place, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
