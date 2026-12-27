@@ -464,19 +464,17 @@ fn edged(page: u32, shapes: &str) -> String {
     )
 }
 /// The back with its tab, and a front in another color.
-fn plain(back: u32, front: u32, page: u32) -> String {
-    edged(
-        page,
-        &format!(
-            r##"<path fill="#{back:06x}" d="M5 86V15H40L49 26H95V86Z"/><path fill="#{front:06x}" d="M5 36H95V86H5Z"/>"##
-        ),
+fn plain(back: u32, front: u32) -> String {
+    format!(
+        r##"<path fill="#{back:06x}" d="M5 86V15H40L49 26H95V86Z"/><path fill="#{front:06x}" d="M5 36H95V86H5Z"/>"##
     )
 }
 fn dipped(dark: bool, _: bool) -> String {
     if dark {
-        plain(0x7382FF, 0xA3AEFF, 0x0D1449)
+        // Light enough for the blue of a chosen row, without an edge.
+        plain(0x7382FF, 0xA3AEFF)
     } else {
-        plain(0x1B2FD0, 0x1B2FD0, 0xFFFFFF)
+        edged(0xFFFFFF, &plain(0x1B2FD0, 0x1B2FD0))
     }
 }
 /// One red square in the corner; it is only dirt at the size of a row.
@@ -503,9 +501,9 @@ fn flap(dark: bool, _: bool) -> String {
 }
 fn bound(dark: bool, _: bool) -> String {
     if dark {
-        plain(0xB0647F, 0xF6D9E2, 0x2B0A17)
+        edged(0x2B0A17, &plain(0xB0647F, 0xF6D9E2))
     } else {
-        plain(0xA24A6B, 0x5A0F2C, 0xF5EEF1)
+        edged(0xF5EEF1, &plain(0xA24A6B, 0x5A0F2C))
     }
 }
 #[cfg(test)]

@@ -501,7 +501,8 @@ impl Browser {
         let color = if icon.starts_with("folder") {
             t.accent
         } else {
-            rgb(0xFFB800)
+            // One the theme has made sure can be seen, unlike amber on yellow.
+            t.danger
         };
         let words = col()
             .id("message")

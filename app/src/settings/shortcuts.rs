@@ -541,7 +541,7 @@ impl Browser {
                     .bg(t.hover)
                     .border_1()
                     .border_color(t.line)
-                    .child(symbol("exclamationmark.triangle.fill", 13., rgb(0xFFB800)))
+                    .child(symbol("exclamationmark.triangle.fill", 13., t.danger))
                     .child(div().flex_1().min_w_0().text_size(px(12.)).child(msg))
                     .child(
                         button(tr("Cancel"), "Cancel Shortcut Conflict", cx)
