@@ -51,6 +51,7 @@ struct Shot {
     steps: Vec<String>,
     sheet: usize,
     settings: Option<String>,
+    time: usize,
 }
 const HELP: &str = "\
 FoundGpui (built with --features snapshots) --out FILE.png [options]
@@ -64,10 +65,13 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
   --page NAME                a Settings page: General, Themes, Sidebar, … or Welcome[:STEP]
   --settings JSON            merged over the default settings, as in settings.json
   --sheet N                  one picture with all shots, N next to each other
+  --time N                   also draw N more frames and say how long one takes
   --do STEP                  repeatable, in order:
       run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
       move:X,Y  drag:X1,Y1,X2,Y2  hold:X1,Y1,X2,Y2 (a drag not let go)
-      select:NAME[,NAME…]  wait:MS";
+      select:NAME[,NAME…]  wait:MS
+FoundGpui --compare BEFORE AFTER   two pictures, or two folders of them:
+  how much of each is different; it ends with 1 if anything is";
 
 fn parse() -> Result<Shot, String> {
     let mut shot = Shot {
@@ -82,6 +86,7 @@ fn parse() -> Result<Shot, String> {
         steps: vec![],
         sheet: 0,
         settings: None,
+        time: 0,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -120,6 +125,7 @@ fn parse() -> Result<Shot, String> {
             "--page" => shot.page = Some(value()?.leak()),
             "--settings" => shot.settings = Some(value()?),
             "--sheet" => shot.sheet = value()?.parse().map_err(|_| "--sheet N")?,
+            "--time" => shot.time = value()?.parse().map_err(|_| "--time N")?,
             "--do" => shot.steps.push(value()?),
             _ => return Err(format!("unknown {flag}\n{HELP}")),
         }
@@ -137,7 +143,55 @@ fn parse() -> Result<Shot, String> {
     Ok(shot)
 }
 
+/// The part of the picture that is not the same, by more than rounding.
+fn difference(before: &Path, after: &Path) -> Result<f32, String> {
+    let open = |p: &Path| {
+        let picture = image::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        Ok::<_, String>(picture.into_rgba8())
+    };
+    let (a, b) = (open(before)?, open(after)?);
+    if a.dimensions() != b.dimensions() {
+        return Ok(1.);
+    }
+    let differs = |(a, b): (&Pixel<u8>, &Pixel<u8>)| (0..3).any(|c| a[c].abs_diff(b[c]) > 3);
+    let count = a.pixels().zip(b.pixels()).filter(|p| differs(*p)).count();
+    Ok(count as f32 / (a.width() * a.height()) as f32)
+}
+fn compare(before: &Path, after: &Path) -> i32 {
+    let mut pairs = vec![(before.to_owned(), after.to_owned())];
+    if before.is_dir() {
+        let files = std::fs::read_dir(before).into_iter().flatten().flatten();
+        pairs = files
+            .map(|f| (f.path(), after.join(f.file_name())))
+            .filter(|(from, _)| from.extension().is_some_and(|e| e == "png"))
+            .collect();
+        pairs.sort()
+    }
+    let mut code = 0;
+    for (from, to) in pairs {
+        let file = name(&to);
+        match difference(&from, &to) {
+            Ok(0.) => println!("same      {file}"),
+            Ok(part) => {
+                code = 1;
+                println!("{:7.3} %  {file}", part * 100.)
+            }
+            Err(e) => {
+                code = 1;
+                println!("missing   {file} ({e})")
+            }
+        }
+    }
+    code
+}
+
 pub fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, before, after] = &args[..]
+        && flag == "--compare"
+    {
+        std::process::exit(compare(before.as_ref(), after.as_ref()))
+    }
     let shot = match parse() {
         Ok(shot) => shot,
         Err(e) => {
@@ -283,6 +337,18 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     for _ in 0..6 {
         std::thread::sleep(Duration::from_millis(25));
         stage.settle(60);
+    }
+    if shot.time > 0 {
+        let mut all: Vec<_> = (0..shot.time)
+            .map(|_| {
+                let start = Instant::now();
+                stage.draw();
+                start.elapsed().as_secs_f32() * 1000.
+            })
+            .collect();
+        all.sort_by(f32::total_cmp);
+        let at = |part: f32| all[((all.len() - 1) as f32 * part) as usize];
+        println!("frame: {:.2} ms, slowest tenth {:.2} ms", at(0.5), at(0.9))
     }
     let picture = stage.cx.capture_screenshot(any).expect("no picture");
     let lights = match page {
