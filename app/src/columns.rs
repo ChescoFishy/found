@@ -17,6 +17,7 @@ pub struct Level {
     pub chosen: PathBuf,
     pub scroll: UniformListScrollHandle,
     pub error: Option<i32>,
+    pub unseen: usize,
 }
 impl Pane {
     /// The folder the pane was opened at. Its view options hold for all.
@@ -61,6 +62,7 @@ impl Pane {
                 rows: self.rows.clone(),
                 scroll: self.scroll.clone(),
                 error: self.error,
+                unseen: self.unseen,
             });
             self.selected.clear();
             next
@@ -71,6 +73,7 @@ impl Pane {
         self.rows = to.rows;
         self.scroll = to.scroll;
         self.error = to.error;
+        self.unseen = to.unseen;
         self.cursor = self
             .rows
             .iter()
@@ -146,10 +149,13 @@ impl Browser {
         let folder = path.clone();
         let task = cx.background_executor().spawn(async move {
             let watch = platform::watch::Watch::new(&folder, []).ok();
-            (listing::list_with_hidden(&folder, hidden, o.order()), watch)
+            let rows = listing::list_with_hidden(&folder, hidden, o.order());
+            let empty = rows.as_ref().is_ok_and(Vec::is_empty);
+            let unseen = empty.then(|| files::notice::unseen(&folder, hidden));
+            (rows, unseen.unwrap_or_default(), watch)
         });
         cx.spawn(async move |this, cx| {
-            let (rows, watch) = task.await;
+            let (rows, unseen, watch) = task.await;
             let watch = this.update(cx, |app, cx| {
                 let p = app.panes.iter_mut().find(|p| p.ticket == ticket)?;
                 if p.next().as_ref() != Some(&path) {
@@ -162,6 +168,7 @@ impl Browser {
                     path: path.clone(),
                     chosen: PathBuf::new(),
                     scroll,
+                    unseen,
                 });
                 cx.notify();
                 let (watch, stop) =
@@ -254,13 +261,20 @@ impl Browser {
             .map(|n| {
                 let active = n == p.before.len();
                 let rows = p.rows_at(n);
-                let (path, scroll, error) = match (p.before.get(n), &p.after) {
-                    (Some(l), _) => (l.path.clone(), &l.scroll, l.error),
-                    (None, Some(l)) if !active => (l.path.clone(), &l.scroll, l.error),
-                    _ => (p.path().to_owned(), &p.scroll, p.error),
+                let (path, scroll, error, unseen) = match (p.before.get(n), &p.after) {
+                    (Some(l), _) => (l.path.clone(), &l.scroll, l.error, l.unseen),
+                    (None, Some(l)) if !active => (l.path.clone(), &l.scroll, l.error, l.unseen),
+                    _ => (p.path().to_owned(), &p.scroll, p.error, p.unseen),
                 };
                 let inside = if rows.is_empty() {
-                    self.notice(i, error, active && p.loading, cx)
+                    let why = files::notice::Why {
+                        error,
+                        unseen,
+                        active,
+                        loading: active && p.loading,
+                        narrow: true,
+                    };
+                    self.notice(i, &path, why, cx)
                 } else {
                     let list = uniform_list(
                         ("column", (i << 8) + n),

@@ -10,7 +10,6 @@ use view::*;
 
 mod code;
 mod text;
-use code::Ink;
 use text::Text;
 pub use text::{Start, start};
 
@@ -336,14 +335,7 @@ impl Browser {
             .find(|d| d.subject == subject && d.stamp.is_some_and(|s| s.2 == place))
     }
     /// Add up what is in the folders that are chosen.
-    fn measure(
-        &self,
-        i: usize,
-        subject: u64,
-        dirs: Vec<PathBuf>,
-        files: u64,
-        cx: &mut Cx,
-    ) -> Job {
+    fn measure(&self, i: usize, subject: u64, dirs: Vec<PathBuf>, files: u64, cx: &mut Cx) -> Job {
         let job = found_core::size::start(dirs.clone());
         let state = job.0.clone();
         let (notifier, news) = operations::notifier();
@@ -544,7 +536,9 @@ impl Browser {
                 middle,
                 (
                     "info-preview",
-                    self.details[i].subject.wrapping_add(self.details[i].settled.into()),
+                    self.details[i]
+                        .subject
+                        .wrapping_add(self.details[i].settled.into()),
                 ),
                 point(0., 0.),
                 t.theme.quick,
@@ -704,7 +698,8 @@ fn quote_on(surface: Rgba) -> Rgba {
 /// theme, where a picture of it would be a white page with specks.
 pub fn small_sheet(start: &Start, side: f32) -> Div {
     let t = look();
-    let paper = theme::over(t.button, theme::over(t.list, t.panel));
+    let under = theme::over(t.list, t.panel);
+    let paper = theme::over(if t.dark { t.button } else { t.field }, under);
     let quote = quote_on(paper);
     let size = (side / 13.).clamp(4., 10.);
     let edge = (side / 14.).round();

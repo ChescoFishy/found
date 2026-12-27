@@ -12,7 +12,9 @@ pub struct Marquee {
 }
 impl Browser {
     pub(super) fn start_marquee(&mut self, i: usize, e: &MouseDownEvent, cx: &mut Cx) {
+        self.end_typing();
         let p = &mut self.panes[i];
+        p.by_keys = false;
         let adds = e.modifiers.platform || e.modifiers.shift;
         if !adds {
             p.selected.clear()

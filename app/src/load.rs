@@ -120,6 +120,8 @@ struct Reading {
     watch: Option<(Watch, platform::Cancellation)>,
     /// Folders whose size is still to be added up.
     dirs: Vec<PathBuf>,
+    /// Why there may be no rows at all.
+    unseen: usize,
 }
 impl Browser {
     pub fn load(&mut self, i: usize, cx: &mut Cx) {
@@ -166,8 +168,14 @@ impl Browser {
                 .filter(|e| show_sizes && e.is_dir && !e.is_symlink)
                 .map(|e| e.path.clone())
                 .collect();
+            let empty = rows.is_ok() && list.is_empty();
             Reading {
                 above,
+                unseen: if empty {
+                    files::notice::unseen(&path, hidden)
+                } else {
+                    0
+                },
                 index: index(list),
                 // A folder that can't be read is not watched either: each
                 // failed try could look like a change.
@@ -183,12 +191,14 @@ impl Browser {
                 above,
                 watch,
                 dirs,
+                unseen,
             } = task.await;
             let base_rows = rows.as_ref().ok().cloned().unwrap_or_default();
             let watch = this.update(cx, |app, cx| {
                 let i = app.panes.iter().position(|p| p.ticket == ticket)?;
                 let p = &mut app.panes[i];
                 p.loading = false;
+                p.unseen = unseen;
                 for (dir, rows) in above {
                     if let Some(level) = p.before.iter_mut().find(|l| l.path == dir) {
                         level.rows = rows

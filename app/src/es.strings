@@ -440,7 +440,7 @@
 "Always shows all hidden files in every folder, including files starting with “.” and Library." = "Muestra siempre todos los archivos ocultos en cada carpeta, incluidos los que empiezan con “.” y Biblioteca.";
 "All hidden files are always shown in Settings." = "Todos los archivos ocultos se muestran siempre desde Ajustes.";
 "Calculate sizes:" = "Calcular tamaños:";
-"Folders show “–” in the Size column. Get Info (⌘I) still calculates exact sizes." = "Las carpetas muestran “–” en la columna Tamaño. Obtener información (⌘I) sigue calculando el tamaño exacto.";
+"Folders show how many items they have. Get Info (⌘I) calculates exact sizes." = "Las carpetas muestran cuántos ítems tienen. Obtener información (⌘I) calcula el tamaño exacto.";
 "Stops early on very large folders (shown with “>”) and skips network and cloud drives." = "Se detiene antes en carpetas muy grandes (se muestra con “>”) y omite discos de red y en la nube.";
 "Reads every file inside each folder. May take a while on large folders or ask macOS for access." = "Lee cada archivo dentro de cada carpeta. Puede tardar en carpetas grandes o pedir permiso a macOS.";
 "Open History" = "Historial de apertura";
@@ -680,3 +680,15 @@
 "Newest" = "Más reciente";
 "Oldest" = "Más antiguo";
 "Contents" = "Contenido";
+"No match" = "Sin coincidencias";
+"1 match" = "1 coincidencia";
+"%d matches" = "%d coincidencias";
+"%@ selects them" = "%@ las selecciona";
+"%d+ items" = "Más de %d ítems";
+"Everything in here is hidden" = "Aquí todo está oculto";
+"The Trash is empty" = "La papelera está vacía";
+"This disk is not connected" = "Este disco no está conectado";
+"Connect “%@” to see what is on it." = "Conecta “%@” para ver lo que contiene.";
+"This folder is no longer here" = "Esta carpeta ya no está aquí";
+"It was moved, renamed or deleted." = "La movieron, renombraron o eliminaron.";
+"This disk does not answer" = "Este disco no responde";

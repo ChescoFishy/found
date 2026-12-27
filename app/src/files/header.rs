@@ -30,7 +30,7 @@ impl Browser {
                     .when_else(
                         field == 0,
                         |d| d.flex_1().min_w_0().pl(px(4.)).pr(px(10.)),
-                        |d| d.w(px(width)).flex_shrink_0().pr(px(10.)),
+                        |d| d.w(px(width)).flex_shrink_0().pr(px(ending(table, ends))),
                     )
                     .when(table, |d| {
                         d.pl(px(6.)).pr(px(4.)).when_else(
@@ -42,10 +42,13 @@ impl Browser {
                             |d| d.font_weight(FontWeight::NORMAL).text_color(t.soft),
                         )
                     })
-                    .when(ends, |d| d.justify_end())
+                    // The one that sorts leads, and its arrow stays next to it.
+                    .when(!table && !sorted, |d| d.text_color(t.soft))
+                    // Before a title that ends its column, to leave it there.
+                    .when(ends, |d| d.flex_row_reverse())
                     .child(
                         div()
-                            .when(field == 0 || !ends, |d| d.flex_1())
+                            .when(table && (field == 0 || !ends), |d| d.flex_1())
                             .min_w_0()
                             .truncate()
                             .child(title),
@@ -90,7 +93,7 @@ impl Browser {
                                 div()
                                     .id("edge")
                                     .absolute()
-                                    .left(px(-6.))
+                                    .left(px(if table { -6. } else { -9. }))
                                     .top_0()
                                     .bottom_0()
                                     .w(px(9.))

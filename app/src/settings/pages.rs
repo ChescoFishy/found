@@ -465,9 +465,9 @@ impl Browser {
             .into()
         };
         let sizes_note = match s.folder_sizes() {
-            FolderSizes::Off => tr(
-                "Folders show “–” in the Size column. Get Info (⌘I) still calculates exact sizes.",
-            ),
+            FolderSizes::Off => {
+                tr("Folders show how many items they have. Get Info (⌘I) calculates exact sizes.")
+            }
             FolderSizes::Estimated => tr(
                 "Stops early on very large folders (shown with “>”) and skips network and cloud drives.",
             ),

@@ -211,11 +211,19 @@ impl Browser {
             },
         }
         let whole = t.theme.grid.mark == GridMark::Cell;
-        let ink = if shade == Shade::Chosen {
-            t.chosen
-        } else {
-            t.ink
+        let ink = match shade {
+            Shade::Chosen => t.chosen,
+            _ if faint => t.soft,
+            _ => t.ink,
         };
+        if self.is_cursor(i, p_active(p), j, chosen) {
+            let color = if whole && shade == Shade::Chosen {
+                t.chosen
+            } else {
+                t.accent
+            };
+            ring = (2., color)
+        }
         let surface = theme::over(t.list, t.window);
         let dot_bg = if whole {
             theme::over(back, surface)
@@ -280,12 +288,18 @@ impl Browser {
                             |d| d.bg(label),
                         )
                         .text_center()
-                        .child(self.styled(text, e, shade)),
+                        .child(self.styled(i, text, e, shade)),
                 )
                 .into_any_element()
         };
         let detail = if e.is_dir {
-            platform::kind(e).to_string()
+            let kind = platform::kind(e).to_string();
+            let hidden = self.panes[i].hidden;
+            let items = e
+                .is_folder()
+                .then(|| self.count_of(e, hidden, cx))
+                .flatten();
+            items.map_or(kind.clone(), |n| format!("{kind} · {}", counts::words(n)))
         } else {
             format!("{} · {}", platform::kind(e), platform::bytes(e.size))
         };

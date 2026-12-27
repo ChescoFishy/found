@@ -45,14 +45,16 @@ impl Browser {
                 )),
         )
     }
-    /// Why there is nothing to see, and what can be done about it.
-    pub fn notice(&self, i: usize, error: Option<i32>, loading: bool, cx: &mut Cx) -> Div {
+    /// Why there is nothing to see, and the one thing that helps.
+    pub fn notice(&self, i: usize, path: &Path, why: Why, cx: &mut Cx) -> Div {
         let t = look();
         let searching = !self.panes[i].query.is_empty();
-        if loading && error.is_none() {
+        if why.loading && why.error.is_none() {
             return self.loading_placeholder(i, searching);
         }
-        if t.theme.chrome.table && !searching && error.is_none() {
+        let empty = !searching && why.error.is_none();
+        let trash = path == home().join(".Trash");
+        if t.theme.chrome.table && empty && why.unseen == 0 {
             return div().size_full().child(
                 div()
                     .id("empty")
@@ -60,14 +62,32 @@ impl Browser {
                     .aria_label(tr("This folder is empty")),
             );
         }
-        let (icon, title, detail, action) = match error {
+        let up = Some((tr("Enclosing Folder"), "Enclosing Folder"));
+        let again = Some((tr("Try Again"), "Reload"));
+        let (icon, title, detail, action) = match why.error {
             None if searching => (
                 "magnifyingglass",
                 locale::trf("No results for “%@”", &[&self.panes[i].query]),
                 String::new(),
                 None,
             ),
-            None => ("folder", tr("This folder is empty"), String::new(), None),
+            None if why.unseen > 0 => (
+                "eye.slash",
+                tr("Everything in here is hidden"),
+                locale::count(why.unseen),
+                Some((tr("Show Hidden Files"), "Show Hidden Files")),
+            ),
+            None if trash => ("trash", tr("The Trash is empty"), String::new(), None),
+            None => (
+                "folder",
+                tr("This folder is empty"),
+                String::new(),
+                Some(if self.clip.files > 0 {
+                    (self.paste_title(), "Paste")
+                } else {
+                    (tr("New Folder"), "New Folder")
+                }),
+            ),
             Some(libc::EPERM) => (
                 "lock",
                 tr("Found can’t open this folder yet"),
@@ -78,41 +98,137 @@ impl Browser {
                 "lock",
                 tr("You don’t have permission to open this folder"),
                 tr("Its owner can change that with Get Info in Finder."),
-                None,
+                up,
+            ),
+            Some(libc::ENOENT) if let Some(disk) = disk(path) => (
+                "externaldrive.badge.xmark",
+                tr("This disk is not connected"),
+                locale::trf("Connect “%@” to see what is on it.", &[&disk]),
+                again,
+            ),
+            Some(libc::ENOENT | libc::ENOTDIR) => (
+                "questionmark.folder",
+                tr("This folder is no longer here"),
+                tr("It was moved, renamed or deleted."),
+                up,
+            ),
+            Some(
+                code @ (libc::EIO
+                | libc::ENXIO
+                | libc::ENODEV
+                | libc::ESTALE
+                | libc::ETIMEDOUT
+                | libc::ENOTCONN),
+            ) => (
+                "externaldrive.badge.exclamationmark",
+                tr("This disk does not answer"),
+                platform::error(code),
+                again,
             ),
             Some(code) => (
                 "exclamationmark.triangle",
                 tr("This folder can’t be opened"),
                 platform::error(code),
-                None,
+                again,
             ),
         };
-        col()
-            .size_full()
+        // Commands are about the column with the keyboard, not the next one.
+        let action = action.filter(|(_, cmd)| why.active || *cmd == "Privacy Settings");
+        // In a column it is one of several things to look at.
+        let small = why.narrow;
+        let words = col()
+            .id("notice")
+            .role(Role::Status)
+            .aria_label(title.clone())
             .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .px(px(24.))
-            .text_center()
-            .when(!icon.is_empty(), |d| d.child(symbol(icon, 38., t.faint)))
+            .gap(px(4.))
             .child(
                 div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.ink)
+                    .text_size(px(if small { 12. } else { 14. }))
+                    .when(!small, |d| d.font_weight(FontWeight::MEDIUM))
+                    .text_color(if small { t.soft } else { t.ink })
                     .child(title),
             )
             .when(!detail.is_empty(), |d| {
                 d.child(
                     div()
                         .max_w(px(320.))
-                        .text_size(px(12.))
+                        .text_size(px(if small { 11. } else { 12. }))
                         .text_color(t.soft)
                         .child(detail),
                 )
-            })
+            });
+        col()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .px(px(if small { 14. } else { 24. }))
+            .text_center()
+            .font_family(t.theme.details)
+            .child(symbol(icon, if small { 20. } else { 30. }, t.faint))
+            .child(words)
             .when_some(action, |d, (label, cmd)| {
-                d.child(button(label, cmd, cx).mt(px(6.)))
+                d.child(button(label, cmd, cx).mt(px(4.)))
             })
+    }
+}
+/// What is known about files that are not there to be seen.
+#[derive(Default)]
+pub struct Why {
+    pub error: Option<i32>,
+    pub loading: bool,
+    /// Files there are, but hidden.
+    pub unseen: usize,
+    pub narrow: bool,
+    /// Whether commands would be about this folder.
+    pub active: bool,
+}
+/// The name of the disk a path is on, if it is one that can be taken away.
+fn disk(path: &Path) -> Option<String> {
+    let mut parts = path.strip_prefix("/Volumes").ok()?.components();
+    Some(
+        parts
+            .next()?
+            .as_os_str()
+            .to_string_lossy()
+            .replace(':', "/"),
+    )
+}
+/// How many files a folder has that don't show. Finder leaves a note on its
+/// own windows almost everywhere, which nobody would look for.
+pub fn unseen(path: &Path, hidden: listing::Hidden) -> usize {
+    if hidden == listing::Hidden::All {
+        return 0;
+    }
+    let order = settings::Options::default().order();
+    let all = listing::list_with_hidden(path, listing::Hidden::All, order).unwrap_or_default();
+    let notes = [".DS_Store", ".localized"];
+    all.iter()
+        .filter(|e| !notes.contains(&e.name.as_str()))
+        .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn disks_have_names_and_folders_don_t() {
+        let disk = |path: &str| disk(Path::new(path));
+        assert_eq!(disk("/Volumes/Backup/old").as_deref(), Some("Backup"));
+        assert_eq!(disk("/Volumes/a:b").as_deref(), Some("a/b"));
+        assert_eq!(disk("/Volumes"), None);
+        assert_eq!(disk("/Users/Volumes/x"), None);
+    }
+    #[::core::prelude::v1::test]
+    fn finder_s_notes_don_t_count_as_hidden_files() {
+        let dir = std::env::temp_dir().join(format!("found-unseen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".DS_Store"), "").unwrap();
+        assert_eq!(unseen(&dir, listing::Hidden::None), 0);
+        std::fs::write(dir.join(".env"), "").unwrap();
+        assert_eq!(unseen(&dir, listing::Hidden::None), 1);
+        assert_eq!(unseen(&dir, listing::Hidden::All), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
