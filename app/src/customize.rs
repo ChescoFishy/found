@@ -427,31 +427,21 @@ impl Layout {
     pub fn toolbar_hidden(&self) -> bool {
         self.toolbar.hidden
     }
-    pub fn moved(&mut self, from: &Path, to: &Path) {
-        if from == to {
-            return;
-        }
-        let follow = |p: &Path| {
-            p.strip_prefix(from).ok().map(|tail| {
-                if tail.as_os_str().is_empty() {
-                    to.to_path_buf()
-                } else {
-                    to.join(tail)
-                }
-            })
-        };
+    pub fn moved(&mut self, moves: &load::Moves) {
+        let follow = |p: &Path| moves.place(p);
         // A shortcut already at the destination wins. Remove the obsolete
         // reference instead of scheduling discovery of the same move again.
-        let occupied = self
+        let mut occupied = self
             .sections
             .iter()
             .flat_map(|s| &s.items)
+            .filter(|p| follow(&p.path).is_none())
             .map(|p| p.path.clone())
             .collect::<HashSet<_>>();
         for s in &mut self.sections {
             s.items.retain_mut(|p| {
                 if let Some(next) = follow(&p.path) {
-                    if occupied.contains(&next) {
+                    if !occupied.insert(next.clone()) {
                         return false;
                     }
                     p.path = next
@@ -517,8 +507,8 @@ impl Kept {
     pub fn name(&self) -> &'static str {
         self.name
     }
-    pub fn moved(&mut self, from: &Path, to: &Path) {
-        self.layout.moved(from, to)
+    pub fn moved(&mut self, moves: &load::Moves) {
+        self.layout.moved(moves)
     }
     /// Put it back and return what was there. Folding a section is no edit, so
     /// sections stay as open as they are.
@@ -630,14 +620,28 @@ mod tests {
         assert_eq!(l.most_used(&missing)[0].path, a);
         l.place(vec![a.into(), b.into()], FAVORITES, None);
         assert!(l.most_used(&missing).is_empty());
-        l.moved(a, b);
+        l.moved(&load::Moves::new(&vec![(a.into(), b.into())], vec![]));
         assert!(l.item(a).is_none());
         assert!(l.item(b).is_some());
         assert_eq!(l.visits[b].count, 3);
         let folder = |p: &Path| toolbar::Tool::Folder(p.into());
         l.toolbar.items = vec![folder(a), folder(b)];
-        l.moved(a, b);
+        l.moved(&load::Moves::new(&vec![(a.into(), b.into())], vec![]));
         assert_eq!(l.toolbar.items, [folder(b)]);
+    }
+    #[::core::prelude::v1::test]
+    fn a_swap_keeps_both_shortcuts_and_their_visits() {
+        let mut l = Layout::default();
+        let (a, b) = (Path::new("/a"), Path::new("/b"));
+        l.place(vec![a.into(), b.into()], FAVORITES, None);
+        l.item_mut(a).unwrap().color = 4;
+        l.visit(a);
+        l.visit(b);
+        l.visit(b);
+        let pairs: operations::Pairs = vec![(a.into(), b.into()), (b.into(), a.into())];
+        l.moved(&load::Moves::new(&pairs, vec![]));
+        assert_eq!(l.item(b).unwrap().color, 4);
+        assert_eq!((l.visits[a].count, l.visits[b].count), (2, 1));
     }
     #[::core::prelude::v1::test]
     fn moving_preserves_color_and_uniqueness() {

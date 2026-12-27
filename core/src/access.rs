@@ -97,16 +97,28 @@ pub fn moved(from: &Path, to: &Path) {
     if from == to || !HAS_ANY.load(Relaxed) {
         return;
     }
+    relocate(|path| {
+        let rest = path.strip_prefix(from).ok()?;
+        Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
+    })
+}
+
+/// Apply a batch of renames to the original paths, including swaps.
+pub fn relocate(place: impl Fn(&Path) -> Option<PathBuf>) {
+    if !HAS_ANY.load(Relaxed) {
+        return;
+    }
     let mut table = TABLE.lock().unwrap();
-    let affected: Vec<PathBuf> = table.keys().filter(|p| p.starts_with(from)).cloned().collect();
-    for old in affected {
-        let Some(stats) = table.remove(&old) else { continue };
-        let rest = old.strip_prefix(from).unwrap();
-        let new = if rest.as_os_str().is_empty() {
-            to.to_path_buf()
+    let mut changed = Vec::new();
+    table.retain(|path, stats| {
+        if let Some(new) = place(path) {
+            changed.push((new, *stats));
+            false
         } else {
-            to.join(rest)
-        };
+            true
+        }
+    });
+    for (new, stats) in changed {
         let target = table.entry(new).or_default();
         target.count = target.count.saturating_add(stats.count);
         target.last_ms = target.last_ms.max(stats.last_ms);

@@ -216,10 +216,11 @@ impl Browser {
                 }
                 app.set_room(found.room, cx);
                 app.place_disks(cx);
-                for (from, to) in &found.moved {
-                    app.settings.moved(from, to)
+                if !found.moved.is_empty() {
+                    let moves = load::Moves::new(&found.moved, vec![]);
+                    app.settings.moved(&moves);
+                    cx.global_mut::<jobs::Jobs>().follow(&moves);
                 }
-                cx.global_mut::<jobs::Jobs>().follow(&found.moved);
                 if app.settings.known != found.known || !found.moved.is_empty() {
                     app.settings.known = found.known;
                     app.save(cx);
