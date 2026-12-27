@@ -662,7 +662,7 @@ impl Element for TextElement {
 
         let cursor_pos = line.x_for_index(cursor);
         // The cursor stays in sight, and no room is left over at the end.
-        let room = bounds.size.width - px(2.);
+        let room = (bounds.size.width - px(2.)).max(px(0.));
         let most = (line.width - room).max(px(0.));
         let scroll = input
             .scroll
