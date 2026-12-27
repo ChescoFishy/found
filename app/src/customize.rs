@@ -563,6 +563,8 @@ pub struct Editor {
     from_editor: bool,
     missing: HashSet<PathBuf>,
     disks: Vec<Disk>,
+    /// The free and the whole size of the disks in this Mac or plugged into it.
+    room: HashMap<PathBuf, (u64, u64)>,
     /// Most Used as last shown. It waits to change while the pointer is there.
     used: Vec<PathBuf>,
     hovered: bool,

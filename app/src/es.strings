@@ -236,7 +236,6 @@
 "Filter with kind:image, ext:pdf, size:>10mb, date:week" = "Filtra con tipo:imagen, ext:pdf, tamaño:>10mb, fecha:semana";
 
 /* Shelf */
-"Select Everything" = "Seleccionar todo";
 "Drag all shelf items" = "Arrastrar todos los elementos del estante";
 "Ask Every Time" = "Preguntar siempre";
 "Transfer files:" = "Transferir archivos:";
@@ -503,7 +502,6 @@
 "Sidebar Name" = "Nombre en la barra lateral";
 "Space" = "Espacio";
 "Text Only" = "Solo texto";
-"The disk couldn’t be ejected." = "No se pudo expulsar el disco.";
 "This folder can’t be opened" = "No se puede abrir esta carpeta";
 "Toolbar" = "Barra de herramientas";
 "Unavailable" = "No disponible";
@@ -721,3 +719,6 @@
 "already exists" = "ya existe";
 "Use for All Folders" = "Usar en todas las carpetas";
 "Reset This Folder" = "Restablecer esta carpeta";
+"“%@” couldn’t be ejected." = "No se pudo expulsar “%@”.";
+"“%@” can be unplugged now" = "Ya se puede desconectar “%@”";
+"“%@” is disconnected" = "“%@” está desconectado";
