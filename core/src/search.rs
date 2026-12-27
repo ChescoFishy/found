@@ -638,11 +638,12 @@ impl Shared {
                 }
                 return;
             }
-            let next = match queue.folders.pop_front() {
-                None => queue.later.pop_front(),
-                some => some,
-            };
-            let Some(folder) = next else {
+            // A source folder still being read can have more below it. Give
+            // it the first chance at the result limit, even with idle workers.
+            if queue.folders.is_empty() && queue.busy == 0 {
+                queue.folders = std::mem::take(&mut queue.later);
+            }
+            let Some(folder) = queue.folders.pop_front() else {
                 queue = self.changed.wait(queue).unwrap();
                 continue;
             };
@@ -690,8 +691,17 @@ impl Shared {
                 name::fold_into(name_str, folded);
             }
             if allowed && self.query.matches_item(item, name_str, folded, &prefix) {
-                let path = join_bytes(&prefix, item.name);
-                found.push(Entry::from_bulk(path, item));
+                if self.query.texts.is_empty() {
+                    found.push(Entry::from_bulk(join_bytes(&prefix, item.name), item));
+                } else if !item.is_dir && !item.is_symlink && (1..=content::LARGEST).contains(&item.size) {
+                    // A large folder may have very few hits. Only make entries
+                    // for those, as the directory batches arrive.
+                    let path = join_bytes(&prefix, item.name);
+                    let stopped = || self.stop.load(Relaxed);
+                    if self.query.texts.iter().all(|text| text.is_in(&path, space, stopped)) {
+                        self.add(vec![Entry::from_bulk(path, item)]);
+                    }
+                }
             }
             if item.is_dir && !name::is_package_name(name_str) {
                 let path = join_bytes(&prefix, item.name);
@@ -702,24 +712,7 @@ impl Shared {
             true
         });
 
-        if self.query.texts.is_empty() {
-            self.add(found);
-            return inside;
-        }
-        // One by one, so that a folder with many files shows the first ones.
-        for entry in found {
-            if self.stop.load(Relaxed) {
-                break;
-            }
-            let size = entry.size.unwrap_or(0);
-            // What a link leads to is found where it is.
-            let readable = !entry.is_dir && !entry.is_symlink && size > 0 && size <= content::LARGEST;
-            let stopped = || self.stop.load(Relaxed);
-            let has = |text: &Needle| text.is_in(&entry.path, space, stopped);
-            if readable && self.query.texts.iter().all(has) {
-                self.add(vec![entry])
-            }
-        }
+        self.add(found);
         inside
     }
 
@@ -742,11 +735,7 @@ impl Shared {
 /// Whether what is in a folder was most likely not written by anyone here.
 fn is_made(folder: &Path) -> bool {
     let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    matches!(
-        name,
-        "node_modules" | "target" | "build" | "dist" | "out" | "vendor" | "venv" | "Pods" | "DerivedData"
-            | "__pycache__" | "Library"
-    )
+    GENERATED.contains(&name) || matches!(name, "build" | "out" | "vendor" | "Library")
 }
 
 #[cfg(test)]
@@ -862,6 +851,26 @@ mod tests {
         assert_eq!(find(&dir, "notes text:", false), ["notes.md"]);
         assert!(find(&dir, "text:", false).is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn generated_trees_wait_for_the_last_source_folder() {
+        let dir = sys::test_dir("search-later");
+        let source = dir.join("src/a/b/c/d/e/f");
+        let made = dir.join("node_modules");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(made.join("dep")).unwrap();
+        fs::write(source.join("first"), "orbit").unwrap();
+        fs::write(made.join("second"), "orbit").unwrap();
+        fs::write(made.join("dep/third"), "orbit").unwrap();
+        let search = Search::start(&dir, "text:orbit", true);
+        while !search.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let found = search.results();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].name, "first");
     }
 
     #[test]
