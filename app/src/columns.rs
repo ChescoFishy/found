@@ -188,22 +188,21 @@ impl Browser {
                 Some(watch)
             });
             let Ok(Some(watch)) = watch else { return };
-            if watch.wait().recv().await.is_err() {
+            let Ok(moved) = watch.wait().recv().await else {
                 return;
-            }
-            this.update(cx, |app, cx| {
-                let Some(i) = app.panes.iter().position(|p| p.ticket == ticket) else {
-                    return;
-                };
+            };
+            let entered = this.update(cx, |app, cx| {
+                let i = app.panes.iter().position(|p| p.ticket == ticket)?;
                 let p = &mut app.panes[i];
                 if p.after.as_ref().is_some_and(|l| l.path == path) {
-                    app.follow_in(i, cx)
-                } else if p.path() == path || p.level(&path).is_some() {
-                    // One went on into it.
-                    app.load(i, cx)
+                    app.follow_in(i, cx);
+                    return None;
                 }
-            })
-            .ok();
+                (p.path() == path || p.level(&path).is_some()).then_some(())
+            });
+            if let Ok(Some(())) = entered {
+                load::follow(this, path, moved, ticket, cx).await
+            }
         })
         .detach()
     }
