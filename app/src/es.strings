@@ -842,3 +842,4 @@
 
 /* Editor themes */
 "A block cursor on every folder, with the path up top." = "Un cursor de bloque en cada carpeta y la ruta arriba.";
+"A rose underline marks the active tab and row." = "Una línea rosa subraya la pestaña y la fila activas.";

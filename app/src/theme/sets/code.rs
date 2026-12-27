@@ -28,7 +28,7 @@ const EDITOR: Theme = Theme {
     ..FOUND
 };
 
-pub(super) static THEMES: &[Theme] = &[PROMPT];
+pub(super) static THEMES: &[Theme] = &[PROMPT, RELAY];
 
 const PROMPT: Theme = Theme {
     name: "Prompt",
@@ -153,6 +153,127 @@ fn prompt(dark: bool, small: bool) -> String {
     <path fill="#{front:06x}" d="M6 35H94V87H6Z"/>
     <path d="{body}" fill="none" stroke="#{page:06x}" stroke-width="{width}"/>
     <path fill="#{page:06x}" d="M23 48H37V72H23Z"/>"##
+    )
+}
+
+const RELAY: Theme = Theme {
+    name: "Relay",
+    idea: "A rose underline marks the active tab and row.",
+    colors: [
+        Colors {
+            window: 0xF0F2F6_FF,
+            sidebar: 0xE6EAF1_FF,
+            list: 0xFAFAFC_FF,
+            bar: 0xF0F2F6_FF,
+            ink: 0x202638_FF,
+            ink_soft: 0x515B70_FF,
+            ink_faint: 0x697388_FF,
+            line: 0xD0D6E0_FF,
+            accent: 0xA12648_FF,
+            selection: 0xF9D0DB_FF,
+            selection_ink: 0x471424_FF,
+            selection_ink_soft: 0x743348_FF,
+            selection_mark: 0xAD274D_FF,
+            selection_idle: 0xE2E6EE_FF,
+            hover: 0x385173_11,
+            sidebar_ink: 0x2C3448_FF,
+            sidebar_ink_soft: 0x545F75_FF,
+            sidebar_icon: 0x556B8A_FF,
+            sidebar_selection: 0xD4DBE7_FF,
+            sidebar_selection_ink: 0x222E43_FF,
+            stripe: 0,
+            card: 0,
+        },
+        Colors {
+            window: 0x222632_FF,
+            sidebar: 0x191D26_FF,
+            list: 0x252A35_FF,
+            bar: 0x20242E_FF,
+            ink: 0xE5E8F0_FF,
+            ink_soft: 0xB0BCD0_FF,
+            ink_faint: 0x8E99B0_FF,
+            line: 0x3B4252_FF,
+            accent: 0xF89AAF_FF,
+            selection: 0x633447_FF,
+            selection_ink: 0xFFF4F8_FF,
+            selection_ink_soft: 0xF5C6D1_FF,
+            selection_mark: 0xF98DA6_FF,
+            selection_idle: 0x383F4E_FF,
+            hover: 0xB5CDEF_14,
+            sidebar_ink: 0xD6DBE8_FF,
+            sidebar_ink_soft: 0xA3AEC3_FF,
+            sidebar_icon: 0x94ABC9_FF,
+            sidebar_selection: 0x303A4C_FF,
+            sidebar_selection_ink: 0xE5EEFD_FF,
+            stripe: 0,
+            card: 0,
+        },
+    ],
+    family: "Lucida Grande",
+    details: MONO,
+    name_size: 13.,
+    detail_size: 11.5,
+    folder_weight: FontWeight::BOLD,
+    chrome: Chrome {
+        tabs: TabStyle::Underline,
+        tools: ToolStyle::Bare,
+        heads: HeadStyle::Plain,
+        corner: 4.,
+        folder: Some(relay),
+        sidebar_width: 186.,
+        ..EDITOR.chrome
+    },
+    side: Side {
+        icons: Icons::Filled,
+        icon: 13.,
+        row: 26.,
+        size: 12.,
+        mark: Mark::Fill {
+            inset: 0.,
+            corner: 4.,
+        },
+        ..EDITOR.side
+    },
+    list: List {
+        row: 25.,
+        icon: 17.,
+        mark: Mark::Underline {
+            inset: 4.,
+            width: 1.5,
+        },
+        lines: false,
+        gap: 0.,
+    },
+    grid: Grid {
+        mark: GridMark::Ring(1.5),
+        size: 12.,
+        corner: 4.,
+        label_corner: 3.,
+        ..EDITOR.grid
+    },
+    bar: Bar {
+        top: false,
+        height: 28.,
+        step_corner: 4.,
+        ..EDITOR.bar
+    },
+    quick: 75,
+    standard: 135,
+    travel: 8.,
+    ..EDITOR
+};
+
+/// Echo the underline along the raised tab, even at list size.
+fn relay(dark: bool, _: bool) -> String {
+    let (back, front, tab) = if dark {
+        (0x607FA4, 0xA3BEDD, 0xFF91AC)
+    } else {
+        (0x354661, 0x506D8E, 0xB6264E)
+    };
+    format!(
+        r##"<path fill="#{tab:06x}" d="M5 33V18Q5 12 11 12H37L50 25V33Z"/>
+    <path fill="#{back:06x}" d="M5 25H89Q95 25 95 31V78H5Z"/>
+    <path fill="#{front:06x}" d="M5 36H95V81Q95 87 89 87H11Q5 87 5 81Z"/>"##
     )
 }
 
