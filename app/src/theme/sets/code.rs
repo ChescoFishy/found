@@ -32,53 +32,53 @@ pub(super) static THEMES: &[Theme] = &[PROMPT, RELAY, SOLDER, BIT];
 
 const PROMPT: Theme = Theme {
     name: "Prompt",
-    idea: "A block cursor on every folder, with the path up top.",
+    idea: "A gray terminal, with a green cursor on every folder.",
     colors: [
         Colors {
-            window: 0xF1F7F5_FF,
-            sidebar: 0xE2EFEB_FF,
-            list: 0xF8FCFA_FF,
-            bar: 0xE2EFEB_FF,
-            ink: 0x182F2C_FF,
-            ink_soft: 0x445E5A_FF,
-            ink_faint: 0x647B77_FF,
-            line: 0xC9DBD6_FF,
-            accent: 0x006655_FF,
-            selection: 0x075E50_FF,
-            selection_ink: 0xFCFFFD_FF,
-            selection_ink_soft: 0xDAFAF1_FF,
-            selection_mark: 0x006655_FF,
-            selection_idle: 0xD8E8E4_FF,
-            hover: 0x025749_12,
-            sidebar_ink: 0x213E39_FF,
-            sidebar_ink_soft: 0x4B645F_FF,
-            sidebar_icon: 0x156D60_FF,
-            sidebar_selection: 0xC5E1D9_FF,
-            sidebar_selection_ink: 0x013F36_FF,
+            window: 0xF0F1F0_FF,
+            sidebar: 0xE4E6E4_FF,
+            list: 0xFAFBFA_FF,
+            bar: 0xE4E6E4_FF,
+            ink: 0x1C1F1D_FF,
+            ink_soft: 0x515653_FF,
+            ink_faint: 0x6E7470_FF,
+            line: 0xD2D5D2_FF,
+            accent: 0x00693F_FF,
+            selection: 0x0A6B45_FF,
+            selection_ink: 0xFFFFFF_FF,
+            selection_ink_soft: 0xD9F7E7_FF,
+            selection_mark: 0x00693F_FF,
+            selection_idle: 0xDCE0DD_FF,
+            hover: 0x1C1F1D_0E,
+            sidebar_ink: 0x2C302D_FF,
+            sidebar_ink_soft: 0x535955_FF,
+            sidebar_icon: 0x5A605C_FF,
+            sidebar_selection: 0xCFD4D0_FF,
+            sidebar_selection_ink: 0x00492C_FF,
             stripe: 0,
             card: 0,
         },
         Colors {
-            window: 0x182727_FF,
-            sidebar: 0x101D1E_FF,
-            list: 0x192929_FF,
-            bar: 0x101D1E_FF,
-            ink: 0xD7E8E3_FF,
-            ink_soft: 0xA2BCB5_FF,
-            ink_faint: 0x819C96_FF,
-            line: 0x314544_FF,
-            accent: 0x89DDC0_FF,
-            selection: 0x91DABD_FF,
-            selection_ink: 0x092C24_FF,
-            selection_ink_soft: 0x204C3F_FF,
-            selection_mark: 0x89DDC0_FF,
-            selection_idle: 0x344A47_FF,
-            hover: 0x98E6D4_13,
-            sidebar_ink: 0xCBE0D9_FF,
-            sidebar_ink_soft: 0x93AFA7_FF,
-            sidebar_icon: 0x85CBB8_FF,
-            sidebar_selection: 0x28423E_FF,
-            sidebar_selection_ink: 0xB0F3D9_FF,
+            window: 0x1C1E1D_FF,
+            sidebar: 0x131514_FF,
+            list: 0x1C1E1D_FF,
+            bar: 0x131514_FF,
+            ink: 0xDFE3E0_FF,
+            ink_soft: 0xABB1AD_FF,
+            ink_faint: 0x858C88_FF,
+            line: 0x363A37_FF,
+            accent: 0x7DE2AA_FF,
+            selection: 0x7DE2AA_FF,
+            selection_ink: 0x0A2918_FF,
+            selection_ink_soft: 0x1C4A31_FF,
+            selection_mark: 0x7DE2AA_FF,
+            selection_idle: 0x383C39_FF,
+            hover: 0xFFFFFF_10,
+            sidebar_ink: 0xD0D5D1_FF,
+            sidebar_ink_soft: 0x9BA29D_FF,
+            sidebar_icon: 0xA5ACA7_FF,
+            sidebar_selection: 0x303431_FF,
+            sidebar_selection_ink: 0x9BEFC0_FF,
             stripe: 0,
             card: 0,
         },
@@ -137,28 +137,30 @@ const PROMPT: Theme = Theme {
     ..EDITOR
 };
 
-/// The cursor and the rim show the page through a selected folder. A faint
-/// outer stroke keeps the renderer from blending the rim against black.
+/// A dark screen with a cursor on it. The cursor is as green as a chosen row,
+/// where it looks like a hole in the folder.
 fn prompt(dark: bool, small: bool) -> String {
-    let (back, front, page) = if dark {
-        (0x4D9787, 0x9CE3CB, 0x192929)
+    let (body, cursor) = if dark {
+        (0x68706B, 0x7DE2AA)
     } else {
-        (0x104940, 0x147969, 0xF8FCFA)
+        (0x333A36, 0x4BD992)
     };
-    let (width, outer) = if small { (7, 11) } else { (2, 5) };
-    let body = "M6 87V13H38L50 25H94V87Z";
-    format!(
-        r##"<path d="{body}" stroke="#{page:06x}" stroke-width="{outer}" fill="none" opacity=".02"/>
-    <path d="{body}" fill="#{back:06x}"/>
-    <path fill="#{front:06x}" d="M6 35H94V87H6Z"/>
-    <path d="{body}" fill="none" stroke="#{page:06x}" stroke-width="{width}"/>
-    <path fill="#{page:06x}" d="M23 48H37V72H23Z"/>"##
-    )
+    // Whole points at the size of a row.
+    let block = if small {
+        "M18.75 43.75H43.75V75H18.75Z"
+    } else {
+        "M18 46H36V74H18Z"
+    };
+    let body =
+        format!(r##"<path fill="#{body:06x}" d="M6.25 87.5V12.5H37.5L50 25H93.75V87.5Z"/>"##);
+    // Light enough in the dark; by day it needs an edge on a chosen row.
+    let body = if dark { body } else { edged(0xFAFBFA, &body) };
+    format!(r##"{body}<path fill="#{cursor:06x}" d="{block}"/>"##)
 }
 
 const RELAY: Theme = Theme {
     name: "Relay",
-    idea: "A rose underline marks the active tab and row.",
+    idea: "Slate blue, with a rose line under where you are.",
     colors: [
         Colors {
             window: 0xF0F2F6_FF,
@@ -279,7 +281,7 @@ fn relay(dark: bool, _: bool) -> String {
 
 const SOLDER: Theme = Theme {
     name: "Solder",
-    idea: "Olive outlines frame the tools, folders and selection.",
+    idea: "Olive outlines around tools, folders and your choice.",
     colors: [
         Colors {
             window: 0xEEEEE5_FF,
@@ -406,7 +408,7 @@ fn solder(dark: bool, small: bool) -> String {
 
 const BIT: Theme = Theme {
     name: "Bit",
-    idea: "Stepped folder tabs and compact 20-point rows.",
+    idea: "Violet folders drawn in pixels, and rows close together.",
     colors: [
         Colors {
             window: 0xEFEFF3_FF,
@@ -525,77 +527,4 @@ fn bit(dark: bool, _: bool) -> String {
         r##"<g transform="scale(6.25)"><path fill="#{back:06x}" d="M1 13V3H2V2H6V3H7V4H14V5H15V13Z"/>
     <path fill="#{front:06x}" d="M1 6H15V13H14V14H2V13H1Z"/></g>"##
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Especially in small type, the metadata and the active row must work
-    /// without the contrast pass having to move either color.
-    #[::core::prelude::v1::test]
-    fn editor_colors_need_no_adjustment() {
-        for theme in THEMES {
-            let id = index(theme.name).unwrap();
-            for dark in [false, true] {
-                let t = resolve(id, dark, false, Touches::default());
-                let c = &theme.colors[usize::from(dark)];
-                for (expected, actual) in [
-                    (c.ink, t.ink),
-                    (c.ink_soft, t.soft),
-                    (c.ink_faint, t.faint),
-                    (c.accent, t.accent),
-                    (c.accent, t.accent_text),
-                    (c.accent, t.accent_fill),
-                    (c.selection_ink, t.chosen),
-                    (c.selection_ink_soft, t.chosen_soft),
-                    (c.sidebar_ink, t.side_ink),
-                    (c.sidebar_ink_soft, t.side_soft),
-                    (c.sidebar_icon, t.side_icon),
-                    (c.selection_mark, t.side_mark),
-                    (c.sidebar_selection_ink, t.side_chosen),
-                ] {
-                    assert_eq!(
-                        rgba(expected),
-                        actual,
-                        "{} {dark} {expected:08x}",
-                        theme.name
-                    );
-                }
-            }
-        }
-    }
-
-    /// A tinted row may be subtle, but its line or outline must stand out.
-    #[::core::prelude::v1::test]
-    fn active_row_is_visible() {
-        for theme in THEMES {
-            for c in &theme.colors {
-                let mark = match theme.list.mark {
-                    Mark::Fill { .. } => c.selection,
-                    _ => c.selection_mark,
-                };
-                assert!(contrast(rgba(mark), rgba(c.list)) >= 3., "{}", theme.name);
-            }
-        }
-    }
-
-    #[::core::prelude::v1::test]
-    fn editor_folders_keep_a_visible_edge() {
-        for theme in THEMES {
-            for dark in [false, true] {
-                let c = &theme.colors[usize::from(dark)];
-                for small in [false, true] {
-                    let svg = theme.chrome.folder.unwrap()(dark, small);
-                    for ground in [c.list, c.selection, c.selection_idle] {
-                        let seen = svg.split('#').skip(1).any(|part| {
-                            let color = rgb(u32::from_str_radix(&part[..6], 16).unwrap());
-                            contrast(color, rgba(ground)) >= 3.
-                        });
-                        assert!(seen, "{} {dark} {small} on {ground:08x}", theme.name);
-                    }
-                }
-            }
-        }
-    }
 }

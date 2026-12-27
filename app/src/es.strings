@@ -665,8 +665,8 @@
 
 /* Themes with one strong idea. */
 "A sidebar dipped in ultramarine, beside a plain page." = "Una barra lateral bañada en ultramar, junto a una página lisa.";
-"A Swiss poster: a strict grid of hairlines, and one red." = "Un cartel suizo: una retícula estricta de líneas finas y un solo rojo.";
-"A timetable on yellow: small narrow type, so hundreds of files fit." = "Un horario sobre amarillo: letra pequeña y estrecha, para que quepan cientos de archivos.";
+"A Swiss poster: black type, thin lines and one red." = "Un cartel suizo: letra negra, líneas finas y un solo rojo.";
+"A timetable on yellow, in small narrow type so that more files fit." = "Un horario sobre amarillo, en letra pequeña y estrecha para que quepan más archivos.";
 "Tall rows and one weight of type, like a page in a book." = "Filas altas y un solo grosor de letra, como una página de un libro.";
 
 /* Dialogs, sidebar and settings */
@@ -842,13 +842,12 @@
 "Hide sidebar to see Info" = "Oculta la barra lateral";
 
 /* Editor themes */
-"A block cursor on every folder, with the path up top." = "Un cursor de bloque en cada carpeta y la ruta arriba.";
-"A rose underline marks the active tab and row." = "Una línea rosa subraya la pestaña y la fila activas.";
-"Olive outlines frame the tools, folders and selection." = "Contornos verde oliva para las herramientas, las carpetas y la selección.";
-"Stepped folder tabs and compact 20-point rows." = "Carpetas escalonadas y filas compactas de 20 puntos.";
+"A gray terminal, with a green cursor on every folder." = "Una terminal gris, con un cursor verde en cada carpeta.";
+"Slate blue, with a rose line under where you are." = "Azul pizarra, con una línea rosa debajo de donde estás.";
+"Olive outlines around tools, folders and your choice." = "Contornos verde oliva en herramientas, carpetas y lo elegido.";
+"Violet folders drawn in pixels, and rows close together." = "Carpetas violetas dibujadas en píxeles y filas bien juntas.";
 
 /* Quiet themes */
-"A single line marks the selected row." = "Una sola línea marca la fila seleccionada.";
-"Short rows with the path just above them." = "Filas compactas con la ruta justo encima.";
-"Room between rows and soft green folds." = "Espacio entre filas y pliegues en verde suave.";
-"Bold folder names, fine lettering for files." = "Nombres de carpetas en negrita y de archivos en letra fina.";
+"White space, folders in outline and one thin line." = "Espacio en blanco, carpetas en contorno y una sola línea fina.";
+"Round green folders, and room between the rows." = "Carpetas verdes y redondeadas, y espacio entre las filas.";
+"Plain gray stone, with the names of folders cut in bold." = "Piedra gris y lisa, con los nombres de las carpetas grabados en negrita.";
