@@ -317,6 +317,10 @@ impl Browser {
         if !matches!(cmd, "Select All" | "Quick Look") {
             self.end_typing()
         }
+        // As with a click somewhere else, the name typed so far counts.
+        if self.panel == "Rename" && menu::goes_on(cmd) {
+            self.leave_field(w, cx)
+        }
         if self.panel == "Confirm" && !menu::leaves(cmd) {
             // Until a question is answered nothing else happens.
             match cmd {

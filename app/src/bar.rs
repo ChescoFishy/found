@@ -119,13 +119,14 @@ impl Browser {
                 .then(|| self.paste_title());
         let slider = p.opts.mode == 0 && p.query.is_empty() && p.width >= 400. && !editing;
         let undo = (message && !editing && self.offers_undo(cx)).then(|| tr("Undo"));
+        // For a moment the path makes room for what a narrow pane has to say.
+        let alone = message && !stacked && !editing && p.width < NARROW;
         let status = if editing { None } else { Some(self.status(i)) };
+        let status = status.map(|(text, symbol)| (text, if alone { "" } else { symbol }));
         let words = status.as_ref().map_or(0., |(text, symbol)| {
             text_width(text, b.size, FontWeight::NORMAL, &t, w)
                 + if symbol.is_empty() { 0. } else { 18. }
         });
-        // For a moment the path makes room for what a narrow pane has to say.
-        let alone = message && !stacked && !editing && p.width < NARROW;
         let padding = if t.pill_path {
             12.
         } else if stacked {

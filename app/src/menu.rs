@@ -349,6 +349,12 @@ fn reaches(panel: &str, cmd: &str) -> bool {
 pub fn leaves(cmd: &str) -> bool {
     cmd != "Close" && GREETING.contains(&cmd)
 }
+/// What takes the place of a field in the list, or of the list. Commands come
+/// here without the dots.
+pub fn goes_on(cmd: &str) -> bool {
+    let mut all = ALWAYS.iter().chain(ELSEWHERE);
+    !leaves(cmd) && all.any(|c| c.trim_end_matches('…') == cmd)
+}
 /// The shortcut currently active for `cmd`, taking user overrides into account.
 pub fn active_key<'a>(cmd: &str, overrides: &'a HashMap<String, String>) -> &'a str {
     if let Some(key) = overrides.get(cmd) {
@@ -819,6 +825,8 @@ impl Browser {
             "Select Differences" => self.has_differences(),
             "Open in Other Pane" => n == 1 && p.has_folder(),
             "Duplicate" => n > 0 && !searching,
+            // What it shows may be gone by now, and it still has to close.
+            "Quick Look" => n > 0 || !self.previewed.is_empty(),
             "Open in New Tab" | "Add to Sidebar" => n > 0 && p.has_folder(),
             "Copy to Other Pane" | "Move to Other Pane" | "Send to Other Pane" => {
                 n > 0 && self.panes.len() == 2
@@ -827,7 +835,6 @@ impl Browser {
             | "Open Selection"
             | "Rename"
             | "Compress"
-            | "Quick Look"
             | "Add to Shelf"
             | "Move to Trash"
             | "Delete Immediately…"
@@ -1033,6 +1040,11 @@ mod tests {
         assert!(reaches("View Options", "as Icons") && reaches("View Options", "Larger Icons"));
         assert!(reaches(beside::PANEL, "Enclosing Folder"));
         assert!(reaches("Edit Sidebar", "New Tab") && !reaches("Confirm", "New Tab"));
+        // Nor is a new name lost to what comes after it.
+        assert!(
+            ["Find", "New Tab", "Command Palette", "Close", "Settings"].map(goes_on) == [true; 5]
+        );
+        assert!(["Accept", "Dismiss", "Copy", "Hide Found"].map(goes_on) == [false; 4]);
     }
     #[::core::prelude::v1::test]
     fn custom_shortcuts_normalize_and_detect_conflicts() {
