@@ -839,3 +839,6 @@
 
 /* The first day: what was missing when using all of it */
 "No room for Info" = "Sin espacio para Información";
+
+/* Editor themes */
+"A block cursor on every folder, with the path up top." = "Un cursor de bloque en cada carpeta y la ruta arriba.";

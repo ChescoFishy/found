@@ -1,4 +1,215 @@
 //! For people who live in an editor and a terminal.
 use super::*;
 
-pub(super) static THEMES: &[Theme] = &[];
+/// Keep the path on one line and give the space for a lone tab back to the files.
+const EDITOR: Theme = Theme {
+    chrome: Chrome {
+        group: Group::Minimal,
+        gradient: 0,
+        single_tab: false,
+        gray_disks: true,
+        ..FOUND.chrome
+    },
+    compact: true,
+    glass: false,
+    modern: false,
+    bar: Bar {
+        slash: true,
+        ..FOUND.bar
+    },
+    grid: Grid {
+        padding: 28.,
+        narrowest: 104.,
+        gap: 6.,
+        margin: 12.,
+        ..FOUND.grid
+    },
+    curve: [0.18, 0.8, 0.3, 1.],
+    ..FOUND
+};
+
+pub(super) static THEMES: &[Theme] = &[PROMPT];
+
+const PROMPT: Theme = Theme {
+    name: "Prompt",
+    idea: "A block cursor on every folder, with the path up top.",
+    colors: [
+        Colors {
+            window: 0xF1F7F5_FF,
+            sidebar: 0xE2EFEB_FF,
+            list: 0xF8FCFA_FF,
+            bar: 0xE2EFEB_FF,
+            ink: 0x182F2C_FF,
+            ink_soft: 0x445E5A_FF,
+            ink_faint: 0x647B77_FF,
+            line: 0xC9DBD6_FF,
+            accent: 0x006655_FF,
+            selection: 0x075E50_FF,
+            selection_ink: 0xFCFFFD_FF,
+            selection_ink_soft: 0xDAFAF1_FF,
+            selection_mark: 0x006655_FF,
+            selection_idle: 0xD8E8E4_FF,
+            hover: 0x025749_12,
+            sidebar_ink: 0x213E39_FF,
+            sidebar_ink_soft: 0x4B645F_FF,
+            sidebar_icon: 0x156D60_FF,
+            sidebar_selection: 0xC5E1D9_FF,
+            sidebar_selection_ink: 0x013F36_FF,
+            stripe: 0,
+            card: 0,
+        },
+        Colors {
+            window: 0x182727_FF,
+            sidebar: 0x101D1E_FF,
+            list: 0x192929_FF,
+            bar: 0x101D1E_FF,
+            ink: 0xD7E8E3_FF,
+            ink_soft: 0xA2BCB5_FF,
+            ink_faint: 0x819C96_FF,
+            line: 0x314544_FF,
+            accent: 0x89DDC0_FF,
+            selection: 0x91DABD_FF,
+            selection_ink: 0x092C24_FF,
+            selection_ink_soft: 0x204C3F_FF,
+            selection_mark: 0x89DDC0_FF,
+            selection_idle: 0x344A47_FF,
+            hover: 0x98E6D4_13,
+            sidebar_ink: 0xCBE0D9_FF,
+            sidebar_ink_soft: 0x93AFA7_FF,
+            sidebar_icon: 0x85CBB8_FF,
+            sidebar_selection: 0x28423E_FF,
+            sidebar_selection_ink: 0xB0F3D9_FF,
+            stripe: 0,
+            card: 0,
+        },
+    ],
+    family: "Monaco",
+    details: "Monaco",
+    name_size: 12.,
+    detail_size: 11.5,
+    folder_weight: FontWeight::NORMAL,
+    chrome: Chrome {
+        tabs: TabStyle::Flat,
+        tools: ToolStyle::Bare,
+        heads: HeadStyle::Caps,
+        corner: 0.,
+        folder: Some(prompt),
+        sidebar_width: 182.,
+        ..EDITOR.chrome
+    },
+    side: Side {
+        icons: Icons::Outline,
+        icon: 13.,
+        row: 23.,
+        size: 12.,
+        mark: Mark::Fill {
+            inset: 0.,
+            corner: 0.,
+        },
+        ..EDITOR.side
+    },
+    list: List {
+        row: 22.,
+        icon: 16.,
+        mark: Mark::Fill {
+            inset: 0.,
+            corner: 0.,
+        },
+        lines: false,
+        gap: 0.,
+    },
+    grid: Grid {
+        mark: GridMark::Cell,
+        size: 12.,
+        corner: 0.,
+        label_corner: 0.,
+        ..EDITOR.grid
+    },
+    bar: Bar {
+        top: true,
+        height: 27.,
+        step_corner: 0.,
+        ..EDITOR.bar
+    },
+    quick: 65,
+    standard: 110,
+    travel: 0.,
+    ..EDITOR
+};
+
+/// The cursor and the rim show the page through a selected folder. A faint
+/// outer stroke keeps the renderer from blending the rim against black.
+fn prompt(dark: bool, small: bool) -> String {
+    let (back, front, page) = if dark {
+        (0x4D9787, 0x9CE3CB, 0x192929)
+    } else {
+        (0x104940, 0x147969, 0xF8FCFA)
+    };
+    let (width, outer) = if small { (7, 11) } else { (2, 5) };
+    let body = "M6 87V13H38L50 25H94V87Z";
+    format!(
+        r##"<path d="{body}" stroke="#{page:06x}" stroke-width="{outer}" fill="none" opacity=".02"/>
+    <path d="{body}" fill="#{back:06x}"/>
+    <path fill="#{front:06x}" d="M6 35H94V87H6Z"/>
+    <path d="{body}" fill="none" stroke="#{page:06x}" stroke-width="{width}"/>
+    <path fill="#{page:06x}" d="M23 48H37V72H23Z"/>"##
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Especially in small type, the metadata and the active row must work
+    /// without the contrast pass having to move either color.
+    #[::core::prelude::v1::test]
+    fn editor_colors_need_no_adjustment() {
+        for theme in THEMES {
+            let id = index(theme.name).unwrap();
+            for dark in [false, true] {
+                let t = resolve(id, dark, false, Touches::default());
+                let c = &theme.colors[usize::from(dark)];
+                for (expected, actual) in [
+                    (c.ink, t.ink),
+                    (c.ink_soft, t.soft),
+                    (c.ink_faint, t.faint),
+                    (c.accent, t.accent),
+                    (c.accent, t.accent_text),
+                    (c.accent, t.accent_fill),
+                    (c.selection_ink, t.chosen),
+                    (c.selection_ink_soft, t.chosen_soft),
+                    (c.sidebar_ink, t.side_ink),
+                    (c.sidebar_ink_soft, t.side_soft),
+                    (c.sidebar_icon, t.side_icon),
+                    (c.sidebar_selection_ink, t.side_chosen),
+                ] {
+                    assert_eq!(
+                        rgba(expected),
+                        actual,
+                        "{} {dark} {expected:08x}",
+                        theme.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn editor_folders_keep_a_visible_edge() {
+        for theme in THEMES {
+            for dark in [false, true] {
+                let c = &theme.colors[usize::from(dark)];
+                for small in [false, true] {
+                    let svg = theme.chrome.folder.unwrap()(dark, small);
+                    for ground in [c.list, c.selection, c.selection_idle] {
+                        let seen = svg.split('#').skip(1).any(|part| {
+                            let color = rgb(u32::from_str_radix(&part[..6], 16).unwrap());
+                            contrast(color, rgba(ground)) >= 3.
+                        });
+                        assert!(seen, "{} {dark} {small} on {ground:08x}", theme.name);
+                    }
+                }
+            }
+        }
+    }
+}
