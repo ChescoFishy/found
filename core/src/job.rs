@@ -87,6 +87,9 @@ pub struct State {
     pub current: Mutex<PathBuf>,
     pub failures: Mutex<Vec<Failure>>,
     pub results: Mutex<Vec<Done>>,
+    /// Source folders removed after a merge. The destination already existed
+    /// and must never be moved wholesale by undo.
+    pub merged: Mutex<Vec<(PathBuf, PathBuf)>>,
     notifier: Mutex<(Option<Notifier>, Option<Instant>)>,
 }
 
@@ -102,6 +105,7 @@ impl Default for State {
             current: Mutex::default(),
             failures: Mutex::default(),
             results: Mutex::default(),
+            merged: Mutex::default(),
             notifier: Mutex::new((None, None)),
         }
     }

@@ -272,7 +272,8 @@ impl Outcome {
         self.errors.push((path.to_owned(), error.to_string()))
     }
     /// Follow a job of the engine to its end and take over what it did.
-    fn follow(&mut self, job: Job, tx: &async_channel::Sender<Arc<State>>) {
+    /// Return the moves which can be followed but never reversed.
+    fn follow(&mut self, job: Job, tx: &async_channel::Sender<Arc<State>>) -> Pairs {
         let state = &job.0;
         let _ = tx.try_send(state.clone());
         let (notifier, rx) = notifier();
@@ -287,13 +288,18 @@ impl Outcome {
         for f in state.failures.lock().unwrap().iter() {
             self.fail(&f.path, explain(f.code))
         }
+        let mut permanent = state.merged.lock().unwrap().clone();
         for r in state.results.lock().unwrap().iter() {
             self.made.push(r.to.clone());
             // Replacing destroyed something, so going back would only half work.
-            if !r.replaced {
-                self.moved.push((r.from.clone(), r.to.clone()))
+            let pair = (r.from.clone(), r.to.clone());
+            if r.replaced {
+                permanent.push(pair)
+            } else {
+                self.moved.push(pair)
             }
         }
+        permanent
     }
 }
 fn explain(code: i32) -> String {
@@ -530,7 +536,7 @@ fn transfer(
         (items, vec![])
     };
     let mut out = Outcome::default();
-    out.follow(
+    let mut permanent = out.follow(
         ops::transfer_checked(
             action,
             first,
@@ -542,22 +548,28 @@ fn transfer(
         tx,
     );
     if !again.is_empty() && !out.cancelled {
-        out.follow(
+        permanent.extend(out.follow(
             ops::transfer(action, again, Conflict::KeepBoth, tr("copy")),
             tx,
-        )
+        ))
     }
-    if out.moved.is_empty() {
-        return out;
-    }
-    out.inverse = Some(if action == Action::Move {
+    out.inverse = if out.moved.is_empty() {
+        None
+    } else if action == Action::Move {
         let back = out.moved.iter().map(|(a, b)| (b.clone(), a.clone()));
-        Work::Transfer(Action::Move, back.collect(), Some(Conflict::KeepBoth))
+        Some(Work::Transfer(
+            Action::Move,
+            back.collect(),
+            Some(Conflict::KeepBoth),
+        ))
     } else {
         // Nothing left its place, there is nothing to follow.
         let copies = std::mem::take(&mut out.moved);
-        Work::Trash(copies.into_iter().map(|(_, to)| to).collect())
-    });
+        Some(Work::Trash(copies.into_iter().map(|(_, to)| to).collect()))
+    };
+    if action == Action::Move {
+        out.moved.extend(permanent);
+    }
     out
 }
 
@@ -781,6 +793,38 @@ mod tests {
         execute(work, undo, &async_channel::bounded(1).0)
     }
 
+    #[::core::prelude::v1::test]
+    fn a_merged_folder_can_be_followed_but_only_its_contents_go_back() {
+        let f = Folder::new("follow-merge");
+        f.file("from/nested/mine", "mine");
+        f.file("to/nested/theirs", "theirs");
+        let (from, to) = (f.0.join("from"), f.0.join("to"));
+        let work = Work::Transfer(
+            Action::Move,
+            vec![(from.clone(), to.clone())],
+            Some(Conflict::Merge),
+        );
+        let done = run(work, false);
+        assert!(done.errors.is_empty());
+        let moves = load::Moves::new(&done.moved, done.gone);
+        assert_eq!(moves.folder(&from), Some(to.clone()));
+        assert_eq!(moves.folder(&from.join("nested")), Some(to.join("nested")));
+        let back = run(done.inverse.unwrap(), true);
+        assert!(back.errors.is_empty());
+        assert_eq!(f.read("from/nested/mine"), "mine");
+        assert_eq!(f.read("to/nested/theirs"), "theirs");
+    }
+    #[::core::prelude::v1::test]
+    fn a_replacing_move_can_be_followed_without_undoing_it() {
+        let f = Folder::new("follow-replace");
+        f.file("from/mine", "mine");
+        f.file("to/theirs", "theirs");
+        let pair = (f.0.join("from"), f.0.join("to"));
+        let work = Work::Transfer(Action::Move, vec![pair.clone()], Some(Conflict::Replace));
+        let done = run(work, false);
+        assert!(done.errors.is_empty() && done.inverse.is_none());
+        assert_eq!(done.moved, [pair]);
+    }
     #[::core::prelude::v1::test]
     fn a_question_says_what_it_is_about() {
         let f = Folder::new("question");
