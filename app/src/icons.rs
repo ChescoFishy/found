@@ -13,6 +13,21 @@ fn key(of: impl std::hash::Hash, size: f32) -> Key {
     (of, size.to_bits()).hash(&mut h);
     h.finish()
 }
+/// Hashes an extension case-insensitively without allocating a lowercased String.
+struct LowerExt<'a>(&'a str);
+impl std::hash::Hash for LowerExt<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        if self.0.is_ascii() {
+            state.write_usize(self.0.len());
+            for &b in self.0.as_bytes() {
+                state.write_u8(b.to_ascii_lowercase());
+            }
+        } else {
+            self.0.to_lowercase().hash(state);
+        }
+    }
+}
+
 /// Paths compare piece by piece; as plain bytes they are read in one go.
 fn whole(path: &Path) -> &[u8] {
     path.as_os_str().as_encoded_bytes()
@@ -122,13 +137,16 @@ impl Browser {
         cx: &mut Cx,
     ) {
         self.icons.expect(key, preview);
+        if self.icons.known.len() > MOST {
+            self.forget_icons(cx);
+        }
         let task = cx.background_executor().spawn(async move { read() });
         cx.spawn(async move |this, cx| {
-            let found = task.await;
+            let Some((picture, folder)) = task.await else {
+                return;
+            };
             this.update(cx, |app, cx| {
-                if let Some((picture, folder)) = found
-                    && app.icons.set(key, picture, folder)
-                {
+                if app.icons.set(key, picture, folder) {
                     cx.notify()
                 }
                 app.forget_icons(cx)
@@ -176,11 +194,6 @@ impl Browser {
     /// Theme folders and previews are drawn anew with another look or content.
     pub fn picture(&mut self, e: &Entry, side: f32, cx: &mut Cx) -> Div {
         let size = drawn(side);
-        let kind = if e.is_folder() {
-            "/".to_owned()
-        } else {
-            platform::extension(&e.name).to_lowercase()
-        };
         let own = |what: &str| key((what, whole(&e.path), e.changed), size);
         let mut shown = None;
         let mut folder = Folder::Plain;
@@ -230,17 +243,26 @@ impl Browser {
                 .when(folder == Folder::Locked, |d| d.child(lock(side)));
         }
         if shown.is_none() {
-            shown = self.shared(&kind, size, cx)
+            let ext = if e.is_folder() {
+                "/"
+            } else {
+                platform::extension(&e.name)
+            };
+            shown = self.shared(ext, size, cx)
         }
         framed(shown, previewed, side)
     }
     /// The icon of everything with this ending, or of folders for "/".
     fn shared(&mut self, kind: &str, size: f32, cx: &mut Cx) -> Option<Picture> {
-        let key = key(("type", kind), size);
+        let key = key(("type", LowerExt(kind)), size);
         if let Some(k) = self.known(key) {
             return k.picture.clone();
         }
-        let kind = kind.to_owned();
+        let kind = if kind == "/" {
+            "/".to_owned()
+        } else {
+            kind.to_lowercase()
+        };
         let read = move || {
             let picture = if kind == "/" {
                 platform::plain_folder(size)
@@ -270,9 +292,11 @@ impl Browser {
         };
         match theme::folder(&theme::look(), side).filter(|_| folder != Folder::Own) {
             Some(art) => div()
+                .relative()
                 .size(px(side))
                 .flex_shrink_0()
-                .child(platform::paint(art).size_full()),
+                .child(platform::paint(art).size_full())
+                .when(folder == Folder::Locked, |d| d.child(lock(side))),
             None => framed(shown, false, side),
         }
     }

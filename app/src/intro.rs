@@ -33,7 +33,7 @@ const COLUMN: f32 = 282.;
 const HELLO: usize = 0;
 const THEME: usize = 5;
 const FOLDERS: usize = 6;
-pub const ACCESS: usize = 7;
+const ACCESS: usize = 7;
 const STEPS: usize = 8;
 /// When the welcome is complete, in seconds.
 const OPENED: f32 = 4.2;
@@ -170,7 +170,7 @@ pub fn closed(cx: &mut App) {
 }
 
 impl Browser {
-    pub(super) fn intro_to(&mut self, step: usize, cx: &mut Cx) {
+    pub(crate) fn intro_to(&mut self, step: usize, cx: &mut Cx) {
         let now = Instant::now();
         let i = &mut self.intro;
         if i.closing.is_some() || step == i.step {

@@ -7,7 +7,7 @@ impl Browser {
     fn loading_placeholder(&self, i: usize, searching: bool) -> Div {
         let p = &self.panes[i];
         let t = look();
-        let block = || div().rounded(px(4.)).bg(t.line);
+        let block = || div().rounded(theme::round(4.)).bg(t.line);
         let placeholder = if p.opts.mode == 0 {
             col()
                 .mt(px(p.grid.margin + 8.))
@@ -73,6 +73,13 @@ impl Browser {
                 locale::count(why.unseen),
                 Some((tr("Show Hidden Files"), "Show Hidden Files")),
             ),
+            None if self.panes[i].only_changes() => (
+                "checkmark.circle",
+                self.gone_from(i, path)
+                    .unwrap_or_else(|| tr("Nothing changed here")),
+                String::new(),
+                Some((tr("Show Everything"), projects::changed::ONLY)),
+            ),
             None if trash => ("trash", tr("The Trash is empty"), String::new(), None),
             None if archive::covers(path) => {
                 ("folder", tr("This folder is empty"), String::new(), None)
@@ -118,6 +125,13 @@ impl Browser {
                 tr("This disk is not connected"),
                 locale::trf("Connect “%@” to see what is on it.", &[&disk]),
                 again,
+            ),
+            Some(libc::ENOENT) if let Some(gone) = self.cleaned_at(path) => (
+                "icloud.and.arrow.down",
+                locale::trf("“%@” was cleaned", &[&gone.title]),
+                tr("Found removed this repository because nobody used it."),
+                gone.is_cloneable()
+                    .then(|| (tr("Clone Again"), "Clone Cleaned Repository")),
             ),
             Some(libc::ENOENT | libc::ENOTDIR) => (
                 "questionmark.folder",

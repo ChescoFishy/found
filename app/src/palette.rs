@@ -221,6 +221,30 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("Move Tab to New Window", "macwindow.badge.plus"),
     ("Close Other Tabs", "xmark.square"),
     ("Merge All Windows", "macwindow.on.rectangle"),
+    ("Projects", "shippingbox"),
+    ("Refresh Projects", "arrow.clockwise"),
+    ("Add Scan Folder", "folder.badge.plus"),
+    ("Clone Repository", "arrow.down.circle"),
+    ("Initialize Repository", "plus.circle"),
+    ("New Worktree", "arrow.triangle.branch"),
+    ("Switch Branch", "arrow.triangle.branch"),
+    ("Git Changes", "doc.text.magnifyingglass"),
+    ("Show Only Changes", "line.3.horizontal.decrease.circle"),
+    ("Git History", "clock"),
+    ("Stage Selection", "plus.circle"),
+    ("Unstage Selection", "minus.circle"),
+    ("Commit Staged", "checkmark.circle"),
+    ("Fetch", "arrow.down.circle"),
+    ("Pull", "arrow.down.to.line"),
+    ("Push", "arrow.up.to.line"),
+    ("Open Remote", "globe"),
+    ("Open in Editor", "chevron.left.forwardslash.chevron.right"),
+    ("Copy Relative Path", "doc.on.doc"),
+    ("Repository Cleanup", "arrow.3.trianglepath"),
+    ("Developer Settings", "hammer"),
+    ("Stop", "stop.circle"),
+    ("Show Output", "text.alignleft"),
+    ("Set Up Run and Build", "hammer"),
 ];
 fn command_symbol(e: &menu::Entry) -> Option<&'static str> {
     let cmd = e.cmd.trim_end_matches('…');
@@ -271,6 +295,8 @@ const NAMES: &[(&str, &[&str], &[&str])] = &[
         &["Hermanas"],
     ),
     ("Open in Terminal", &["Shell", "Console"], &["Consola"]),
+    ("Run", &["Start", "Launch", "Dev Server"], &["Iniciar"]),
+    ("Build", &["Make"], &["Construir"]),
     (
         "Get Info",
         &["Inspector", "Properties", "Details"],
@@ -718,12 +744,28 @@ impl Browser {
             // Then what matters is where one was, not what is in the sidebar.
             ranked.sort_by_key(|(_, score)| Reverse(*score));
         }
+        let seen_places: HashSet<PathBuf> = ranked.iter().map(|(p, _)| p.clone()).collect();
         let mut known = places(ranked, |p| layout.is_favorite(p), disks);
         if text.trim().is_empty() && known.iter().any(|c| c.used) {
             for (i, c) in known.iter_mut().enumerate() {
                 c.score = 1000 - i as i32
             }
         }
+        known.extend(
+            self.projects
+                .index
+                .destinations()
+                .filter(|(_, path)| *path != root && !seen_places.contains(path))
+                .map(|(title, path)| Candidate {
+                    title,
+                    detail: paths::short(&path),
+                    symbol: "arrow.triangle.branch",
+                    target: Target::Folder(path),
+                    score: 125,
+                    used: false,
+                    names: vec![],
+                }),
+        );
         // Home, Desktop and others are places already.
         let there = |c: &Candidate| match &c.target {
             Target::Command(cmd) => places_of(cmd).is_some_and(|path| {

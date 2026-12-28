@@ -64,9 +64,7 @@ pub fn start() {
             let took = ms(since.elapsed());
             let used = ms(cpu().saturating_sub(used));
             if took >= least {
-                say(format_args!(
-                    "turn: {took:.2} ms (cpu={used:.2} work={took:.2} commit=0.00)"
-                ))
+                say(format_args!("turn: {took:.2} ms (cpu={used:.2})"))
             }
         }
         if !seen.get()

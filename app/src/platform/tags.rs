@@ -32,30 +32,28 @@ pub fn index(tag: &str) -> usize {
         })
 }
 pub fn read(path: &Path) -> Result<Vec<String>, String> {
-    objc2::rc::autoreleasepool(|_| read_list(path))
-}
-fn read_list(path: &Path) -> Result<Vec<String>, String> {
     if let Some(b) = sys::get_xattr(path, TAGS).map_err(|e| e.to_string())? {
-        // The plist may have been written by another program. Check both
-        // the container and each value before treating them as strings.
-        let data = NSData::with_bytes(&b);
-        let obj = unsafe {
-            Plist::propertyListWithData_options_format_error(
-                &data,
-                objc2_foundation::NSPropertyListMutabilityOptions::empty(),
-                std::ptr::null_mut(),
-            )
-        }
-        .map_err(|e| e.to_string())?;
-        let list = obj.downcast_ref::<NSArray>().ok_or("Invalid tag data")?;
-        return list
-            .iter()
-            .map(|o| {
-                o.downcast_ref::<NSString>()
-                    .map(|s| s.to_string())
-                    .ok_or_else(|| "Invalid tag".into())
-            })
-            .collect();
+        return objc2::rc::autoreleasepool(|_| {
+            // The plist may have been written by another program. Check both
+            // the container and each value before treating them as strings.
+            let data = NSData::with_bytes(&b);
+            let obj = unsafe {
+                Plist::propertyListWithData_options_format_error(
+                    &data,
+                    objc2_foundation::NSPropertyListMutabilityOptions::empty(),
+                    std::ptr::null_mut(),
+                )
+            }
+            .map_err(|e| e.to_string())?;
+            let list = obj.downcast_ref::<NSArray>().ok_or("Invalid tag data")?;
+            list.iter()
+                .map(|o| {
+                    o.downcast_ref::<NSString>()
+                        .map(|s| s.to_string())
+                        .ok_or_else(|| "Invalid tag".into())
+                })
+                .collect()
+        });
     }
     let mut v = vec![];
     if let Some(b) = sys::get_xattr(path, INFO).map_err(|e| e.to_string())?

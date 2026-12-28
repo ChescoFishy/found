@@ -38,6 +38,8 @@ define_class!(
             let none: Option<&AnyObject> = None;
             let _: () = unsafe { msg_send![panel, setDataSource: none] };
             let _: () = unsafe { msg_send![panel, setDelegate: none] };
+            self.ivars().window.replace(None);
+            self.ivars().files.borrow_mut().clear();
         }
         #[unsafe(method(numberOfPreviewItemsInPreviewPanel:))]
         fn count(&self, _: &AnyObject) -> NSInteger {
@@ -57,7 +59,9 @@ define_class!(
                 && (self.ivars().files.borrow().len() < 2 || event.keyCode() > 124);
             let window = self.ivars().window.borrow().clone();
             if arrow
-                && let Some(view) = window.and_then(|w| w.firstResponder())
+                && let Some(view) = window
+                    .filter(|w| w.isVisible())
+                    .and_then(|w| w.firstResponder())
             {
                 view.keyDown(event);
             }
@@ -69,11 +73,20 @@ define_class!(
             let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() else {
                 return;
             };
-            // Without a place among the responders the panel would not ask.
-            let last: Option<Retained<NSResponder>> = unsafe { window.nextResponder() };
-            if last.is_none_or(|last| !std::ptr::eq(&*last, &**self)) {
+            // Attach at the end of the window's responder chain without clobbering
+            // any existing responders ahead of us.
+            let mut tail: Retained<NSResponder> = window.clone().into_super();
+            let mut present = false;
+            while let Some(next) = unsafe { tail.nextResponder() } {
+                if std::ptr::eq(&*next, &**self) {
+                    present = true;
+                    break;
+                }
+                tail = next;
+            }
+            if !present {
                 // One object for the whole run, so it never dangles.
-                unsafe { window.setNextResponder(Some(self)) }
+                unsafe { tail.setNextResponder(Some(self)) }
             }
             self.ivars().window.replace(Some(window));
             if let Some(panel) = panel() {

@@ -76,15 +76,18 @@ pub fn trash(path: &Path) -> Result<Option<PathBuf>, String> {
 /// What macOS calls one of its own error numbers.
 pub fn error(code: i32) -> String {
     use objc2_foundation::{NSError, NSPOSIXErrorDomain};
-    // The domain is a constant of the system.
-    let e =
-        unsafe { NSError::errorWithDomain_code_userInfo(NSPOSIXErrorDomain, code as isize, None) };
-    // The description begins with a sentence that only says it did not work,
-    // which whatever shows this has said already.
-    match e.localizedFailureReason() {
-        Some(why) => format!("{why}."),
-        None => e.localizedDescription().to_string(),
-    }
+    autoreleasepool(|_| {
+        // The domain is a constant of the system.
+        let e = unsafe {
+            NSError::errorWithDomain_code_userInfo(NSPOSIXErrorDomain, code as isize, None)
+        };
+        // The description begins with a sentence that only says it did not work,
+        // which whatever shows this has said already.
+        match e.localizedFailureReason() {
+            Some(why) => format!("{why}."),
+            None => e.localizedDescription().to_string(),
+        }
+    })
 }
 /// The one everybody shares, except in a test: that must not take away what
 /// someone copied.
@@ -400,10 +403,12 @@ pub fn compress(files: &[PathBuf]) -> Result<PathBuf, String> {
     let wanted = parent.join(wanted);
     // Both archivers can overwrite an existing path. Give them a private directory.
     use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
     let scratch = parent.join(format!(
-        ".found-{}-{:?}",
+        ".found-{}-{}",
         std::process::id(),
-        std::thread::current().id()
+        SEQ.fetch_add(1, Relaxed)
     ));
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -440,11 +445,8 @@ pub fn compress(files: &[PathBuf]) -> Result<PathBuf, String> {
             found_core::ops::rename(&part, &path).ok().map(|()| path)
         })
     });
-    let result = placed.flatten().ok_or_else(|| {
-        let _ = std::fs::remove_file(&part);
-        wrong()
-    });
-    let _ = std::fs::remove_dir(scratch);
+    let result = placed.flatten().ok_or_else(wrong);
+    let _ = std::fs::remove_dir_all(scratch);
     result
 }
 /// A disk or server, as the sidebar shows it.
@@ -515,10 +517,12 @@ pub fn eject(path: &Path) -> Result<(), String> {
 }
 #[cfg_attr(feature = "snapshots", allow(dead_code))]
 fn eject_disk(path: &Path) -> Result<(), String> {
-    let url = file_url(path, true).ok_or("Invalid path")?;
-    NSWorkspace::sharedWorkspace()
-        .unmountAndEjectDeviceAtURL_error(&url)
-        .map_err(|e| e.to_string())
+    autoreleasepool(|_| {
+        let url = file_url(path, true).ok_or("Invalid path")?;
+        NSWorkspace::sharedWorkspace()
+            .unmountAndEjectDeviceAtURL_error(&url)
+            .map_err(|e| e.to_string())
+    })
 }
 pub fn reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
@@ -603,7 +607,8 @@ pub fn free_space(path: &Path) -> Option<u64> {
                 .resourceValuesForKeys_error(&NSArray::from_slice(&[key]))
                 .ok()?;
             let n = values.objectForKey(key)?;
-            Some(n.downcast_ref::<NSNumber>()?.as_u64()).filter(|n| *n > 0)
+            let signed = n.downcast_ref::<NSNumber>()?.as_i64();
+            u64::try_from(signed).ok().filter(|n| *n > 0)
         };
         // The first is zero on disks that have nothing to clear away.
         unsafe {

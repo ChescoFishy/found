@@ -39,6 +39,14 @@ pub struct Edit {
     pub missing: bool,
 }
 impl Edit {
+    pub fn clear(&mut self) {
+        self.version += 1;
+        self.preview.clear();
+        self.preview_scroll = Default::default();
+        self.options.clear();
+        self.option = None;
+        self.missing = false;
+    }
     pub fn is_about(&self, path: &Path) -> bool {
         self.paths.first().is_some_and(|(p, _)| p == path)
     }
@@ -58,7 +66,8 @@ pub fn sheet(width: f32) -> Div {
     col()
         .w(px(width))
         .max_w(relative(0.95))
-        .max_h_full()
+        .max_h(relative(0.92))
+        .overflow_hidden()
         .p(px(20.))
         .gap(px(14.))
         .bg(t.panel)
@@ -90,6 +99,7 @@ impl Browser {
         self.edit.options.clear();
         self.edit.gone = None;
         self.edit.missing = false;
+        self.clear_git_preview();
         self.active_slider = None;
         self.close_palette();
         w.focus(&self.focus, cx);
@@ -139,18 +149,20 @@ impl Browser {
         cx.notify()
     }
     pub fn rename(&mut self, paths: Vec<(PathBuf, bool)>, w: &mut Window, cx: &mut Cx) {
-        let inside = |(a, _): &(PathBuf, bool)| {
-            let mut above = a.ancestors().skip(1);
-            above.any(|dir| paths.iter().any(|(b, _)| b == dir))
-        };
         if paths.is_empty() {
             return;
         }
         // Results of a search: renaming the folder would move the rest away.
-        if paths.len() < 2000 && paths.iter().any(inside) {
-            let title = tr("Choose a folder or what is inside it, not both.");
-            self.fail(title, String::new());
-            return cx.notify();
+        if paths.len() > 1 {
+            let all: HashSet<&Path> = paths.iter().map(|(p, _)| p.as_path()).collect();
+            if paths
+                .iter()
+                .any(|(a, _)| a.ancestors().skip(1).any(|dir| all.contains(dir)))
+            {
+                let title = tr("Choose a folder or what is inside it, not both.");
+                self.fail(title, String::new());
+                return cx.notify();
+            }
         }
         let one = paths.len() == 1;
         let text = if one {
@@ -372,7 +384,10 @@ impl Browser {
     pub fn accept(&mut self, w: &mut Window, cx: &mut Cx) {
         let text = self.input.read(cx).content.to_string();
         let work = match self.panel {
+            "Git Form" if self.git_accepts_return() => return self.submit_git(w, cx),
+            "Projects" => return self.open_first_project(w, cx),
             "Go to Folder" => return self.accept_place(false, w, cx),
+            run::SETUP => return self.save_commands(w, cx),
             "Rename" => {
                 let path = self.edit.paths[0].0.clone();
                 let to = path.with_file_name(text.replace('/', ":"));
@@ -418,11 +433,15 @@ impl Browser {
                 "Confirm" if self.asks_to_delete() => {}
                 "Confirm" => self.run("Keep Both", w, cx),
                 update::PANEL => self.accept_update(w, cx),
-                "Error" | "About Found" => self.dismiss(w, cx),
+                "Error" | "About Found" | run::OUTPUT => self.dismiss(w, cx),
                 _ => self.accept(w, cx),
             },
             "tab" if path => self.complete(w, cx),
-            "tab" if self.panel == "Batch Rename" && self.edit.mode != 1 => {
+            "tab"
+                if self.git_two_fields()
+                    || (self.panel == "Batch Rename" && self.edit.mode != 1)
+                    || self.panel == run::SETUP =>
+            {
                 let next = if self.input.focus_handle(cx).is_focused(w) {
                     &self.other
                 } else {
@@ -458,6 +477,11 @@ impl Browser {
             return w.play_system_bell();
         };
         let text = self.input.read(cx).content.to_string();
+        if text.trim() == "~" {
+            self.input
+                .update(cx, |input, cx| input.set("~/".into(), 0, w, cx));
+            return;
+        }
         let typed = text.rsplit('/').next().unwrap_or_default();
         let names = || e.options.iter().map(|p| name(&p.path));
         let common = paths::common(names());
@@ -509,7 +533,7 @@ impl Browser {
         first.is_some_and(|(q, _)| matches!(q.work, Work::Delete(..)))
     }
     pub fn dialog(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
-        if customize::is_panel(self.panel) || self.panel == "Sidebar Name" {
+        if customize::is_panel(self.panel) {
             return self.customize_panel(cx);
         }
         let close = |cx: &mut Cx| {
@@ -517,32 +541,40 @@ impl Browser {
                 .justify_end()
                 .child(main_button(tr("Close"), "Dismiss", cx))
         };
-        let dialog = match self.panel {
-            _ if self.theme_prompt_open() => self.theme_dialog(cx),
+        match self.panel {
+            _ if self.theme_prompt_open() => self.theme_dialog(cx).into_any_element(),
             _ if self.routine_sheet_open() => self.routine_sheet(cx),
-            "Command Palette" => self.palette(w, cx),
-            "Confirm" => self.question(cx),
+            "Projects" | "Developer Settings" | "Git Form" | "Git Changes" | "Git Diff"
+            | "Git History" => self.project_sheet(w, cx).into_any_element(),
+            projects::clean::PANEL | projects::clean::QUESTION => {
+                self.clean_sheet(w, cx).into_any_element()
+            }
+            "Command Palette" => self.palette(w, cx).into_any_element(),
+            "Confirm" => self.question(cx).into_any_element(),
             "Error" => self
                 .message_box(
                     "exclamationmark.triangle.fill",
                     self.trouble.0.clone(),
                     self.trouble.1.clone(),
                 )
-                .child(close(cx)),
-            "Batch Rename" => self.batch_sheet(w, cx),
-            update::PANEL => self.update_sheet(w, cx),
-            "View Options" => div().child(self.view_options(w, cx)),
+                .child(close(cx))
+                .into_any_element(),
+            "Batch Rename" => self.batch_sheet(w, cx).into_any_element(),
+            update::PANEL => self.update_sheet(w, cx).into_any_element(),
+            "View Options" => div().child(self.view_options(w, cx)).into_any_element(),
+            run::SETUP => self.commands_sheet(w, cx).into_any_element(),
+            run::OUTPUT => self.output_sheet(w, cx).into_any_element(),
             _ => {
                 let version = update::VERSION;
                 let words = format!("{}\n{version}", tr("File manager for macOS"));
                 self.message_box("folder.fill", "Found".into(), words)
                     .child(close(cx))
+                    .into_any_element()
             }
-        };
-        dialog.into_any_element()
+        }
     }
     /// A symbol, what it is about, and why.
-    pub fn message_box(&self, icon: &str, title: String, detail: String) -> Div {
+    pub fn message_box(&self, icon: &str, title: String, detail: String) -> Stateful<Div> {
         let t = look();
         let color = if icon.starts_with("folder") {
             t.accent
@@ -550,26 +582,27 @@ impl Browser {
             // One the theme has made sure can be seen, unlike amber on yellow.
             t.danger
         } else {
-            t.soft
+            t.warning
         };
         let words = col()
-            .id("message")
-            .role(Role::AlertDialog)
-            .aria_label(title.clone())
             .flex_1()
             .min_w_0()
             .gap(px(5.))
-            .child(heading(title))
+            .child(heading(title.clone()))
             .when(!detail.is_empty(), |d| {
                 d.child(div().text_size(px(12.)).text_color(t.soft).child(detail))
             });
-        sheet(430.).child(
-            row()
-                .items_start()
-                .gap(px(14.))
-                .child(symbol(icon, 30., color).w(px(34.)))
-                .child(words),
-        )
+        sheet(430.)
+            .id("message")
+            .role(Role::AlertDialog)
+            .aria_label(title)
+            .child(
+                row()
+                    .items_start()
+                    .gap(px(14.))
+                    .child(symbol(icon, 30., color).w(px(34.)))
+                    .child(words),
+            )
     }
     /// The buttons of the question in front, the one that destroys something
     /// apart from the others and the one Return presses last.
@@ -611,9 +644,9 @@ impl Browser {
         cx.notify();
         true
     }
-    fn question(&self, cx: &mut Cx) -> Div {
+    fn question(&self, cx: &mut Cx) -> Stateful<Div> {
         let Some((q, _)) = self.questions.front() else {
-            return div();
+            return div().id("no-question");
         };
         let t = look();
         let side = |s: &operations::Side| {
@@ -718,7 +751,7 @@ impl Browser {
                         .children(q.choices.iter().map(choice)),
                 )
             })
-            .child(row().justify_end().gap(px(8.)).children(buttons))
+            .child(row().flex_wrap().justify_end().gap(px(8.)).children(buttons))
     }
     fn batch_sheet(&self, w: &Window, cx: &mut Cx) -> Div {
         let t = look();
@@ -726,7 +759,13 @@ impl Browser {
         let row_of = |label: &str, control: AnyElement| {
             row()
                 .gap(px(8.))
-                .child(div().w(px(120.)).text_right().child(tr(label)))
+                .child(
+                    div()
+                        .w(px(120.))
+                        .flex_shrink_0()
+                        .text_right()
+                        .child(tr(label)),
+                )
                 .child(div().flex_1().min_w_0().child(control))
         };
         let tabs = ["Replace Text", "Add Text", "Format"]
@@ -742,7 +781,7 @@ impl Browser {
                 .h(px(22.))
                 .px(px(14.))
                 .rounded(theme::round(6.))
-                .when(on, |d| d.bg(t.accent_fill).text_color(on_accent(&t)))
+                .when(on, |d| d.bg(t.accent_fill).text_color(t.on_accent))
                 .child(tr(cmd))
                 .on_click(cx.listener(move |app, _, w, cx| app.rename_by(i, w, cx)))
         });
@@ -942,9 +981,9 @@ impl Browser {
             .child(title("Current Name"))
             .child(title("New Name"));
         sheet(560.)
-            .child(heading(trf("Rename %d Items", &[&e.paths.len()])))
+            .child(heading(trf("Rename %d Items", &[&e.paths.len()])).flex_shrink_0())
             .child(
-                row().justify_center().child(
+                row().flex_shrink_0().justify_center().child(
                     row()
                         .id("modes")
                         .role(Role::TabList)
@@ -954,13 +993,15 @@ impl Browser {
                         .children(tabs),
                 ),
             )
-            .child(form)
+            .child(form.flex_shrink_0())
             .child(
                 col()
                     // As much as there is to see, if the window has room for it.
                     .h(px(
                         (count as f32 * 22. + 26.).clamp(196., (high - 400.).clamp(196., 420.))
                     ))
+                    .flex_shrink(1.)
+                    .min_h(px(80.))
                     .rounded(theme::round(8.))
                     .border_1()
                     .border_color(t.line)
@@ -970,10 +1011,12 @@ impl Browser {
             )
             .child(
                 row()
+                    .flex_shrink_0()
                     .gap(px(8.))
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(11.))
                             .text_color(if conflicts > 0 { t.danger } else { t.soft })
                             .child(status),

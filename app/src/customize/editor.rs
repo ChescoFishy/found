@@ -175,9 +175,6 @@ impl Layout {
             }
         }
     }
-    fn is_shown(&self, path: &Path) -> bool {
-        self.is_favorite(path)
-    }
 }
 
 impl Browser {
@@ -235,15 +232,15 @@ impl Browser {
     /// The folders that are selected, or the one on show.
     fn add_selected(&mut self, cx: &mut Cx) {
         let pane = self.pane();
-        let folders = pane.rows.iter().filter(|r| r.is_folder());
-        let mut paths: Vec<_> = folders
-            .filter(|r| pane.selected.contains(&r.path))
+        let mut paths: Vec<_> = pane
+            .chosen()
+            .filter(|r| r.is_folder())
             .map(|r| r.path.clone())
             .collect();
         if paths.is_empty() {
             paths.push(pane.base().into())
         }
-        paths.retain(|path| !self.settings.layout.is_shown(path));
+        paths.retain(|path| !self.settings.layout.is_favorite(path));
         self.layout_edit(cx, |l| l.place(paths, FAVORITES, None))
     }
     pub(super) fn open_look(
@@ -297,6 +294,9 @@ impl Browser {
     pub fn customize_key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Cx) -> bool {
         let key = k.key.as_str();
         if self.panel == "Sidebar Name" {
+            if k.modifiers.modified() {
+                return false;
+            }
             match key {
                 "enter" => self.accept_name(true, w, cx),
                 "escape" => self.accept_name(false, w, cx),
@@ -444,7 +444,7 @@ impl Browser {
                 )
                 .into_any_element(),
             "Customize Toolbar" => self.toolbar_sheet(cx),
-            _ => self.editor_sheet(cx).into_any_element(),
+            _ => div().into_any_element(),
         }
     }
     fn editor_line(&self, what: Selection, cx: &mut Cx) -> AnyElement {
@@ -479,8 +479,8 @@ impl Browser {
             .px(px(8.))
             .gap(px(7.))
             .relative()
-            .rounded(places::sidebar_corner())
-            .when(active, |d| d.child(places::sidebar_selection()))
+            .rounded(sidebar_corner())
+            .when(active, |d| d.child(sidebar_selection()))
             .text_color(if active { t.side_chosen } else { t.side_ink })
             .when(place.is_none(), |d| {
                 d.font_weight(FontWeight::SEMIBOLD).text_size(px(12.))
@@ -882,7 +882,8 @@ impl Browser {
         }
         col()
             .h(px(414.))
-            .min_h_0()
+            .when(self.page.is_none(), |d| d.flex_shrink(1.).min_h(px(120.)))
+            .when(self.page.is_some(), |d| d.min_h_0())
             .gap(px(12.))
             .child(
                 row()
@@ -899,7 +900,7 @@ impl Browser {
     }
     pub fn editor_sheet(&self, cx: &mut Cx) -> Div {
         sheet(642.)
-            .child(heading(tr("Edit Sidebar")))
+            .child(heading(tr("Edit Sidebar")).flex_shrink_0())
             .child(self.sidebar_editor(cx))
     }
     fn look_panel(&self, cx: &mut Cx) -> Div {
@@ -973,6 +974,7 @@ impl Browser {
                             .id("original")
                             .role(Role::Button)
                             .aria_label(tr("Use Original"))
+                            .flex_shrink_0()
                             .h(px(22.))
                             .px(px(9.))
                             .rounded(theme::round(6.))

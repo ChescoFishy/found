@@ -82,23 +82,42 @@ fn side(t: &Look) -> Div {
         ("Downloads", "arrow.down.circle"),
         ("Pictures", "photo"),
     ];
+    let ground = solid(t.window);
+    let side_bg = over(t.sidebar, ground);
     let places = places.into_iter().enumerate().map(|(i, (name, icon))| {
         let on = i == 1;
         let size = s.icon.min(14.);
+        let under = if on {
+            over(t.side_selection, side_bg)
+        } else {
+            side_bg
+        };
+        let ink = if on { t.side_chosen } else { t.side_ink };
+        let color = if on && !t.theme.modern {
+            ink
+        } else if on {
+            Look::legible(t.side_icon, under, ink)
+        } else {
+            t.side_icon
+        };
         let icon = match s.icons {
-            Icons::Outline => symbol(icon, size, t.side_icon),
+            Icons::Outline => symbol(icon, size, color),
             Icons::Filled => {
                 let filled = format!("{icon}.fill");
                 // Not every symbol has a filled one.
-                let there = platform::symbol(&filled, size, t.side_icon).is_some();
-                symbol(if there { &filled } else { icon }, size, t.side_icon)
+                let there = platform::symbol(&filled, size, color).is_some();
+                symbol(if there { &filled } else { icon }, size, color)
             }
             Icons::Tile(corner) => row()
                 .size(px(size + 5.))
                 .justify_center()
                 .rounded(px(corner))
-                .bg(t.side_icon)
-                .child(symbol(icon, size * 0.72, solid(t.sidebar))),
+                .bg(color)
+                .child(symbol(
+                    icon,
+                    size * 0.72,
+                    Look::legible(under, color, theme::foreground(color)),
+                )),
         };
         row()
             .relative()

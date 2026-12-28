@@ -353,7 +353,7 @@ pub fn tick(on: bool) -> Div {
         .bg(if on { t.accent } else { t.field })
         .when(on, |d| {
             d.child(theme::arrive(
-                symbol("checkmark", 9., view::on_accent(&t)),
+                symbol("checkmark", 9., t.on_accent),
                 "check",
                 point(0., 1.),
                 t.theme.quick,
@@ -421,7 +421,7 @@ pub fn segments(choices: Vec<(&'static str, &'static str, bool)>, cx: &mut Cx) -
                     })
                     .relative()
                     .child(
-                        symbol(icon, 12., if on { view::on_accent(&t) } else { t.ink }).relative(),
+                        symbol(icon, 12., if on { t.on_accent } else { t.ink }).relative(),
                     )
                     .tooltip(view::tip(tr(cmd)))
                     .on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))

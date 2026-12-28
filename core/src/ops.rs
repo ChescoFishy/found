@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use crate::job::{
     Done, Job, State, ERROR_CHANGED, ERROR_INTO_ITSELF, ERROR_REPLACES_SOURCE, ERROR_UNSUPPORTED_FILE,
 };
-use crate::name::{fold, unique_path};
+use crate::name::unique_path;
 use crate::sys::{self, Identity};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -131,12 +131,15 @@ pub fn delete_if(
 }
 
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     // Changing only the case ("a" → "A") names the same file on most Macs, which
-    // an exclusive rename reports as "already exists".
-    let same_name = |p: &Path| p.file_name().map(|n| fold(&n.to_string_lossy()));
-    if from != to && same_name(from) == same_name(to) && from.parent() == to.parent() {
+    // an exclusive rename reports as "already exists". Compare case-only (never
+    // stripping accents, since "ano" and "año" are distinct files) and ensure
+    // distinct hard links aren't silently turned into a POSIX no-op rename.
+    let same_case_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    if from != to && same_case_name(from) == same_case_name(to) && from.parent() == to.parent() {
         if let (Ok(a), Ok(b)) = (from.symlink_metadata(), to.symlink_metadata()) {
-            if sys::file_id(&a) == sys::file_id(&b) {
+            if sys::file_id(&a) == sys::file_id(&b) && a.nlink() == 1 {
                 return fs::rename(from, to);
             }
         }
@@ -182,8 +185,15 @@ fn transfer_one(
     }
 
     let existing = to.symlink_metadata().ok();
+    let same_entry_name = || {
+        from.file_name().map(|n| n.to_string_lossy().to_lowercase())
+            == to.file_name().map(|n| n.to_string_lossy().to_lowercase())
+    };
     let same_item = existing.as_ref().is_some_and(|e| {
-        sys::file_id(e) == sys::file_id(&meta) && same_folder(from, to)
+        use std::os::unix::fs::MetadataExt;
+        sys::file_id(e) == sys::file_id(&meta)
+            && same_folder(from, to)
+            && (meta.nlink() <= 1 || same_entry_name())
     });
 
     let mut to = to.to_owned();
@@ -217,7 +227,10 @@ fn transfer_one(
                 replacement = Some(there);
             }
             Conflict::Merge => {
-                if is_dir && existing.is_dir() {
+                let is_pkg = to
+                    .file_name()
+                    .is_some_and(|n| crate::name::is_package_name(&n.to_string_lossy()));
+                if is_dir && existing.is_dir() && !is_pkg {
                     if from.parent().is_some_and(|p| is_inside(p, sys::file_id(&existing))) {
                         return job.fail_with(from, ERROR_REPLACES_SOURCE);
                     }
@@ -232,7 +245,7 @@ fn transfer_one(
                     }
                     return;
                 }
-                // For non-folder clashes inside a Merge batch, never lose data: keep both.
+                // For non-folder or package clashes inside a Merge batch, never lose data: keep both.
                 to = unique_path(&to, is_dir, None);
             }
         }
@@ -266,19 +279,27 @@ fn transfer_one(
                 if moved {
                     let _ = sys::rename_exclusive(&target, from);
                 } else {
-                    let _ = remove(&target);
+                    let _ = remove_scratch(&target);
                 }
-                return job.fail(&to, &error);
+                match error {
+                    SwapError::Changed => return job.fail_with(&to, ERROR_CHANGED),
+                    SwapError::Io(e) => return job.fail(&to, &e),
+                }
             }
         }
     }
     if let Some(copied) = copied {
-        remove_copied(copied, job);
+        if !remove_copied(copied, job) {
+            return;
+        }
     }
     if let Ok(meta) = to.symlink_metadata() {
         targets.brought.insert(sys::file_id(&meta));
     }
-    job.results.lock().unwrap().push(Done { from: from.to_owned(), to, replaced: replacing });
+    job.results
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Done { from: from.to_owned(), to, replaced: replacing });
 }
 
 /// Recursively merge `src` into existing directory `dst` under the "never lose
@@ -324,7 +345,8 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
         let mut child_dst = dst.join(&child_name);
 
         if let Ok(dst_meta) = child_dst.symlink_metadata() {
-            if src_is_dir && dst_meta.is_dir() {
+            let is_pkg = crate::name::is_package_name(&child_name.to_string_lossy());
+            if src_is_dir && dst_meta.is_dir() && !is_pkg {
                 let sub_ok = merge_dir(action, &child_src, &child_dst, job);
                 if action == Action::Move && sub_ok && !job.is_cancelled() {
                     if let Err(error) = fs::remove_dir(&child_src) {
@@ -340,7 +362,7 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
             }
             // Only how Finder lays out its window: a second one would be litter,
             // and leaving it behind would keep the moved folder alive.
-            if child_name == ".DS_Store" {
+            if !src_is_dir && child_name == ".DS_Store" {
                 if action == Action::Move {
                     let _ = fs::remove_file(&child_src);
                 }
@@ -399,21 +421,61 @@ fn merge_dir(action: Action, src: &Path, dst: &Path, job: &State) -> bool {
     complete
 }
 
+enum SwapError {
+    Changed,
+    Io(io::Error),
+}
+
 /// Put `new` where `old` is, then delete `old`. An error means that nothing
 /// changed; what kept the old item from being deleted comes back as a value.
-fn swap_in(new: &Path, old: &Path, expected: Identity) -> io::Result<Option<io::Error>> {
+fn swap_in(new: &Path, old: &Path, expected: Identity) -> Result<Option<io::Error>, SwapError> {
     let aside = scratch_path(old);
-    sys::rename_exclusive(old, &aside)?;
+    sys::rename_exclusive(old, &aside).map_err(SwapError::Io)?;
     // A large copy can take minutes. Check what we actually moved aside.
     if !Identity::read(&aside).is_ok_and(|now| expected.same_item(&now)) {
-        sys::rename_exclusive(&aside, old)?;
-        return Err(io::ErrorKind::AlreadyExists.into());
+        let _ = sys::rename_exclusive(&aside, old);
+        return Err(SwapError::Changed);
     }
     if let Err(error) = sys::rename_exclusive(new, old) {
         let _ = sys::rename_exclusive(&aside, old);
-        return Err(error);
+        return Err(SwapError::Io(error));
     }
     Ok(remove(&aside).err())
+}
+
+/// Remove a temporary `.found-*` scratch tree we created, restoring owner write
+/// bits on copied read-only subdirectories if needed so cleanup never leaks.
+fn remove_scratch(path: &Path) -> io::Result<()> {
+    match remove(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            make_dirs_writable(path);
+            remove(path)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn make_dirs_writable(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(meta) = dir.symlink_metadata() {
+            if meta.is_dir() {
+                let mode = meta.permissions().mode();
+                if mode & 0o700 != 0o700 {
+                    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(mode | 0o700));
+                }
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                            stack.push(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // A move across disks must never recursively delete whatever happens to be
@@ -513,7 +575,7 @@ fn copy_tree(
         if complete {
             remember(copied);
         } else if replacing || job.is_cancelled() {
-            let _ = remove(to);
+            let _ = remove_scratch(to);
         }
         return complete;
     }
@@ -555,14 +617,44 @@ fn add_to_total(path: &Path, job: &State) {
         job.bytes_total.fetch_add(meta.len(), Relaxed);
         return;
     }
-    let Ok(items) = fs::read_dir(path) else { return };
-    for item in items.flatten() {
+    let mut stack = vec![path.to_owned()];
+    let mut prefix = Vec::with_capacity(256);
+    let mut total = 0u64;
+    while let Some(dir) = stack.pop() {
         if job.is_cancelled() {
-            return;
+            break;
         }
-        if !sys::is_companion(&item.path()) {
-            add_to_total(&item.path(), job);
+        prefix.clear();
+        prefix.extend_from_slice(dir.as_os_str().as_encoded_bytes());
+        if !prefix.ends_with(b"/") {
+            prefix.push(b'/');
         }
+        let _ = sys::read_dir_bulk(&dir, sys::ScanMode::Size, |item| {
+            if job.is_cancelled() {
+                return false;
+            }
+            if item.name.starts_with(b"._") && item.name.len() > 2 {
+                let candidate = crate::listing::join_bytes(&prefix, item.name);
+                if sys::is_companion(&candidate) {
+                    return true;
+                }
+                if item.is_dir {
+                    stack.push(candidate);
+                } else {
+                    total += item.size;
+                }
+                return true;
+            }
+            if item.is_dir {
+                stack.push(crate::listing::join_bytes(&prefix, item.name));
+            } else {
+                total += item.size;
+            }
+            true
+        });
+    }
+    if total > 0 {
+        job.bytes_total.fetch_add(total, Relaxed);
     }
 }
 
@@ -1043,17 +1135,12 @@ mod tests {
         let dst = PathBuf::from(std::env::var("FOUND_TEST_VOLUME").unwrap())
             .join(dir.file_name().unwrap());
         let state = State::default();
-        extern "C" fn replace(ctx: *mut std::ffi::c_void) {
-            let path = unsafe { &*ctx.cast::<PathBuf>() };
-            if fs::rename(path, path.with_file_name("saved")).is_ok() {
-                let _ = fs::write(path, "new");
+        let watched = from.clone();
+        state.set_notifier(crate::job::Notifier::new(move || {
+            if fs::rename(&watched, watched.with_file_name("saved")).is_ok() {
+                let _ = fs::write(&watched, "new");
             }
-        }
-        extern "C" fn release(_: *mut std::ffi::c_void) {}
-        // transfer_one runs synchronously, so from outlives its callback.
-        state.set_notifier(unsafe {
-            crate::job::Notifier::new(replace, release, std::ptr::from_ref(&from).cast_mut().cast())
-        });
+        }));
         let mut targets = Targets::default();
         transfer_one(Action::Move, &from, &dst, Conflict::KeepBoth, "copy", &mut targets, &state);
         assert!(dir.join("saved").exists());
@@ -1092,6 +1179,27 @@ mod tests {
         assert!(volume.join("src/sub/big").exists());
         assert!(!dir.join("back").exists());
         remove(&volume.join("src")).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn merge_does_not_corrupt_macos_app_bundles() {
+        let dir = test_dir("merge-bundle");
+        let src = dir.join("src/Demo.app");
+        let dst = dir.join("dst/Demo.app");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("new.txt"), "v2").unwrap();
+        fs::write(dst.join("old.txt"), "v1").unwrap();
+
+        let job = run(Action::Copy, &src, &dst, Conflict::Merge);
+        assert_eq!(codes(&job), []);
+        // Original bundle must stay untouched, and the copied bundle gets a unique name.
+        assert!(dst.join("old.txt").exists());
+        assert!(!dst.join("new.txt").exists());
+        let copy = dir.join("dst/Demo 2.app");
+        assert!(copy.join("new.txt").exists());
+        assert!(!copy.join("old.txt").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }

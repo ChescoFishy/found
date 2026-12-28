@@ -344,16 +344,13 @@ fn io(error: std::io::Error) -> String {
 /// Events of the engine as a channel. It keeps exactly one sender until it lets
 /// go of the notifier, and only the latest counters matter, so one slot is enough.
 pub fn notifier() -> (job::Notifier, async_channel::Receiver<()>) {
-    type Sender = async_channel::Sender<()>;
-    extern "C" fn fire(p: *mut std::ffi::c_void) {
-        let _ = unsafe { &*p.cast::<Sender>() }.try_send(());
-    }
-    extern "C" fn release(p: *mut std::ffi::c_void) {
-        drop(unsafe { Box::from_raw(p.cast::<Sender>()) });
-    }
     let (tx, rx) = async_channel::bounded(1);
-    let ptr = Box::into_raw(Box::new(tx)).cast();
-    (unsafe { job::Notifier::new(fire, release, ptr) }, rx)
+    (
+        job::Notifier::new(move || {
+            let _ = tx.try_send(());
+        }),
+        rx,
+    )
 }
 
 /// A folder takes along what is inside it. An item listed next to a folder
@@ -650,12 +647,21 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
             return done;
         }
         Work::Transfer(Action::Move, mut items, policy) if undo => {
+            let trash = home_dir().join(".Trash");
+            let from_trash = !items.is_empty() && items.iter().all(|(from, _)| from.starts_with(&trash));
             let mut lost = vec![];
             items.retain(|(from, to)| {
                 let made = to.parent().map_or(Ok(()), std::fs::create_dir_all);
                 made.map_err(|e| lost.push((from.clone(), io(e)))).is_ok()
             });
             out = transfer(Action::Move, items, policy, None, tx);
+            if from_trash && !out.moved.is_empty() {
+                // Redoing a Trash undo must call macOS Trash again rather than
+                // moving back to a stale ~/.Trash path and rewriting settings.
+                let restored: Vec<_> = out.moved.iter().map(|(_, to)| to.clone()).collect();
+                out.inverse = Some(Work::Trash(restored));
+                out.moved.clear();
+            }
             out.errors.append(&mut lost)
         }
         Work::Transfer(action, items, policy) => out = transfer(action, items, policy, None, tx),
@@ -744,10 +750,15 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
             Ok(path) => out = Outcome::created(path),
             Err(e) => out.fail(&path, io(e)),
         },
-        Work::Compress(paths) => match platform::compress(&paths) {
-            Ok(path) => out = Outcome::created(path),
-            Err(e) => out.fail(&paths[0], e),
-        },
+        Work::Compress(paths) => {
+            if paths.is_empty() {
+                return out;
+            }
+            match platform::compress(&paths) {
+                Ok(path) => out = Outcome::created(path),
+                Err(e) => out.fail(&paths[0], e),
+            }
+        }
         Work::Extract(files, into) => out = archive::unpack_all(files, &into, tx),
         Work::Tags(paths, id) => {
             let mut before = vec![];

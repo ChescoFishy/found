@@ -192,6 +192,20 @@ impl Look {
             .unwrap_or(self.sidebar);
         self.head_top = tint(0.2);
         self.bar_end = layer(tint(0.14), self.bar);
+        let chosen_amount = amount * 0.3;
+        self.chosen_fill = if chosen_amount == 0. {
+            self.selection.into()
+        } else if foreground(over(self.selection, self.list)) == rgb(0xFFFFFF) {
+            fall(
+                self.selection,
+                layer(part(rgb(0), chosen_amount), self.selection),
+            )
+        } else {
+            fall(
+                layer(part(rgb(0xFFFFFF), chosen_amount), self.selection),
+                self.selection,
+            )
+        };
     }
     fn amount(&self) -> f32 {
         f32::from(self.gradient) / f32::from(STEPS)
@@ -226,18 +240,7 @@ impl Look {
     }
     /// Shades away from the text on it, which is as readable as on the color.
     pub fn chosen_fill(&self) -> Background {
-        let amount = self.amount() * 0.3;
-        if amount == 0. {
-            return self.selection.into();
-        }
-        if foreground(over(self.selection, self.list)) == rgb(0xFFFFFF) {
-            fall(self.selection, layer(part(rgb(0), amount), self.selection))
-        } else {
-            fall(
-                layer(part(rgb(0xFFFFFF), amount), self.selection),
-                self.selection,
-            )
-        }
+        self.chosen_fill
     }
     /// What toolbar buttons stand on.
     pub fn tool_fill(&self) -> Background {

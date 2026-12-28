@@ -425,6 +425,7 @@ pub struct Look {
     pub on_accent: Rgba,
     pub accent_hover: Rgba,
     pub danger: Rgba,
+    pub warning: Rgba,
     pub selection: Rgba,
     pub chosen: Rgba,
     pub chosen_soft: Rgba,
@@ -450,6 +451,7 @@ pub struct Look {
     side_top: Rgba,
     head_top: Rgba,
     bar_end: Rgba,
+    chosen_fill: Background,
     /// The options in force, the theme's own where none was chosen.
     pub bar_shown: bool,
     pub pill_path: bool,
@@ -521,6 +523,7 @@ fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
         on_accent: rgba(c.ink),
         accent_hover: rgba(c.accent),
         danger: if dark { rgb(0xFF8989) } else { rgb(0xBA202B) },
+        warning: rgb(0xFFB800),
         selection: rgba(c.selection),
         chosen: rgba(c.selection_ink),
         chosen_soft: strong(c.selection_ink_soft, c.selection_ink),
@@ -560,6 +563,7 @@ fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
         side_top: rgba(c.sidebar),
         head_top: rgba(0),
         bar_end: rgba(c.bar),
+        chosen_fill: rgba(c.selection).into(),
         bar_shown: true,
         pill_path: false,
         rows: Rows::Plain,
@@ -633,7 +637,7 @@ pub fn readable(color: Rgba, surfaces: &[Rgba], minimum: f32) -> Rgba {
         .unwrap_or(end)
 }
 
-fn foreground(bg: Rgba) -> Rgba {
+pub fn foreground(bg: Rgba) -> Rgba {
     let l = luminance(bg);
     if ratio(0., l) > ratio(1., l) {
         rgb(0)
@@ -695,7 +699,7 @@ impl Look {
         self.chosen = readable(self.chosen, &[selected], 4.5);
         self.chosen_soft = readable(self.chosen_soft, &[selected], 4.5);
         self.accent = readable(self.accent, &[list, bar, self.panel, window], 3.);
-        if custom_accent {
+        if custom_accent || self.theme.modern {
             self.mark = self.accent;
         }
         self.side_mark = readable(self.side_mark, &side_selected, 3.);
@@ -722,9 +726,12 @@ impl Look {
                 self.panel,
                 over(self.pressed, self.panel),
                 over(self.hover, self.panel),
+                list,
                 // What was looked for is marked with it in the list.
                 over(self.hover, list),
                 over(self.idle, list),
+                bar,
+                over(self.hover, bar),
             ],
             4.5,
         );
@@ -737,6 +744,11 @@ impl Look {
                 bar,
             ],
             4.5,
+        );
+        self.warning = readable(
+            self.warning,
+            &[self.panel, over(self.hover, self.panel)],
+            3.,
         );
     }
 
@@ -1098,11 +1110,15 @@ mod tests {
                     (t.faint, t.panel, 3.),
                     (t.accent_text, t.panel, 4.5),
                     (t.accent_text, over(t.pressed, t.panel), 4.5),
+                    (t.accent_text, list, 4.5),
+                    (t.accent_text, bar, 4.5),
                     (t.danger, bar, 4.5),
                     (t.active_soft(), over(t.active_tint(), bar), 4.5),
                     (t.ink, over(t.active_tint(), bar), 4.5),
                     (t.danger, over(t.button, t.panel), 4.5),
                     (t.danger, over(t.pressed, t.panel), 4.5),
+                    (t.warning, t.panel, 3.),
+                    (t.warning, over(t.hover, t.panel), 3.),
                     (t.on_accent, t.accent_fill, 4.5),
                     // Only checkmarks and symbols stand on the accent itself.
                     (t.on_accent, t.accent, 3.),

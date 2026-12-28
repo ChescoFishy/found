@@ -51,14 +51,14 @@ fn bar(part: f32) -> Div {
         .child(done)
 }
 impl Browser {
-    pub fn update_sheet(&self, w: &mut Window, cx: &mut Cx) -> Div {
+    pub fn update_sheet(&self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
         let state = cx.global::<Updates>().state.clone();
         let icon = match &state {
             State::Failed(..) => "exclamationmark.triangle.fill",
             _ => "folder.fill",
         };
-        let buttons = || row().justify_end().gap(px(8.));
+        let buttons = || row().flex_wrap().justify_end().gap(px(8.));
         let title = |key: &str, r: &Release| trf(key, &[&r.version]);
         match state {
             State::Idle | State::Asking => self
@@ -103,6 +103,8 @@ impl Browser {
                     })
                     .child(
                         row()
+                            .flex_wrap()
+                            .justify_end()
                             .gap(px(8.))
                             .child(button(tr("Skip This Version"), "Skip This Version", cx))
                             .child(div().flex_1())
@@ -134,7 +136,8 @@ impl Browser {
                     )
             }
             State::Ready(r, ..) => {
-                let detail = if cx.global::<jobs::Jobs>().is_busy() {
+                let busy = is_busy(cx);
+                let detail = if busy {
                     tr("Found is still working on files. Relaunch it when that is done.")
                 } else {
                     tr("Found opens again with your windows.")
@@ -143,7 +146,11 @@ impl Browser {
                     .child(
                         buttons()
                             .child(button(tr("Later"), "Dismiss", cx))
-                            .child(main_button(tr("Relaunch Now"), "Relaunch Now", cx)),
+                            .child(if busy {
+                                view::disabled_button(tr("Relaunch Now"), "Relaunch Now")
+                            } else {
+                                main_button(tr("Relaunch Now"), "Relaunch Now", cx)
+                            }),
                     )
             }
             State::Failed(trouble, release) => {
@@ -168,10 +175,13 @@ impl Browser {
     }
     /// What Return does in the sheet: go on, or close it.
     pub fn accept_update(&mut self, w: &mut Window, cx: &mut Cx) {
-        let cmd = match cx.global::<Updates>().state {
+        let busy = is_busy(cx);
+        let cmd = match &cx.global::<Updates>().state {
             State::Found(_) => "Install and Relaunch",
-            State::Ready(..) => "Relaunch Now",
+            State::Ready(..) if !busy => "Relaunch Now",
             State::Newest => "Dismiss",
+            State::Failed(_, Some(_)) => "Install and Relaunch",
+            State::Failed(_, None) => "Check for Updates…",
             _ => return,
         };
         self.run(cmd, w, cx)
@@ -204,6 +214,7 @@ impl Browser {
             .gap(px(10.))
             .rounded(theme::round(18.))
             .bg(t.panel)
+            .text_color(t.ink)
             .border_1()
             .border_color(t.line)
             .shadow_lg()

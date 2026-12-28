@@ -528,10 +528,10 @@ impl Browser {
         })
         .detach()
     }
-    pub fn routine_sheet(&self, cx: &mut Cx) -> Div {
+    pub fn routine_sheet(&self, cx: &mut Cx) -> AnyElement {
         match self.panel {
-            EDIT => self.edit_sheet(cx),
-            APPLY => self.apply_sheet(cx),
+            EDIT => self.edit_sheet(cx).into_any_element(),
+            APPLY => self.apply_sheet(cx).into_any_element(),
             _ => {
                 let title = self.open_routine(cx).map(|r| r.pattern).unwrap_or_default();
                 self.message_box(
@@ -549,7 +549,7 @@ impl Browser {
                             "Delete This Routine",
                             cx,
                         ))),
-                )
+                ).into_any_element()
             }
         }
     }

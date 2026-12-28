@@ -141,6 +141,7 @@ impl Browser {
                 row()
                     .id("pages")
                     .role(Role::TabList)
+                    .flex_shrink_0()
                     .justify_center()
                     .gap(px(4.))
                     .pb(px(8.))
@@ -348,20 +349,24 @@ impl Browser {
                     .child(self.size_slider("icon-size", o.size, 130., None, cx))
                     .child(
                         div()
+                            .w(px(40.))
                             .flex_shrink_0()
+                            .text_right()
                             .whitespace_nowrap()
                             .text_size(px(11.))
                             .text_color(theme::look().soft)
                             .child(format!("{} px", o.size.round() as u32)),
                     )
-                    .when((o.size - 72.).abs() > 0.5, |d| {
-                        d.child(reset_button(
-                            "reset-global-icon-size",
-                            trf("Reset to %@", &[&"72 px"]),
-                            cx,
-                            |app, _, cx| app.resize_icons(72., cx),
-                        ))
-                    }),
+                    .child(div().w(px(20.)).flex_shrink_0().children(
+                        ((o.size - 72.).abs() > 0.5).then(|| {
+                            reset_button(
+                                "reset-global-icon-size",
+                                trf("Reset to %@", &[&"72 px"]),
+                                cx,
+                                |app, _, cx| app.resize_icons(72., cx),
+                            )
+                        }),
+                    )),
             )
             .row(
                 tr("List zoom:"),
@@ -370,20 +375,24 @@ impl Browser {
                     .child(self.zoom_slider("list-zoom", self.settings.zoom, 130., cx))
                     .child(
                         div()
+                            .w(px(40.))
                             .flex_shrink_0()
+                            .text_right()
                             .whitespace_nowrap()
                             .text_size(px(11.))
                             .text_color(theme::look().soft)
                             .child(format!("{}%", (self.settings.zoom * 100.).round() as u32)),
                     )
-                    .when((self.settings.zoom - 1.0).abs() > 0.005, |d| {
-                        d.child(reset_button(
-                            "reset-global-zoom",
-                            trf("Reset to %@", &[&"100%"]),
-                            cx,
-                            |app, _, cx| app.set_zoom(1.0, true, cx),
-                        ))
-                    }),
+                    .child(div().w(px(20.)).flex_shrink_0().children(
+                        ((self.settings.zoom - 1.0).abs() > 0.005).then(|| {
+                            reset_button(
+                                "reset-global-zoom",
+                                trf("Reset to %@", &[&"100%"]),
+                                cx,
+                                |app, _, cx| app.set_zoom(1.0, true, cx),
+                            )
+                        }),
+                    )),
             )
             .section(tr("Sorting"))
             .row(
@@ -683,13 +692,15 @@ impl Browser {
                     .child(self.size_slider("icon-size", o.size, 130., None, cx))
                     .child(
                         div()
+                            .w(px(40.))
                             .flex_shrink_0()
+                            .text_right()
                             .whitespace_nowrap()
                             .text_size(px(11.))
                             .text_color(theme::look().soft)
                             .child(format!("{} px", o.size.round() as u32)),
                     )
-                    .children(reset_size),
+                    .child(div().w(px(20.)).flex_shrink_0().children(reset_size)),
             )
         } else {
             let reset_zoom = ((self.settings.zoom - 1.0).abs() > 0.005).then(|| {
@@ -707,13 +718,15 @@ impl Browser {
                     .child(self.zoom_slider("view-zoom", self.settings.zoom, 130., cx))
                     .child(
                         div()
+                            .w(px(40.))
                             .flex_shrink_0()
+                            .text_right()
                             .whitespace_nowrap()
                             .text_size(px(11.))
                             .text_color(theme::look().soft)
                             .child(format!("{}%", (self.settings.zoom * 100.).round() as u32)),
                     )
-                    .children(reset_zoom),
+                    .child(div().w(px(20.)).flex_shrink_0().children(reset_zoom)),
             )
         };
         let shown = |o: &Options| {
@@ -793,7 +806,7 @@ impl Browser {
             } else {
                 self.top() + 4.
             };
-        let most = w.viewport_size().height - px(taken);
+        let most = (w.viewport_size().height - px(taken)).max(px(120.));
         col()
             .id("view-options-panel")
             .max_h(most)
@@ -803,6 +816,7 @@ impl Browser {
             .gap(px(14.))
             .rounded(theme::round(12.))
             .bg(t.panel)
+            .text_color(t.ink)
             .border_1()
             .border_color(t.line)
             .shadow_lg()
@@ -884,6 +898,7 @@ impl Browser {
                 self.hotkeys.cancel();
             }
             "Undo" | "Redo" if self.page == Some("Sidebar") => {
+                self.leave_field(w, cx);
                 if cx
                     .global::<jobs::Jobs>()
                     .layout_edit("Edit Sidebar", cmd == "Redo")
@@ -907,7 +922,7 @@ impl Browser {
             "Apply Theme Edit" if self.theme_prompt_open() => self.accept_theme(w, cx),
             "Use Theme’s Own" => self.set(cx, |s| s.touches = Default::default()),
             "New Window" => {
-                let start = self.settings.start.clone().unwrap_or_else(home);
+                let start = self.settings.first_folder();
                 launch(Tabs::new(start), cx)
             }
             _ if self.theme_command(cmd, cx) => {}
@@ -918,6 +933,8 @@ impl Browser {
                 if !self.panel.is_empty() {
                     self.dismiss(w, cx);
                 }
+                self.hotkeys.cancel();
+                self.active_slider = None;
                 self.page = Some("Sidebar");
                 w.set_window_title(&tr("Sidebar"));
             }
@@ -954,6 +971,9 @@ impl Browser {
                         app.hotkeys.cancel();
                         app.active_slider = None;
                         app.page = Some(page);
+                        if page == "Shortcuts" {
+                            app.prepare_shortcuts_page(cx);
+                        }
                         w.set_window_title(&tr(page));
                         cx.notify();
                     }

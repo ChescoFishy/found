@@ -104,7 +104,7 @@ impl Layout {
             (None, _) => self.move_section(source.section, Some(dest.section)),
         }
     }
-    pub(super) fn move_section(&mut self, id: u64, before: Option<u64>) {
+    fn move_section(&mut self, id: u64, before: Option<u64>) {
         let Some(i) = self.sections.iter().position(|s| s.id == id) else {
             return;
         };
@@ -195,7 +195,11 @@ impl Browser {
         let placed = layout.sections.iter().flat_map(|s| &s.items);
         let tools = layout.toolbar.folders();
         let paths = placed.map(|p| &p.path).chain(ranked).chain(tools);
-        let paths = paths.chain(self.settings.viewed()).cloned().collect();
+        let paths = paths.chain(self.settings.viewed());
+        let paths = paths
+            .chain(self.settings.commands.keys())
+            .cloned()
+            .collect();
         let known = self.settings.known.clone();
         self.custom.watch = None;
         let task = cx
@@ -212,6 +216,7 @@ impl Browser {
                 if app.custom.missing != found.missing || app.custom.disks != found.disks {
                     app.custom.missing = found.missing;
                     app.custom.disks = found.disks;
+                    app.custom.invalidate_used();
                     cx.notify()
                 }
                 app.set_room(found.room, cx);
@@ -221,6 +226,7 @@ impl Browser {
                     app.settings.moved(&moves);
                     cx.global_mut::<jobs::Jobs>().follow(&moves);
                     routines::moved(&moves, cx);
+                    cx.global_mut::<run::Runs>().follow(&moves);
                 }
                 if app.settings.known != found.known || !found.moved.is_empty() {
                     app.settings.known = found.known;
@@ -285,13 +291,24 @@ impl Browser {
     }
     /// Work out Most Used, unless someone is pointing at it.
     fn settle_used(&mut self) {
-        let l = &self.settings.layout;
-        if !self.custom.hovered {
-            let places = l.most_used(&self.custom.missing);
-            self.custom.used = places.into_iter().map(|p| p.path).collect()
+        if self.custom.hovered {
+            return;
         }
+        let stale = self.custom.used_dirty
+            || self
+                .custom
+                .used_at
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60));
+        if !stale {
+            return;
+        }
+        let l = &self.settings.layout;
+        let places = l.most_used(&self.custom.missing);
+        self.custom.used = places.into_iter().map(|p| p.path).collect();
+        self.custom.used_dirty = false;
+        self.custom.used_at = Some(Instant::now());
     }
-    pub(super) fn places_in(&self, s: &Section) -> Vec<Place> {
+    fn places_in(&self, s: &Section) -> Vec<Place> {
         if s.id != MOST_USED {
             return s.items.clone();
         }
@@ -355,10 +372,7 @@ impl Browser {
             None if t.theme.modern && !self.front => theme::Look::legible(t.side_soft, under, ink),
             None if chosen && !t.theme.modern => ink,
             None if chosen => theme::Look::legible(t.side_icon, under, ink),
-            None if t.theme.chrome.gray_disks && automatic(&place.path) => Rgba {
-                a: t.side_ink.a * 0.6,
-                ..t.side_ink
-            },
+            None if t.theme.chrome.gray_disks && automatic(&place.path) => t.side_soft,
             None => t.side_icon,
         };
         let symbol = place.symbol(disks);
@@ -654,7 +668,9 @@ impl Browser {
             .overflow_y_scroll()
             .px(px(if t.theme.compact { 8. } else { 10. }))
             .pb(px(12.));
-        let mut first = true;
+        let projects = self.project_sidebar(row_height, cx);
+        let mut first = projects.is_none();
+        list = list.children(projects);
         for s in l.sections.iter().filter(|s| !s.hidden) {
             let mut places = self.places_in(s);
             places.retain(|p| {
@@ -975,13 +991,14 @@ fn moves<T: Clone + 'static>(
     );
 }
 /// A symbol picked on a newer macOS may not exist here; then it is a folder.
-pub(super) fn plain_icon(name: &str, size: f32, color: Rgba) -> Div {
-    let known = platform::symbol(name, size, color).is_some();
-    symbol(if known { name } else { "folder" }, size, color)
+fn plain_icon(name: &str, size: f32, color: Rgba) -> Div {
+    let picture = platform::symbol(name, size, color)
+        .or_else(|| platform::symbol("folder", size, color));
+    view::symbol_picture(picture)
 }
 // The list already provides the horizontal gutter. Selection and hover
 // should both span the entire clickable row, including its inner padding.
-pub(super) fn sidebar_selection() -> AnyElement {
+pub fn sidebar_selection() -> AnyElement {
     let t = look();
     theme::emphasize(
         theme::plate(
@@ -994,7 +1011,7 @@ pub(super) fn sidebar_selection() -> AnyElement {
         "place-selection",
     )
 }
-pub(super) fn sidebar_corner() -> Pixels {
+pub fn sidebar_corner() -> Pixels {
     match look().theme.side.mark {
         theme::Mark::Fill { corner, .. } | theme::Mark::Outline { corner, .. } => px(corner),
         theme::Mark::Underline { .. } => px(0.),
@@ -1006,9 +1023,20 @@ fn place_icon(name: &str, size: f32, color: Rgba, under: Rgba, icons: Icons) -> 
         return plain_icon(name, size, color);
     }
     let filled = |size, color| {
-        let variant = format!("{name}.fill");
-        if platform::symbol(&variant, size, color).is_some() {
-            symbol(&variant, size, color)
+        // Avoid heap allocation for the common `"{name}.fill"` lookup.
+        let mut stack = [0u8; 64];
+        let picture = if name.len() + 5 <= stack.len() {
+            stack[..name.len()].copy_from_slice(name.as_bytes());
+            stack[name.len()..name.len() + 5].copy_from_slice(b".fill");
+            // SAFETY: `name` is valid UTF-8 and `.fill` is ASCII.
+            let variant = unsafe { std::str::from_utf8_unchecked(&stack[..name.len() + 5]) };
+            platform::symbol(variant, size, color)
+        } else {
+            let variant = format!("{name}.fill");
+            platform::symbol(&variant, size, color)
+        };
+        if picture.is_some() {
+            view::symbol_picture(picture)
         } else {
             plain_icon(name, size, color)
         }
@@ -1020,7 +1048,10 @@ fn place_icon(name: &str, size: f32, color: Rgba, under: Rgba, icons: Icons) -> 
                 .justify_center()
                 .rounded(px(corner))
                 .bg(color)
-                .child(filled(size * 0.72, theme::over(under, rgb(0xFFFFFF)))),
+                .child(filled(
+                    size * 0.72,
+                    theme::Look::legible(under, color, theme::foreground(color)),
+                )),
         )
     } else {
         filled(size, color)

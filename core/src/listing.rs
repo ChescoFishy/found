@@ -86,7 +86,11 @@ impl Entry {
     /// `None` when the file disappeared while we were looking at it.
     pub fn read(path: PathBuf) -> Option<Entry> {
         let meta = path.symlink_metadata().ok()?;
-        let name = path.file_name()?.to_string_lossy().into_owned();
+        let name = match path.file_name() {
+            Some(n) => n.to_string_lossy().into_owned(),
+            None if path == Path::new("/") && meta.is_dir() => "/".into(),
+            None => return None,
+        };
         Some(Entry::new(path, name, &meta))
     }
 
@@ -323,6 +327,8 @@ fn list_arena(
     order: Order,
 ) -> io::Result<(Box<[u8]>, Vec<ArenaEntry>)> {
     let prefix = dir_prefix(dir);
+    let cached_sizes = size::cached_children(dir);
+    let cached_access = access::dir_snapshot(dir);
     let mut arena = Vec::<u8>::new();
     let mut records = Vec::<ArenaEntry>::new();
     let mut temp_path = Vec::<u8>::new();
@@ -358,31 +364,20 @@ fn list_arena(
             }
         };
         let is_package = is_dir && name::is_package_name(name_str);
+        let os_name = std::ffi::OsStr::from_bytes(item.name);
         let (size, size_estimated) = if is_dir {
-            if size::has_cached() {
-                temp_path.clear();
-                temp_path.extend_from_slice(&prefix);
-                temp_path.extend_from_slice(item.name);
-                let p = Path::new(std::ffi::OsStr::from_bytes(&temp_path));
-                match size::cached_info(p) {
-                    Some(m) => (m.bytes as i64, m.estimated),
-                    None => (-1, false),
-                }
-            } else {
-                (-1, false)
+            match cached_sizes.as_ref().and_then(|m| m.get(os_name)) {
+                Some(m) => (m.bytes.min(i64::MAX as u64) as i64, m.estimated),
+                None => (-1, false),
             }
         } else {
-            (item.size as i64, false)
+            (item.size.min(i64::MAX as u64) as i64, false)
         };
-        let stats = if access::has_any() {
-            temp_path.clear();
-            temp_path.extend_from_slice(&prefix);
-            temp_path.extend_from_slice(item.name);
-            let p = Path::new(std::ffi::OsStr::from_bytes(&temp_path));
-            access::get(p).unwrap_or_default()
-        } else {
-            access::Stats::default()
-        };
+        let stats = cached_access
+            .as_ref()
+            .and_then(|m| m.get(os_name))
+            .copied()
+            .unwrap_or_default();
         let key = name::sort_key(name_str);
         let ext_off = ext_offset(item.name);
 
@@ -421,9 +416,14 @@ fn list_arena(
             SortBy::Modified => a.modified.cmp(&b.modified),
             SortBy::Created => a.created.cmp(&b.created),
             SortBy::Size => a.size.cmp(&b.size),
-            SortBy::Kind => (!a.is_folder()).cmp(&(!b.is_folder())).then_with(|| {
-                cmp_ext_ignore_ascii_case(a.extension_bytes(&arena), b.extension_bytes(&arena))
-            }),
+            SortBy::Kind => match (a.is_folder(), b.is_folder()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                (false, false) => {
+                    cmp_ext_ignore_ascii_case(a.extension_bytes(&arena), b.extension_bytes(&arena))
+                }
+            },
             SortBy::Accessed => a.accessed.cmp(&b.accessed),
             SortBy::Opens => a.opens.cmp(&b.opens).then_with(|| a.accessed.cmp(&b.accessed)),
         };
@@ -454,9 +454,14 @@ pub fn sort(entries: &mut [Entry], order: Order) {
             SortBy::Modified => a.modified.cmp(&b.modified),
             SortBy::Created => a.created.cmp(&b.created),
             SortBy::Size => a.size.cmp(&b.size),
-            SortBy::Kind => (!a.is_folder()).cmp(&(!b.is_folder())).then_with(|| {
-                cmp_ext_ignore_ascii_case(a.extension_bytes(), b.extension_bytes())
-            }),
+            SortBy::Kind => match (a.is_folder(), b.is_folder()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                (false, false) => {
+                    cmp_ext_ignore_ascii_case(a.extension_bytes(), b.extension_bytes())
+                }
+            },
             SortBy::Accessed => a.accessed.cmp(&b.accessed),
             SortBy::Opens => a.opens.cmp(&b.opens).then_with(|| a.accessed.cmp(&b.accessed)),
         };
@@ -701,6 +706,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(names(&by_opens), ["b.txt", "c.txt", "a.txt"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn root_entry_can_be_read_and_kind_sort_ignores_folder_dots() {
+        let root = Entry::read(PathBuf::from("/")).expect("root directory should be readable");
+        assert!(root.is_dir);
+        assert_eq!(root.path, Path::new("/"));
+
+        let dir = sys::test_dir("kind-folder-dots");
+        fs::create_dir(dir.join("alpha.zz")).unwrap();
+        fs::create_dir(dir.join("beta.aa")).unwrap();
+        fs::create_dir(dir.join("gamma")).unwrap();
+
+        let entries = list(
+            &dir,
+            false,
+            Order { by: SortBy::Kind, ascending: true, folders_first: true },
+        )
+        .unwrap();
+        assert_eq!(names(&entries), ["alpha.zz", "beta.aa", "gamma"]);
         fs::remove_dir_all(dir).unwrap();
     }
 }

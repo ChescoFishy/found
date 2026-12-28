@@ -31,13 +31,12 @@ pub enum BatchMode {
     },
 }
 
-#[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RenameConflict {
-    None = 0,
-    InvalidName = 1,
-    DuplicateTarget = 2,
-    AlreadyExists = 3,
+    None,
+    InvalidName,
+    DuplicateTarget,
+    AlreadyExists,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +59,8 @@ pub fn plan(items: &[(PathBuf, bool)], mode: &BatchMode) -> Vec<PlannedRename> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let new_name = compute_name(&old_name, *is_dir, index, mode);
-        let invalid = new_name.is_empty()
+        let invalid = from.file_name().is_none()
+            || new_name.is_empty()
             || new_name == "."
             || new_name == ".."
             || new_name.contains('/')
@@ -82,16 +82,22 @@ pub fn plan(items: &[(PathBuf, bool)], mode: &BatchMode) -> Vec<PlannedRename> {
 
     // Step 2: catch duplicate destinations within the same parent folder
     // (folded for case-insensitivity, matching macOS APFS default).
-    let mut target_counts: HashMap<(PathBuf, String), usize> = HashMap::with_capacity(planned.len());
+    let mut target_keys: Vec<Option<(PathBuf, String)>> = Vec::with_capacity(planned.len());
+    let mut target_counts: HashMap<&(PathBuf, String), usize> = HashMap::with_capacity(planned.len());
     for item in &planned {
         if item.conflict != RenameConflict::None {
-            continue;
+            target_keys.push(None);
+        } else {
+            target_keys.push(Some(same_file_key(&item.to)));
         }
-        let key = same_file_key(&item.to);
+    }
+    for key in target_keys.iter().flatten() {
         *target_counts.entry(key).or_insert(0) += 1;
     }
-    for item in &mut planned {
-        if item.conflict == RenameConflict::None && target_counts[&same_file_key(&item.to)] > 1 {
+    for (item, key) in planned.iter_mut().zip(&target_keys) {
+        if item.conflict == RenameConflict::None
+            && key.as_ref().is_some_and(|k| target_counts[k] > 1)
+        {
             item.conflict = RenameConflict::DuplicateTarget;
         }
     }
@@ -102,22 +108,23 @@ pub fn plan(items: &[(PathBuf, bool)], mode: &BatchMode) -> Vec<PlannedRename> {
     let mut vacating_keys: HashSet<(PathBuf, String)> = HashSet::new();
     for item in &planned {
         if !item.unchanged && item.conflict == RenameConflict::None {
-            vacating_keys.insert(same_file_key(&item.from));
             if let Ok(meta) = item.from.symlink_metadata() {
                 vacating_ids.insert(sys::file_id(&meta));
+            } else {
+                vacating_keys.insert(same_file_key(&item.from));
             }
         }
     }
 
     // Step 4: check for collisions with existing files on disk that are NOT vacating.
-    for item in &mut planned {
+    for (item, key) in planned.iter_mut().zip(&target_keys) {
         if item.unchanged || item.conflict != RenameConflict::None {
             continue;
         }
         if let Ok(dest_meta) = item.to.symlink_metadata() {
             let dest_id = sys::file_id(&dest_meta);
             let is_vacated = vacating_ids.contains(&dest_id)
-                || vacating_keys.contains(&same_file_key(&item.to));
+                || key.as_ref().is_some_and(|k| vacating_keys.contains(k));
             if !is_vacated {
                 item.conflict = RenameConflict::AlreadyExists;
             }
@@ -140,26 +147,21 @@ pub fn apply(pairs: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBuf)>, (P
         return Ok(Vec::new());
     }
 
-    // Pre-validate targets are well-formed and unique.
-    let mut seen_targets: HashSet<(PathBuf, String)> = HashSet::with_capacity(changing.len());
+    // Pre-validate targets are well-formed and unique; reuse the set to find overlapping sources.
+    let mut target_keys: HashSet<(PathBuf, String)> = HashSet::with_capacity(changing.len());
     for (_, to) in &changing {
         let bad = to
             .file_name()
             .and_then(|n| n.to_str())
-            .map_or(true, |s| s.is_empty() || s == "." || s == ".." || s.contains('/'));
+            .map_or(true, |s| {
+                s.is_empty() || s == "." || s == ".." || s.contains('/') || s.contains('\0')
+            });
         if bad {
             return Err((to.clone(), io::ErrorKind::InvalidInput.into()));
         }
-        if !seen_targets.insert(same_file_key(to)) {
+        if !target_keys.insert(same_file_key(to)) {
             return Err((to.clone(), io::ErrorKind::AlreadyExists.into()));
         }
-    }
-
-    // Any source whose slot (or file_id) is also a target of this batch must
-    // move aside to a unique temporary path first so Phase 2 is strictly exclusive.
-    let mut target_keys: HashSet<(PathBuf, String)> = HashSet::with_capacity(changing.len());
-    for (_, to) in &changing {
-        target_keys.insert(same_file_key(to));
     }
 
     let mut phase2: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(changing.len());
@@ -445,6 +447,15 @@ mod tests {
         );
         assert_eq!(bad[0].conflict, RenameConflict::InvalidName);
 
+        let root = plan(
+            &[(PathBuf::from("/"), true)],
+            &BatchMode::Add { text: "x".into(), after_name: true },
+        );
+        assert_eq!(root[0].conflict, RenameConflict::InvalidName);
+
+        let nul = apply(&[(dir.join("y.txt"), dir.join("bad\0name"))]);
+        assert!(nul.is_err());
+
         let slash = plan(
             &[(dir.join("y.txt"), false)],
             &BatchMode::Add { text: "a/b".into(), after_name: false },
@@ -477,9 +488,9 @@ mod tests {
 
     #[test]
     fn accents_make_different_names() {
-        let dir = crate::sys::test_dir("accents");
+        let dir = sys::test_dir("accents");
         for name in ["1-año.txt", "2-ano.txt"] {
-            std::fs::write(dir.join(name), name).unwrap();
+            fs::write(dir.join(name), name).unwrap();
         }
         let items = [(dir.join("1-año.txt"), false), (dir.join("2-ano.txt"), false)];
         let pairs = [
@@ -487,8 +498,8 @@ mod tests {
             (items[1].0.clone(), dir.join("ano.txt")),
         ];
         apply(&pairs).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("año.txt")).unwrap(), "1-año.txt");
-        assert_eq!(std::fs::read_to_string(dir.join("ano.txt")).unwrap(), "2-ano.txt");
-        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("año.txt")).unwrap(), "1-año.txt");
+        assert_eq!(fs::read_to_string(dir.join("ano.txt")).unwrap(), "2-ano.txt");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

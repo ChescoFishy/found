@@ -16,7 +16,8 @@ trap 'rm -rf "$said"' EXIT
 task() {
     local name="$1" folder="$2" steps=()
     shift 2
-    if [[ "${1:-}" == --size ]]; then steps=(--size "$2"); shift 2; fi
+    if [[ "${1:-}" == --git ]]; then steps=(--git); shift; fi
+    if [[ "${1:-}" == --size ]]; then steps+=(--size "$2"); shift 2; fi
     [[ "$name" == *"$only"* ]] || return 0
     for step in "$@"; do steps+=(--do "$step"); done
     while (($(jobs -rp | wc -l) >= 4)); do sleep 0.05; done
@@ -207,6 +208,20 @@ task "a routine pauses without its folder" Downloads "${hand[@]}" "run:Create Ro
     'expect:says "The routine for invoice-*.pdf is paused. The folder “Invoices” is not there."' \
     go:Downloads save:Downloads/invoice-0096.pdf "${arrive[@]}" select:invoice-0096.pdf \
     key:cmd-z wait:300 "${arrive[@]}" "$one"
+# Commands of a project. Only these really run something.
+FOUND_SNAP_RUNS=1 task "run and stop a project" $orbit menu:Run 'expect:panel "Set Up Run and Build"' \
+    key:cmd-a "type:echo here; sleep 20" key:enter wait:200 'expect:panel ""' 'offered:!Stop' \
+    select:src menu:Run wait:900 offered:Stop go:$orbit/src offered:Stop go:Downloads 'offered:!Stop' \
+    go:$orbit menu:Stop wait:900 'offered:!Stop' "offered:Show Output"
+FOUND_SNAP_RUNS=1 task "a build that fails says so" $orbit menu:Build key:cmd-a "type:exit 3" \
+    key:enter wait:200 menu:Build wait:1500 'expect:built' 'offered:!Stop'
+FOUND_SNAP_RUNS=1 task "commands follow a renamed project" Projects select:orbit menu:Run key:cmd-a \
+    "type:sleep 20" key:enter wait:200 select:orbit key:enter key:cmd-a type:orbit2 key:enter wait:500 \
+    select:orbit2 menu:Run wait:900 'expect:panel ""' offered:Stop
+task "only what changed and back" $orbit --git wait:1500 wait:300 "run:Show Only Changes" wait:500 \
+    key:cmd-a 'expect:chosen 4' "run:Show Only Changes" wait:500 key:cmd-a 'expect:chosen 15'
+task "find what changed" $orbit --git wait:1500 wait:300 key:cmd-f 'type:git:changed lib' wait:600 \
+    key:enter 'expect:cursor "lib.rs"' key:escape 'expect:query ""'
 # A picture can be of any folder, but changes only the made-up ones.
 elsewhere="$(mktemp -d)"
 echo kept >"$elsewhere/probe"

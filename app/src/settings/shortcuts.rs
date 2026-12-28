@@ -3,7 +3,7 @@
 use super::*;
 use locale::trf;
 use theme::look;
-use view::{button, col, disabled_button, main_button, on_accent, row, symbol, tip};
+use view::{button, col, disabled_button, main_button, row, symbol, tip};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ShortcutConflict {
@@ -170,8 +170,8 @@ impl Browser {
     /// Intercepts keystrokes in the settings window while recording a hotkey,
     /// searching by key, or confirming a conflict, before GPUI's keymap or
     /// macOS menus act on them.
-    pub fn record_shortcut(&mut self, k: &Keystroke, _w: &mut Window, cx: &mut Cx) -> bool {
-        if self.page != Some("Shortcuts") {
+    pub fn record_shortcut(&mut self, k: &Keystroke, cx: &mut Cx) -> bool {
+        if self.page != Some("Shortcuts") || !self.panel.is_empty() {
             return false;
         }
         if let Some(cmd) = self.hotkeys.recording {
@@ -253,7 +253,7 @@ impl Browser {
                         row()
                             .h(px(18.))
                             .px(px(6.))
-                            .rounded(px(4.))
+                            .rounded(theme::round(4.))
                             .bg(t.button)
                             .border_1()
                             .border_color(if key_listening { t.accent } else { t.line })
@@ -328,7 +328,7 @@ impl Browser {
                 "keyboard",
                 11.,
                 if key_listening {
-                    on_accent(&t)
+                    t.on_accent
                 } else if self.hotkeys.key_filter.is_some() {
                     t.accent_text
                 } else {
@@ -541,7 +541,7 @@ impl Browser {
                     .bg(t.hover)
                     .border_1()
                     .border_color(t.line)
-                    .child(symbol("exclamationmark.triangle.fill", 13., t.danger))
+                    .child(symbol("exclamationmark.triangle.fill", 13., t.warning))
                     .child(div().flex_1().min_w_0().text_size(px(12.)).child(msg))
                     .child(
                         button(tr("Cancel"), "Cancel Shortcut Conflict", cx)
@@ -623,6 +623,7 @@ impl Browser {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(11.))
                             .text_color(t.soft)
                             .child(status_text),

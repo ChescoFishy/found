@@ -234,6 +234,8 @@ pub struct Settings {
     pub last: Option<PathBuf>,
     pub base: Options,
     folders: HashMap<PathBuf, Patch>,
+    /// What the projects in these folders are run and built with.
+    pub commands: HashMap<PathBuf, run::Commands>,
     /// To find the folders in here again when another app moves them.
     pub known: HashMap<PathBuf, platform::identity::Identity>,
     pub everywhere: bool,
@@ -290,6 +292,7 @@ impl Default for Settings {
             last: None,
             base: Default::default(),
             folders: Default::default(),
+            commands: Default::default(),
             known: Default::default(),
             everywhere: false,
             density: 0,
@@ -341,7 +344,7 @@ impl Views {
         relocate(&mut self.folders, moves)
     }
 }
-fn relocate(folders: &mut HashMap<PathBuf, Patch>, moves: &load::Moves) {
+fn relocate<T: Default>(folders: &mut HashMap<PathBuf, T>, moves: &load::Moves) {
     // A destination in a swap is itself moving out of the way.
     let mut changed = vec![];
     folders.retain(|path, patch| {
@@ -455,8 +458,12 @@ impl Settings {
         folder.unwrap_or_else(home)
     }
     fn inherited(&self, path: &Path, own: bool) -> Options {
+        if self.folders.is_empty() {
+            return self.base;
+        }
         let mut o = self.base;
-        for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let ancestors: smallvec::SmallVec<[&Path; 16]> = path.ancestors().collect();
+        for ancestor in ancestors.into_iter().rev() {
             let Some(p) = self.folders.get(ancestor) else {
                 continue;
             };
@@ -477,6 +484,7 @@ impl Settings {
     pub fn moved(&mut self, moves: &load::Moves) {
         self.layout.moved(moves);
         relocate(&mut self.folders, moves);
+        relocate(&mut self.commands, moves);
         found_core::access::relocate(|path| moves.place(path));
         save_access();
     }
@@ -491,21 +499,25 @@ impl Settings {
         }
     }
     pub fn source(&self, path: &Path) -> Source {
+        if self.folders.is_empty() {
+            return Source::Global;
+        }
         for a in path.ancestors() {
             let Some(p) = self.folders.get(a) else {
                 continue;
             };
-            if p.reset {
-                return Source::Global;
-            }
             if a == path
                 && *p
                     != (Patch {
                         inside: p.inside,
+                        reset: p.reset,
                         ..Default::default()
                     })
             {
                 return Source::Own;
+            }
+            if p.reset {
+                return Source::Global;
             }
             if p.inside && a != path {
                 return Source::Enclosing(a.to_owned());
@@ -583,6 +595,7 @@ impl Settings {
         });
         menu::normalize_shortcuts(&mut self.shortcuts);
         self.dates = self.dates.min(3);
+        self.density = self.density.clamp(-1, 1);
         self.split = if self.split.is_finite() {
             self.split.clamp(0.2, 0.8)
         } else {
@@ -712,20 +725,37 @@ pub fn record_access(paths: &[PathBuf]) {
         save_access();
     }
 }
-pub fn save_access() {
-    static WRITER: std::sync::LazyLock<std::sync::mpsc::Sender<Vec<AccessEntry>>> =
-        std::sync::LazyLock::new(|| writer("access.json"));
-    let entries: Vec<_> = found_core::access::snapshot()
-        .into_iter()
-        .map(|(path, s)| AccessEntry {
-            path,
-            count: s.count,
-            last: s.last_ms,
-        })
-        .collect();
-    let _ = WRITER.send(entries);
+fn save_access() {
+    static WRITER: std::sync::LazyLock<std::sync::mpsc::Sender<()>> =
+        std::sync::LazyLock::new(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let dir = data_dir();
+                let path = dir.join("access.json");
+                let tmp = dir.join(format!("access.json.{}.tmp", std::process::id()));
+                while rx.recv().is_ok() {
+                    for _ in rx.try_iter() {}
+                    let entries: Vec<_> = found_core::access::snapshot()
+                        .into_iter()
+                        .map(|(path, s)| AccessEntry {
+                            path,
+                            count: s.count,
+                            last: s.last_ms,
+                        })
+                        .collect();
+                    let result = std::fs::create_dir_all(&dir)
+                        .and_then(|_| std::fs::write(&tmp, serde_json::to_vec(&entries)?))
+                        .and_then(|_| std::fs::rename(&tmp, &path));
+                    if let Err(e) = result {
+                        eprintln!("Cannot save access.json: {e}")
+                    }
+                }
+            });
+            tx
+        });
+    let _ = WRITER.send(());
 }
-pub fn clear_access() {
+fn clear_access() {
     found_core::access::clear();
     save_access();
 }
@@ -741,6 +771,7 @@ impl Browser {
         let prev_epoch = self.settings.access_epoch;
         self.settings = cx.global::<Settings>().clone();
         archive::set_entering(!self.settings.unpack_archives);
+        self.custom.invalidate_used();
         let access_cleared = prev_epoch != self.settings.access_epoch;
         if self.page.is_some() {
             // No files are on show there, so there are none to read again.
@@ -755,7 +786,7 @@ impl Browser {
             }
             let turned = before.mode != next.mode;
             let reordered = before.by() != next.by();
-            let next_hidden = if p.find.hidden {
+            let next_hidden = if p.find.hidden || p.find.changed || p.only_changes() {
                 listing::Hidden::All
             } else {
                 self.settings.hidden_for(next)
@@ -846,7 +877,7 @@ impl Browser {
         }
         cx.notify()
     }
-    pub fn show_zoom_bar(&mut self, cx: &mut Cx) {
+    fn show_zoom_bar(&mut self, cx: &mut Cx) {
         self.zoom_bar = Some(self.active);
         self.schedule_zoom_hide(1800, cx);
     }
@@ -874,37 +905,40 @@ impl Browser {
             return;
         }
         let scale = (1. + e.delta).clamp(0.5, 2.0);
-        if self.pane().opts.mode == 0 && self.pane().query.is_empty() {
-            if e.phase == TouchPhase::Started || self.pinch.is_none() {
-                self.pinch = Some(self.pane().opts.size);
-            }
-            let next = (self.pinch.unwrap_or(self.pane().opts.size) * scale).clamp(40., 200.);
-            self.pinch = Some(next);
+        let icons = self.pane().opts.mode == 0 && self.pane().query.is_empty();
+        if icons {
+            let prev = match self.pinch {
+                Some((true, v)) if e.phase != TouchPhase::Started => v,
+                _ => self.pane().opts.size,
+            };
+            let next = (prev * scale).clamp(40., 200.);
+            self.pinch = Some((true, next));
             let rounded = next.round();
             if self.pane().opts.size != rounded {
                 self.current().opts.size = rounded;
             }
             self.show_zoom_bar(cx);
             if e.phase == TouchPhase::Ended {
-                let final_size = self.pinch.take().unwrap_or(rounded).round();
+                let final_size = self.pinch.take().map_or(rounded, |(_, v)| v.round());
                 self.current().opts.size = final_size;
                 self.change_view(cx, |o| o.size = final_size);
                 self.schedule_zoom_hide(1800, cx);
             }
             cx.notify();
         } else {
-            if e.phase == TouchPhase::Started || self.pinch.is_none() {
-                self.pinch = Some(self.settings.zoom);
-            }
-            let next = (self.pinch.unwrap_or(self.settings.zoom) * scale).clamp(ZOOM_MIN, ZOOM_MAX);
+            let prev = match self.pinch {
+                Some((false, v)) if e.phase != TouchPhase::Started => v,
+                _ => self.settings.zoom,
+            };
+            let next = (prev * scale).clamp(ZOOM_MIN, ZOOM_MAX);
             let shown = if (next - 1.0).abs() < 0.02 { 1.0 } else { next };
-            self.pinch = Some(next);
+            self.pinch = Some((false, next));
             if (self.settings.zoom - shown).abs() > 0.001 {
                 self.settings.zoom = shown;
             }
             self.show_zoom_bar(cx);
             if e.phase == TouchPhase::Ended {
-                let final_zoom = self.pinch.take().unwrap_or(shown);
+                let final_zoom = self.pinch.take().map_or(shown, |(_, v)| v);
                 let final_zoom = if (final_zoom - 1.0).abs() < 0.03 {
                     1.0
                 } else {
@@ -964,13 +998,22 @@ impl Browser {
                 s.access_epoch = s.access_epoch.wrapping_add(1);
             }
             "Show Folder Sizes" => s.sizes = !s.sizes,
-            // One switch for hidden files: a folder says otherwise only in its
-            // own view options.
+            // One switch for hidden files: respect reset barriers and only
+            // follow ancestors whose settings actually apply inside this folder.
             "Show Hidden Files" => {
-                let own = path
-                    .ancestors()
-                    .find(|a| s.folders.get(*a).is_some_and(|p| p.hidden.is_some()))
-                    .map(Path::to_owned);
+                let mut own = None;
+                for a in path.ancestors() {
+                    let Some(p) = s.folders.get(a) else {
+                        continue;
+                    };
+                    if (a == path || p.inside) && p.hidden.is_some() {
+                        own = Some(a.to_owned());
+                        break;
+                    }
+                    if p.reset {
+                        break;
+                    }
+                }
                 if s.always_hidden == AlwaysHidden::All {
                     s.always_hidden = AlwaysHidden::Off;
                     s.base.hidden = false;
@@ -1159,8 +1202,19 @@ mod tests {
         o.mode = 2;
         s.set(b.into(), o);
         assert!(s.source(b) == Source::Own && s.exceptions(a) == 1);
-        s.folders.get_mut(b).unwrap().reset = true;
+        s.folders.insert(
+            b.into(),
+            Patch {
+                reset: true,
+                ..Default::default()
+            },
+        );
         assert!(s.source(b) == Source::Global);
+        // Customizing a reset folder gives it its own view again instead of staying Global.
+        let mut custom = s.get(b);
+        custom.mode = 2;
+        s.set(b.into(), custom);
+        assert!(s.source(b) == Source::Own);
     }
     #[::core::prelude::v1::test]
     fn settings_of_another_version_still_open() {

@@ -311,6 +311,8 @@ pub fn swap(new: &Path, app: &Path) -> Result<(), Trouble> {
         let _ = std::fs::rename(&old, app);
         return Err(refused(e));
     }
+    // Keep swap symmetric so a failed reopen can roll back via `swap(new, app)`.
+    let _ = std::fs::rename(&old, new);
     Ok(())
 }
 /// Open `app` as soon as this one has quit, and take away `folder`.

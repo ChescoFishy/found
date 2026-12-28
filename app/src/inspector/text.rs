@@ -1,6 +1,7 @@
 //! The first lines of a file, if it is text. Only a small part is ever read,
 //! and never one that is still in iCloud or waiting for someone to write it.
 use super::code::{self, Ink};
+use super::diff::Part;
 use found_core::content::Needle;
 use std::{
     io::Read,
@@ -29,6 +30,19 @@ pub struct Line {
     pub hits: Vec<Range<usize>>,
     /// Words that go on below when there is no more room, unlike code.
     flows: bool,
+    /// What became of it, where a change is on show.
+    pub part: Option<Part>,
+}
+impl Line {
+    pub fn changed(text: String, inks: Vec<(Range<usize>, Ink)>, part: Part) -> Self {
+        Self {
+            text: text.into(),
+            inks,
+            hits: vec![],
+            flows: false,
+            part: Some(part),
+        }
+    }
 }
 /// What one row shows: a line, or as much of it as fits.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +106,7 @@ impl Text {
             hits: hits(&line, wanted),
             flows: painter.flows(&line),
             text: line.into(),
+            part: None,
         });
         Some(Self {
             // Those before are gone through for their open quotes and comments.
@@ -100,6 +115,13 @@ impl Text {
             skipped,
             rows: Mutex::default(),
         })
+    }
+    pub fn of(lines: Vec<Line>, more: bool) -> Self {
+        Self {
+            lines,
+            more,
+            ..Default::default()
+        }
     }
     /// The first line with what was looked for.
     pub fn hit(&self) -> Option<usize> {
@@ -238,7 +260,7 @@ fn shorten(text: &Text) -> Start {
 }
 
 /// Tabs become spaces, and what would hide or turn the text around is shown.
-fn tidy(line: &str, most: usize) -> String {
+pub fn tidy(line: &str, most: usize) -> String {
     let mut out = String::with_capacity(line.len().min(most * 2));
     let mut wide = 0;
     for c in line.trim_end().chars() {

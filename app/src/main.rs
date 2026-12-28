@@ -26,6 +26,8 @@ mod panes;
 mod paths;
 mod platform;
 mod routines;
+mod projects;
+mod run;
 mod search;
 mod session;
 mod settings;
@@ -51,6 +53,29 @@ use std::{
 };
 use theme::HighlightExt;
 
+/// Up to three Finder tag color indices, stored inline with zero heap allocation.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct TagDots {
+    len: u8,
+    colors: [u8; 3],
+}
+impl TagDots {
+    fn slice(&self) -> &[u8] {
+        &self.colors[..self.len as usize]
+    }
+    fn contains(&self, color: usize) -> bool {
+        self.slice().contains(&(color as u8))
+    }
+    fn from_iter(iter: impl IntoIterator<Item = usize>) -> Self {
+        let mut out = Self::default();
+        for c in iter.into_iter().take(3) {
+            out.colors[out.len as usize] = c as u8;
+            out.len += 1;
+        }
+        out
+    }
+}
+
 type Cx<'a> = Context<'a, Browser>;
 struct Browser {
     tabs: Tabs,
@@ -70,6 +95,7 @@ struct Browser {
     other: Entity<input::TextInput>,
     edit: dialog::Edit,
     palette: palette::Palette,
+    projects: projects::State,
     questions: std::collections::VecDeque<(Box<operations::Question>, jobs::Then)>,
     trouble: (String, String),
     inspector: bool,
@@ -79,6 +105,9 @@ struct Browser {
     details: [inspector::Details; 2],
     custom: customize::Editor,
     hotkeys: settings::HotkeyEditor,
+    runner: run::Sheet,
+    /// What runs, as far as this window knows.
+    runs: run::Known,
     intro: intro::Intro,
     shelf: usize,
     shelf_preview: Option<Bounds<Pixels>>,
@@ -90,7 +119,7 @@ struct Browser {
     copying: u64,
     cut: HashSet<PathBuf>,
     rename_after: Option<PathBuf>,
-    tags: HashMap<PathBuf, (i64, Vec<usize>)>,
+    tags: HashMap<PathBuf, (i64, TagDots)>,
     counts: HashMap<PathBuf, files::Count>,
     icons: icons::Icons,
     /// What Quick Look shows for this window.
@@ -108,8 +137,8 @@ struct Browser {
     held: Option<(bool, Task<()>)>,
     /// Slider currently receiving arrow-key adjustments.
     active_slider: Option<view::Slider>,
-    /// Accumulator while a two-finger trackpad pinch gesture is active.
-    pinch: Option<f32>,
+    /// Accumulator `(icons_mode, value)` while a trackpad pinch gesture is active.
+    pinch: Option<(bool, f32)>,
     /// Pane showing the transient floating zoom bar.
     zoom_bar: Option<usize>,
     zoom_hide: Option<Task<()>>,
@@ -148,6 +177,7 @@ struct Browser {
 impl Browser {
     fn new(tabs: Tabs, w: &mut Window, cx: &mut Cx) -> Self {
         let mut app = Self::with_page(tabs, None, w, cx);
+        app.observe_projects(cx);
         app.load_tab(app.tabs.index, cx);
         app
     }
@@ -165,10 +195,19 @@ impl Browser {
         }
         cx.observe_window_activation(w, |app, w, cx| {
             if w.is_window_active() {
+                if app.page.is_none() {
+                    projects::on_activation(cx);
+                    for p in &app.panes {
+                        projects::visit(p.path(), cx)
+                    }
+                }
                 app.check_clip(cx);
                 app.scan_places(cx);
-            } else if app.hotkeys.is_recording() {
-                app.hotkeys.cancel();
+            } else {
+                app.pinch = None;
+                if app.hotkeys.is_recording() {
+                    app.hotkeys.cancel();
+                }
             }
             cx.notify()
         })
@@ -195,6 +234,8 @@ impl Browser {
             .detach();
         cx.observe_global::<routines::Routines>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<run::Runs>(|app, cx| app.runs_changed(cx))
+            .detach();
         cx.observe_window_bounds(w, |app, w, cx| app.placed(w, cx))
             .detach();
         cx.observe_window_appearance(w, |_, _, cx| {
@@ -210,6 +251,8 @@ impl Browser {
             page,
             custom: customize::Editor::new(&settings.layout),
             hotkeys: Default::default(),
+            runner: Default::default(),
+            runs: cx.global::<run::Runs>().known(),
             intro: Default::default(),
             split: settings.split,
             settings,
@@ -222,6 +265,7 @@ impl Browser {
             other,
             edit: Default::default(),
             palette: Default::default(),
+            projects: Default::default(),
             questions: Default::default(),
             trouble: Default::default(),
             inspector: false,
@@ -280,7 +324,7 @@ impl Browser {
                     return;
                 }
                 let handled = this
-                    .update(cx, |app, cx| app.record_shortcut(&e.keystroke, w, cx))
+                    .update(cx, |app, cx| app.record_shortcut(&e.keystroke, cx))
                     .unwrap_or(false);
                 if handled {
                     cx.stop_propagation();
@@ -305,20 +349,39 @@ fn undoable(cx: &App) -> (bool, bool) {
     let jobs = cx.global::<jobs::Jobs>();
     (jobs.can(false), jobs.can(true))
 }
+fn home_dir() -> &'static Path {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/".into())
+    })
+}
 fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/".into())
+    home_dir().to_path_buf()
 }
 fn name(p: &Path) -> String {
     p.file_name()
         .map(|s| s.to_string_lossy().replace(':', "/"))
         .unwrap_or_else(|| "Macintosh HD".into())
 }
+fn entry_name(e: &Entry) -> std::borrow::Cow<'_, str> {
+    if e.name.contains(':') {
+        std::borrow::Cow::Owned(e.name.replace(':', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(&e.name)
+    }
+}
 fn launch(tabs: Tabs, cx: &mut App) {
-    launch_and(tabs, None, cx);
+    launch_with(tabs, None, None, cx);
 }
 fn launch_and(tabs: Tabs, cmd: Option<&'static str>, cx: &mut App) {
+    launch_with(tabs, cmd, None, cx);
+}
+fn launch_selecting(tabs: Tabs, file: PathBuf, cx: &mut App) {
+    launch_with(tabs, None, Some(file), cx);
+}
+fn launch_with(tabs: Tabs, cmd: Option<&'static str>, select: Option<PathBuf>, cx: &mut App) {
     let bounds = match tabs.place {
         Some([x, y, width, height]) => {
             Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
@@ -340,6 +403,11 @@ fn launch_and(tabs: Tabs, cmd: Option<&'static str>, cx: &mut App) {
         move |w, cx| {
             cx.new(|cx| {
                 let mut app = Browser::new(tabs, w, cx);
+                if let Some(file) = select {
+                    let p = app.current();
+                    p.selected = HashSet::from([file]).into();
+                    p.reveal = true;
+                }
                 if let Some(cmd) = cmd {
                     app.run(cmd, w, cx);
                 }
@@ -384,6 +452,7 @@ fn main() {
         cx.set_global(session::Shelf::default());
         cx.set_global(session::Windows::default());
         cx.set_global(jobs::Jobs::default());
+        cx.set_global(run::Runs::default());
         cx.set_global(update::Updates::default());
         cx.background_executor()
             .spawn(async { archive::tidy_up() })
@@ -399,40 +468,70 @@ fn main() {
                 Tabs::read()
             };
             // The welcome comes first, and opens them when it is over.
-            let greet = settings.welcome.is_some();
-            if windows.is_empty() && (!greet || explicit.is_some()) {
-                windows.push(Tabs::new(
-                    explicit.unwrap_or_else(|| settings.first_folder()),
-                ))
+            let greet = settings.welcome.is_some() && explicit.is_none();
+            let mut open_file = None;
+            if windows.is_empty() && !greet {
+                let first = match explicit {
+                    Some(path) if path.is_file() => {
+                        let parent = path
+                            .parent()
+                            .map_or_else(|| settings.first_folder(), Path::to_owned);
+                        open_file = Some(path);
+                        parent
+                    }
+                    Some(path) => path,
+                    None => settings.first_folder(),
+                };
+                windows.push(Tabs::new(first))
             }
-            (settings, windows, greet)
+            (settings, windows, greet, open_file, projects::read_preferences())
         });
         cx.spawn(async move |cx| {
-            let (settings, windows, greet) = data.await;
+            let (settings, windows, greet, open_file, prefs) = data.await;
             cx.update(|cx| {
                 settings.appearance.tell(cx);
                 cx.set_global(settings);
+                projects::start(prefs, cx);
                 menu::install(cx);
                 update::start(cx);
                 routines::start(cx);
                 if greet {
                     return intro::open(Some(windows), cx);
                 }
-                for tabs in windows {
-                    launch(tabs, cx)
+                for (idx, tabs) in windows.into_iter().enumerate() {
+                    if idx == 0
+                        && let Some(file) = open_file.clone()
+                    {
+                        launch_selecting(tabs, file, cx)
+                    } else {
+                        launch(tabs, cx)
+                    }
                 }
             });
             while let Ok(path) = asks.recv().await {
-                let path = cx
+                let (path, is_file) = cx
                     .background_executor()
-                    .spawn(async move { platform::stored(path) })
+                    .spawn(async move {
+                        let path = platform::stored(path);
+                        let is_file = path.is_file();
+                        (path, is_file)
+                    })
                     .await;
                 cx.update(|cx| {
-                    let tabs = Tabs::new(path);
-                    if let Some(waiting) = &mut cx.global_mut::<session::Windows>().waiting {
-                        waiting.push(tabs);
+                    if is_file && let Some(parent) = path.parent() {
+                        let tabs = Tabs::new(parent.to_owned());
+                        if let Some(waiting) = &mut cx.global_mut::<session::Windows>().waiting {
+                            waiting.push(tabs);
+                        } else {
+                            launch_selecting(tabs, path, cx)
+                        }
                     } else {
-                        launch(tabs, cx)
+                        let tabs = Tabs::new(path);
+                        if let Some(waiting) = &mut cx.global_mut::<session::Windows>().waiting {
+                            waiting.push(tabs);
+                        } else {
+                            launch(tabs, cx)
+                        }
                     }
                 })
             }
@@ -441,6 +540,7 @@ fn main() {
         cx.on_app_quit(|cx| {
             cx.global_mut::<session::Windows>().quitting = true;
             archive::clean_up();
+            cx.global_mut::<run::Runs>().end_all();
             async {}
         })
         .detach();

@@ -114,7 +114,8 @@ impl Browser {
             if over {
                 let free = self.grab.is_none() && !cx.has_active_drag();
                 self.swipe = (free && platform::swipes_between_pages())
-                    .then(|| Swipe::new(i, self.panes[i].leads()))
+                    .then(|| self.panes.get(i).map(|p| Swipe::new(i, p.leads())))
+                    .flatten()
             } else if self.swipe.is_some_and(|s| s.pane == i) {
                 self.swipe = None
             }
@@ -161,7 +162,7 @@ impl Browser {
         let (forward, part) = swipe.going().filter(|(_, part)| *part > 0.)?;
         let t = look();
         let (back, ink) = if part >= 1. {
-            (t.accent, view::on_accent(&t))
+            (t.accent, t.on_accent)
         } else {
             (t.panel, t.soft)
         };

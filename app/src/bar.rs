@@ -13,7 +13,7 @@ struct Step {
 /// Starts at your home folder or the disk, whichever is closer. Reads nothing:
 /// some of these folders make macOS ask you first.
 fn steps(path: &Path) -> Vec<Step> {
-    let home = home();
+    let home = home_dir();
     let mut steps = vec![];
     for folder in path.ancestors() {
         let (name, symbol) = if folder == home {
@@ -148,11 +148,26 @@ impl Browser {
         let undo_width = undo.as_ref().map_or(0., |title| {
             text_width(title, b.size, FontWeight::MEDIUM, &t, w) + UNDO_PAD * 2. + 10.
         });
+        let tools = (!editing)
+            .then(|| self.run_tools(i, b.size, w, cx))
+            .flatten();
+        let tools = tools.filter(|_| !alone);
+        let tools_width = tools.as_ref().map_or(0., |tools| tools.width + 10.);
         // What was done says more than the word on the button.
         let small = undo.is_some() && alone && words + undo_width + 12. > inner;
         let undo_width = if small { 34. } else { undo_width };
+        let spare = inner - paste_width - if slider && !stacked { 100. } else { 0. } - 142.;
+        let branch = (!editing && !alone && spare >= 24.)
+            .then(|| self.git_strip(i, spare, b.size, w, cx))
+            .flatten();
+        let (branch, branch_width) = match branch {
+            Some((strip, width)) => (Some(strip), width + 10.),
+            None => (None, 0.),
+        };
         let fixed = if alone { 0. } else { 32. }
+            + branch_width
             + paste_width
+            + tools_width
             + if stacked { 0. } else { undo_width }
             + if slider { 100. } else { 0. };
         let available = inner - fixed - 12.;
@@ -167,7 +182,7 @@ impl Browser {
         };
         let status = status.filter(|_| words > 0.);
         let room = if stacked {
-            inner - 32. - paste_width
+            inner - 32. - branch_width - paste_width - tools_width
         } else if status.is_some() {
             available - words
         } else {
@@ -237,7 +252,9 @@ impl Browser {
                         .map(|m| if b.top { m.bottom_0() } else { m.top_0() }),
                 )
             })
+            .children(branch)
             .child(left)
+            .when_some(tools, |d, tools| d.child(self.run_tools_view(i, tools, cx)))
             .when_some(paste, |d, title| {
                 d.child(theme::arrive(
                     self.paste_button(i, title, wide, cx),
@@ -532,7 +549,7 @@ impl Browser {
             .aria_numeric_value(level.into())
             .aria_min_numeric_value(0.)
             .aria_max_numeric_value(theme::STEPS.into())
-            .on_a11y_action(AccessibleAction::Increment, to(level + 1))
+            .on_a11y_action(AccessibleAction::Increment, to(level.saturating_add(1)))
             .on_a11y_action(AccessibleAction::Decrement, to(level.saturating_sub(1)))
             .relative()
             .w(px(width))
@@ -649,7 +666,7 @@ impl Browser {
                             self.activate(i, cx);
                             self.panes[i].opts.size
                         } else {
-                            self.pane().opts.size
+                            return false;
                         };
                         let step = if m.shift { 2. } else { 8. };
                         let next = match key {
@@ -689,12 +706,12 @@ impl Browser {
                 }
                 true
             }
-            "escape" | "enter" if self.panel != "View Options" => {
+            "enter" => {
                 self.active_slider = None;
                 cx.notify();
                 true
             }
-            "enter" => {
+            "escape" if self.panel != "View Options" => {
                 self.active_slider = None;
                 cx.notify();
                 true
@@ -854,7 +871,8 @@ impl Browser {
                 } else {
                     locale::count(n)
                 },
-            )
+            );
+            parts.extend(self.gone_from(i, p.path()))
         } else {
             let stacked = look().theme.chrome.status_height > 0.;
             if p.width < NARROW && !stacked {
@@ -1298,7 +1316,13 @@ impl Browser {
         let one = p.selected.iter().next().filter(|_| p.selected.len() == 1);
         match (one, &p.after) {
             (Some(one), Some(level)) if level.path == *one => one.clone(),
-            (Some(one), _) if !p.query.is_empty() => one.clone(),
+            (Some(one), _) if !p.query.is_empty() => {
+                if p.chosen().next().is_some_and(|e| e.is_folder()) {
+                    one.clone()
+                } else {
+                    one.parent().unwrap_or(p.path()).to_owned()
+                }
+            }
             _ => p.path().to_owned(),
         }
     }
@@ -1358,6 +1382,18 @@ pub fn slider_part(x: Pixels, track: Bounds<Pixels>) -> f32 {
     }
 }
 pub fn text_width(text: &str, size: f32, weight: FontWeight, t: &Look, w: &Window) -> f32 {
+    use std::cell::RefCell;
+    type Entry = (u32, u32, &'static str, f32);
+    thread_local! {
+        static WIDTHS: RefCell<HashMap<String, smallvec::SmallVec<[Entry; 4]>>> = RefCell::default();
+    }
+    let key = (size.to_bits(), weight.0.to_bits(), t.theme.details);
+    if let Some(width) = WIDTHS.with_borrow(|all| {
+        all.get(text)
+            .and_then(|list| list.iter().find(|e| (e.0, e.1, e.2) == key).map(|e| e.3))
+    }) {
+        return width;
+    }
     let run = TextRun {
         len: text.len(),
         font: Font {
@@ -1369,13 +1405,22 @@ pub fn text_width(text: &str, size: f32, weight: FontWeight, t: &Look, w: &Windo
         underline: None,
         strikethrough: None,
     };
-    let text = SharedString::from(text.replace('\n', " "));
-    f32::from(
+    let shaped = SharedString::from(text.replace('\n', " "));
+    let width = f32::from(
         w.text_system()
-            .shape_line(text, px(size), &[run], None)
+            .shape_line(shaped, px(size), &[run], None)
             .width,
     )
-    .ceil()
+    .ceil();
+    WIDTHS.with_borrow_mut(|all| {
+        if all.len() >= 1024 {
+            all.clear();
+        }
+        all.entry(text.to_owned())
+            .or_default()
+            .push((key.0, key.1, key.2, width));
+    });
+    width
 }
 
 #[cfg(test)]

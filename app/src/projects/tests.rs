@@ -1,0 +1,293 @@
+use super::*;
+use git::{command, output};
+
+pub(super) struct Fixture(pub PathBuf);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Fixture {
+    pub fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("found git test {} {n}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+    pub fn init(&self) -> PathBuf {
+        let root = self.0.join("checkout");
+        fs::create_dir(&root).unwrap();
+        run(&root, &["init", "-b", "main"]);
+        run(&root, &["config", "user.email", "test@example.invalid"]);
+        run(&root, &["config", "user.name", "Test"]);
+        run(&root, &["config", "commit.gpgsign", "false"]);
+        run(&root, &["config", "core.hooksPath", "/dev/null"]);
+        fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        fs::write(root.join("hello world"), "before\n").unwrap();
+        run(&root, &["add", "."]);
+        run(&root, &["commit", "-m", "start"]);
+        root
+    }
+}
+pub(super) fn run(root: &Path, args: &[&str]) {
+    output(command(root).args(args)).unwrap();
+}
+pub(super) fn inspect(root: &Path) -> Repo {
+    git::inspect(root, git::common(root).unwrap()).unwrap()
+}
+
+#[::core::prelude::v1::test]
+fn groups_linked_worktrees_and_distinguishes_other_clones() {
+    let f = Fixture::new();
+    let root = f.init();
+    let linked = f.0.join("linked tree");
+    git::add(&root, "feature/one", Some("main"), &linked).unwrap();
+    let repo = inspect(&linked);
+    assert_eq!(repo.id, git::common(&root).unwrap());
+    assert_eq!(repo.trees.len(), 2);
+    assert_eq!(repo.trees[1].branch, "feature/one");
+    assert_eq!(repo.trees[1].root, linked);
+    let other = f.0.join("clone");
+    actions::clone_repo(root.to_str().unwrap(), &other).unwrap();
+    assert_ne!(inspect(&other).id, repo.id);
+    let (send, rx) = mpsc::channel();
+    let (tx, events) = async_channel::unbounded();
+    send.send(Request::Scan(1, vec![f.0.clone()], vec![linked]))
+        .unwrap();
+    drop(send);
+    worker(rx, tx);
+    assert_eq!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| matches!(e, Event::Found(_)))
+            .count(),
+        2
+    );
+}
+
+#[::core::prelude::v1::test]
+fn removal_checks_current_disk_state_including_ignored_files_and_locks() {
+    let f = Fixture::new();
+    let root = f.init();
+    let linked = f.0.join("linked");
+    let id = git::common(&root).unwrap();
+    git::add(&root, "second", Some("HEAD"), &linked).unwrap();
+    assert!(git::remove(&root, &id).is_err());
+    assert!(git::remove(&linked, &f.0).is_err());
+    for file in ["untracked", ".env"] {
+        fs::write(linked.join(file), "contents").unwrap();
+        assert!(git::remove(&linked, &id).is_err());
+        assert!(linked.join(file).exists());
+        fs::remove_file(linked.join(file)).unwrap();
+    }
+    fs::write(linked.join("hello world"), "changed").unwrap();
+    assert!(git::remove(&linked, &id).is_err());
+    run(&linked, &["restore", "hello world"]);
+    output(command(&id).args(["worktree", "lock", "--"]).arg(&linked)).unwrap();
+    assert!(git::remove(&linked, &id).is_err());
+    output(command(&id).args(["worktree", "unlock", "--"]).arg(&linked)).unwrap();
+    git::remove(&linked, &id).unwrap();
+    assert!(!linked.exists());
+    assert!(root.exists());
+    git::add(&root, "second", None, &linked).unwrap();
+    let moved = f.0.join("moved");
+    output(
+        command(&id)
+            .args(["worktree", "move", "--"])
+            .arg(&linked)
+            .arg(&moved),
+    )
+    .unwrap();
+    assert_eq!(inspect(&root).trees[1].root, moved);
+    run(&moved, &["switch", "--detach"]);
+    assert!(inspect(&root).trees[1].detached);
+    assert!(git::remove(&moved, &id).is_err());
+    fs::remove_dir_all(&moved).unwrap();
+    assert!(inspect(&root).trees[1].missing);
+}
+
+#[::core::prelude::v1::test]
+fn changes_and_diffs_keep_literal_paths_and_both_versions_of_a_rename() {
+    let f = Fixture::new();
+    let root = f.init();
+    let renamed = "src/name\nwith [glob]";
+    fs::create_dir(root.join("src")).unwrap();
+    run(&root, &["mv", "hello world", renamed]);
+    let repo = inspect(&root);
+    let tree = &repo.trees[0];
+    let change = &tree.changes[0];
+    assert_eq!(change.code, "R.");
+    assert_eq!(change.from.as_deref(), Some(Path::new("hello world")));
+    assert_eq!(change.file, Path::new(renamed));
+    assert_eq!(tree.mark(&root.join("src")), Some("●"));
+    assert_eq!(tree.mark(&root.join(renamed)), Some("R"));
+    assert!(git::diff(&root, change).unwrap().contains("rename from"));
+    fs::write(root.join(renamed), "after\n").unwrap();
+    assert!(git::diff(&root, change).unwrap().contains("+after"));
+    let files = vec![PathBuf::from(renamed), "hello world".into()];
+    git::stage(&root, &files, false).unwrap();
+    git::stage(&root, &files, true).unwrap();
+    let literal = root.join(":(glob)*");
+    fs::write(&literal, "x").unwrap();
+    fs::write(root.join("extra"), "another").unwrap();
+    git::stage(&root, std::slice::from_ref(&literal), true).unwrap();
+    let repo = inspect(&root);
+    assert_eq!(repo.trees[0].mark(&literal), Some("A"));
+    assert_eq!(repo.trees[0].mark(&root.join("extra")), Some("?"));
+    git::stage(&root, &[literal], false).unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn discovery_skips_build_trees_symlinks_and_nested_git_internals() {
+    let f = Fixture::new();
+    let root = f.init();
+    fs::create_dir_all(root.join("nested/.git")).unwrap();
+    fs::create_dir_all(f.0.join("node_modules/library/.git")).unwrap();
+    std::os::unix::fs::symlink(&root, f.0.join("alias")).unwrap();
+    assert_eq!(discover(vec![f.0.clone()]), (vec![root], false));
+}
+
+#[::core::prelude::v1::test]
+fn creation_refuses_duplicates_invalid_branches_and_env_overwrites() {
+    let f = Fixture::new();
+    let root = f.init();
+    let linked = f.0.join("work");
+    for name in ["-b", "../other", "bad name", "@{-1}"] {
+        assert!(git::add(&root, name, Some("HEAD"), &linked).is_err());
+    }
+    assert!(git::add(&root, "main", None, &linked).is_err());
+    git::add(&root, "work", Some("HEAD"), &linked).unwrap();
+    assert!(git::add(&root, "extra", Some("HEAD"), &linked).is_err());
+    fs::write(root.join(".env"), "first").unwrap();
+    actions::copy_env(&root, &linked).unwrap();
+    fs::write(root.join(".env"), "second").unwrap();
+    assert!(actions::copy_env(&root, &linked).is_err());
+    assert_eq!(fs::read_to_string(linked.join(".env")).unwrap(), "first");
+}
+
+#[::core::prelude::v1::test]
+fn remote_links_exclude_credentials_queries_and_local_schemes() {
+    for raw in [
+        "https://user:token@example.org/team/r.git?secret=1#other",
+        "git@example.org:team/r.git",
+        "ssh://git@example.org/team/r.git",
+    ] {
+        assert_eq!(
+            git::web_url(raw).as_deref(),
+            Some("https://example.org/team/r")
+        );
+    }
+    assert!(git::web_url("file:///tmp/repo").is_none());
+    assert!(git::web_url("custom://example.org/app").is_none());
+}
+
+#[::core::prelude::v1::test]
+fn status_parser_handles_divergence_and_conflicts() {
+    let mut tree = Tree::default();
+    git::changes(
+        &mut tree,
+        b"# branch.ab +12 -7\0u UU N... 100644 100644 100644 100644 a b c path with spaces\0",
+    );
+    assert_eq!((tree.ahead, tree.behind), (12, 7));
+    assert_eq!(tree.changes[0].file, Path::new("path with spaces"));
+    assert_eq!(tree.changes[0].code, "UU");
+}
+
+#[::core::prelude::v1::test]
+fn empty_repository_can_stage_and_unstage_before_its_first_commit() {
+    let f = Fixture::new();
+    run(&f.0, &["init", "-b", "main"]);
+    let file = f.0.join("new file");
+    fs::write(&file, "new").unwrap();
+    git::stage(&f.0, std::slice::from_ref(&file), true).unwrap();
+    assert_eq!(inspect(&f.0).trees[0].mark(&file), Some("A"));
+    git::stage(&f.0, std::slice::from_ref(&file), false).unwrap();
+    assert_eq!(inspect(&f.0).trees[0].mark(&file), Some("?"));
+    assert!(file.exists());
+}
+
+#[::core::prelude::v1::test]
+fn project_settings_and_status_survive_refresh() {
+    let f = Fixture::new();
+    let root = f.init();
+    let env = root.join(".env");
+    fs::write(&env, "test").unwrap();
+    let repo = inspect(&root);
+    let mut prefs = Preferences::default();
+    prefs.labels.insert(
+        repo.id.clone(),
+        Label {
+            group: "Samples".into(),
+            alias: "Library".into(),
+        },
+    );
+    prefs.pins.push(repo.id.clone());
+    let mut index = Index {
+        prefs: serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap(),
+        repos: vec![Arc::new(repo)],
+        ..Default::default()
+    };
+    index.sort();
+    index.reindex();
+    assert_eq!(
+        index.destinations().next(),
+        Some(("Library  /  main".into(), root.clone()))
+    );
+    let env_entry = Entry::read(env.clone()).unwrap();
+    assert_eq!(index.row_decoration(&env_entry, &root), (true, None));
+    let modified = root.join("hello world");
+    fs::write(&modified, "edited").unwrap();
+    let repo2 = inspect(&root);
+    index.repos = vec![Arc::new(repo2)];
+    index.reindex();
+    let mod_entry = Entry::read(modified).unwrap();
+    assert_eq!(index.row_decoration(&mod_entry, &root), (false, Some("M")));
+    index.prefs.decorations = false;
+    assert_eq!(index.row_decoration(&mod_entry, &root), (false, None));
+    assert_eq!(index.row_decoration(&env_entry, &root), (true, None));
+    index.prefs.dim_ignored = false;
+    assert_eq!(index.row_decoration(&env_entry, &root), (false, None));
+    assert_eq!(index.repo_state(&root), (true, false));
+    assert_eq!(
+        index.repo_state(&root.with_file_name("checkout-sibling")),
+        (false, false)
+    );
+    assert!(index.at(&root).unwrap().1.changes.len() == 1);
+    assert!(index.at(&root.with_file_name("checkout-sibling")).is_none());
+    index.prefs.excluded.insert(index.repos[0].id.clone());
+    assert_eq!(index.destinations().count(), 0);
+    assert!(index.at(&root).is_some());
+}
+
+#[::core::prelude::v1::test]
+fn local_remote_supports_switch_commit_fetch_pull_and_non_forced_push() {
+    let f = Fixture::new();
+    let root = f.init();
+    let upstream = f.0.join("remote.git");
+    output(command(&root).args(["clone", "--bare", "."]).arg(&upstream)).unwrap();
+    output(
+        command(&root)
+            .args(["remote", "add", "origin"])
+            .arg(&upstream),
+    )
+    .unwrap();
+    run(&root, &["branch", "extra"]);
+    run(&root, &["switch", "--", "extra"]);
+    assert_eq!(inspect(&root).trees[0].branch, "extra");
+    assert!(git::check_branch(&root, "main").is_err());
+    git::check_branch(&root, "extra").unwrap();
+    run(&root, &["switch", "--", "main"]);
+    run(&root, &["fetch"]);
+    run(&root, &["branch", "--set-upstream-to=origin/main", "main"]);
+    let copy = f.0.join("copy");
+    actions::clone_repo(upstream.to_str().unwrap(), &copy).unwrap();
+    fs::write(root.join("hello world"), "published to local fixture").unwrap();
+    git::stage(&root, &["hello world".into()], true).unwrap();
+    run(&root, &["commit", "-m", "local test"]);
+    assert_eq!(inspect(&root).trees[0].ahead, 1);
+    run(&root, &["push", "--no-force"]);
+    run(&copy, &["fetch"]);
+    assert_eq!(inspect(&copy).trees[0].behind, 1);
+    run(&copy, &["pull", "--ff-only"]);
+    assert_eq!(inspect(&copy).trees[0].head, inspect(&root).trees[0].head);
+}

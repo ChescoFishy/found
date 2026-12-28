@@ -73,6 +73,15 @@ impl Choices {
         }
         self
     }
+    /// The menu alone, when all there is to choose is in one submenu.
+    pub fn open_inside(mut self, w: &Window, cx: &mut Cx) {
+        if let [Line::Sub(..)] = &*self.lines
+            && let Some(Line::Sub(_, inside)) = self.lines.pop()
+        {
+            self.lines = inside
+        }
+        self.open(w, cx)
+    }
     pub fn open(mut self, w: &Window, cx: &mut Cx) {
         if matches!(self.lines.last(), Some(Line::Rule)) {
             self.lines.pop();
@@ -127,6 +136,26 @@ impl Browser {
             m.command(self, "Go to Copied Path");
         }
         m.commands(self, &["Copy Path", "Open in Terminal"]).rule();
+        if self.in_repo() {
+            m.sub(tr("Git"), |m| {
+                m.commands(
+                    self,
+                    &[
+                        projects::changed::ONLY,
+                        "Git Changes",
+                        "Git History",
+                        "New Worktree…",
+                        "Switch Branch…",
+                        "Copy Relative Path",
+                        "Open in Editor",
+                        "Open Remote",
+                    ],
+                );
+            });
+        } else {
+            m.command(self, "Initialize Repository…");
+        }
+        m.sub(tr("Project"), |m| self.run_lines(m, cx));
         m.sub(tr("Sort By"), |m| {
             m.commands(self, &SORT)
                 .rule()
@@ -139,15 +168,19 @@ impl Browser {
     /// away from the main thread, as that reads the file.
     pub fn file_menu(&mut self, w: &Window, cx: &mut Cx) {
         self.check_clip(cx);
-        let paths = self.pane().paths();
+        let p = self.pane();
+        let paths = p.paths();
         let Some(first) = paths.first().cloned() else {
             return self.folder_menu(w, cx);
         };
-        let folders = self.pane().picked_folders();
+        let folders = p.picked_folders();
+        if folders > 0 {
+            return self.show_file_menu(paths, folders, vec![], w, cx);
+        }
+        let ticket = p.ticket;
+        let sel_rev = p.selected.revision;
         let task = cx.background_executor().spawn(async move {
-            if folders > 0 {
-                vec![]
-            } else if archive::is_within(&first) {
+            if archive::is_within(&first) {
                 platform::apps_for_type(platform::extension(&name(&first)))
             } else {
                 platform::apps_for(&first)
@@ -156,7 +189,10 @@ impl Browser {
         cx.spawn_in(w, async move |this, cx| {
             let apps = task.await;
             this.update_in(cx, |app, w, cx| {
-                app.show_file_menu(paths, folders, apps, w, cx)
+                let p = app.pane();
+                if p.ticket == ticket && p.selected.revision == sel_rev && app.panel.is_empty() {
+                    app.show_file_menu(paths, folders, apps, w, cx)
+                }
             })
             .ok();
         })
@@ -240,8 +276,24 @@ impl Browser {
             }
             m.rule();
         }
+        if folders == 1 && paths.len() == 1 {
+            m.sub(tr("Project"), |m| self.run_lines(m, cx));
+        }
         if folders > 0 {
             m.command(self, "Add to Sidebar");
+        }
+        if self.in_repo() {
+            m.sub(tr("Git"), |m| {
+                m.commands(
+                    self,
+                    &[
+                        "Copy Relative Path",
+                        "Stage Selection",
+                        "Unstage Selection",
+                        "Git Changes",
+                    ],
+                );
+            });
         }
         m.share(paths);
         m.open(w, cx)
@@ -266,7 +318,10 @@ impl Browser {
             app.run("Go to Folder…", w, cx)
         });
         if self.clip.text {
-            m.command(self, "Go to Copied Path");
+            m.add(tr("Go to Copied Path"), move |app, w, cx| {
+                app.activate(i, cx);
+                app.run("Go to Copied Path", w, cx)
+            });
         }
         m.rule();
         let to = path.clone();
@@ -276,7 +331,7 @@ impl Browser {
         if self.clip.files > 0 && !archive::covers(&path) {
             m.add(
                 trf("Paste into “%@”", &[&name(&path)]),
-                move |app, _, cx| app.paste_into(path, false, cx),
+                move |app, _, cx| app.paste_into(path, cx),
             );
         }
         m.open(w, cx)

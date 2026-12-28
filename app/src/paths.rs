@@ -164,9 +164,11 @@ pub fn complete(text: &str, base: &Path) -> Completion {
         return Completion::default();
     };
     // `.` and `..` are steps no more in `path`; a dot begins a hidden name.
-    let tail = text.trim().rsplit('/').next().unwrap_or_default();
+    let trimmed = text.trim();
+    let tail = trimmed.rsplit('/').next().unwrap_or_default();
     let hidden = tail == ".";
-    let open = hidden || tail.is_empty() || tail == ".." || path.parent().is_none();
+    let open =
+        hidden || tail.is_empty() || tail == ".." || trimmed == "~" || path.parent().is_none();
     let (above, last) = if open {
         (
             path.as_path(),
@@ -226,7 +228,7 @@ pub fn complete(text: &str, base: &Path) -> Completion {
 }
 /// With `~` for the home folder.
 pub fn short(path: &Path) -> String {
-    match path.strip_prefix(home()) {
+    match path.strip_prefix(home_dir()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
@@ -302,19 +304,21 @@ pub fn titled(name: String, inside: Option<String>) -> String {
 /// The name of a folder as macOS shows it, in the language of the system.
 pub fn shown(path: &Path) -> String {
     let title = name(path);
-    let known = path == Path::new("/Applications")
-        || path.parent() == Some(home().as_path())
-            && matches!(
-                title.as_str(),
-                "Desktop" | "Documents" | "Downloads" | "Pictures" | "Movies" | "Music"
-            );
-    if path == home().join(".Trash") {
-        tr("Trash")
-    } else if known {
-        tr(&title)
-    } else {
-        title
+    let home = home_dir();
+    if path.parent() == Some(home) {
+        if title == ".Trash" {
+            return tr("Trash");
+        }
+        if matches!(
+            title.as_str(),
+            "Desktop" | "Documents" | "Downloads" | "Pictures" | "Movies" | "Music"
+        ) {
+            return tr(&title);
+        }
+    } else if path == Path::new("/Applications") {
+        return tr(&title);
     }
+    title
 }
 /// What all names start with, whatever the case it is written in.
 pub fn common(names: impl IntoIterator<Item = String>) -> String {
@@ -445,4 +449,21 @@ mod tests {
         assert_eq!(found[1], Some(top.join("plain")));
         assert_eq!(found[2], Some(top.join("repo")));
     }
+}
+#[::core::prelude::v1::test]
+fn completion_handles_root_and_tilde() {
+    let root_entries = complete("/", Path::new("/tmp")).places;
+    assert!(!root_entries.is_empty());
+    assert!(
+        root_entries
+            .iter()
+            .all(|p| p.path.parent() == Some(Path::new("/")))
+    );
+
+    let home_entries = complete("~", Path::new("/tmp")).places;
+    assert!(
+        home_entries
+            .iter()
+            .all(|p| p.path.parent() == Some(home_dir()))
+    );
 }

@@ -25,6 +25,9 @@ Apple silicon, macOS 14 or later. Windows comes next.
 - **Archives that open like folders.** Look inside a `.zip` or `.tar.gz`, read a file and take out only what you need.
 - **Search that looks inside files.** Filters like `>10mb`, `today` or `kind:image` narrow it down.
 - **Routines.** Move invoices from Downloads to the same place three times and Found offers to do it by itself.
+
+- **Git projects.** Browse worktrees, review changes and clean up unused clones.
+- **Run and build buttons for your projects.** You say which command, once. ⌘R runs it, and Found shows the output and the local address.
 - **A shelf.** Gather files from anywhere, then drop them all in one place.
 - **Undo, with a button.** For moves, copies, renames and the Trash.
 - **Tabs that come back.** Each keeps its place and selection, and they open again after you quit.
@@ -83,6 +86,7 @@ Older versions are on the [releases page](https://github.com/ChescoFishy/found/r
 | ⌃⌘C | Compare the panes |
 | ⌘X, ⌘V | Cut and paste files |
 | ⇧⌘S | Put files on the shelf |
+| ⌘R, ⌘B | Run or build the project |
 | ⌘F | Search |
 | ⇧⌘G | Go to a folder by typing its path |
 | ⌥⌘C | Copy the path of a file |

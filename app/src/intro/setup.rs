@@ -215,14 +215,23 @@ impl Browser {
                                     page(40., f.ending == ".pdf").into_any_element()
                                 }),
                         )
-                        .child(div().text_size(px(12.)).child(full(f)))
+                        .child(
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .text_center()
+                                .text_size(px(12.))
+                                .child(full(f)),
+                        )
                 })),
             1 => col()
                 .p(px(8.))
                 .children(files.iter().enumerate().map(|(i, f)| {
                     let on = f.ending == ".pdf";
                     line(f, on)
-                        .when(i % 2 == 1 && !on, |d| d.bg(t.hover))
+                        .when_some(t.stripe.filter(|_| i % 2 == 1 && !on), |d, stripe| {
+                            d.bg(stripe)
+                        })
                         .child(
                             div()
                                 .text_size(px(11.5))

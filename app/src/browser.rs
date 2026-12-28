@@ -97,6 +97,8 @@ pub struct Pane {
     pub across: ScrollHandle,
     /// Why the folder can't be read, as the engine numbers it.
     pub error: Option<i32>,
+    /// Only what changed since the last commit is on show.
+    pub only: Option<projects::changed::Only>,
     /// Files that are hidden, if there are no others.
     pub unseen: usize,
     /// The cursor was last moved with the keyboard, so it should be seen.
@@ -149,8 +151,7 @@ impl Pane {
         if self.picked.stamp == self.stamp() {
             return self.picked.folders > 0;
         }
-        let mut rows = self.rows.iter();
-        rows.any(|e| e.is_folder() && self.selected.contains(&e.path))
+        self.chosen().any(|e| e.is_folder())
     }
     /// The same for all that opens in here.
     pub fn leads_on(&self) -> bool {
@@ -160,6 +161,7 @@ impl Pane {
         let mut rows = self.rows.iter();
         rows.any(|e| archive::leads_in(e) && self.selected.contains(&e.path))
     }
+    /// Whether all selected items are live in the same folder.
     /// Whether all that is selected is in one folder. Results of a search and
     /// what is open in a list need not be.
     pub fn is_together(&self) -> bool {
@@ -194,8 +196,12 @@ impl Pane {
             p.estimated |= e.is_dir && show_sizes && e.size_estimated;
             files.push((e.path.clone(), e.is_dir));
         }
-        let parent = files.first().and_then(|(p, _)| p.parent());
-        p.together = files.iter().all(|(p, _)| p.parent() == parent);
+        if files.is_empty() {
+            p.together = false;
+        } else {
+            let parent = files[0].0.parent();
+            p.together = files.iter().all(|(p, _)| p.parent() == parent);
+        }
         p.drag = drag::Drag::new(files);
         self.picked = p
     }
@@ -239,14 +245,16 @@ impl Browser {
         let seen = p.seen();
         p.fold();
         p.history.here = Some(seen);
-        let heading = if to.starts_with(p.path()) {
+        let same = to == from;
+        let heading = if same {
+            theme::Heading::Elsewhere
+        } else if to.starts_with(&from) {
             theme::Heading::Inward
-        } else if p.path().starts_with(&to) {
+        } else if from.starts_with(&to) {
             theme::Heading::Outward
         } else {
             theme::Heading::Elsewhere
         };
-        let same = to == *p.path();
         p.history.visit(to);
         self.arrive(from, heading, !same, None, cx)
     }
@@ -368,10 +376,12 @@ impl Browser {
         }
         if self.update_command(cmd, w, cx)
             || self.routine_command(cmd, w, cx)
+            || self.project_action(cmd, w, cx)
             || self.customize(cmd, w, cx)
             || self.search_command(cmd, cx)
             || self.workspace_action(cmd, w, cx)
             || self.pane_action(cmd, w, cx)
+            || self.run_action(cmd, w, cx)
         {
             return;
         }
@@ -399,7 +409,6 @@ impl Browser {
                 }
             }
             "Open" => self.open(false, cx),
-            "Reload" => self.load(self.active, cx),
             // Columns of folders have nothing in common to choose from.
             "Select All" if let Some(hits) = self.typed_paths() => {
                 self.end_typing();
@@ -411,7 +420,8 @@ impl Browser {
                     .iter()
                     .map(|e| e.path.clone())
                     .collect::<HashSet<_>>()
-                    .into()
+                    .into();
+                self.follow(cx);
             }
             "Toggle Sidebar" => {
                 self.toggle_sidebar(w);
@@ -419,8 +429,8 @@ impl Browser {
             }
             "Quit Found" => menu::quit(cx),
             "Settings" => cx.defer(|cx| Browser::open_settings("General", cx)),
-            "Themes" => cx.defer(|cx| Browser::open_settings("Themes", cx)),
             "View Options" => self.panel = if self.panel == cmd { "" } else { cmd },
+            "Accept" => self.accept(w, cx),
             "Dismiss" => self.dismiss(w, cx),
             _ => self.file_action(cmd, w, cx),
         }
@@ -442,6 +452,12 @@ impl Browser {
                     "enter" if !m.modified() => self.accept_theme(w, cx),
                     "escape" => self.dismiss(w, cx),
                     _ => {}
+                }
+                return;
+            }
+            if !self.panel.is_empty() {
+                if !self.customize_key(k, w, cx) {
+                    self.panel_key(k, w, cx);
                 }
                 return;
             }

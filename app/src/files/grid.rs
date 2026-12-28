@@ -171,7 +171,9 @@ impl Browser {
         let chosen = p.selected.contains(&e.path);
         let shade = self.shade(i, chosen);
         let renaming = self.renaming(i, &e.path);
-        let faint = e.is_hidden || self.cut.contains(&e.path);
+        let (git_dim, git_mark) = self.projects.index.row_decoration(e, p.path());
+        let git_mark = git_mark.map(str::to_owned);
+        let faint = e.is_hidden || self.cut.contains(&e.path) || git_dim;
         let soft = |alpha| Rgba {
             a: alpha,
             ..t.accent
@@ -238,6 +240,7 @@ impl Browser {
         let picture = self.picture(e, side, cx);
         let dots = self.dots(e, dot_bg, cx);
         let mark = self.mark_of(i, &e.path, whole && shade == Shade::Chosen);
+        let run = self.run_mark(&e.path, t.soft, cx);
         let plate = div()
             .absolute()
             .when_else(
@@ -267,19 +270,22 @@ impl Browser {
             div().w_full().child(field(&self.input)).into_any_element()
         } else {
             let text = self.shown_name(e);
-            let room = (g.width - 12. - dots.as_ref().map_or(0., |_| 24.)).max(1.);
+            let dots_room = dots.as_ref().map_or(0., |(_, w)| *w + 4.) + run.as_ref().map_or(0., |_| 22.);
+            let room = (g.width - 12. - dots_room).max(1.);
             let (text, wide) = two_lines(text, room, size, t.weight(e.is_folder()), w);
             row()
                 .max_w_full()
                 .justify_center()
                 .items_start()
                 .gap(px(4.))
-                .children(dots.map(|d| d.pt(px((line_of(size) - 8.) / 2.))))
+                .children(dots.map(|(d, _)| d.pt(px((line_of(size) - 8.) / 2.))))
                 .children(mark.map(|d| d.pt(px((line_of(size) - 8.) / 2.))))
+                .children(run.map(|d| d.h(px(line_of(size)))))
                 .child(
                     div()
                         // A little more, or rounding would break the line again.
-                        .w(px(wide + 12.))
+                        .w(px((wide + 12.).min(g.width - dots_room).max(12.)))
+                        .max_w_full()
                         .flex_shrink_0()
                         .px(px(5.))
                         .py(px(1.))
@@ -293,17 +299,6 @@ impl Browser {
                         .child(self.styled(i, text, e, shade)),
                 )
                 .into_any_element()
-        };
-        let detail = if e.is_dir {
-            let kind = platform::kind(e).to_string();
-            let hidden = self.panes[i].hidden;
-            let items = e
-                .is_folder()
-                .then(|| self.count_of(e, hidden, cx))
-                .flatten();
-            items.map_or(kind.clone(), |n| format!("{kind} · {}", counts::words(n)))
-        } else {
-            format!("{} · {}", platform::kind(e), platform::bytes(e.size))
         };
         let cell = col()
             .id(("cell", j))
@@ -322,7 +317,20 @@ impl Browser {
                     .relative()
                     .mt(px(ABOVE))
                     .when(faint, |d| d.opacity(0.45))
-                    .child(picture),
+                    .child(picture)
+                    .children(git_mark.map(|code| {
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .right_0()
+                            .rounded_full()
+                            .px(px(4.))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .bg(t.panel)
+                            .text_color(t.accent_text)
+                            .child(code)
+                    })),
             )
             .child(
                 div()
@@ -339,14 +347,34 @@ impl Browser {
                     .child(words),
             )
             .when(!renaming, |d| {
-                d.tooltip(tip(format!("{}\n{detail}", name(&e.path))))
+                // Compute kind and formatted size lazily only when a tooltip opens.
+                let tip_rows = rows.clone();
+                d.tooltip(move |_, cx| {
+                    let text: SharedString = match tip_rows.get(j) {
+                        Some(entry) => {
+                            let title = entry_name(entry);
+                            if entry.is_dir {
+                                format!("{title}\n{}", platform::kind(entry)).into()
+                            } else {
+                                format!(
+                                    "{title}\n{} · {}",
+                                    platform::kind(entry),
+                                    platform::bytes(entry.size)
+                                )
+                                .into()
+                            }
+                        }
+                        None => SharedString::default(),
+                    };
+                    cx.new(|_| Tip(text)).into()
+                })
             });
         div()
             .w(px(g.slot))
             .flex()
             .flex_shrink_0()
             .justify_center()
-            .child(self.behave(cell, i, p_active(&self.panes[i]), j, e, chosen, cx))
+            .child(self.behave(cell, i, self.panes[i].before.len(), j, e, chosen, cx))
     }
 }
 

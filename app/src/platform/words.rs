@@ -52,18 +52,30 @@ pub fn date(ms: i64, style: usize) -> SharedString {
         return "–".into();
     }
     let minute = ms.div_euclid(60_000);
-    let day = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64 / 900);
+    let day = if style == 0 {
+        Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64 / 900),
+        )
+    } else {
+        None
+    };
     DATES.with_borrow_mut(|dates| {
         let dates = dates.get_or_insert_with(|| Dates {
             formatters: formatters(),
-            day,
+            day: day.unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64 / 900)
+            }),
             printed: HashMap::new(),
         });
-        // "Today" stops being true, so nothing is kept past a quarter hour.
-        if dates.day != day || dates.printed.len() > 20_000 {
-            dates.day = day;
+        // "Today" stops being true, so relative dates expire every quarter hour.
+        if day.is_some_and(|d| dates.day != d) || dates.printed.len() > 20_000 {
+            if let Some(d) = day {
+                dates.day = d;
+            }
             dates.printed.clear()
         }
         if let Some(text) = dates.printed.get(&(minute, style)) {
@@ -110,8 +122,10 @@ pub fn language() -> String {
     if let Ok(language) = std::env::var("FOUND_SNAP_LANG") {
         return language;
     }
-    NSLocale::preferredLanguages()
-        .firstObject()
-        .map(|s| s.to_string())
-        .unwrap_or_default()
+    autoreleasepool(|_| {
+        NSLocale::preferredLanguages()
+            .firstObject()
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    })
 }

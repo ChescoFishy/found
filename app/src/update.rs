@@ -119,13 +119,20 @@ fn check(asked: bool, cx: &mut App) {
     let turn = all.turn;
     let answer = aside(feed::latest);
     cx.spawn(async move |cx| {
-        let Ok(answer) = answer.recv().await else {
-            return;
-        };
+        let answer = answer.recv().await;
         cx.update(|cx| {
             if cx.global::<Updates>().turn != turn {
                 return;
             }
+            let Ok(answer) = answer else {
+                let all = cx.global_mut::<Updates>();
+                all.state = if all.asked {
+                    State::Failed(Trouble::Nonsense, None)
+                } else {
+                    State::Idle
+                };
+                return;
+            };
             if answer.is_ok() {
                 let s = cx.global_mut::<Settings>();
                 s.looked = now();
@@ -213,7 +220,9 @@ fn is_watched(cx: &mut App) -> bool {
 }
 /// Files are on their way, or a question about them is open.
 fn is_busy(cx: &mut App) -> bool {
-    cx.global::<jobs::Jobs>().is_busy() || any(cx, |app| app.panel == "Confirm")
+    cx.global::<jobs::Jobs>().is_busy()
+        || projects::is_busy(cx)
+        || any(cx, |app| app.panel == "Confirm")
 }
 /// Put the new app in the place of this one, quit, and open it.
 fn install(cx: &mut App) {

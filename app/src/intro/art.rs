@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 pub const PAPER: u32 = 0xF7F7FA;
 pub const SHADE: u32 = 0xC9CAD4;
 pub const EMBER: u32 = 0xFF8F5C;
-pub const FLAME: u32 = 0xF0371F;
+const FLAME: u32 = 0xF0371F;
 
 /// How far `t` is between two moments, from 0 to 1.
 pub fn span(t: f32, from: f32, to: f32) -> f32 {
@@ -28,7 +28,7 @@ pub fn glide(x: f32) -> f32 {
     }
 }
 /// Goes a little too far and comes back.
-pub fn spring(x: f32) -> f32 {
+fn spring(x: f32) -> f32 {
     const PULL: f32 = 1.5;
     1. + (PULL + 1.) * (x - 1.).powi(3) + PULL * (x - 1.).powi(2)
 }

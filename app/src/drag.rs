@@ -57,7 +57,7 @@ impl Render for DragPreview {
             .max_w(px(260.))
             .bg(t.accent_fill)
             .text_size(px(12.))
-            .text_color(view::on_accent(&t))
+            .text_color(t.on_accent)
             .child(match &drag.files[..] {
                 [(one, _)] => div().truncate().child(name(one)),
                 all => div().child(locale::count(all.len())),
@@ -409,8 +409,14 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
                 file_drag::accept_drop();
                 app.place_shelf(d.paths(), drop.clone(), action, w, cx);
             }
-        } else if app.receive(d.paths(), drop.clone(), copy_requested(w), cx) {
-            file_drag::accept_drop();
+        } else {
+            let then = jobs::Then {
+                shelf: d.from_shelf,
+                ..Default::default()
+            };
+            if app.receive_with(d.paths(), drop.clone(), copy_requested(w), then, cx) {
+                file_drag::accept_drop();
+            }
         }
     }))
     .on_drop(cx.listener(move |app, d: &ExternalPaths, w, cx| {
@@ -454,6 +460,16 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
 
 impl Browser {
     fn receive(&mut self, files: Vec<PathBuf>, into: PathBuf, copy: bool, cx: &mut Cx) -> bool {
+        self.receive_with(files, into, copy, Default::default(), cx)
+    }
+    fn receive_with(
+        &mut self,
+        files: Vec<PathBuf>,
+        into: PathBuf,
+        copy: bool,
+        then: jobs::Then,
+        cx: &mut Cx,
+    ) -> bool {
         let bin = into == customize::trash();
         let copy = copy && !bin;
         if !fits(files.iter().map(PathBuf::as_path), &into, copy) {
@@ -463,7 +479,7 @@ impl Browser {
             // Wherever the Trash is shown. macOS notes there where things
             // came from, and other disks have one of their own.
             let work = operations::Work::Trash(operations::outermost(files));
-            self.perform(work, Default::default(), cx);
+            self.perform(work, then, cx);
             return true;
         }
         let task = cx.background_executor().spawn(async move {
@@ -477,10 +493,8 @@ impl Browser {
         });
         cx.spawn(async move |this, cx| {
             let (files, into, moving) = task.await;
-            this.update(cx, |app, cx| {
-                app.transfer(files, into, moving, Default::default(), cx)
-            })
-            .ok();
+            this.update(cx, |app, cx| app.transfer(files, into, moving, then, cx))
+                .ok();
         })
         .detach();
         true

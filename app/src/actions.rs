@@ -110,13 +110,15 @@ impl Browser {
             drop(writing);
             if all {
                 this.update(cx, done).ok();
+            } else {
+                this.update(cx, |app, cx| app.check_clip(cx)).ok();
             }
         })
         .detach();
         cx.notify()
     }
-    pub fn paste_into(&mut self, dir: PathBuf, moving: bool, cx: &mut Cx) {
-        self.paste(dir, None, moving, cx)
+    pub fn paste_into(&mut self, dir: PathBuf, cx: &mut Cx) {
+        self.paste(dir, None, false, cx)
     }
     /// `beside` is where it goes if `dir` itself is what was copied.
     fn paste(&mut self, dir: PathBuf, beside: Option<PathBuf>, moving: bool, cx: &mut Cx) {
@@ -167,9 +169,7 @@ impl Browser {
     pub fn open(&mut self, tab: bool, cx: &mut Cx) {
         let p = self.pane();
         let chosen: Vec<_> = p
-            .rows
-            .iter()
-            .filter(|e| p.selected.contains(&e.path))
+            .chosen()
             .map(|e| (e.path.clone(), archive::leads_in(e)))
             .collect();
         let ticket = p.ticket;
@@ -183,6 +183,10 @@ impl Browser {
         let task = cx.background_executor().spawn(async move {
             let (mut folders, mut files, mut packed) = (vec![], vec![], vec![]);
             for (path, folder) in chosen {
+                if folder {
+                    folders.push(path);
+                    continue;
+                }
                 if !folder && archive::is_within(&path) {
                     // A link in there can stand for a folder.
                     let to = archive::original(&path);
@@ -193,8 +197,7 @@ impl Browser {
                     continue;
                 }
                 match platform::original(&path) {
-                    _ if folder => folders.push(path),
-                    Some(to) if to.is_dir() && platform::extension(&name(&to)).is_empty() => {
+                    Some(to) if Entry::read(to.clone()).is_some_and(|e| e.is_folder()) => {
                         folders.push(to)
                     }
                     _ => files.push(path),
@@ -212,17 +215,20 @@ impl Browser {
                 if !packed.is_empty() {
                     app.take_out(packed, u64::MAX, cx, |_, files, _| platform::open(files))
                 }
-                // Somewhere else in the meantime: then only tabs, no jumping.
-                let mut stay = tab || app.pane().ticket != ticket;
+                // First folder opens here (or in a focused tab if `tab`); others open behind.
+                // Somewhere else in the meantime: then only background tabs, no jumping.
+                let mut focus_first = app.pane().ticket == ticket;
                 for path in folders {
-                    if !stay {
-                        app.go(path, cx)
-                    } else if tab {
-                        app.new_tab(path, cx)
+                    if focus_first {
+                        if tab {
+                            app.new_tab(path, cx)
+                        } else {
+                            app.go(path, cx)
+                        }
+                        focus_first = false;
                     } else {
                         app.new_tab_behind(path, cx)
                     }
-                    stay = true
                 }
             })
             .ok();
@@ -248,9 +254,7 @@ impl Browser {
     pub fn file_action(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
         let p = self.pane();
         let files = || {
-            p.rows
-                .iter()
-                .filter(|e| p.selected.contains(&e.path))
+            p.chosen()
                 .map(|e| (e.path.clone(), e.is_dir))
                 .collect::<Vec<_>>()
         };
@@ -285,14 +289,17 @@ impl Browser {
             }
             // Looks what is in there and comes back with a question.
             "Empty Trash" => Work::Empty,
-            "Delete Immediately" if some => Work::ConfirmDelete(p.paths()),
+            "Delete Immediately" if some => {
+                let paths = p.paths();
+                if paths.is_empty() {
+                    return;
+                }
+                Work::ConfirmDelete(paths)
+            }
             "Undo" | "Redo" => return self.undo(cmd == "Redo", cx),
             "Open in Terminal" => {
-                let one = p
-                    .rows
-                    .iter()
-                    .find(|e| e.is_folder() && p.selected.contains(&e.path));
-                return platform::terminal(one.map_or(folder, |e| e.path.clone()));
+                let one = p.chosen().find(|e| e.is_folder());
+                return self.project_terminal(one.map_or(folder, |e| e.path.clone()));
             }
             "Copy Name" | "Copy Path from Home" | "Copy Path from Other Pane" => {
                 let mut all = p.paths();
@@ -325,13 +332,16 @@ impl Browser {
             }
             "Copy" | "Cut" if some => {
                 let files = files();
+                if files.is_empty() {
+                    return;
+                }
                 return self.copy_files(files, cmd == "Cut", cx);
             }
             "Paste" | "Move Item Here" | "Paste Into" => {
                 let pasted = self.target(self.active);
-                let one = p.rows.iter().find(|e| p.selected.contains(&e.path));
+                let one = (cmd == "Paste Into").then(|| p.chosen().next()).flatten();
                 let (into, beside) = match one {
-                    Some(e) if cmd == "Paste Into" && e.is_folder() => (e.path.clone(), None),
+                    Some(e) if e.is_folder() => (e.path.clone(), None),
                     // The folder that was just copied is not where it goes.
                     _ if p.query.is_empty() => (pasted, Some(folder)),
                     _ => (folder, None),
@@ -342,15 +352,39 @@ impl Browser {
             "Open in Default App" => return self.open_outside(cx),
             "Extract Here" => return self.extract_here(cx),
             "Extract To" => return self.extract_to(w, cx),
-            "Move to Trash" if some => Work::Trash(operations::outermost(p.paths())),
-            "Compress" if some && p.is_together() => Work::Compress(p.paths()),
-            "Duplicate" if some => Work::Transfer(
-                Action::Copy,
-                p.paths().into_iter().map(|p| (p.clone(), p)).collect(),
-                Some(Conflict::KeepBoth),
-            ),
+            "Move to Trash" if some => {
+                let paths = operations::outermost(p.paths());
+                if paths.is_empty() {
+                    return;
+                }
+                Work::Trash(paths)
+            }
+            "Compress" if some && p.is_together() => {
+                let paths = p.paths();
+                if paths.is_empty() {
+                    return;
+                }
+                Work::Compress(paths)
+            }
+            "Duplicate" if some => {
+                let paths = p.paths();
+                if paths.is_empty() {
+                    return;
+                }
+                Work::Transfer(
+                    Action::Copy,
+                    paths.into_iter().map(|p| (p.clone(), p)).collect(),
+                    Some(Conflict::KeepBoth),
+                )
+            }
             _ => match tags::NAMES.iter().position(|s| *s == cmd) {
-                Some(id) if some => Work::Tags(p.paths(), id),
+                Some(id) if some => {
+                    let paths = p.paths();
+                    if paths.is_empty() {
+                        return;
+                    }
+                    Work::Tags(paths, id)
+                }
                 _ => return self.option(cmd, cx),
             },
         };
@@ -363,10 +397,11 @@ impl Browser {
             self.stop_looking();
             return platform::end_preview();
         }
-        self.previewed = self.preview_target();
-        if self.previewed.is_empty() {
+        let target = self.preview_target();
+        if target.is_empty() {
             return;
         }
+        self.previewed = target;
         settings::record_access(&self.previewed);
         self.look_at(self.previewed.clone(), cx)
     }

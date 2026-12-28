@@ -49,7 +49,7 @@ impl Jobs {
     /// Editing the sidebar or the toolbar must never undo a file operation.
     pub fn layout_edit(&self, name: &str, redo: bool) -> bool {
         let stack = if redo { &self.redo } else { &self.undo };
-        self.running.iter().all(|j| j.step == Step::New)
+        self.running.iter().all(|j| j.done || j.step == Step::New)
             && matches!(stack.last(), Some((Work::Layout(kept), _)) if kept.name() == name)
     }
     /// Two jobs that never end, for pictures of the card.
@@ -101,7 +101,7 @@ impl Jobs {
         self.running.iter().any(|j| !j.done)
     }
     pub fn can(&self, redo: bool) -> bool {
-        self.running.iter().any(|j| j.step != Step::New)
+        self.running.iter().any(|j| !j.done && j.step != Step::New)
             || !if redo { &self.redo } else { &self.undo }.is_empty()
     }
     /// Whether undo still takes back what it did when this was handed out.
@@ -158,7 +158,7 @@ impl Browser {
     }
     pub fn undo(&mut self, redo: bool, cx: &mut Cx) {
         let jobs = cx.global_mut::<Jobs>();
-        if jobs.running.iter().any(|j| j.step != Step::New) {
+        if jobs.running.iter().any(|j| !j.done && j.step != Step::New) {
             jobs.waiting.push_back(redo);
             return;
         }
@@ -306,7 +306,10 @@ impl Browser {
                 }
                 if !out.moved.is_empty() {
                     jobs.follow(&moves);
-                    cx.global_mut::<Settings>().moved(&moves)
+                    cx.global_mut::<run::Runs>().follow(&moves);
+                    let settings = cx.global_mut::<Settings>();
+                    settings.moved(&moves);
+                    settings.store();
                 }
                 routines::done(&work, step, then.routine.as_ref(), &out, &moves, &this, cx);
                 let ticks = shown && out.errors.is_empty() && !out.cancelled && out.ask.is_none();
@@ -326,7 +329,7 @@ impl Browser {
                     }
                 }
             });
-            let next = this.update(cx, |app, cx| {
+            let next = match this.update(cx, |app, cx| {
                 app.follow_moves(&moves, cx);
                 app.finished(&work, step, then, out, offer, cx);
                 let jobs = cx.global_mut::<Jobs>();
@@ -335,7 +338,13 @@ impl Browser {
                 } else {
                     jobs.waiting.pop_front()
                 }
-            });
+            }) {
+                Ok(next) => next,
+                Err(_) => {
+                    cx.update(|cx| cx.global_mut::<Jobs>().waiting.clear());
+                    None
+                }
+            };
             if shown {
                 // A tick for a moment: finishing looks different from giving up.
                 cx.background_executor()
@@ -350,7 +359,7 @@ impl Browser {
                     }
                 });
             }
-            if let Ok(Some(redo)) = next {
+            if let Some(redo) = next {
                 this.update(cx, |app, cx| app.undo(redo, cx)).ok();
             }
         })
@@ -462,7 +471,12 @@ impl Browser {
             if !here.is_empty() && p.query.is_empty() {
                 p.selected = here.into();
                 p.cursor = None;
+                p.anchor = None;
                 p.reveal = true;
+                // A new folder has nothing yet that Git could know about.
+                if then.rename {
+                    p.show_all()
+                }
             }
             self.load(i, cx)
         }
@@ -575,7 +589,11 @@ impl Browser {
                 let of = |done: &std::sync::atomic::AtomicU64| done.load(Relaxed);
                 let (mut part, mut detail) = (None, String::new());
                 if let Some(s) = j.state.as_ref().filter(|_| !j.done) {
-                    detail = name(&s.current.lock().unwrap());
+                    let cur = s.current.lock().unwrap_or_else(|e| e.into_inner());
+                    if !cur.as_os_str().is_empty() {
+                        detail = name(&cur);
+                    }
+                    drop(cur);
                     if s.is_cancelled() {
                         detail = tr("Stopping…")
                     } else if of(&s.bytes_total) > 0 {
@@ -613,6 +631,7 @@ impl Browser {
             })
             .collect();
         let mut news: Vec<_> = self.update_card(cx).into_iter().collect();
+        news.extend(self.clean_card(cx));
         news.extend(self.routine_card(cx));
         if jobs.is_empty() && news.is_empty() {
             return None;

@@ -2,6 +2,7 @@
 //! true whatever they do. The same seed does the same things, and each of them
 //! is said as a step for `--do`, so that a failure can be cut down to a few.
 use super::*;
+use crate::projects::changed::Changed;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -105,7 +106,10 @@ fn world(root: &Path) -> World {
     fn walk(dir: &Path, root: &Path, out: &mut World) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = e.path();
-            if path == customize::trash() {
+            // What Git writes down when it looks at a server isn't undone.
+            let noted =
+                matches!(path.file_name(), Some(n) if n == "FETCH_HEAD" || n == "ORIG_HEAD");
+            if noted || path == customize::trash() {
                 continue;
             }
             let Ok(meta) = path.symlink_metadata() else {
@@ -353,7 +357,8 @@ impl Stage {
             return Err(format!("changed outside of the home: {outside:?}"));
         }
         let beside = std::fs::read_dir(stage()).into_iter().flatten().flatten();
-        let known = ["home", "data", OUTSIDE].map(std::ffi::OsString::from);
+        // The last is what scripts/snap-git.sh has for GitHub.
+        let known = ["home", "data", OUTSIDE, "github.com"].map(std::ffi::OsString::from);
         for e in beside {
             if !known.contains(&e.file_name()) {
                 return Err(format!("made outside of the home: {:?}", e.file_name()));
@@ -408,7 +413,10 @@ impl Stage {
     /// Take back all there is. Then everything is where it was.
     fn undo_all(&mut self, checks: &mut Checks) -> Result<(), String> {
         self.again("Undo", checks)?;
-        let now = world(&home());
+        let mut now = world(&home());
+        // A repository that was begun is one that stays.
+        let begun = |p: &Path| p.components().any(|c| c.as_os_str() == ".git");
+        now.retain(|p, _| checks.home.contains_key(p) || !begun(p));
         let other = differences(&checks.home, &now);
         if !other.is_empty() && lost() == checks.lost {
             return Err(format!("not as it was after undoing: {other:#?}"));
@@ -485,11 +493,12 @@ fn truths(app: &Browser, w: &Window, cx: &mut Cx) -> Result<(), String> {
         ensure(p.is_together(), "Compress is offered and does nothing")?
     }
     for p in &app.panes {
-        pane_truths(p).map_err(|why| format!("{:?}: {why}", named(p.path())))?
+        let only = p.only_changes().then(|| app.projects.index.changed());
+        pane_truths(p, only).map_err(|why| format!("{:?}: {why}", named(p.path())))?
     }
     Ok(())
 }
-fn pane_truths(p: &Pane) -> Result<(), String> {
+fn pane_truths(p: &Pane, only: Option<Changed>) -> Result<(), String> {
     let rows: HashSet<_> = p.rows.iter().map(|e| &e.path).collect();
     if rows.len() != p.rows.len() {
         return Err("something is there twice".into());
@@ -509,13 +518,13 @@ fn pane_truths(p: &Pane) -> Result<(), String> {
         if !level.rows.iter().any(|e| e.path == level.chosen) {
             return Err(format!("the column {:?} leads nowhere", named(&level.path)));
         }
-        shows(&level.path, &level.rows, p, false)?
+        shows(&level.path, &level.rows, p, &only, false)?
     }
     if let Some(level) = &p.after {
-        shows(&level.path, &level.rows, p, false)?
+        shows(&level.path, &level.rows, p, &only, false)?
     }
     if p.query.is_empty() {
-        shows(p.path(), &p.rows, p, true)?
+        shows(p.path(), &p.rows, p, &only, true)?
     } else if !MEDDLED.load(Relaxed)
         && let Some(e) = p.rows.iter().find(|e| archive::entry(&e.path).is_none())
     {
@@ -523,19 +532,29 @@ fn pane_truths(p: &Pane) -> Result<(), String> {
     }
     Ok(())
 }
-/// A list has in it what is on the disk.
-fn shows(dir: &Path, rows: &[Entry], p: &Pane, tree: bool) -> Result<(), String> {
-    fn read(dir: &Path, p: &Pane, tree: bool, out: &mut HashSet<PathBuf>) {
-        let all = archive::list(dir, p.hidden, p.opts.order(), &Default::default());
-        for e in all.unwrap_or_default() {
-            if tree && archive::leads_in(&e) && p.expanded.contains(&e.path) {
-                read(&e.path, p, tree, out)
-            }
-            out.insert(e.path);
-        }
-    }
+/// A list has in it what is on the disk, or what Git says changed of it.
+fn shows(
+    dir: &Path,
+    rows: &[Entry],
+    p: &Pane,
+    only: &Option<Changed>,
+    tree: bool,
+) -> Result<(), String> {
     let mut there = HashSet::new();
-    read(dir, p, tree, &mut there);
+    let mut ahead = vec![dir.to_owned()];
+    while let Some(dir) = ahead.pop() {
+        let mut all = archive::list(&dir, p.hidden, p.opts.order(), &Default::default()).unwrap_or_default();
+        if let Some(only) = only {
+            only.keep(&mut all)
+        }
+        let open = all.iter().filter(|e| tree && archive::leads_in(e));
+        ahead.extend(
+            open.map(|e| &e.path)
+                .filter(|at| p.expanded.contains(*at))
+                .cloned(),
+        );
+        there.extend(all.into_iter().map(|e| e.path));
+    }
     let shown: HashSet<_> = rows.iter().map(|e| e.path.clone()).collect();
     if there == shown {
         return Ok(());

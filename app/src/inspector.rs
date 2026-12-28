@@ -13,6 +13,9 @@ mod code;
 mod table;
 mod text;
 use table::Table;
+mod diff;
+use diff::Tone;
+use projects::changed::Edit;
 use text::Text;
 pub use text::{Start, is_away, start};
 
@@ -26,8 +29,8 @@ const SIDE: f32 = 14.;
 
 #[derive(Default)]
 pub struct Details {
-    /// Which selection this was last compared with, and what it is about.
-    stamp: Option<(u64, u64, Place)>,
+    /// Which selection, place, and date format this was last compared with, and what it is about.
+    stamp: Option<(u64, u64, Place, usize, u64)>,
     subject: u64,
     title: String,
     kind: String,
@@ -41,6 +44,8 @@ pub struct Details {
     table: Option<Arc<Table>>,
     /// The table of a database someone chose.
     picked: Option<(PathBuf, String)>,
+    /// What changed in it since the last commit.
+    diff: Option<Arc<Text>>,
     /// The line of it to begin with, until it was drawn.
     aim: Cell<Option<usize>>,
     /// What a chosen folder has in it.
@@ -67,6 +72,7 @@ pub enum Place {
 struct Read {
     text: Option<Text>,
     table: Option<Table>,
+    diff: Option<Text>,
     inside: Vec<Entry>,
     note: String,
     /// Reading it now would fetch it from elsewhere.
@@ -84,6 +90,7 @@ fn read(
     wanted: &[Needle],
     picked: Option<&str>,
     stop: &archive::Stop,
+    edit: Option<Edit>,
 ) -> Read {
     let mut out = Read::default();
     let packed = archive::is_within(path);
@@ -137,6 +144,9 @@ fn read(
         if out.away {
             out.note = tr("In iCloud")
         } else {
+            out.diff = edit
+                .and_then(|edit| edit.read())
+                .and_then(|raw| diff::parse(&raw, &name(path).to_lowercase()));
             out.table = table();
             if out.table.is_none() {
                 out.text = text::read(path, wanted)
@@ -224,35 +234,63 @@ fn by_kind(kinds: impl Iterator<Item = Arc<str>>, most: usize) -> Vec<(SharedStr
     lines
 }
 /// Tells one selection from another, and a file from its next version.
-fn subject(p: &Pane, chosen: &[&Entry]) -> u64 {
+fn subject(p: &Pane, chosen: &[&Entry], git: &projects::Index) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     (chosen.len(), p.hidden.shows(b".", true), &p.find.texts).hash(&mut h);
     for e in chosen {
         (e.path.as_os_str().as_encoded_bytes(), e.changed).hash(&mut h)
     }
-    if chosen.is_empty() {
-        (p.path(), p.query.is_empty()).hash(&mut h)
+    match chosen {
+        [] => (p.path(), p.query.is_empty()).hash(&mut h),
+        // Git can hear of a change after the file was read.
+        [e] => git.code(&e.path).hash(&mut h),
+        _ => {}
     }
     h.finish()
 }
 impl Browser {
+    /// Cancel any in-flight jobs and clear stale details when hidden.
+    pub fn clear_inspector(&mut self, i: usize, cx: &mut Cx) {
+        if self.details[i].stamp.is_some()
+            || self.details[i].measuring.is_some()
+            || self.details[i].reading.is_some()
+        {
+            let mut old = std::mem::take(&mut self.details[i]);
+            if let Some(job) = old.measuring.take() {
+                job.0
+                    .cancelled
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(gone) = old.picture {
+                cx.defer(move |cx| cx.drop_image(gone.image, None));
+            }
+        }
+    }
     /// Called while drawing, for each pane whose details are on show.
     pub fn inspect(&mut self, i: usize, place: Place, cx: &mut Cx) {
         let p = &self.panes[i];
-        let stamp = Some((p.selected.revision, p.revision, place));
+        let dates = self.settings.dates;
+        let stamp = Some((
+            p.selected.revision,
+            p.revision,
+            place,
+            dates,
+            self.projects.index.version,
+        ));
         let known = self.details[i].stamp;
         if known == stamp {
             return;
         }
         let chosen: Vec<_> = p.chosen().collect();
-        let subject = subject(p, &chosen);
+        let subject = subject(p, &chosen, &self.projects.index);
         // The sizes of folders coming in renew the rows, but not the files.
-        if known.is_some_and(|(_, _, at)| at == place) && self.details[i].subject == subject {
+        if known.is_some_and(|(_, _, at, d, _)| at == place && d == dates)
+            && self.details[i].subject == subject
+        {
             self.details[i].stamp = stamp;
             return;
         }
-        let dates = self.settings.dates;
         let mut d = Details {
             stamp,
             subject,
@@ -340,6 +378,10 @@ impl Browser {
         };
         let (hidden, order) = (p.hidden, p.opts.order());
         let wanted = p.find.texts.clone();
+        let edit = match chosen[..] {
+            [e] if !e.is_folder() => self.projects.index.edit(&e.path),
+            _ => None,
+        };
         let one = (chosen.len() == 1).then(|| chosen[0].path.clone());
         let mut old = std::mem::take(&mut self.details[i]);
         if let Some(job) = old.measuring.take() {
@@ -351,6 +393,7 @@ impl Browser {
         if old.path == d.path && old.entries.len() == d.entries.len() {
             (d.picture, d.text) = (old.picture.take(), old.text.take());
             d.table = old.table;
+            d.diff = old.diff.take();
             (d.tags, d.inside) = (old.tags, old.inside);
             (d.note, d.scroll) = (old.note, old.scroll);
             d.settled = old.settled
@@ -384,37 +427,38 @@ impl Browser {
                 .background_executor()
                 .spawn(async move {
                     let picked = picked.as_deref();
-                    read(&from, folder, hidden, order, &wanted, picked, &stop)
+                    read(&from, folder, hidden, order, &wanted, picked, &stop, edit)
                 })
                 .await;
             let told = found.text.is_some() || found.table.is_some() || !found.inside.is_empty();
             let packed = archive::is_inside(&path) && found.file.is_none();
             let done = folder || found.away || told || packed;
             let path = found.file.unwrap_or(path);
-            this.update(cx, |app, cx| {
-                let Some(d) = app.about(i, subject, place) else {
-                    return;
-                };
-                if let Some(text) = found.text {
-                    d.aim.set(text.hit());
-                    d.text = Some(Arc::new(text));
-                    d.picture = None
-                } else {
-                    d.text = None
-                }
-                d.table = found.table.map(Arc::new);
-                if d.table.is_some() {
-                    d.picture = None
-                }
-                d.inside = Arc::new(found.inside);
-                d.note = found.note;
-                d.tags = found.tags;
-                d.facts.extend(found.facts);
-                d.settled |= done;
-                cx.notify()
-            })
-            .ok();
-            if done {
+            let still_current = this
+                .update(cx, |app, cx| {
+                    let Some(d) = app.about(i, subject, place) else {
+                        return false;
+                    };
+                    if let Some(text) = found.text {
+                        d.aim.set(text.hit());
+                        d.text = Some(Arc::new(text));
+                        d.picture = None
+                    } else {
+                        d.text = None
+                    }
+                    d.table = found.table.map(Arc::new);
+                    if d.table.is_some() { d.picture = None; }
+                    d.diff = found.diff.map(Arc::new);
+                    d.inside = Arc::new(found.inside);
+                    d.note = found.note;
+                    d.tags = found.tags;
+                    d.facts.extend(found.facts);
+                    d.settled |= done;
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if done || !still_current {
                 return;
             }
             let side = match place {
@@ -569,9 +613,16 @@ impl Browser {
                 )
                 .child(value)
         };
-        let facts: Vec<_> = d
-            .facts
+        let git = self.panes[i]
+            .selected
             .iter()
+            .next()
+            .filter(|_| self.panes[i].selected.len() == 1)
+            .and_then(|path| self.projects.index.info(path))
+            .map(|text| ("Git", text));
+        let facts: Vec<_> = git
+            .iter()
+            .chain(d.facts.iter())
             .filter(|(label, _)| place == Place::Panel || matches!(*label, "Modified" | "Created"))
             .map(|(label, value)| {
                 let words = div()
@@ -656,8 +707,23 @@ impl Browser {
             ))
             .child(foot)
     }
-    /// The middle: text, a picture, what is in a folder, or at least its icon.
+    /// The middle: what changed in a file, or what is in it.
     fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
+        let Some(switch) = self.diff_switch(i, cx) else {
+            return self.contents_now(i, place, width, cx);
+        };
+        let shown = match self.details[i].diff.clone() {
+            Some(diff) if self.reads_diff(i) => {
+                let text = self.text_view(i, &diff, place, width, cx);
+                col().flex_1().min_h_0().w_full().child(text)
+            }
+            _ => self.contents_now(i, place, width, cx),
+        };
+        let room = col().flex_1().min_h_0().w_full().gap(px(8.));
+        room.child(switch).child(shown)
+    }
+    /// Text, a picture, what is in a folder, or at least its icon.
+    fn contents_now(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
         let d = &self.details[i];
         let room = col().flex_1().min_h_0().w_full();
         if let Some(table) = &d.table {
@@ -680,6 +746,9 @@ impl Browser {
                     range
                         .filter_map(|j| rows.get(j))
                         .map(|e| {
+                            let within = e.path.parent().unwrap_or(&e.path);
+                            let (_, mark) = app.projects.index.row_decoration(e, within);
+                            let mark = mark.map(str::to_owned);
                             row()
                                 .h(px(22.))
                                 .w_full()
@@ -696,6 +765,15 @@ impl Browser {
                                         .text_color(if e.is_hidden { t.soft } else { t.ink })
                                         .child(name(&e.path)),
                                 )
+                                .children(mark.map(|code| {
+                                    div()
+                                        .flex_shrink_0()
+                                        .pr(px(4.))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.accent_text)
+                                        .child(code)
+                                }))
                         })
                         .collect::<Vec<_>>()
                 }),
@@ -744,7 +822,9 @@ impl Browser {
         let lines = text.clone();
         // Numbers are for the wide one; beside the files every letter counts.
         let skipped = text.skipped;
-        let digits = (skipped + text.lines.len()).to_string().len();
+        let last = text.lines.iter().filter_map(|l| l.part?.number).max();
+        let digits = last.unwrap_or(skipped + text.lines.len());
+        let digits = digits.to_string().len();
         let numbers = place == Place::Column;
         // Every letter of Menlo is this wide.
         let letter = size * 0.602;
@@ -782,6 +862,12 @@ impl Browser {
                     let this = &lines.lines[shown.line];
                     let part = &shown.part;
                     let begins = part.start == 0;
+                    let tone = this.part.map(|p| p.tone);
+                    let number = match this.part {
+                        Some(part) => part.number,
+                        None => Some(skipped + shown.line + 1),
+                    };
+                    let number = number.filter(|_| begins);
                     let here = |range: &std::ops::Range<usize>| {
                         let from = range.start.max(part.start);
                         let to = range.end.min(part.end);
@@ -797,13 +883,15 @@ impl Browser {
                     } else {
                         this.text[part.clone()].to_owned().into()
                     };
-                    line.when(numbers, |d| {
+                    let line = match tone {
+                        Some(Tone::Added) => line.bg(theme::part(t.accent, 0.14)),
+                        Some(Tone::Removed) => line.bg(theme::part(t.danger, 0.14)),
+                        Some(Tone::Place) => line.text_color(t.soft),
+                        _ => line,
+                    };
+                    line.min_w_full().when(numbers, |d| {
                         d.child(div().flex_shrink_0().pr(px(12.)).text_color(t.faint).child(
-                            if begins {
-                                format!("{:>digits$}", skipped + shown.line + 1)
-                            } else {
-                                " ".repeat(digits)
-                            },
+                            number.map_or(" ".repeat(digits), |n| format!("{n:>digits$}")),
                         ))
                     })
                     .when(shown.inset > 0, |d| {

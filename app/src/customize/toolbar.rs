@@ -70,6 +70,8 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("Compress", "archivebox", "", ""),
     ("Add to Sidebar", "star", "", ""),
     ("Open in Terminal", "terminal", "", "Terminal"),
+    ("Run", "play", "", ""),
+    ("Build", "hammer", "", ""),
     ("Move to Trash", "trash", "", "Trash"),
     ("Empty Trash", "trash.slash", "", ""),
     ("Undo", "arrow.uturn.backward", "", ""),
@@ -494,13 +496,13 @@ impl Browser {
         }
         while let Some((i, tool)) = items.next() {
             if tool.joins() {
-                let mut group = vec![self.tool(i, tool, search, cx)];
+                let mut group = vec![self.tool(i, tool, search, w, cx)];
                 while let Some((i, tool)) = items.next_if(|(_, tool)| tool.joins()) {
-                    group.push(self.tool(i, tool, search, cx))
+                    group.push(self.tool(i, tool, search, w, cx))
                 }
                 line = line.child(self.plate().children(group))
             } else {
-                line = line.child(self.tool(i, tool, search, cx))
+                line = line.child(self.tool(i, tool, search, w, cx))
             }
             if !titled {
                 // The name of the folder stands after the way back.
@@ -521,7 +523,7 @@ impl Browser {
         if count < bar.items.len() {
             line = line.child(div().flex_1()).child(
                 self.plate().child(
-                    self.press("more", tr("More"), "chevron.right.2", true, false, cx)
+                    self.press("more", tr("More"), "chevron.right.2", true, false, w, cx)
                         .on_click(cx.listener(move |app, _, w, cx| app.rest_menu(count, w, cx))),
                 ),
             )
@@ -542,6 +544,7 @@ impl Browser {
         theme::tool_plate(row().h(px(look().tool_height())).flex_shrink_0())
     }
     /// One button of a group, without what it does.
+    #[allow(clippy::too_many_arguments)]
     fn press(
         &self,
         id: impl Into<ElementId>,
@@ -549,6 +552,7 @@ impl Browser {
         icon: &str,
         enabled: bool,
         on: bool,
+        _w: &Window,
         _: &mut Cx,
     ) -> Stateful<Div> {
         let t = look();
@@ -661,7 +665,7 @@ impl Browser {
             .w(anchor.size.width + (bounds.size.width - anchor.size.width) * open)
             .h(anchor.size.height + (bounds.size.height - anchor.size.height) * open)
             .overflow_hidden()
-            .rounded(px(14.))
+            .rounded(theme::round(14.))
             .shadow_lg()
             .border_2()
             .border_color(t.accent)
@@ -687,7 +691,7 @@ impl Browser {
             );
         Some(session::shelf_receiver(target.child(face), cx))
     }
-    fn tool(&self, i: usize, tool: &Tool, search: f32, cx: &mut Cx) -> AnyElement {
+    fn tool(&self, i: usize, tool: &Tool, search: f32, w: &Window, cx: &mut Cx) -> AnyElement {
         let t = look();
         let labels = self.settings.layout.toolbar.labels;
         let editing = self.customizing();
@@ -703,7 +707,7 @@ impl Browser {
                     .id("navigation")
                     .children(sides.map(|(cmd, icon, forward)| {
                         let way = self
-                            .press(cmd, tr(cmd), icon, self.enabled(cmd), false, cx)
+                            .press(cmd, tr(cmd), icon, self.enabled(cmd), false, w, cx)
                             .when(t.capsules() && labels == 0, |d| d.min_w(px(35.5)));
                         way.tooltip(tip(tr(cmd)))
                             .when(!editing, |d| {
@@ -767,7 +771,7 @@ impl Browser {
                 group.id("modes").children(MODES.iter().enumerate().map(
                     |(n, (cmd, icon, label))| {
                         let button = self
-                            .press(*cmd, tr(label), icon, true, !separate && shown == n, cx)
+                            .press(*cmd, tr(label), icon, true, !separate && shown == n, w, cx)
                             .when(separate, |d| d.w_full())
                             .tooltip(tip(tr(cmd)))
                             .when(!editing, |d| {
@@ -791,12 +795,20 @@ impl Browser {
                 let Some(&(cmd, icon, lit, _)) = command(c) else {
                     return div().into_any_element();
                 };
-                let on = self.is_on(cmd);
-                let icon = if on && !lit.is_empty() { lit } else { icon };
+                let active = self.is_on(cmd);
+                let icon = if active && !lit.is_empty() { lit } else { icon };
                 let enabled = self.enabled(cmd);
                 // The inspector shows by itself whether it is open.
-                let on = on && cmd != "Get Info" && lit.is_empty();
-                self.press(cmd, tool.label(), icon, enabled || editing, on, cx)
+                // In text-only mode there is no filled symbol, so show the active pill.
+                let pill = active && cmd != "Get Info" && (lit.is_empty() || labels == 2);
+                self.press(cmd, tool.label(), icon, enabled || editing, pill, w, cx)
+                    .when(!lit.is_empty() || cmd == "Get Info", |d| {
+                        d.aria_toggled(if active {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                    })
                     .tooltip(tip(tool.title()))
                     .when(!editing, |d| {
                         d.on_click(cx.listener(move |app, _, w, cx| {
@@ -821,7 +833,7 @@ impl Browser {
                 } else {
                     tool.title()
                 };
-                self.press(kind, tool.label(), icon, useful || editing, false, cx)
+                self.press(kind, tool.label(), icon, useful || editing, false, w, cx)
                     .tooltip(tip(if shelf && self.shelf == 0 {
                         tr("Drop files here to add them.")
                     } else {
@@ -877,6 +889,7 @@ impl Browser {
                     &tool.symbol(),
                     useful || editing,
                     false,
+                    w,
                     cx,
                 )
                 .tooltip(tip(tool.title()))
@@ -888,7 +901,7 @@ impl Browser {
                 let [open, tab, options] = [path.clone(), path.clone(), path.clone()];
                 let id = SharedString::from(format!("folder {}", path.display()));
                 let cell = self
-                    .press(id, tool.label(), &tool.symbol(), true, false, cx)
+                    .press(id, tool.label(), &tool.symbol(), true, false, w, cx)
                     .tooltip(tip(paths::short(path)));
                 if editing {
                     cell
@@ -917,21 +930,28 @@ impl Browser {
             }
             Search if search > 0. => div().id("search").child(self.search_field(search, cx)),
             Search => self.plate().id("search").child(
-                self.press("Find", tool.label(), "magnifyingglass", true, false, cx)
+                self.press("Find", tool.label(), "magnifyingglass", true, false, w, cx)
                     .when(t.capsules() && labels == 0, |d| d.min_w(px(34.)))
                     .tooltip(tip(tr("Search this folder")))
                     .on_click(cx.listener(|app, _, w, cx| app.run("Find", w, cx))),
             ),
         };
         if !editing {
-            return match tool {
-                Command(c) if self.enabled(c) => {
-                    cell.highlight(rgba(0), t.hover, false).into_any_element()
-                }
-                Folder(_) | Menu(_) | Share => {
-                    cell.highlight(rgba(0), t.hover, false).into_any_element()
-                }
-                _ => cell.into_any_element(),
+            let hoverable = match tool {
+                Command(c) => self.enabled(c),
+                Menu(kind) => match kind.as_str() {
+                    "Tags" => self.enabled("Copy"),
+                    "Other Pane" => self.enabled("Copy to Other Pane"),
+                    _ => true,
+                },
+                Share => self.enabled("Copy"),
+                Folder(_) => true,
+                _ => false,
+            };
+            return if hoverable {
+                cell.highlight(rgba(0), t.hover, false).into_any_element()
+            } else {
+                cell.into_any_element()
             };
         }
         // While the sheet is open everything can be picked up, spaces too. What
@@ -961,7 +981,6 @@ impl Browser {
                     .border_dashed()
                     .border_color(t.faint)
             })
-            .when(labels == 1, |d| d.mb(px(0.)))
             .child(hold)
             .into_any_element()
     }
@@ -1127,7 +1146,7 @@ impl Browser {
                 }
             }),
             // How it is shown is no edit: undo has nothing to give back.
-            "Hide Toolbar" | "Show Toolbar" => {
+            "Hide Toolbar" => {
                 let bar = &mut self.settings.layout.toolbar;
                 bar.hidden = !bar.hidden;
                 self.save(cx)
@@ -1214,10 +1233,18 @@ impl Browser {
                     app.layout_edit(cx, |l| l.toolbar.drop_at(d.0.clone(), d.1, None))
                 }
             }))
-            .child(dialog::heading(tr("Drag items to or from the toolbar")))
-            .child(row().flex_wrap().items_start().children(cells))
+            .child(dialog::heading(tr("Drag items to or from the toolbar")).flex_shrink_0())
+            .child(
+                div()
+                    .id("tool-offers")
+                    .flex_shrink(1.)
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(row().flex_wrap().items_start().children(cells)),
+            )
             .child(
                 row()
+                    .flex_shrink_0()
                     .gap(px(8.))
                     .child(tr("Show"))
                     .child(settings::menu_button("labels", words, self, cx))

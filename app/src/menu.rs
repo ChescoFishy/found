@@ -10,11 +10,11 @@ pub struct Run(pub &'static str);
 
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = found, no_json, no_register)]
-pub struct DockCommand(pub &'static str);
+struct DockCommand(pub &'static str);
 
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = found, no_json, no_register)]
-pub struct DockOpen(pub PathBuf);
+struct DockOpen(pub PathBuf);
 
 /// Last folder list sent to macOS for the Dock menu so unchanged updates skip
 /// rebuilding it.
@@ -79,6 +79,14 @@ const PATHS: &[Line] = &[
     Item("Copy Path from Project", "alt-shift-cmd-c"),
     Item("Copy Path from Other Pane", ""),
 ];
+const PROJECT: &[Line] = &[
+    Item("Run", "cmd-r"),
+    Item("Build", "cmd-b"),
+    Item("Stop", ""),
+    Rule,
+    Item("Show Output", ""),
+    Item("Set Up Run and Build…", ""),
+];
 const APPEARANCE: &[Line] = &[Item("System", ""), Item("Light", ""), Item("Dark", "")];
 const BAR: &[(&str, &[Line])] = &[
     (
@@ -134,6 +142,7 @@ const BAR: &[(&str, &[Line])] = &[
             Rule,
             Item("Add to Sidebar", "ctrl-cmd-t"),
             Item("Open in Terminal", "alt-cmd-t"),
+            Sub("Project", PROJECT),
             Rule,
             Item("Move to Trash", "cmd-backspace"),
             Item("Delete Immediately…", "alt-cmd-backspace"),
@@ -206,6 +215,35 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Neighboring Folders…", "alt-cmd-up"),
             Item("Go to Copied Path", ""),
             Item("Command Palette…", "alt-cmd-k"),
+        ],
+    ),
+    (
+        "Git",
+        &[
+            Item("Projects…", "shift-cmd-p"),
+            Item("Refresh Projects", ""),
+            Item("Add Scan Folder…", ""),
+            Item("Clone Repository…", ""),
+            Item("Initialize Repository…", ""),
+            Rule,
+            Item("New Worktree…", ""),
+            Item("Switch Branch…", ""),
+            Item("Git Changes", ""),
+            Item("Show Only Changes", ""),
+            Item("Git History", ""),
+            Item("Stage Selection", ""),
+            Item("Unstage Selection", ""),
+            Item("Commit Staged…", ""),
+            Rule,
+            Item("Fetch…", ""),
+            Item("Pull…", ""),
+            Item("Push…", ""),
+            Item("Open Remote", ""),
+            Item("Open in Editor", ""),
+            Item("Copy Relative Path", ""),
+            Rule,
+            Item("Repository Cleanup…", ""),
+            Item("Developer Settings…", ""),
         ],
     ),
     (
@@ -465,7 +503,7 @@ pub fn recordable_key(k: &Keystroke) -> Option<String> {
     Some(out)
 }
 /// Parse and canonicalize a stored shortcut string (`""` means unbound).
-pub fn normalize_key(raw: &str) -> Option<String> {
+fn normalize_key(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Some(String::new());
@@ -546,6 +584,7 @@ pub fn glyphs(key: &str) -> String {
         "pagedown" => "⇟".into(),
         "home" => "↖".into(),
         "end" => "↘".into(),
+        "insert" => "Ins".into(),
         key => key.to_uppercase(),
     });
     out
@@ -716,6 +755,16 @@ pub fn install(cx: &mut App) {
         table().len()
     };
     debug_assert_eq!(made, expected, "each item belongs to one command");
+    if made > 0 {
+        // GPUI's menu builder passes literal "tab"/"enter" instead of "\t"/"\r";
+        // rebind any entry using those keys so NSMenuItem equivalents work on launch.
+        for (i, entry) in table().iter().enumerate() {
+            let key = active_key(entry.cmd, &shortcuts);
+            if key.ends_with("tab") || key.ends_with("enter") {
+                platform::menubar::rebind(i, key);
+            }
+        }
+    }
     let new = Shown {
         enabled: true,
         on: false,
@@ -727,6 +776,41 @@ pub fn install(cx: &mut App) {
     });
     cx.set_global(Dock::default());
     sync_dock(cx);
+}
+
+/// Update the menu bar when no windows remain open so only app-level commands stay enabled.
+pub fn sync_windowless(cx: &mut App) {
+    const WINDOWLESS: &[&str] = &[
+        "Quit Found",
+        "New Window",
+        "New Tab",
+        "Settings…",
+        "Check for Updates…",
+        "Welcome to Found",
+        "Hide Found",
+        "Hide Others",
+        "Show All",
+    ];
+    if !cx.has_global::<Bar>() {
+        return;
+    }
+    let bar = cx.global_mut::<Bar>();
+    for (i, Entry { cmd, .. }) in table().iter().enumerate() {
+        let now = Shown {
+            enabled: WINDOWLESS.contains(cmd),
+            on: false,
+        };
+        let old = bar.items[i];
+        if now != old {
+            if now.enabled != old.enabled {
+                platform::menubar::enable(i, now.enabled);
+            }
+            if now.on != old.on {
+                platform::menubar::check(i, now.on);
+            }
+            bar.items[i] = now;
+        }
+    }
 }
 
 fn dock_labels(folders: &[PathBuf]) -> Vec<String> {
@@ -773,6 +857,26 @@ impl Browser {
     /// Whether a command would do anything now. Menus, toolbar, palette and
     /// shortcuts all ask here.
     pub fn enabled(&self, cmd: &str) -> bool {
+        let (in_repo, has_remote) = match cmd {
+            "Open Remote" => self.projects.index.repo_state(self.pane().path()),
+            "Stage Selection"
+            | "Unstage Selection"
+            | "Initialize Repository…"
+            | "New Worktree…"
+            | "Switch Branch…"
+            | "Git Changes"
+            | projects::changed::ONLY
+            | "Git History"
+            | "Copy Relative Path"
+            | "Commit Staged…"
+            | "Fetch…"
+            | "Pull…"
+            | "Push…" => (self.in_repo(), false),
+            _ => (false, false),
+        };
+        self.enabled_with(cmd, in_repo, has_remote)
+    }
+    fn enabled_with(&self, cmd: &str, in_repo: bool, has_remote: bool) -> bool {
         if self.page == Some(intro::PAGE) {
             return GREETING.contains(&cmd);
         }
@@ -788,6 +892,12 @@ impl Browser {
             return false;
         }
         match cmd {
+            "Stage Selection" | "Unstage Selection" => n > 0 && in_repo,
+            "Initialize Repository…" => !in_repo,
+            "Open Remote" => has_remote,
+            projects::changed::ONLY => in_repo && !searching,
+            "New Worktree…" | "Switch Branch…" | "Git Changes" | "Git History"
+            | "Copy Relative Path" | "Commit Staged…" | "Fetch…" | "Pull…" | "Push…" => in_repo,
             "Back" => p.history.can(false),
             "Forward" => p.history.can(true),
             "Enclosing Folder" => p.path().parent().is_some(),
@@ -836,6 +946,8 @@ impl Browser {
             "Open in Default App" => n > 0 || archive::covers(p.path()),
             "Extract Here" | "Extract To…" => self.can_extract(),
             "Duplicate" => n > 0 && !searching,
+            "Stop" => self.has_runs(true),
+            run::OUTPUT => self.has_runs(false),
             // The archive needs one folder to be in.
             "Compress" => n > 0 && p.is_together(),
             // What it shows may be gone by now, and it still has to close.
@@ -853,8 +965,6 @@ impl Browser {
             | "Delete Immediately…"
             | "Cut"
             | "Copy"
-            | "Share"
-            | "Tags"
             | "Show in Its Folder" => n > 0,
             _ if platform::tags::NAMES.contains(&cmd) => n > 0,
             _ => cmd
@@ -865,10 +975,14 @@ impl Browser {
     }
     /// Switches that are on, for checkmarks and lit toolbar buttons.
     pub fn is_on(&self, cmd: &str) -> bool {
+        self.is_on_with(cmd, None)
+    }
+    fn is_on_with(&self, cmd: &str, tagged_mask: Option<u8>) -> bool {
         let o = self.pane().opts;
         match cmd {
             "Two Panes" => self.panes.len() == 2,
             "Compare Panes" => self.compare.on,
+            projects::changed::ONLY => self.pane().only_changes(),
             "Get Info" => self.inspector,
             "Show Hidden Files" => {
                 o.hidden || self.settings.always_hidden == settings::AlwaysHidden::All
@@ -882,9 +996,36 @@ impl Browser {
                     || settings::FIELDS.get(o.sort.0) == Some(&cmd)
                     || theme::index(cmd) == Some(self.settings.worn())
                     || theme::Appearance::named(cmd) == Some(self.settings.appearance)
-                    || self.tagged(cmd)
+                    || match tagged_mask {
+                        Some(mask) => tag_bit(cmd).is_some_and(|bit| mask & bit != 0),
+                        None => self.tagged(cmd),
+                    }
             }
         }
+    }
+    /// Bitmask of tag IDs (1..=7) shared by every selected item.
+    fn tagged_mask(&self) -> u8 {
+        let p = self.pane();
+        if p.selected.is_empty() || p.selected.len() > 500 {
+            return 0;
+        }
+        let mut common = 0xFEu8;
+        for path in p.selected.iter() {
+            let Some((_, dots)) = self.tags.get(path) else {
+                return 0;
+            };
+            let mut item_mask = 0u8;
+            for &c in dots.slice() {
+                if (1..8).contains(&c) {
+                    item_mask |= 1u8 << c;
+                }
+            }
+            common &= item_mask;
+            if common == 0 {
+                return 0;
+            }
+        }
+        common
     }
     /// Every selected item has this tag. Only what was already read counts.
     fn tagged(&self, cmd: &str) -> bool {
@@ -902,7 +1043,7 @@ impl Browser {
             && p.selected.iter().all(|path| {
                 self.tags
                     .get(path)
-                    .is_some_and(|(_, colors)| colors.contains(&id))
+                    .is_some_and(|(_, colors)| colors.contains(id))
             })
     }
     /// Called while drawing. `w` must be the window in front.
@@ -910,29 +1051,56 @@ impl Browser {
         if !w.is_window_active() {
             return;
         }
+        // Hoist per-frame invariants so syncing ~120 menu items stays O(N) with zero rescans.
         let hidden = self.settings.layout.toolbar_hidden();
-        for (i, Entry { cmd, .. }) in entries().enumerate() {
-            let now = Shown {
-                enabled: self.allows(cmd, w, cx),
-                on: self.is_on(cmd),
-            };
+        let typing = self.typing_in(w, cx);
+        let editing_layout = match self.panel {
+            "Customize Toolbar" => Some(self.panel),
+            _ if self.panel == "Edit Sidebar" || self.page == Some("Sidebar") => {
+                Some("Edit Sidebar")
+            }
+            _ => None,
+        };
+        let (in_repo, has_remote) = if self.page.is_none() {
+            self.projects.index.repo_state(self.pane().path())
+        } else {
+            (false, false)
+        };
+        let tagged_mask = self.tagged_mask();
+        let mut updates: smallvec::SmallVec<[(usize, Shown, Shown); 16]> = smallvec::SmallVec::new();
+        let mut rename_toolbar: Option<usize> = None;
+        {
             let bar = cx.global::<Bar>();
-            let old = bar.items[i];
-            if *cmd == "Hide Toolbar" && bar.toolbar_hidden != hidden {
-                let title = if hidden { "Show Toolbar" } else { cmd };
-                platform::menubar::rename(i, &tr(title));
-                cx.global_mut::<Bar>().toolbar_hidden = hidden
+            for (i, Entry { cmd, .. }) in entries().enumerate() {
+                let enabled =
+                    self.allows_with(cmd, typing, editing_layout, in_repo, has_remote, cx);
+                let on = self.is_on_with(cmd, Some(tagged_mask));
+                let now = Shown { enabled, on };
+                let old = bar.items[i];
+                if *cmd == "Hide Toolbar" && bar.toolbar_hidden != hidden {
+                    rename_toolbar = Some(i);
+                }
+                if now != old {
+                    updates.push((i, old, now));
+                }
             }
-            if now == old {
-                continue;
+        }
+        if let Some(i) = rename_toolbar {
+            let title = if hidden { "Show Toolbar" } else { "Hide Toolbar" };
+            platform::menubar::rename(i, &tr(title));
+            cx.global_mut::<Bar>().toolbar_hidden = hidden;
+        }
+        if !updates.is_empty() {
+            let bar = cx.global_mut::<Bar>();
+            for (i, old, now) in updates {
+                if now.enabled != old.enabled {
+                    platform::menubar::enable(i, now.enabled)
+                }
+                if now.on != old.on {
+                    platform::menubar::check(i, now.on)
+                }
+                bar.items[i] = now;
             }
-            if now.enabled != old.enabled {
-                platform::menubar::enable(i, now.enabled)
-            }
-            if now.on != old.on {
-                platform::menubar::check(i, now.on)
-            }
-            cx.global_mut::<Bar>().items[i] = now
         }
     }
     pub fn dispatch(&mut self, run: &Run, w: &mut Window, cx: &mut Cx) {
@@ -963,34 +1131,80 @@ impl Browser {
     /// While text is being edited, the Edit menu belongs to the text and the
     /// commands that change files stay out of the way.
     pub fn allows(&self, cmd: &str, w: &Window, cx: &App) -> bool {
-        let Some(field) = self.typing_in(w, cx) else {
-            let editing = match self.panel {
-                "Customize Toolbar" => Some(self.panel),
-                _ if self.panel == "Edit Sidebar" || self.page == Some("Sidebar") => {
-                    Some("Edit Sidebar")
-                }
-                _ => None,
-            };
-            if let Some(name) = editing.filter(|_| matches!(cmd, "Undo" | "Redo")) {
+        let typing = self.typing_in(w, cx);
+        let editing_layout = match self.panel {
+            "Customize Toolbar" => Some(self.panel),
+            _ if self.panel == "Edit Sidebar" || self.page == Some("Sidebar") => {
+                Some("Edit Sidebar")
+            }
+            _ => None,
+        };
+        let (in_repo, has_remote) = match cmd {
+            "Open Remote" => self.projects.index.repo_state(self.pane().path()),
+            "Stage Selection"
+            | "Unstage Selection"
+            | "Initialize Repository…"
+            | "New Worktree…"
+            | "Switch Branch…"
+            | "Git Changes"
+            | projects::changed::ONLY
+            | "Git History"
+            | "Copy Relative Path"
+            | "Commit Staged…"
+            | "Fetch…"
+            | "Pull…"
+            | "Push…" => (self.in_repo(), false),
+            _ => (false, false),
+        };
+        self.allows_with(cmd, typing, editing_layout, in_repo, has_remote, cx)
+    }
+    fn allows_with(
+        &self,
+        cmd: &str,
+        typing: Option<&Entity<input::TextInput>>,
+        editing_layout: Option<&'static str>,
+        in_repo: bool,
+        has_remote: bool,
+        cx: &App,
+    ) -> bool {
+        let Some(field) = typing else {
+            if let Some(name) = editing_layout.filter(|_| matches!(cmd, "Undo" | "Redo")) {
                 return cx.global::<jobs::Jobs>().layout_edit(name, cmd == "Redo");
             }
-            return reaches(self.panel, cmd) && self.enabled(cmd);
+            return reaches(self.panel, cmd) && self.enabled_with(cmd, in_repo, has_remote);
         };
         if editing(cmd).is_some() {
             return field.read(cx).can(cmd);
         }
         match cmd {
-            _ if leaves(cmd) || ELSEWHERE.contains(&cmd) => self.enabled(cmd),
-            "Zoom" | "New Window" | "Close" => self.enabled(cmd),
+            _ if leaves(cmd) || ELSEWHERE.contains(&cmd) => {
+                self.enabled_with(cmd, in_repo, has_remote)
+            }
+            "Zoom" | "New Window" | "Close" => self.enabled_with(cmd, in_repo, has_remote),
             // From the search field the results are still at hand.
-            "Enclosing Folder" | "Open Selection" => self.panel == "Find" && self.enabled(cmd),
+            "Enclosing Folder" | "Open Selection" => {
+                self.panel == "Find" && self.enabled_with(cmd, in_repo, has_remote)
+            }
             _ => false,
         }
     }
 }
 
+fn tag_bit(cmd: &str) -> Option<u8> {
+    match cmd {
+        "Gray" => Some(1 << 1),
+        "Green" => Some(1 << 2),
+        "Purple" => Some(1 << 3),
+        "Blue" => Some(1 << 4),
+        "Yellow" => Some(1 << 5),
+        "Red" => Some(1 << 6),
+        "Orange" => Some(1 << 7),
+        _ => None,
+    }
+}
+
 /// What a command of the Edit menu does to text.
-fn editing(cmd: &str) -> Option<Box<dyn gpui::Action>> {
+fn editing(cmd: &str) -> Option<Box<dyn Action>> {
     Some(match cmd {
         "Undo" => Box::new(input::Undo),
         "Redo" => Box::new(input::Redo),

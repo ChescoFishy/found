@@ -40,9 +40,14 @@ pub fn tr(key: &str) -> String {
 /// Fill the placeholders Apple's string tables use: %@ and %d in order of
 /// appearance, or %1$@ and %2$d where a translation changes that order.
 pub fn trf(key: &str, values: &[&dyn std::fmt::Display]) -> String {
-    fill(&tr(key), values)
+    let text = table()
+        .and_then(|t| t.get(key))
+        .map(String::as_str)
+        .unwrap_or(key);
+    fill(text, values)
 }
 fn fill(text: &str, values: &[&dyn std::fmt::Display]) -> String {
+    use std::fmt::Write;
     let mut out = String::with_capacity(text.len() + 24);
     let mut rest = text;
     let mut next = 0;
@@ -56,7 +61,7 @@ fn fill(text: &str, values: &[&dyn std::fmt::Display]) -> String {
         if tail.starts_with(['@', 'd'])
             && let Some(value) = values.get(index)
         {
-            out.push_str(&value.to_string());
+            let _ = write!(&mut out, "{value}");
             next = index + 1;
             rest = &tail[1..];
         } else {

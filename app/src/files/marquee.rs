@@ -54,11 +54,13 @@ impl Browser {
         let hit = if p.opts.mode == 0 {
             p.grid.inside([left, top, right, bottom], p.rows.len())
         } else {
-            let height = theme::row_height_at(density, zoom);
-            let margin = list_margin();
-            let first = ((top - margin) / height).max(0.) as usize;
-            let end = ((((bottom - margin) / height).max(0.)) as usize + 1).min(p.rows.len());
-            (first.min(end)..end).collect()
+            list_hit(
+                top,
+                bottom,
+                list_margin(),
+                theme::row_height_at(density, zoom),
+                p.rows.len(),
+            )
         };
         let mut next = m.before.clone();
         next.extend(
@@ -103,5 +105,30 @@ impl Pane {
         let state = self.scroll.0.borrow();
         let handle = &state.base_handle;
         at - handle.bounds().origin - point(px(0.), handle.offset().y)
+    }
+}
+
+fn list_hit(top: f32, bottom: f32, margin: f32, height: f32, count: usize) -> Vec<usize> {
+    if count == 0 || height <= 0. || bottom <= margin {
+        return Vec::new();
+    }
+    let first = ((top - margin) / height).max(0.) as usize;
+    let end = (((bottom - margin) / height).ceil().max(0.) as usize).min(count);
+    (first.min(end)..end).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn list_marquee_ignores_top_margin_and_exact_row_boundaries() {
+        assert!(list_hit(0., 4., 4., 28., 10).is_empty());
+        assert!(list_hit(1., 3., 4., 28., 10).is_empty());
+        assert_eq!(list_hit(2., 5., 4., 28., 10), vec![0]);
+        assert_eq!(list_hit(4., 32., 4., 28., 10), vec![0]);
+        assert_eq!(list_hit(4., 32.5, 4., 28., 10), vec![0, 1]);
+        assert!(list_hit(400., 500., 4., 28., 10).is_empty());
+        assert!(list_hit(10., 40., 4., 28., 0).is_empty());
     }
 }

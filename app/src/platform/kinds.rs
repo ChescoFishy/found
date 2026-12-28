@@ -23,11 +23,15 @@ const RUN: [&str; 14] = [
 ];
 
 fn about(ext: &str) -> Known {
-    if let Some(known) = KINDS.read().unwrap().get(ext) {
+    if let Some(known) = KINDS.read().unwrap_or_else(|e| e.into_inner()).get(ext) {
         return known.clone();
     }
     let key = ext.to_lowercase();
-    let known = KINDS.read().unwrap().get(&key).cloned();
+    let known = KINDS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned();
     let answer = known.unwrap_or_else(|| {
         objc2::rc::autoreleasepool(|_| {
             let kind = UTType::typeWithFilenameExtension(&NSString::from_str(&key));
@@ -53,9 +57,11 @@ fn about(ext: &str) -> Known {
             }
         })
     });
-    let mut all = KINDS.write().unwrap();
-    all.insert(key, answer.clone());
-    all.insert(ext.to_owned(), answer.clone());
+    let mut all = KINDS.write().unwrap_or_else(|e| e.into_inner());
+    if all.len() < 4096 || answer.known {
+        all.insert(key, answer.clone());
+        all.insert(ext.to_owned(), answer.clone());
+    }
     answer
 }
 /// Some of the system's own descriptions start in lowercase.
@@ -132,7 +138,14 @@ pub fn can_hide_extension(name: &str) -> bool {
             });
     }
     // Nothing else that is hidden runs, so another ending is only confusing.
-    if after_dots.any(|part| part.split(' ').any(|word| about(word).known)) {
+    if after_dots.any(|part| {
+        part.split(' ').any(|word| {
+            !word.is_empty()
+                && word.len() <= 16
+                && word.bytes().all(|b| b.is_ascii_alphanumeric())
+                && about(word).known
+        })
+    }) {
         return false;
     }
     let about = about(ext);

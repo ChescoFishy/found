@@ -22,7 +22,10 @@ pub fn of(path: &Path) -> Option<Identity> {
     let m = path.metadata().ok().filter(|m| m.is_dir())?;
     Some(Identity {
         number: m.st_ino(),
-        born: m.st_birthtime() * 1_000_000_000 + m.st_birthtime_nsec(),
+        born: m
+            .st_birthtime()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(m.st_birthtime_nsec()),
     })
 }
 /// Where the folder that was at `old` is now. The file system knows from the

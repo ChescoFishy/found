@@ -2,7 +2,6 @@
 //! to push notifications or inspect progress, and cancel it at any time. Dropping
 //! the handle cancels it.
 
-use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
@@ -20,45 +19,30 @@ pub const ERROR_UNSUPPORTED_FILE: i32 = -4;
 /// Something else is there now than when it was asked for.
 pub const ERROR_CHANGED: i32 = -5;
 
-/// Push callback into the host app, with an explicit release hook so what it
-/// holds lives exactly as long as the job needs it.
-pub struct Notifier {
-    notify: extern "C" fn(*mut c_void),
-    release: extern "C" fn(*mut c_void),
-    ctx: *mut c_void,
-}
-
-unsafe impl Send for Notifier {}
-unsafe impl Sync for Notifier {}
+/// Push callback into the host app, dropped automatically when the job ends.
+pub struct Notifier(Box<dyn Fn() + Send + Sync>);
 
 impl Notifier {
-    /// # Safety
-    /// Both functions may be called from any thread, `notify` as often as the
-    /// job likes and `release` once, after which `ctx` is not used again.
-    pub unsafe fn new(
-        notify: extern "C" fn(*mut c_void),
-        release: extern "C" fn(*mut c_void),
-        ctx: *mut c_void,
-    ) -> Self {
-        Self { notify, release, ctx }
+    pub fn new(notify: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Box::new(notify))
     }
 
-    pub fn fire(&self) {
-        (self.notify)(self.ctx);
-    }
-}
-
-impl Drop for Notifier {
-    fn drop(&mut self) {
-        (self.release)(self.ctx);
+    pub(crate) fn fire(&self) {
+        (self.0)();
     }
 }
 
 /// The number that crosses to the app: the system's own when there is one.
 pub fn error_code(error: &std::io::Error) -> i32 {
+    const ENOENT: i32 = 2;
+    const EACCES: i32 = 13;
     const EEXIST: i32 = 17;
+    const EINVAL: i32 = 22;
     error.raw_os_error().unwrap_or(match error.kind() {
+        std::io::ErrorKind::NotFound => ENOENT,
+        std::io::ErrorKind::PermissionDenied => EACCES,
         std::io::ErrorKind::AlreadyExists => EEXIST,
+        std::io::ErrorKind::InvalidInput => EINVAL,
         _ => ERROR_UNKNOWN,
     })
 }
@@ -79,7 +63,7 @@ pub struct Done {
 
 pub struct State {
     pub cancelled: AtomicBool,
-    pub finished: AtomicBool,
+    finished: AtomicBool,
     pub bytes_done: AtomicU64,
     pub bytes_total: AtomicU64,
     pub items_done: AtomicU64,
@@ -121,16 +105,19 @@ impl State {
         self.finished.load(Acquire)
     }
 
-    pub fn fail(&self, path: &Path, error: &std::io::Error) {
+    pub(crate) fn fail(&self, path: &Path, error: &std::io::Error) {
         self.fail_with(path, error_code(error));
     }
 
     pub fn fail_with(&self, path: &Path, code: i32) {
-        self.failures.lock().unwrap().push(Failure { path: path.to_owned(), code });
+        self.failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Failure { path: path.to_owned(), code });
     }
 
-    pub fn set_notifier(&self, notifier: Notifier) {
-        let mut guard = self.notifier.lock().unwrap();
+    pub(crate) fn set_notifier(&self, notifier: Notifier) {
+        let mut guard = self.notifier.lock().unwrap_or_else(|e| e.into_inner());
         let already_finished = self.is_finished();
         if already_finished {
             notifier.fire();
@@ -140,7 +127,7 @@ impl State {
 
     /// Notify at most once per `min_interval` to coalesce high-frequency ticks.
     pub fn notify_throttled(&self, min_interval: Duration) {
-        let mut guard = self.notifier.lock().unwrap();
+        let mut guard = self.notifier.lock().unwrap_or_else(|e| e.into_inner());
         let (ref notifier, ref mut last_sent) = *guard;
         let now = Instant::now();
         if let Some(last) = *last_sent {
@@ -155,8 +142,8 @@ impl State {
     }
 
     /// Notify immediately (used on completion and item milestones).
-    pub fn notify_now(&self) {
-        let mut guard = self.notifier.lock().unwrap();
+    pub(crate) fn notify_now(&self) {
+        let mut guard = self.notifier.lock().unwrap_or_else(|e| e.into_inner());
         let (ref notifier, ref mut last_sent) = *guard;
         if let Some(notifier) = notifier {
             *last_sent = Some(Instant::now());

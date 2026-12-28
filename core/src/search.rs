@@ -3,8 +3,10 @@
 //! and the short forms `*.rs`, `>10mb`, `today` and `week`), using bulk directory
 //! reads and parallel workers.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::ops::Range;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
@@ -12,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::content::{self, Needle};
 use crate::job::Notifier;
-use crate::listing::{dir_prefix, join_bytes, Entry, Hidden};
+use crate::listing::{join_bytes, Entry, Hidden};
 use crate::{access, name, sys};
 
 /// Nobody reads past this many; it bounds memory for one-letter searches.
@@ -52,7 +54,7 @@ impl FileKind {
         }
     }
 
-    pub fn matches(self, is_dir: bool, name_str: &str, ext_lower: &str) -> bool {
+    pub fn matches(self, is_dir: bool, name_str: &str, ext: &str) -> bool {
         if self == FileKind::Folder {
             return is_dir && !name::is_package_name(name_str);
         }
@@ -94,7 +96,7 @@ impl FileKind {
             FileKind::Code => CODE,
             FileKind::Folder => return false,
         };
-        table.contains(&ext_lower)
+        table.iter().any(|candidate| ext.eq_ignore_ascii_case(candidate))
     }
 }
 
@@ -157,7 +159,11 @@ impl SizeFilter {
             "tib" => 1_099_511_627_776.0,
             _ => return None,
         };
-        Some(SizeFilter { op, bytes: (value * mult).round() as u64 })
+        let scaled = (value * mult).round();
+        if !scaled.is_finite() || scaled < 0.0 || scaled > u64::MAX as f64 {
+            return None;
+        }
+        Some(SizeFilter { op, bytes: scaled as u64 })
     }
 
     fn matches(self, bytes: u64) -> bool {
@@ -187,7 +193,12 @@ pub enum Filter {
     Within(String),
     /// With this inside the file. Nothing yet while it is being typed.
     Text(String),
+    /// Changed since the last commit. Only who searches knows which those are.
+    Changed,
 }
+/// Says about a path whether it is one of those looked for. `None` means that
+/// nothing inside of it is one either, so there is no need to go there.
+pub type Among = Arc<dyn Fn(&Path) -> Option<bool> + Send + Sync>;
 
 /// A word or a filter and where it is in what was typed, so that it can be
 /// shown, and taken out again, on its own.
@@ -283,6 +294,11 @@ impl Filter {
                 .then(|| Filter::Kinds(vec![FileKind::Folder]));
         }
         match key {
+            "git" => matches!(
+                name::fold(val).as_str(),
+                "changed" | "changes" | "cambios" | "cambiado" | "cambiados"
+            )
+            .then_some(Filter::Changed),
             "kind" | "tipo" | "clase" => {
                 let kinds = val.split(',').map(|part| FileKind::parse(&name::fold(part.trim())));
                 kinds.collect::<Option<_>>().map(Filter::Kinds)
@@ -323,6 +339,7 @@ pub struct Query {
     pub dated: Vec<(String, i64)>,
     pub within: Vec<String>,
     pub texts: Vec<Needle>,
+    pub changed: bool,
 }
 
 impl Query {
@@ -355,6 +372,7 @@ impl Query {
             Filter::Opens(least) => raise(&mut self.min_opens, least),
             Filter::Within(folder) => self.within.push(folder),
             Filter::Text(text) => self.texts.extend(Needle::new(&text)),
+            Filter::Changed => self.changed = true,
         }
     }
 
@@ -369,6 +387,7 @@ impl Query {
             && self.dated.is_empty()
             && self.within.is_empty()
             && self.texts.is_empty()
+            && !self.changed
     }
 
     /// Whether what is directly in this folder can match at all.
@@ -401,38 +420,63 @@ impl Query {
             link_count: 1,
             is_mountpoint: false,
         };
+        let stats = (self.min_accessed_ms.is_some() || self.min_opens.is_some())
+            .then(|| access::dir_snapshot(folder))
+            .flatten();
         self.allows_folder(root, folder)
-            && self.matches_item(&item, &e.name, &name::fold(&e.name), &dir_prefix(folder))
+            && self.matches_item(&item, &e.name, &crate::listing::dir_prefix(folder), &mut String::new(), stats.as_ref())
     }
 
     fn matches_item(
         &self,
         item: &sys::BulkItem<'_>,
         name_str: &str,
-        folded_name: &str,
         prefix: &[u8],
+        folded: &mut String,
+        dir_access: Option<&HashMap<OsString, access::Stats>>,
     ) -> bool {
-        if !self.words.is_empty() && !self.words.iter().all(|w| folded_name.contains(w.as_str())) {
-            return false;
-        }
-        let dated = |(word, since): &(String, i64)| {
-            item.modified >= *since || folded_name.contains(word.as_str())
-        };
-        if !self.dated.iter().all(dated) {
-            return false;
-        }
         if let Some(min_mod) = self.min_modified_ms {
             if item.modified < min_mod {
                 return false;
             }
         }
-        if self.min_accessed_ms.is_some() || self.min_opens.is_some() {
-            let stats = if access::has_any() {
-                let path = join_bytes(prefix, item.name);
-                access::get(&path).unwrap_or_default()
-            } else {
-                access::Stats::default()
+        let need_type = !self.sizes.is_empty() || !self.exts.is_empty() || !self.kinds.is_empty();
+        let is_dir = if need_type && item.is_symlink {
+            join_bytes(prefix, item.name).is_dir()
+        } else {
+            item.is_dir
+        };
+        if !self.sizes.is_empty() {
+            // Folders do not carry a file byte length during search.
+            if is_dir {
+                return false;
+            }
+            if !self.sizes.iter().all(|f| f.matches(item.size)) {
+                return false;
+            }
+        }
+        if !self.exts.is_empty() || !self.kinds.is_empty() {
+            let ext = match name_str.rfind('.') {
+                Some(dot) if dot > 0 => &name_str[dot + 1..],
+                _ => "",
             };
+            if !self.exts.is_empty()
+                && ((is_dir && !name::is_package_name(name_str))
+                    || !self.exts.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+            {
+                return false;
+            }
+            if !self.kinds.is_empty()
+                && !self.kinds.iter().any(|k| k.matches(is_dir, name_str, ext))
+            {
+                return false;
+            }
+        }
+        if self.min_accessed_ms.is_some() || self.min_opens.is_some() {
+            let stats = dir_access
+                .and_then(|m| m.get(OsStr::from_bytes(item.name)))
+                .copied()
+                .unwrap_or_default();
             if let Some(min_acc) = self.min_accessed_ms {
                 if item.accessed.max(stats.last_ms) < min_acc {
                     return false;
@@ -444,24 +488,17 @@ impl Query {
                 }
             }
         }
-        if !self.sizes.is_empty() {
-            // Folders do not carry a file byte length during search.
-            if item.is_dir {
+        let need_dated_fold = self.dated.iter().any(|(_, since)| item.modified < *since);
+        if !self.words.is_empty() || need_dated_fold {
+            name::fold_into(name_str, folded);
+            if !self.words.iter().all(|w| folded.contains(w.as_str())) {
                 return false;
             }
-            if !self.sizes.iter().all(|f| f.matches(item.size)) {
-                return false;
-            }
-        }
-        if !self.exts.is_empty() || !self.kinds.is_empty() {
-            let ext_lower = match name_str.rfind('.') {
-                Some(dot) if dot > 0 => name_str[dot + 1..].to_ascii_lowercase(),
-                _ => String::new(),
-            };
-            if !self.exts.is_empty() && (item.is_dir && !name::is_package_name(name_str) || !self.exts.iter().any(|e| e == &ext_lower)) {
-                return false;
-            }
-            if !self.kinds.is_empty() && !self.kinds.iter().any(|k| k.matches(item.is_dir, name_str, &ext_lower)) {
+            if !self
+                .dated
+                .iter()
+                .all(|(word, since)| item.modified >= *since || folded.contains(word.as_str()))
+            {
                 return false;
             }
         }
@@ -545,6 +582,7 @@ struct Shared {
     root: PathBuf,
     query: Query,
     hidden: Hidden,
+    among: Option<Among>,
     stop: AtomicBool,
     finished: AtomicBool,
     results: Mutex<Vec<Entry>>,
@@ -559,6 +597,7 @@ struct Queue {
     /// What was made or fetched by a program. Reading all of it comes last.
     later: VecDeque<PathBuf>,
     busy: usize,
+    waiting: usize,
 }
 
 /// A running search. Results can be read while it is still going.
@@ -572,36 +611,46 @@ impl Search {
     }
 
     pub fn start_with_hidden(root: &Path, query: &str, hidden: Hidden) -> Search {
+        Self::start_among(root, query, hidden, None)
+    }
+
+    /// `among` answers for `git:changed`. Without it nothing is known to be.
+    pub fn start_among(root: &Path, query: &str, hidden: Hidden, among: Option<Among>) -> Search {
         let parsed = Query::parse(query, now_millis());
         let reads = !parsed.texts.is_empty();
+        let empty = parsed.is_empty() || parsed.changed && among.is_none();
+        let among = among.filter(|_| parsed.changed);
         let mut folders = VecDeque::new();
-        if !parsed.is_empty() {
+        if !empty {
             folders.push_back(root.to_owned());
         }
         let shared = Arc::new(Shared {
             root: root.to_owned(),
             query: parsed,
             hidden,
+            among,
             stop: AtomicBool::new(false),
-            finished: AtomicBool::new(false),
+            finished: AtomicBool::new(empty),
             results: Mutex::default(),
-            queue: Mutex::new(Queue { folders, later: VecDeque::new(), busy: 0 }),
+            queue: Mutex::new(Queue { folders, later: VecDeque::new(), busy: 0, waiting: 0 }),
             changed: Condvar::new(),
             notifier: Mutex::new((None, None)),
         });
-        // 4 workers hit the sweet spot for APFS directory traversal without lock contention.
-        // Reading what is in files is work for more of them.
-        let most = if reads { 8 } else { 4 };
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(most);
-        for _ in 0..threads {
-            let shared = shared.clone();
-            std::thread::spawn(move || shared.work());
+        if !empty {
+            // 4 workers hit the sweet spot for APFS directory traversal without lock contention.
+            // Reading what is in files is work for more of them.
+            let most = if reads { 8 } else { 4 };
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(most);
+            for _ in 0..threads {
+                let shared = shared.clone();
+                std::thread::spawn(move || shared.work());
+            }
         }
         Search(shared)
     }
 
     pub fn set_notifier(&self, notifier: Notifier) {
-        let mut guard = self.0.notifier.lock().unwrap();
+        let mut guard = self.0.notifier.lock().unwrap_or_else(|e| e.into_inner());
         if self.is_finished() || self.count() > 0 {
             notifier.fire();
         }
@@ -609,15 +658,15 @@ impl Search {
     }
 
     pub fn is_finished(&self) -> bool {
-        self.0.finished.load(Relaxed)
+        self.0.finished.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn count(&self) -> usize {
-        self.0.results.lock().unwrap().len()
+        self.0.results.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn results(&self) -> Vec<Entry> {
-        self.0.results.lock().unwrap().clone()
+        self.0.results.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -630,7 +679,7 @@ impl Drop for Search {
 
 impl Shared {
     fn notify(&self, immediate: bool) {
-        let mut guard = self.notifier.lock().unwrap();
+        let mut guard = self.notifier.lock().unwrap_or_else(|e| e.into_inner());
         let (ref notifier, ref mut last_sent) = *guard;
         let now = Instant::now();
         if !immediate {
@@ -646,18 +695,53 @@ impl Shared {
         }
     }
 
+    fn finish_if_idle(&self) {
+        let was_finished = self.finished.swap(true, std::sync::atomic::Ordering::AcqRel);
+        self.changed.notify_all();
+        if !was_finished {
+            self.notify(true);
+        }
+    }
+
     fn work(&self) {
+        struct BusyGuard<'a> {
+            shared: &'a Shared,
+            active: bool,
+        }
+        impl Drop for BusyGuard<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+                    q.busy = q.busy.saturating_sub(1);
+                    let done = (self.shared.stop.load(Relaxed)
+                        || (q.folders.is_empty() && q.later.is_empty()))
+                        && q.busy == 0;
+                    drop(q);
+                    if done {
+                        self.shared.finish_if_idle();
+                    } else {
+                        self.shared.changed.notify_all();
+                    }
+                }
+            }
+        }
+
         let mut folded = String::with_capacity(128);
+        let mut prefix = Vec::with_capacity(256);
+        let mut inside = Vec::new();
+        let mut found = Vec::new();
         let mut space = Vec::new();
         let _unnoticed = (!self.query.texts.is_empty()).then(sys::Unnoticed::new);
-        let mut queue = self.queue.lock().unwrap();
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if self.stop.load(Relaxed) || (queue.folders.is_empty() && queue.later.is_empty() && queue.busy == 0) {
-                let was_finished = self.finished.swap(true, Relaxed);
+            if self.stop.load(Relaxed)
+                || (queue.folders.is_empty() && queue.later.is_empty() && queue.busy == 0)
+            {
+                let done = queue.busy == 0;
                 self.changed.notify_all();
                 drop(queue);
-                if !was_finished {
-                    self.notify(true);
+                if done {
+                    self.finish_if_idle();
                 }
                 return;
             }
@@ -665,34 +749,75 @@ impl Shared {
             // it the first chance at the result limit, even with idle workers.
             if queue.folders.is_empty() && queue.busy == 0 {
                 queue.folders = std::mem::take(&mut queue.later);
+                if queue.folders.len() > 1 && queue.waiting > 0 {
+                    self.changed.notify_all();
+                }
             }
             let Some(folder) = queue.folders.pop_front() else {
-                queue = self.changed.wait(queue).unwrap();
+                queue.waiting += 1;
+                queue = self.changed.wait(queue).unwrap_or_else(|e| e.into_inner());
+                queue.waiting -= 1;
                 continue;
             };
             queue.busy += 1;
             drop(queue);
-            let inside = self.visit(&folder, &mut folded, &mut space);
-            queue = self.queue.lock().unwrap();
-            for folder in inside {
-                if !self.query.texts.is_empty() && is_made(&folder) {
-                    queue.later.push_back(folder)
-                } else {
-                    queue.folders.push_back(folder)
+
+            let mut guard = BusyGuard { shared: self, active: true };
+            inside.clear();
+            found.clear();
+            self.visit(&folder, &mut folded, &mut prefix, &mut inside, &mut found, &mut space);
+
+            queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut added_now = 0usize;
+            if !inside.is_empty() && !self.stop.load(Relaxed) {
+                for folder in inside.drain(..) {
+                    if !self.query.texts.is_empty() && is_made(&folder) {
+                        queue.later.push_back(folder);
+                    } else {
+                        queue.folders.push_back(folder);
+                        added_now += 1;
+                    }
                 }
+            } else {
+                inside.clear();
             }
             queue.busy -= 1;
-            self.changed.notify_all();
+            guard.active = false;
+            let all_idle = queue.folders.is_empty() && queue.busy == 0;
+            if all_idle && !queue.later.is_empty() {
+                self.changed.notify_all();
+            } else if queue.waiting > 0 {
+                if (all_idle && queue.later.is_empty()) || added_now > 1 {
+                    self.changed.notify_all();
+                } else if added_now == 1 {
+                    self.changed.notify_one();
+                }
+            } else if all_idle && queue.later.is_empty() {
+                self.changed.notify_all();
+            }
         }
     }
 
-    /// Record the matches in one folder and return the folders inside it.
-    fn visit(&self, folder: &Path, folded: &mut String, space: &mut Vec<u8>) -> Vec<PathBuf> {
-        let mut inside = Vec::new();
-        let mut found = Vec::new();
-        let prefix = dir_prefix(folder);
-        let need_fold = !self.query.words.is_empty() || !self.query.dated.is_empty();
+    /// Record the matches in one folder and collect the folders inside it.
+    fn visit(
+        &self,
+        folder: &Path,
+        folded: &mut String,
+        prefix: &mut Vec<u8>,
+        inside: &mut Vec<PathBuf>,
+        found: &mut Vec<Entry>,
+        space: &mut Vec<u8>,
+    ) {
+        prefix.clear();
+        prefix.extend_from_slice(folder.as_os_str().as_bytes());
+        if !prefix.ends_with(b"/") {
+            prefix.push(b'/');
+        }
         let allowed = self.query.allows_folder(&self.root, folder);
+        let dir_access = (allowed
+            && (self.query.min_accessed_ms.is_some() || self.query.min_opens.is_some()))
+        .then(|| access::dir_snapshot(folder))
+        .flatten();
 
         let _ = sys::read_dir_bulk(folder, sys::ScanMode::Search, |item| {
             if self.stop.load(Relaxed) {
@@ -701,6 +826,13 @@ impl Shared {
             if !self.hidden.shows(item.name, item.is_hidden) {
                 return true;
             }
+            let one = match &self.among {
+                Some(among) => match among(&join_bytes(prefix, item.name)) {
+                    Some(one) => one,
+                    None => return true,
+                },
+                None => true,
+            };
             let owned_name;
             let name_str: &str = match std::str::from_utf8(item.name) {
                 Ok(s) => s,
@@ -710,24 +842,27 @@ impl Shared {
                 }
             };
 
-            if allowed && need_fold {
-                name::fold_into(name_str, folded);
-            }
-            if allowed && self.query.matches_item(item, name_str, folded, &prefix) {
+            if allowed
+                && one
+                && self.query.matches_item(item, name_str, prefix, folded, dir_access.as_ref())
+            {
                 if self.query.texts.is_empty() {
-                    found.push(Entry::from_bulk(join_bytes(&prefix, item.name), item));
-                } else if !item.is_dir && !item.is_symlink && (1..=content::LARGEST).contains(&item.size) {
+                    found.push(Entry::from_bulk(join_bytes(prefix, item.name), item));
+                } else if !item.is_dir
+                    && !item.is_symlink
+                    && (1..=content::LARGEST).contains(&item.size)
+                {
                     // A large folder may have very few hits. Only make entries
                     // for those, as the directory batches arrive.
-                    let path = join_bytes(&prefix, item.name);
+                    let path = join_bytes(prefix, item.name);
                     let stopped = || self.stop.load(Relaxed);
                     if self.query.texts.iter().all(|text| text.is_in(&path, space, stopped)) {
-                        self.add(vec![Entry::from_bulk(path, item)]);
+                        self.add_one(Entry::from_bulk(path, item));
                     }
                 }
             }
             if item.is_dir && !name::is_package_name(name_str) {
-                let path = join_bytes(&prefix, item.name);
+                let path = join_bytes(prefix, item.name);
                 if !sys::is_duplicate_mount(&path) {
                     inside.push(path);
                 }
@@ -735,16 +870,27 @@ impl Shared {
             true
         });
 
-        self.add(found);
-        inside
+        self.add_batch(found);
     }
 
-    fn add(&self, found: Vec<Entry>) {
+    fn add_one(&self, entry: Entry) {
+        let mut results = self.results.lock().unwrap_or_else(|e| e.into_inner());
+        results.push(entry);
+        let hit_limit = results.len() >= MAX_RESULTS;
+        if hit_limit {
+            results.truncate(MAX_RESULTS);
+            self.stop.store(true, Relaxed);
+        }
+        drop(results);
+        self.notify(hit_limit);
+    }
+
+    fn add_batch(&self, found: &mut Vec<Entry>) {
         if found.is_empty() {
             return;
         }
-        let mut results = self.results.lock().unwrap();
-        results.extend(found);
+        let mut results = self.results.lock().unwrap_or_else(|e| e.into_inner());
+        results.extend(found.drain(..));
         let hit_limit = results.len() >= MAX_RESULTS;
         if hit_limit {
             results.truncate(MAX_RESULTS);
@@ -894,6 +1040,44 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(found.len(), 3);
         assert_eq!(found[0].name, "first");
+    }
+
+    #[test]
+    fn changed_files_are_those_somebody_else_knows() {
+        let dir = sys::test_dir("search-among");
+        for folder in ["src/ui", "target"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        for file in ["src/ui/main.rs", "src/lib.rs", "target/main.rs", "main.md"] {
+            fs::write(dir.join(file), "orbit").unwrap();
+        }
+        let find = |query: &str, known: bool| {
+            let root = dir.clone();
+            let among: Among = Arc::new(move |path| {
+                let below = path.strip_prefix(&root).ok()?.to_str()?;
+                assert!(!below.starts_with("target/"), "nothing there to look at");
+                match below {
+                    "src" | "src/ui" => Some(false),
+                    "src/ui/main.rs" | "main.md" => Some(true),
+                    _ => None,
+                }
+            });
+            let search = Search::start_among(&dir, query, Hidden::All, known.then_some(among));
+            while !search.is_finished() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut names: Vec<_> = search.results().into_iter().map(|e| e.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(find("git:changed", true), ["main.md", "main.rs"]);
+        assert_eq!(find("git:cambios main ext:rs", true), ["main.rs"]);
+        assert_eq!(find("git:changed text:orbit", true), ["main.md", "main.rs"]);
+        assert!(find("git:changed", false).is_empty());
+        // Another word leaves out nothing, and what is no filter is a name.
+        assert_eq!(find("main", false).len(), 3);
+        assert_eq!(parts("git:")[0].filter, None);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

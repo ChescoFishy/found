@@ -183,8 +183,8 @@ static LISTING_BUF: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// 256 KiB, 8-byte aligned (32768 * 8). Fits ~2,000+ entries per syscall.
 const LISTING_BUF_U64S: usize = 32_768;
-/// 16 KiB stack buffer for multi-threaded tree walks (zero heap/page-fault cost).
-const WALK_BUF_U64S: usize = 2_048;
+/// 32 KiB stack buffer for multi-threaded tree walks (zero heap/page-fault cost).
+const WALK_BUF_U64S: usize = 4_096;
 
 fn c_path(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
@@ -205,7 +205,9 @@ fn timespec_to_millis(ts: Timespec) -> i64 {
         ts.tv_sec.wrapping_mul(1000)
     } else {
         // Match SystemTime::duration_since truncation toward zero for pre-1970 dates.
-        (ts.tv_sec + 1).wrapping_mul(1000) - ((1_000_000_000 - ts.tv_nsec) / 1_000_000)
+        (ts.tv_sec.wrapping_add(1))
+            .wrapping_mul(1000)
+            .wrapping_sub((1_000_000_000i64.wrapping_sub(ts.tv_nsec)) / 1_000_000)
     }
 }
 
@@ -315,7 +317,7 @@ pub fn read_dir_bulk_batched(
                 buf.resize(LISTING_BUF_U64S, 0);
             }
             let buf_ptr = buf.as_mut_ptr() as *mut u8;
-            let buf_size = buf.len() * std::mem::size_of::<u64>();
+            let buf_size = buf.len() * size_of::<u64>();
             scan_bulk_loop::<false>(dir, fd, &mut attr_list, buf_ptr, buf_size, on_item)
         }
         ScanMode::Search => {
@@ -338,7 +340,7 @@ pub fn read_dir_bulk_batched(
             };
             let mut stack_buf = std::mem::MaybeUninit::<[u64; WALK_BUF_U64S]>::uninit();
             let buf_ptr = stack_buf.as_mut_ptr() as *mut u8;
-            let buf_size = std::mem::size_of::<[u64; WALK_BUF_U64S]>();
+            let buf_size = size_of::<[u64; WALK_BUF_U64S]>();
             scan_bulk_loop::<false>(dir, fd, &mut attr_list, buf_ptr, buf_size, on_item)
         }
         ScanMode::Size => {
@@ -359,7 +361,7 @@ pub fn read_dir_bulk_batched(
             };
             let mut stack_buf = std::mem::MaybeUninit::<[u64; WALK_BUF_U64S]>::uninit();
             let buf_ptr = stack_buf.as_mut_ptr() as *mut u8;
-            let buf_size = std::mem::size_of::<[u64; WALK_BUF_U64S]>();
+            let buf_size = size_of::<[u64; WALK_BUF_U64S]>();
             scan_bulk_loop::<true>(dir, fd, &mut attr_list, buf_ptr, buf_size, on_item)
         }
     }
@@ -401,24 +403,29 @@ fn scan_bulk_loop<const IS_SIZE: bool>(
             }
             let entry_len =
                 unsafe { std::ptr::read_unaligned(buf_ptr.add(entry_off) as *const u32) } as usize;
-            if entry_len < 4 + std::mem::size_of::<AttributeSet>()
-                || entry_off + entry_len > buf_size
-            {
+            if entry_len < 4 + size_of::<AttributeSet>() || entry_off + entry_len > buf_size {
                 break;
             }
             let entry_end = entry_off + entry_len;
             let mut cursor = entry_off + 4;
             entry_off = entry_end;
 
-            let returned =
-                unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const AttributeSet) };
-            cursor += std::mem::size_of::<AttributeSet>();
+            macro_rules! read_field {
+                ($ty:ty) => {{
+                    if cursor + size_of::<$ty>() > entry_end {
+                        continue;
+                    }
+                    let val = unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const $ty) };
+                    cursor += size_of::<$ty>();
+                    val
+                }};
+            }
+
+            let returned = read_field!(AttributeSet);
 
             // Per getattrlistbulk(2), ATTR_CMN_ERROR comes immediately after RETURNED_ATTRS.
             if returned.commonattr & ATTR_CMN_ERROR != 0 {
-                let entry_err =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) };
-                cursor += 4;
+                let entry_err = read_field!(u32);
                 if entry_err != 0 {
                     continue;
                 }
@@ -429,11 +436,11 @@ fn scan_bulk_loop<const IS_SIZE: bool>(
                 continue;
             }
             let name_ref_off = cursor;
-            let name_ref =
-                unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const AttrReference) };
-            cursor += std::mem::size_of::<AttrReference>();
-
-            let name_start = name_ref_off.wrapping_add(name_ref.data_offset as isize as usize);
+            let name_ref = read_field!(AttrReference);
+            if name_ref.data_offset < 0 {
+                continue;
+            }
+            let name_start = name_ref_off.saturating_add(name_ref.data_offset as usize);
             let name_end = name_start.saturating_add(name_ref.length as usize);
             if name_start > entry_end || name_end > entry_end {
                 continue;
@@ -452,89 +459,71 @@ fn scan_bulk_loop<const IS_SIZE: bool>(
 
             let mut dev = 0u64;
             if IS_SIZE && returned.commonattr & ATTR_CMN_DEVID != 0 {
-                let raw_dev =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const i32) };
-                cursor += 4;
-                dev = raw_dev as u64;
+                dev = read_field!(i32) as u64;
             }
 
             let mut obj_type = None;
             if returned.commonattr & ATTR_CMN_OBJTYPE != 0 {
-                obj_type =
-                    Some(unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) });
-                cursor += 4;
+                obj_type = Some(read_field!(u32));
             }
 
             let mut created = 0i64;
             if !IS_SIZE && returned.commonattr & ATTR_CMN_CRTIME != 0 {
-                let ts =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
-                cursor += std::mem::size_of::<Timespec>();
-                created = timespec_to_millis(ts);
+                created = timespec_to_millis(read_field!(Timespec));
             }
 
             let mut modified = 0i64;
             if !IS_SIZE && returned.commonattr & ATTR_CMN_MODTIME != 0 {
-                let ts =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
-                cursor += std::mem::size_of::<Timespec>();
-                modified = timespec_to_millis(ts);
+                modified = timespec_to_millis(read_field!(Timespec));
             }
 
             let mut changed = 0i64;
             if !IS_SIZE && returned.commonattr & ATTR_CMN_CHGTIME != 0 {
-                let ts =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
-                cursor += std::mem::size_of::<Timespec>();
-                changed = timespec_to_nanos(ts);
+                changed = timespec_to_nanos(read_field!(Timespec));
             }
 
             let mut accessed = 0i64;
             if !IS_SIZE && returned.commonattr & ATTR_CMN_ACCTIME != 0 {
-                let ts =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
-                cursor += std::mem::size_of::<Timespec>();
-                accessed = timespec_to_millis(ts);
+                accessed = timespec_to_millis(read_field!(Timespec));
             }
 
             let mut flags = 0u32;
             if returned.commonattr & ATTR_CMN_FLAGS != 0 {
-                flags = unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) };
-                cursor += 4;
+                flags = read_field!(u32);
             }
 
             let mut ino = 0u64;
             if IS_SIZE && returned.commonattr & ATTR_CMN_FILEID != 0 {
-                ino = unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u64) };
-                cursor += 8;
+                ino = read_field!(u64);
             }
 
             let mut is_mountpoint = false;
             if IS_SIZE && returned.dirattr & ATTR_DIR_MOUNTSTATUS != 0 {
-                let status = unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) };
-                cursor += 4;
+                let status = read_field!(u32);
                 is_mountpoint = (status & DIR_MNTSTATUS_MNTPOINT) != 0;
             }
 
             let mut link_count = 1u64;
             if IS_SIZE && returned.fileattr & ATTR_FILE_LINKCOUNT != 0 {
-                link_count =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) } as u64;
-                cursor += 4;
+                link_count = read_field!(u32) as u64;
             }
 
             let mut size = None;
             if returned.fileattr & ATTR_FILE_DATALENGTH != 0 {
-                let raw_size =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const i64) };
+                let raw_size = read_field!(i64);
+                let _ = cursor;
                 size = Some(raw_size.max(0) as u64);
             }
 
             // Firmlinks report attributes of the firmlink itself rather than its target,
-            // and non-file objects (like symlinks or FIFOs) may omit ATTR_FILE_DATALENGTH.
+            // non-file objects may omit ATTR_FILE_DATALENGTH, and Size mode needs dev/ino.
             let is_firmlink = (flags & SF_FIRMLINK) != 0;
-            let needs_lstat =
-                is_firmlink || obj_type.is_none() || (obj_type != Some(VDIR) && size.is_none());
+            let needs_lstat = is_firmlink
+                || obj_type.is_none()
+                || (obj_type != Some(VDIR) && size.is_none())
+                || (IS_SIZE
+                    && (returned.commonattr & (ATTR_CMN_DEVID | ATTR_CMN_FILEID)
+                        != (ATTR_CMN_DEVID | ATTR_CMN_FILEID)));
 
             if needs_lstat {
                 let full = dir.join(OsStr::from_bytes(name));
@@ -582,6 +571,31 @@ pub fn get_xattr(path: &Path, attr: &str) -> io::Result<Option<Vec<u8>>> {
     let c_p = c_path(path)?;
     let c_attr = CString::new(attr).map_err(|_| io::ErrorKind::InvalidInput)?;
     const ENOATTR: i32 = 93;
+    const ERANGE: i32 = 34;
+
+    // Single-syscall fast path: FinderInfo (32 B) and UserTags (~100 B) fit easily.
+    let mut stack = [0u8; 512];
+    let got = unsafe {
+        getxattr(
+            c_p.as_ptr(),
+            c_attr.as_ptr(),
+            stack.as_mut_ptr() as *mut c_void,
+            stack.len(),
+            0,
+            XATTR_NOFOLLOW,
+        )
+    };
+    if got >= 0 {
+        return Ok(Some(stack[..got as usize].to_vec()));
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(ENOATTR) {
+        return Ok(None);
+    }
+    if err.raw_os_error() != Some(ERANGE) {
+        return Err(err);
+    }
+
     let len = unsafe { getxattr(c_p.as_ptr(), c_attr.as_ptr(), std::ptr::null_mut(), 0, 0, XATTR_NOFOLLOW) };
     if len < 0 {
         let err = io::Error::last_os_error();
@@ -655,10 +669,6 @@ pub fn file_id(meta: &Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
-pub fn link_count(meta: &Metadata) -> u64 {
-    meta.nlink()
-}
-
 pub fn device(meta: &Metadata) -> u64 {
     meta.dev()
 }
@@ -670,7 +680,8 @@ pub fn is_hidden(name: &str, meta: &Metadata) -> bool {
 
 /// Places that only repeat files already reachable elsewhere.
 pub fn is_duplicate_mount(path: &Path) -> bool {
-    path == Path::new("/System/Volumes") || path == Path::new("/dev")
+    let b = path.as_os_str().as_bytes();
+    b.eq_ignore_ascii_case(b"/System/Volumes") || b.eq_ignore_ascii_case(b"/dev")
 }
 
 /// Rename that fails instead of overwriting.
@@ -709,13 +720,13 @@ extern "C" fn copy_status(
     context: *mut c_void,
 ) -> c_int {
     if what != COPYFILE_COPY_DATA || stage != COPYFILE_PROGRESS {
-        // Returning CONTINUE on an error stage makes copyfile stop and report it.
+        // Returning QUIT on an error stage makes copyfile stop and report it.
         return if stage == 3 { COPYFILE_QUIT } else { COPYFILE_CONTINUE };
     }
     let progress = unsafe { &mut *(context as *mut Progress) };
     let mut copied: i64 = 0;
     unsafe { copyfile_state_get(state, COPYFILE_STATE_COPIED, &mut copied as *mut _ as *mut c_void) };
-    let new = (copied as u64).saturating_sub(progress.reported);
+    let new = (copied.max(0) as u64).saturating_sub(progress.reported);
     progress.reported += new;
     if (progress.on_bytes)(new) {
         COPYFILE_CONTINUE
@@ -730,8 +741,11 @@ pub fn copy_file(from: &Path, to: &Path, on_bytes: &mut dyn FnMut(u64) -> bool) 
     let mut progress = Progress { reported: 0, on_bytes };
     unsafe {
         let state = copyfile_state_alloc();
+        if state.is_null() {
+            return Err(io::Error::last_os_error());
+        }
         copyfile_state_set(state, COPYFILE_STATE_STATUS_CB, copy_status as StatusCallback as *const c_void);
-        copyfile_state_set(state, COPYFILE_STATE_STATUS_CTX, &mut progress as *mut _ as *const c_void);
+        copyfile_state_set(state, COPYFILE_STATE_STATUS_CTX, &mut progress as *mut _ as *mut c_void);
         let failed = copyfile(c_from.as_ptr(), c_to.as_ptr(), state, COPYFILE_CLONE) != 0;
         let error = io::Error::last_os_error();
         copyfile_state_free(state);
@@ -775,7 +789,7 @@ pub fn is_local_volume(path: &Path) -> bool {
         forkattr: 0,
     };
     let mut answer = Answer::default();
-    let size = std::mem::size_of::<Answer>();
+    let size = size_of::<Answer>();
     // SAFETY: both structures live through the call and `size` is that of the answer.
     let failed = unsafe {
         getattrlist(path.as_ptr(), &mut wanted, std::ptr::from_mut(&mut answer).cast(), size, 0)
@@ -790,7 +804,7 @@ pub fn is_cloud_storage(path: &Path) -> bool {
     const ICLOUD: &[u8] = b"/Library/Mobile Documents";
     [CLOUD, ICLOUD].into_iter().any(|needle| {
         bytes.windows(needle.len()).enumerate().any(|(i, w)| {
-            w == needle
+            w.eq_ignore_ascii_case(needle)
                 && (i + needle.len() == bytes.len() || bytes[i + needle.len()] == b'/')
         })
     })
@@ -800,6 +814,7 @@ pub fn is_cloud_storage(path: &Path) -> bool {
 fn keeps_attributes(path: &Path) -> bool {
     const ATTR_VOL_INFO: u32 = 0x8000_0000;
     const ATTR_VOL_CAPABILITIES: u32 = 0x0002_0000;
+    const FSOPT_NOFOLLOW: u32 = 0x0000_0001;
     const INTERFACES: usize = 1;
     const EXTENDED_ATTRIBUTES: u32 = 0x4000;
     #[repr(C)]
@@ -820,10 +835,16 @@ fn keeps_attributes(path: &Path) -> bool {
         forkattr: 0,
     };
     let mut answer = Answer::default();
-    let size = std::mem::size_of::<Answer>();
+    let size = size_of::<Answer>();
     // SAFETY: both structures live through the call and `size` is that of the answer.
     let failed = unsafe {
-        getattrlist(path.as_ptr(), &mut wanted, std::ptr::from_mut(&mut answer).cast(), size, 0)
+        getattrlist(
+            path.as_ptr(),
+            &mut wanted,
+            std::ptr::from_mut(&mut answer).cast(),
+            size,
+            FSOPT_NOFOLLOW,
+        )
     } != 0;
     failed
         || answer.valid[INTERFACES] & EXTENDED_ATTRIBUTES == 0

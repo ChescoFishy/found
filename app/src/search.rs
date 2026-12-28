@@ -20,6 +20,8 @@ pub struct Find {
     chips: Vec<(std::ops::Range<usize>, SharedString)>,
     /// What has to be inside the files.
     pub texts: Vec<Needle>,
+    /// Only what changed since the last commit.
+    pub changed: bool,
     /// Nothing was asked for so far, only which way.
     pub unasked: bool,
     /// Values of a filter that is still being typed.
@@ -63,7 +65,7 @@ impl Find {
     }
 }
 impl Pane {
-    fn search_root(&self) -> PathBuf {
+    pub fn search_root(&self) -> PathBuf {
         if self.find.home {
             home()
         } else {
@@ -142,6 +144,7 @@ fn chip(filter: &Filter, typed: &str) -> String {
             trf("Inside “%@”", &[&folder])
         }
         Filter::Text(text) => trf("Contains “%@”", &[text]),
+        Filter::Changed => tr("Changed"),
     }
 }
 /// Values that finish a filter. Match accents the same way the search does.
@@ -157,6 +160,8 @@ fn completions(last: &str) -> Vec<String> {
         )
     } else if last.starts_with("ext:") {
         ("ext:", &["rs", "ts", "py", "md", "json", "pdf", "png"])
+    } else if last.starts_with("git:") {
+        ("git:", &["changed"])
     } else if last.starts_with('>') {
         (">", &["1mb", "10mb", "100mb", "1gb"])
     } else if last.starts_with('<') {
@@ -195,7 +200,7 @@ fn tail(text: &str) -> &str {
     token
 }
 /// Filters to go on with, as they are typed.
-fn suggestions(text: &str) -> Vec<String> {
+fn suggestions(text: &str, git: bool) -> Vec<String> {
     let last = tail(text);
     let known = completions(last);
     if !known.is_empty() {
@@ -211,6 +216,10 @@ fn suggestions(text: &str) -> Vec<String> {
         (tr("today"), has(|f| matches!(f, Filter::Modified(_)))),
         (tr("week"), has(|f| matches!(f, Filter::Modified(_)))),
         (tr("folder:"), has(|f| matches!(f, Filter::Within(_)))),
+        (
+            format!("git:{}", tr("changed")),
+            !git || has(|f| matches!(f, Filter::Changed)),
+        ),
     ]
     .into_iter()
     .filter_map(|(s, used)| (!used).then_some(s))
@@ -246,6 +255,7 @@ async fn search(
     options: settings::Options,
     best: Option<Vec<String>>,
     hidden: listing::Hidden,
+    among: Option<engine::Among>,
     stop: archive::Stop,
     tx: async_channel::Sender<Snapshot>,
 ) {
@@ -270,18 +280,25 @@ async fn search(
         send(&all, true);
         return;
     }
-    let engine = Search::start_with_hidden(&root, &text, hidden);
+    let engine = Search::start_among(&root, &text, hidden, among);
     let (notify, updates) = operations::notifier();
     engine.set_notifier(notify);
+    let mut last_count = usize::MAX;
     while updates.recv().await.is_ok() {
         // Observe completion before copying; a final hit between these reads
         // still has a pending notification if the engine was not finished.
         let done = engine.is_finished();
+        let count = engine.count();
+        if !done && count == last_count {
+            continue;
+        }
+        last_count = count;
         let mut entries = engine.results();
         arrange(&mut entries, options, &root, &best);
+        let index = load::index(&entries);
         let snapshot = Snapshot {
-            index: load::index(&entries),
             rows: Arc::new(entries),
+            index,
             done,
         };
         if tx.send(snapshot).await.is_err() || done {
@@ -334,6 +351,7 @@ impl Browser {
             // Other results of the same search stay until better ones are
             // there; the files of the folder are none.
             p.after = None;
+            p.after_watch = None;
             browser::replace_rows(p, Arc::default(), cx);
         }
         p.selected.clear();
@@ -393,6 +411,7 @@ impl Browser {
         p.find.words.clear();
         p.find.chips.clear();
         p.find.texts.clear();
+        p.find.changed = false;
         p.find.unasked = engine::Query::parse(&query, 0).is_empty();
         for part in engine::parts(&query) {
             if let Some(Filter::Text(text)) = &part.filter {
@@ -401,6 +420,7 @@ impl Browser {
                 };
                 p.find.texts.push(needle)
             }
+            p.find.changed |= part.filter == Some(Filter::Changed);
             if let Some(filter) = &part.filter {
                 let means = chip(filter, &query[part.range.clone()]);
                 p.find.chips.push((part.range, means.into()))
@@ -413,7 +433,8 @@ impl Browser {
         p.opts = self.settings.get(p.path());
         p.opts.mode = 1;
         p.columns = 1;
-        p.hidden = if p.find.hidden {
+        // Nobody would guess that a change is missing because it is hidden.
+        p.hidden = if p.find.hidden || p.find.changed {
             listing::Hidden::All
         } else {
             self.settings.hidden_for(p.opts)
@@ -424,6 +445,7 @@ impl Browser {
         let leash = archive::Leash::default();
         let stopped = leash.stop();
         p.leash = Some(leash);
+        let among = p.find.changed.then(|| self.projects.index.changed().among());
         let delay = cx.background_executor().timer(Duration::from_millis(45));
         p.search_task = Some(cx.spawn(async move |this, cx| {
             delay.await;
@@ -453,7 +475,7 @@ impl Browser {
             let (tx, rx) = async_channel::bounded(1);
             let _worker = cx
                 .background_executor()
-                .spawn(search(root, query, options, best, hidden, stopped, tx));
+                .spawn(search(root, query, options, best, hidden, among, stopped, tx));
             while let Ok(Snapshot { rows, index, done }) = rx.recv().await {
                 let current = this.update(cx, |app, cx| {
                     let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) else {
@@ -486,9 +508,6 @@ impl Browser {
                     cx.notify();
                     true
                 });
-                cx.background_executor()
-                    .spawn(async move { drop(index) })
-                    .detach();
                 if done || !current.unwrap_or(false) {
                     break;
                 }
@@ -517,7 +536,11 @@ impl Browser {
     pub fn resort(&mut self, i: usize, options: settings::Options, cx: &mut Cx) {
         let p = &self.panes[i];
         if p.loading {
-            return self.refresh_search(i, cx);
+            return if p.query.is_empty() {
+                self.load(i, cx)
+            } else {
+                self.refresh_search(i, cx)
+            };
         }
         let (root, best) = (p.search_root(), p.best_by());
         let (from, ticket) = (p.rows.clone(), p.ticket);
@@ -670,7 +693,7 @@ impl Browser {
                 let text = self.input.read(cx).content.to_string();
                 let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
                 let begun = |s: &&String| last.len() > 1 && fold(s).starts_with(&fold(last));
-                match suggestions(&text).iter().find(begun) {
+                match suggestions(&text, self.in_repo()).iter().find(begun) {
                     Some(pick) => self.retype(suggested(&text, pick), w, cx),
                     None => self.enter_results(w, cx),
                 }
@@ -840,7 +863,7 @@ impl Browser {
         };
         let choosing = self.choosing_filter(i);
         let more = if typing && !choosing {
-            suggestions(&text)
+            suggestions(&text, self.in_repo())
         } else {
             vec![]
         };
@@ -1077,11 +1100,20 @@ async fn attend(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
             .background_executor()
             .spawn(async move {
                 let next = Watch::new(&root, []).ok();
-                let there = |e: &&Entry| e.path.symlink_metadata().is_ok();
-                let left: Vec<_> = rows.iter().filter(there).cloned().collect();
-                let left = (left.len() < rows.len()).then(|| {
-                    let index = load::index(&left);
-                    (Arc::new(left), index)
+                // Avoid cloning thousands of entries when nothing disappeared.
+                let alive: Vec<bool> = rows
+                    .iter()
+                    .map(|e| e.path.symlink_metadata().is_ok())
+                    .collect();
+                let left = alive.iter().any(|ok| !ok).then(|| {
+                    let kept: Vec<_> = rows
+                        .iter()
+                        .zip(alive)
+                        .filter(|&(_, ok)| ok)
+                        .map(|(e, _)| e.clone())
+                        .collect();
+                    let index = load::index(&kept);
+                    (Arc::new(kept), index)
                 });
                 (left, next)
             })
@@ -1110,8 +1142,8 @@ mod tests {
     #[::core::prelude::v1::test]
     fn every_suggestion_is_a_filter() {
         // As in the Spanish table.
-        for text in ["", "kind:", "ext:", ">", "<"] {
-            let all = suggestions(text);
+        for text in ["", "kind:", "ext:", "git:", ">", "<"] {
+            let all = suggestions(text, true);
             assert!(!all.is_empty(), "{text}");
             for pick in all.iter().filter(|s| !s.ends_with(':')) {
                 let parts = engine::parts(pick);
@@ -1131,15 +1163,15 @@ mod tests {
         for kind in spanish.map(|k| format!("tipo:{k}")) {
             assert!(engine::parts(&kind)[0].filter.is_some(), "{kind}");
         }
-        for word in ["hoy", "semana", "carpeta:src", "texto:src"] {
+        for word in ["hoy", "semana", "carpeta:src", "texto:src", "git:cambios"] {
             assert!(engine::parts(word)[0].filter.is_some(), "{word}");
         }
     }
     #[::core::prelude::v1::test]
     fn suggestions_go_on_from_what_is_typed() {
-        assert_eq!(suggestions("main kind:a"), ["kind:audio", "kind:archive"]);
+        assert_eq!(suggestions("main kind:a", true), ["kind:audio", "kind:archive"]);
         assert_eq!(
-            suggestions("ext:rs >10mb"),
+            suggestions("ext:rs >10mb", false),
             ["kind:", "text:", "today", "week", "folder:"]
         );
         assert_eq!(suggested("mai TIPO:cod", "tipo:código"), "mai tipo:código ");

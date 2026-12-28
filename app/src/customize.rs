@@ -8,6 +8,7 @@ use view::{col, row, symbol};
 mod editor;
 mod places;
 mod toolbar;
+pub use places::{sidebar_corner, sidebar_selection};
 
 const FAVORITES: u64 = 0;
 const MOST_USED: u64 = 1;
@@ -37,7 +38,7 @@ impl Place {
         if !self.label.is_empty() {
             return self.label.clone();
         }
-        if self.path == trash() {
+        if self.path == trash_path() {
             return tr("Trash");
         }
         match disks.iter().find(|d| d.path == self.path) {
@@ -73,16 +74,16 @@ pub fn place_symbol(path: &Path) -> &'static str {
 }
 /// Folders that macOS makes have a symbol of their own.
 fn standard_symbol(path: &Path) -> Option<&'static str> {
-    if path == trash() {
+    if path == trash_path() {
         return Some("trash");
     }
-    if path == cloud() {
+    if path == cloud_path() {
         return Some("icloud");
     }
     if path == Path::new("/Applications") {
         return Some("square.grid.2x2");
     }
-    match path.strip_prefix(home()).ok()?.to_str()? {
+    match path.strip_prefix(home_dir()).ok()?.to_str()? {
         "" => Some("house"),
         "Desktop" => Some("menubar.dock.rectangle"),
         "Documents" => Some("doc"),
@@ -97,17 +98,25 @@ fn standard_symbol(path: &Path) -> Option<&'static str> {
 pub fn tab_symbol(path: &Path) -> &'static str {
     standard_symbol(path).unwrap_or("folder")
 }
+fn trash_path() -> &'static Path {
+    static TRASH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    TRASH.get_or_init(|| home_dir().join(".Trash"))
+}
 pub fn trash() -> PathBuf {
-    home().join(".Trash")
+    trash_path().to_path_buf()
+}
+fn cloud_path() -> &'static Path {
+    static CLOUD: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CLOUD.get_or_init(|| home_dir().join("Library/Mobile Documents/com~apple~CloudDocs"))
 }
 fn cloud() -> PathBuf {
-    home().join("Library/Mobile Documents/com~apple~CloudDocs")
+    cloud_path().to_path_buf()
 }
 fn is_volume(p: &Path) -> bool {
     p.parent() == Some(Path::new("/Volumes"))
 }
 fn automatic(p: &Path) -> bool {
-    p == Path::new("/") || p == trash() || p == cloud() || is_volume(p)
+    p == Path::new("/") || p == trash_path() || p == cloud_path() || is_volume(p)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -571,6 +580,8 @@ pub struct Editor {
     room: HashMap<PathBuf, (u64, u64)>,
     /// Most Used as last shown. It waits to change while the pointer is there.
     used: Vec<PathBuf>,
+    used_at: Option<Instant>,
+    used_dirty: bool,
     hovered: bool,
     watch: Option<platform::Cancellation>,
     scan: u64,
@@ -582,8 +593,12 @@ impl Editor {
         let disks = places.filter(|p| is_volume(&p.path));
         Self {
             missing: disks.map(|p| p.path.clone()).collect(),
+            used_dirty: true,
             ..Self::default()
         }
+    }
+    pub fn invalidate_used(&mut self) {
+        self.used_dirty = true;
     }
     pub fn disks(&self) -> &[Disk] {
         &self.disks

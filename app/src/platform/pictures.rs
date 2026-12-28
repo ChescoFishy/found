@@ -82,14 +82,25 @@ fn is_blank(bytes: &[u8], wide: usize) -> bool {
     })
 }
 
-/// Draw into memory of our own. gpui wants blue first and colors that are not
-/// multiplied by their transparency, the opposite of what AppKit produces.
-/// With a tint only the shape of the picture is used, as macOS does with symbols.
-fn pixels(image: &NSImage, width: f32, height: f32, tint: Option<Rgba>) -> Option<Picture> {
-    let (wide, high) = (
-        (width * SCALE).round().max(1.) as usize,
-        (height * SCALE).round().max(1.) as usize,
-    );
+/// Precomputed 16.16 fixed-point reciprocals for exact alpha unpremultiplication:
+/// `(c * UNPREMUL[a]) >> 16 == (c * 255 / a).min(255)` for all `c in 0..=255, a in 1..=254`.
+const UNPREMUL: [u32; 256] = {
+    let mut t = [0u32; 256];
+    let mut a = 1u32;
+    while a < 256 {
+        t[a as usize] = (255u32 * 65536).div_ceil(a);
+        a += 1;
+    }
+    t
+};
+
+#[inline]
+fn unpremul(c: u8, a: u8) -> u8 {
+    ((u32::from(c) * UNPREMUL[a as usize]) >> 16).min(255) as u8
+}
+
+/// Draw into raw RGBA bitmap memory (premultiplied, AppKit order).
+fn render_bitmap(image: &NSImage, wide: usize, high: usize) -> Option<Vec<u8>> {
     // Null planes ask AppKit to own the memory; it lives as long as `rep`.
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
@@ -113,20 +124,43 @@ fn pixels(image: &NSImage, width: f32, height: f32, tint: Option<Rgba>) -> Optio
         return None;
     }
     // The buffer has exactly the rows asked for above.
-    let mut bytes = unsafe { std::slice::from_raw_parts(data, wide * high * 4) }.to_vec();
-    for p in bytes.as_chunks_mut::<4>().0 {
-        let a = u32::from(p[3]);
-        if a > 0 && a < 255 {
-            for c in &mut p[..3] {
-                *c = (u32::from(*c) * 255 / a).min(255) as u8
+    Some(unsafe { std::slice::from_raw_parts(data, wide * high * 4) }.to_vec())
+}
+
+/// Draw into memory of our own. gpui wants blue first and colors that are not
+/// multiplied by their transparency, the opposite of what AppKit produces.
+/// With a tint only the shape of the picture is used, as macOS does with symbols.
+fn pixels(image: &NSImage, width: f32, height: f32, tint: Option<Rgba>) -> Option<Picture> {
+    let (wide, high) = (
+        (width * SCALE).round().max(1.) as usize,
+        (height * SCALE).round().max(1.) as usize,
+    );
+    let mut bytes = render_bitmap(image, wide, high)?;
+    if let Some(c) = tint {
+        // Tint replaces RGB completely, so skip RGB unpremultiply and channel swap.
+        let [b, g, r] = [c.b, c.g, c.r].map(|v| (v * 255.).round() as u8);
+        if c.a >= 0.999 {
+            for p in bytes.as_chunks_mut::<4>().0 {
+                *p = [b, g, r, p[3]];
+            }
+        } else {
+            for p in bytes.as_chunks_mut::<4>().0 {
+                *p = [b, g, r, (f32::from(p[3]) * c.a).round() as u8];
             }
         }
-        p.swap(0, 2);
-    }
-    if let Some(c) = tint {
-        let [b, g, r] = [c.b, c.g, c.r].map(|v| (v * 255.).round() as u8);
+    } else {
         for p in bytes.as_chunks_mut::<4>().0 {
-            *p = [b, g, r, (f32::from(p[3]) * c.a).round() as u8]
+            let a = p[3];
+            if a > 0 && a < 255 {
+                let r = unpremul(p[0], a);
+                let g = unpremul(p[1], a);
+                let b = unpremul(p[2], a);
+                p[0] = b;
+                p[1] = g;
+                p[2] = r;
+            } else {
+                p.swap(0, 2);
+            }
         }
     }
     let corners = [0, wide - 1, wide * (high - 1), wide * high - 1];
@@ -184,11 +218,12 @@ pub fn icon_of(path: &Path, side: f32) -> Option<(Picture, Folder)> {
         let picture = finder_folder(path, side).or_else(|| fitted(&image, side))?;
         // 16 by 16 pixels are enough to tell folders apart. The upper part of
         // one with a symbol or a badge on it is still that of the plain one.
-        let (this, plain) = (small(&image)?, small(&*plain()?)?);
+        let this = small(&image)?;
+        let plain = plain_small()?;
         let near = |(a, b): (&u8, &u8)| a.abs_diff(*b) <= 4;
-        let folder = if !this.iter().zip(&plain).take(6 * 16 * 4).all(near) {
+        let folder = if !this.iter().zip(plain).take(6 * 16 * 4).all(near) {
             Folder::Own
-        } else if this != plain && !can_enter(path) {
+        } else if this.as_slice() != plain && !can_enter(path) {
             Folder::Locked
         } else {
             Folder::Plain
@@ -240,8 +275,12 @@ fn plain() -> Option<Retained<NSImage>> {
     Some(NSWorkspace::sharedWorkspace().iconForContentType(folder))
 }
 fn small(image: &NSImage) -> Option<Vec<u8>> {
-    let picture = pixels(image, 16. / SCALE, 16. / SCALE, None)?;
-    picture.image.as_bytes(0).map(<[u8]>::to_vec)
+    render_bitmap(image, 16, 16)
+}
+fn plain_small() -> Option<&'static [u8]> {
+    static PLAIN: std::sync::LazyLock<Option<Vec<u8>>> =
+        std::sync::LazyLock::new(|| autoreleasepool(|_| small(&*plain()?)));
+    PLAIN.as_deref()
 }
 /// What every folder looks like until its own icon has been read. Most are not
 /// empty, so it is that of one every Mac has with something in it.
@@ -289,9 +328,10 @@ fn quick_look(
     };
     let done = RcBlock::new(
         move |found: *mut QLThumbnailRepresentation, _: *mut objc2_foundation::NSError| {
-            // Quick Look passes either a live object or nil.
-            let picture =
-                unsafe { found.as_ref() }.and_then(|r| fitted(&*unsafe { r.NSImage() }, side));
+            let picture = autoreleasepool(|_| {
+                // Quick Look passes either a live object or nil.
+                unsafe { found.as_ref() }.and_then(|r| fitted(&*unsafe { r.NSImage() }, side))
+            });
             let _ = tx.try_send(picture);
         },
     );
@@ -300,9 +340,13 @@ fn quick_look(
             .generateBestRepresentationForRequest_completionHandler(&request, &done)
     };
     // A broken plug-in must not keep this thread for good.
-    rx.recv_timeout(std::time::Duration::from_secs(seconds))
-        .ok()
-        .flatten()
+    match rx.recv_timeout(std::time::Duration::from_secs(seconds)) {
+        Ok(picture) => picture,
+        Err(_) => {
+            unsafe { QLThumbnailGenerator::sharedGenerator().cancelRequest(&request) };
+            None
+        }
+    }
 }
 
 /// How many pixels a picture has, upright. Only the beginning of the file is
@@ -352,12 +396,24 @@ pub fn dimensions(path: &Path) -> Option<[i64; 2]> {
 
 /// A system symbol in one color. Main thread; each is drawn once and kept.
 pub fn symbol(name: &str, size: f32, color: Rgba) -> Option<Picture> {
-    type Key = (String, u32, u32);
-    thread_local! {
-        static DRAWN: RefCell<HashMap<Key, Option<Picture>>> = RefCell::default();
+    type Variant = (u32, u32, Option<Picture>);
+    struct Cache {
+        by_name: HashMap<String, smallvec::SmallVec<[Variant; 4]>>,
+        total: usize,
     }
-    let key = (name.to_owned(), size.to_bits(), u32::from(color));
-    if let Some(known) = DRAWN.with_borrow(|all| all.get(&key).cloned()) {
+    thread_local! {
+        static DRAWN: RefCell<Cache> = RefCell::new(Cache {
+            by_name: HashMap::new(),
+            total: 0,
+        });
+    }
+    let key = (size.to_bits(), u32::from(color));
+    if let Some(known) = DRAWN.with_borrow(|cache| {
+        cache
+            .by_name
+            .get(name)
+            .and_then(|list| list.iter().find(|v| (v.0, v.1) == key).map(|v| v.2.clone()))
+    }) {
         return known;
     }
     let drawn = autoreleasepool(|_| {
@@ -381,7 +437,18 @@ pub fn symbol(name: &str, size: f32, color: Rgba) -> Option<Picture> {
         let size = image.size();
         pixels(&image, size.width as f32, size.height as f32, Some(color))
     });
-    DRAWN.with_borrow_mut(|all| all.insert(key, drawn.clone()));
+    DRAWN.with_borrow_mut(|cache| {
+        if cache.total >= 2048 {
+            cache.by_name.clear();
+            cache.total = 0;
+        }
+        cache
+            .by_name
+            .entry(name.to_owned())
+            .or_default()
+            .push((key.0, key.1, drawn.clone()));
+        cache.total += 1;
+    });
     drawn
 }
 /// Whether macOS has a symbol of this name.
@@ -424,6 +491,15 @@ mod tests {
         assert!(is_blank(&white, 8));
         white[4 * (8 * 4 + 4)] = 90;
         assert!(!is_blank(&white, 8));
+    }
+    #[::core::prelude::v1::test]
+    fn unpremul_matches_exact_division() {
+        for a in 1u8..=254 {
+            for c in 0u8..=255 {
+                let expected = (u32::from(c) * 255 / u32::from(a)).min(255) as u8;
+                assert_eq!(unpremul(c, a), expected, "c={c} a={a}");
+            }
+        }
     }
     #[::core::prelude::v1::test]
     fn folders_have_paper_in_them_unless_empty() {

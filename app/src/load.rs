@@ -2,8 +2,18 @@
 //! the last one it asked for; its ticket says which that is.
 use super::*;
 use platform::watch::Watch;
+use projects::changed::Changed;
 use settings::{FolderSizes, Options};
 use std::time::{Duration, Instant};
+
+/// Where each path sits in a pane's rows, built off the main thread.
+pub type Index = HashMap<PathBuf, usize>;
+pub fn index(rows: &[Entry]) -> Index {
+    rows.iter()
+        .enumerate()
+        .map(|(i, e)| (e.path.clone(), i))
+        .collect()
+}
 
 /// The rows of a folder, with those of the folders opened inside it.
 fn tree(
@@ -12,53 +22,84 @@ fn tree(
     hidden: listing::Hidden,
     expanded: &HashSet<PathBuf>,
     stop: &archive::Stop,
+    only: &Option<Changed>,
 ) -> std::io::Result<Vec<Entry>> {
-    let rows = archive::list(root, hidden, o.order(), stop)?;
+    let mut rows = archive::list(root, hidden, o.order(), stop)?;
+    if let Some(only) = only {
+        only.keep(&mut rows)
+    }
     if expanded.is_empty() {
         return Ok(rows);
     }
     let mut flat = Vec::with_capacity(rows.len());
     for r in rows {
         let inside = (expanded.contains(&r.path) && archive::leads_in(&r))
-            .then(|| tree(&r.path, o, hidden, expanded, stop).unwrap_or_default());
+            .then(|| tree(&r.path, o, hidden, expanded, stop, only).unwrap_or_default());
         flat.push(r);
         flat.extend(inside.into_iter().flatten())
     }
     Ok(flat)
 }
 fn apply_sizes(
-    base: &[Entry],
+    prev: &[Entry],
     root: &Path,
     o: Options,
     hidden: listing::Hidden,
     open: &HashSet<PathBuf>,
-) -> Option<(Arc<Vec<Entry>>, Index)> {
-    let rows = if !open.is_empty() && o.order().by == SortBy::Size {
-        tree(root, o, hidden, open, &Default::default()).ok()?
-    } else {
-        let mut rows = base.to_vec();
-        for e in &mut rows {
-            if e.is_dir
-                && let Some(m) = found_core::size::cached_info(&e.path)
-            {
-                e.size = Some(m.bytes);
-                e.size_estimated = m.estimated;
-            }
+    only: &Option<Changed>,
+) -> Option<Arc<Vec<Entry>>> {
+    if !open.is_empty() && o.order().by == SortBy::Size {
+        let rows = tree(root, o, hidden, open, &Default::default(), only).ok()?;
+        let changed = rows.len() != prev.len()
+            || rows
+                .iter()
+                .zip(prev)
+                .any(|(a, b)| a.path != b.path || a.size != b.size || a.size_estimated != b.size_estimated);
+        return changed.then(|| Arc::new(rows));
+    }
+    let children = open
+        .is_empty()
+        .then(|| found_core::size::cached_children(root))
+        .flatten();
+    let mut changed = false;
+    for e in prev {
+        if !e.is_dir {
+            continue;
         }
-        if o.order().by == SortBy::Size {
-            listing::sort(&mut rows, o.order());
+        let found = if let Some(ref map) = children {
+            e.path.file_name().and_then(|n| map.get(n)).copied()
+        } else {
+            found_core::size::cached_info(&e.path)
+        };
+        if let Some(m) = found
+            && (e.size != Some(m.bytes) || e.size_estimated != m.estimated)
+        {
+            changed = true;
+            break;
         }
-        rows
-    };
-    let places = index(&rows);
-    Some((Arc::new(rows), places))
-}
-pub type Index = HashMap<PathBuf, usize>;
-pub fn index(rows: &[Entry]) -> Index {
-    rows.iter()
-        .enumerate()
-        .map(|(i, e)| (e.path.clone(), i))
-        .collect()
+    }
+    if !changed {
+        return None;
+    }
+    let mut rows = prev.to_vec();
+    for e in &mut rows {
+        if !e.is_dir {
+            continue;
+        }
+        let found = if let Some(ref map) = children {
+            e.path.file_name().and_then(|n| map.get(n)).copied()
+        } else {
+            found_core::size::cached_info(&e.path)
+        };
+        if let Some(m) = found {
+            e.size = Some(m.bytes);
+            e.size_estimated = m.estimated;
+        }
+    }
+    if o.order().by == SortBy::Size {
+        listing::sort(&mut rows, o.order());
+    }
+    Some(Arc::new(rows))
 }
 /// After a folder moved away: where it is now, or the nearest that is left.
 fn nearest(path: &Path) -> PathBuf {
@@ -190,6 +231,7 @@ impl Pane {
             && self.query.is_empty()
             && self.before.is_empty()
             && self.expanded.is_empty()
+            && self.only.is_none()
     }
     /// Stop following the folder and measuring what is in it.
     pub fn stop(&mut self) {
@@ -257,6 +299,7 @@ impl Browser {
         if !self.panes[i].query.is_empty() {
             return self.refresh_search(i, cx);
         }
+        projects::visit(self.panes[i].path(), cx);
         self.serial += 1;
         let ticket = self.serial;
         let p = &mut self.panes[i];
@@ -270,7 +313,12 @@ impl Browser {
             p.after = None
         }
         p.opts = o;
-        p.hidden = self.settings.hidden_for(o);
+        let only = p.changes_to_keep(&self.projects.index, o.mode == 1);
+        p.hidden = if only.is_some() {
+            listing::Hidden::All
+        } else {
+            self.settings.hidden_for(o)
+        };
         p.sizes = self.settings.folder_sizes();
         let hidden = p.hidden;
         let sizes = p.sizes;
@@ -281,18 +329,19 @@ impl Browser {
         let leash = archive::Leash::default();
         let stop = leash.stop();
         p.leash = Some(leash);
+        let kept = only.clone();
         let task = cx.background_executor().spawn(async move {
             // What is in an archive changes when the archive does.
             let packed = archive::around(&path);
             let watched = packed.clone().unwrap_or_else(|| path.clone());
             let around = expanded.iter().chain(&above).cloned();
             let watch = Watch::new(&watched, around).ok();
-            let rows = tree(&path, o, hidden, &expanded, &stop);
+            let rows = tree(&path, o, hidden, &expanded, &stop, &only);
             // The columns that led here may have changed too.
             let above = above
                 .into_iter()
                 .map(|dir| {
-                    let rows = archive::list(&dir, hidden, o.order(), &stop);
+                    let rows = tree(&dir, o, hidden, &HashSet::new(), &stop, &only);
                     (dir, rows.map(Arc::new).unwrap_or_default())
                 })
                 .collect();
@@ -365,9 +414,9 @@ impl Browser {
                     watch
                 });
                 if !dirs.is_empty() {
-                    let base = base_rows.clone();
+                    let mut latest = base_rows.clone();
                     let (root, shown) = (root.clone(), root.clone());
-                    let open = open.clone();
+                    let (open, kept) = (open.clone(), kept.clone());
                     p.size_task = Some(cx.spawn(async move |this, cx| {
                         let (tx, rx) = async_channel::bounded(1);
                         let _worker = cx.background_executor().spawn(async move {
@@ -384,34 +433,35 @@ impl Browser {
                                     continue;
                                 }
                                 last = Instant::now();
-                                if let Some(snap) = apply_sizes(&base, &root, o, hidden, &open)
-                                    && tx.send(snap).await.is_err()
-                                {
-                                    break;
+                                if let Some(snap) = apply_sizes(&latest, &root, o, hidden, &open, &kept) {
+                                    let idx = self::index(&snap);
+                                    latest = snap.clone();
+                                    if tx.send((snap, idx)).await.is_err() {
+                                        break;
+                                    }
                                 }
                                 if done {
                                     break;
                                 }
                             }
                         });
-                        while let Ok((rows, index)) = rx.recv().await {
+                        while let Ok((rows, idx)) = rx.recv().await {
                             let current = this.update(cx, |app, cx| {
                                 let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket)
                                 else {
                                     return false;
                                 };
                                 if p.path() == shown {
-                                    p.show(rows, &index, cx)
+                                    p.show(rows, &idx, cx)
                                 } else if let Some(level) = p.level(&shown) {
                                     // It is one of the other columns by now.
                                     level.rows = rows
+                                } else {
+                                    return false;
                                 }
                                 cx.notify();
                                 true
                             });
-                            cx.background_executor()
-                                .spawn(async move { drop(index) })
-                                .detach();
                             if !current.unwrap_or(false) {
                                 break;
                             }
@@ -423,10 +473,6 @@ impl Browser {
                 cx.notify();
                 Some(watch)
             });
-            // Thousands of paths take a while to let go of.
-            cx.background_executor()
-                .spawn(async move { drop(index) })
-                .detach();
             let Ok(Some(watch)) = watch else { return };
             if let Some(watch) = watch {
                 let this = this.clone();
@@ -453,8 +499,40 @@ impl Browser {
             self.load(i, cx)
         }
     }
+    /// Re-arm the folder watcher after stepping between columns.
+    pub fn watch_pane(&mut self, i: usize, cx: &mut Cx) {
+        let Some(p) = self.panes.get_mut(i) else {
+            return;
+        };
+        let path = p.path().to_owned();
+        let watched = path.clone();
+        let above: Vec<_> = p.before.iter().map(|l| l.path.clone()).collect();
+        let ticket = p.ticket;
+        p.watch = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { Watch::new(&path, above).ok() });
+        cx.spawn(async move |this, cx| {
+            let Some((watch, stop)) = task.await else {
+                return;
+            };
+            let ok = this.update(cx, |app, _| {
+                let p = app.panes.iter_mut().find(|p| p.ticket == ticket)?;
+                p.watch = Some(stop);
+                Some(())
+            });
+            if matches!(ok, Ok(Some(())))
+                && let Ok(moved) = watch.wait().recv().await
+            {
+                follow(this, watched, moved, ticket, cx).await;
+            }
+        })
+        .detach();
+    }
     pub fn free_space(&self, cx: &mut Cx) {
-        let path = self.pane().path().to_owned();
+        let p = self.pane();
+        let path = p.path().to_owned();
+        let ticket = p.ticket;
         let task = cx.background_executor().spawn(async move {
             // An archive is on a disk like any file.
             platform::free_space(&archive::around(&path).unwrap_or(path))
@@ -462,7 +540,7 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let free = task.await;
             this.update(cx, |app, cx| {
-                if app.free != free {
+                if app.pane().ticket == ticket && app.free != free {
                     app.free = free;
                     cx.notify()
                 }
@@ -488,22 +566,25 @@ pub async fn follow(
     };
     // The keyboard can have moved on to another column since this
     // watch began. Follow the folder on show relative to the one watched.
-    let moved = moved.filter(|p| !in_trash(p)).and_then(|to| {
-        let rest = old.strip_prefix(&watched).ok()?;
-        Some(if rest.as_os_str().is_empty() {
-            to
-        } else {
-            to.join(rest)
-        })
-    });
+    let moved = moved
+        .filter(|p| in_trash(&old) || !in_trash(p))
+        .and_then(|to| {
+            let rest = old.strip_prefix(&watched).ok()?;
+            Some(if rest.as_os_str().is_empty() {
+                to
+            } else {
+                to.join(rest)
+            })
+        });
     let renamed = moved.is_some();
-    let path = moved.unwrap_or_else(|| old.clone());
+    let target = moved.unwrap_or_else(|| old.clone());
+    let renamed = renamed && target != old;
     // Its disk may be gone, or the folder deleted.
     let (place, followed) = cx
         .background_executor()
         .spawn(async move {
-            let place = nearest(&path);
-            let followed = renamed && place == path;
+            let place = nearest(&target);
+            let followed = renamed && place == target;
             (place, followed)
         })
         .await;

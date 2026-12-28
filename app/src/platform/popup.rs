@@ -3,8 +3,8 @@
 use super::*;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSControlStateValueMixed, NSControlStateValueOn, NSEvent, NSImage, NSMenu, NSMenuItem,
-    NSSharingServicePicker,
+    NSControlStateValueMixed, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSImage,
+    NSMenu, NSMenuItem, NSSharingServicePicker,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSSize, NSURL};
 use std::cell::{Cell, RefCell};
@@ -117,7 +117,7 @@ impl Popup {
                     }
                     item.setState(match on {
                         Some(true) => NSControlStateValueOn,
-                        Some(false) => 0,
+                        Some(false) => NSControlStateValueOff,
                         None => NSControlStateValueMixed,
                     });
                     if let Some(image) = mark.as_ref().and_then(picture) {

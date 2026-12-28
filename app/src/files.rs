@@ -146,9 +146,11 @@ impl Browser {
             && (!chosen || p.selected.len() > 1)
     }
     pub fn shown_name(&self, e: &Entry) -> String {
-        let mut full = name(&e.path);
+        let mut full = entry_name(e).into_owned();
         // Apps are known by their icon, as everywhere in macOS.
-        let hides = e.is_package && full.to_lowercase().ends_with(".app")
+        let hides = e.is_package
+            && full.len() >= 4
+            && full.as_bytes()[full.len() - 4..].eq_ignore_ascii_case(b".app")
             || self.settings.hide_extensions && !e.is_folder();
         if hides && platform::can_hide_extension(&full) {
             full.truncate(full.len() - platform::extension(&full).len() - 1)
@@ -171,7 +173,7 @@ impl Browser {
         });
         let ext = platform::extension(&text).len();
         let harmless =
-            self.settings.hide_extensions && platform::can_hide_extension(&name(&e.path));
+            self.settings.hide_extensions && platform::can_hide_extension(&entry_name(e));
         if t.theme.chrome.table || e.is_dir || harmless || ext == 0 {
             return StyledText::new(text).with_highlights(typed);
         }
@@ -190,53 +192,60 @@ impl Browser {
         let both = combine_highlights([(range, dim)], typed).collect::<Vec<_>>();
         StyledText::new(text).with_highlights(both)
     }
-    fn dots(&mut self, e: &Entry, on: Rgba, cx: &mut Cx) -> Option<Div> {
+    fn dots(&mut self, e: &Entry, on: Rgba, cx: &mut Cx) -> Option<(Div, f32)> {
         let colors = self.tags_of(e, cx);
-        (!colors.is_empty()).then(|| {
-            row()
+        let count = colors.slice().len();
+        (count > 0).then(|| {
+            let width = 8. + 6. * (count - 1) as f32;
+            let row = row()
                 .flex_shrink_0()
-                .children(colors.into_iter().enumerate().map(|(i, color)| {
+                .children(colors.slice().iter().enumerate().map(|(i, &color)| {
                     div()
                         .size(px(8.))
                         .when(i > 0, |d| d.ml(px(-2.)))
                         .rounded_full()
                         .border(px(0.75))
                         .border_color(on)
-                        .bg(rgb(platform::tags::COLORS[color]))
-                }))
+                        .bg(rgb(platform::tags::COLORS[color as usize]))
+                }));
+            (row, width)
         })
     }
     /// The colors of its Finder tags. They are read once per version of a file.
-    fn tags_of(&mut self, e: &Entry, cx: &mut Cx) -> Vec<usize> {
+    fn tags_of(&mut self, e: &Entry, cx: &mut Cx) -> TagDots {
         if archive::is_inside(&e.path) {
-            return vec![];
+            return TagDots::default();
         }
         let stamp = e.changed;
-        if let Some((time, colors)) = self.tags.get(&e.path)
-            && *time == stamp
+        if let Some(&(time, colors)) = self.tags.get(&e.path)
+            && time == stamp
         {
-            return colors.clone();
+            return colors;
         }
         if self.tags.len() > 8192 {
             self.tags.clear()
         }
         // What was there stays until the new ones are read, or dots would blink.
-        let old = self.tags.get(&e.path).map(|(_, c)| c.clone());
-        let shown = old.unwrap_or_default();
-        self.tags.insert(e.path.clone(), (stamp, shown.clone()));
+        let shown = self.tags.get(&e.path).map_or_default(|&(_, c)| c);
+        self.tags.insert(e.path.clone(), (stamp, shown));
         let key = e.path.clone();
         let task = cx.background_executor().spawn(async move {
-            let colors: Vec<_> = platform::tags::read(&key)
-                .unwrap_or_default()
-                .iter()
-                .map(|s| platform::tags::index(s))
-                .filter(|i| *i > 0)
-                .take(3)
-                .collect();
+            let colors = TagDots::from_iter(
+                platform::tags::read(&key)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|s| platform::tags::index(s))
+                    .filter(|i| *i > 0),
+            );
             (key, colors)
         });
         cx.spawn(async move |this, cx| {
             let (key, colors) = task.await;
+            // Skip waking the main thread when the file has no tags (the 99% case)
+            // and nothing stale was cached for it.
+            if colors == shown {
+                return;
+            }
             this.update(cx, |app, cx| {
                 if let Some((time, known)) = app.tags.get_mut(&key)
                     && *time == stamp
@@ -283,7 +292,9 @@ impl Browser {
             Shade::Chosen if n < p.before.len() => Shade::Idle,
             shade => shade,
         };
-        let faint = e.is_hidden || self.cut.contains(&e.path);
+        let (git_dim, git_mark) = self.projects.index.row_decoration(e, p.path());
+        let git_mark = git_mark.map(str::to_owned);
+        let faint = e.is_hidden || self.cut.contains(&e.path) || git_dim;
         let ink = match shade {
             Shade::Chosen => t.chosen,
             _ if faint => t.soft,
@@ -302,7 +313,11 @@ impl Browser {
         // An archive opens in its place too, and is still a file.
         let opens = archive::leads_in(e);
         let nested = list && p.query.is_empty();
-        let fields = if list { p.fields.clone() } else { vec![] };
+        let fields: smallvec::SmallVec<[(usize, f32); 8]> = if list {
+            p.fields.iter().copied().collect()
+        } else {
+            smallvec::SmallVec::new()
+        };
         // Keep the disclosure, icon and a readable name inside their column
         // even when the tree is many levels deep.
         let name_room = p.room() - fields.iter().map(|(_, w)| *w).sum::<f32>();
@@ -335,11 +350,13 @@ impl Browser {
         };
         let icon = self.picture(e, icon_size, cx);
         let surface = theme::over(t.list, t.window);
-        let dots = self.dots(
-            e,
-            fill.map_or(surface, |(fill, _)| theme::over(fill, surface)),
-            cx,
-        );
+        let dots = self
+            .dots(
+                e,
+                fill.map_or(surface, |(fill, _)| theme::over(fill, surface)),
+                cx,
+            )
+            .map(|(d, _)| d);
         let field = if renaming {
             div()
                 .flex_1()
@@ -363,8 +380,21 @@ impl Browser {
                                 .unwrap_or_else(|| self.title(i, e, shade)),
                         ),
                 )
+                .children(git_mark.map(|code| {
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if shade == Shade::Chosen {
+                            ink
+                        } else {
+                            t.accent_text
+                        })
+                        .child(code)
+                }))
                 .children(dots)
                 .children(self.mark_of(i, &e.path, shade == Shade::Chosen))
+                .children(self.run_mark(&e.path, soft, cx))
                 .into_any_element()
         };
         let name_part = row()
@@ -515,7 +545,7 @@ impl Browser {
         let folder = e.is_folder();
         let cell = cell
             .role(Role::ListItem)
-            .aria_label(name(&e.path))
+            .aria_label(entry_name(e).into_owned())
             .aria_selected(chosen)
             .aria_position_in_set(j + 1)
             .aria_size_of_set(p.rows_at(n).len());
@@ -550,7 +580,7 @@ impl Browser {
                 cx.stop_propagation();
                 app.leave_field(w, cx);
                 app.activate(i, cx);
-                app.current().enter(n);
+                app.enter_column(n, cx);
                 if !chosen || !active {
                     app.current().select(j, Modifiers::default());
                     app.follow(cx)
@@ -566,7 +596,7 @@ impl Browser {
                 cx.stop_propagation();
                 app.leave_field(w, cx);
                 app.activate(i, cx);
-                app.current().enter(n);
+                app.enter_column(n, cx);
                 app.current().by_keys = false;
                 app.end_typing();
                 let m = event.modifiers;
@@ -677,7 +707,9 @@ impl Browser {
                                         div().into_any_element()
                                     };
                                 }
-                                let g = app.panes[i].grid;
+                                let Some(g) = app.panes.get(i).map(|p| p.grid) else {
+                                    return div().into_any_element();
+                                };
                                 row()
                                     .w_full()
                                     .px(px(g.margin))

@@ -6,6 +6,7 @@
 #   scripts/snap-random.sh 1 40            seeds 1 to 40, 300 steps each
 #   scripts/snap-random.sh 1 40 1000       the same with 1000 steps
 #   scripts/snap-random.sh 1 40 300 room   more of Info, columns and window sizes
+#   scripts/snap-random.sh 1 40 300 git    the projects are real repositories
 #   scripts/snap-random.sh --again FILE    the steps of a log once more
 #   scripts/snap-random.sh --cut FILE      leaves out what a failure can do without
 #
@@ -33,11 +34,13 @@ dress() {
     look=(--theme "${themes[n % ${#themes[@]}]}" --size "${sizes[n / 2 % ${#sizes[@]}]}" --view "${views[n % 3]}")
     ((n % 2)) && look+=(--dark)
     ((n % 5)) || look+=(--contrast)
+    [[ "$git" ]] && look+=(--git)
     language=en
     ((n % 3)) || language=es
 }
 # steps LOG FILE: the steps in a file, dressed as the seed of the log was.
 again() {
+    git="$(grep -m1 '^with git' "$1")"
     dress "$(sed -n 's/^seed //p' "$1" | head -1)"
     FOUND_SNAP_LANG=$language timeout 300 "$root/scripts/snap.sh" --out - --check "${look[@]}" --steps "$2" 2>&1
 }
@@ -67,17 +70,19 @@ case "${1:-}" in
             part=$((part / 2))
         done
         rm -f "$log.try"
-        { grep '^seed ' "$log"; printf '%s\n' "${all[@]}"; } >"$log.cut"
+        { grep -E '^(seed |with git)' "$log"; printf '%s\n' "${all[@]}"; } >"$log.cut"
         again "$log" "$log.cut" | tee -a "$log.cut"
         exit ;;
 esac
 first="$(number "${1:-1}")" && last="$(number "${2:-20}")" && count="$(number "${3:-300}")" || exit 1
-room="${4:+,room}"
+git="" room="${4:+,room}"
+[[ "${4:-}" == git ]] && git=yes room=""
 ((first <= last)) || { echo "no seeds from $first to $last" >&2; exit 1; }
 one() {
     dress "$1"
     local log="$logs/$1.log"
     echo "seed $1" >"$log"
+    [[ "$git" ]] && echo "with git" >>"$log"
     if FOUND_SNAP_LANG=$language timeout 900 "$root/scripts/snap.sh" --out - --check "${look[@]}" --do "random:$1,$count$room" >>"$log" 2>&1; then
         rm "$log"
     else

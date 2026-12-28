@@ -1,0 +1,53 @@
+#!/bin/bash
+# Makes the projects of the made-up home for scripts/snap.sh real repositories,
+# each in another state. A folder called github.com stands in for GitHub.
+set -euo pipefail
+run="$1"
+export HOME="$run/home" GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_DATE="2026-08-03T10:00:00" GIT_COMMITTER_DATE="2026-08-03T10:00:00"
+git config --global user.name Someone
+git config --global user.email someone@example.invalid
+git config --global init.defaultBranch main
+git config --global advice.detachedHead false
+hub="$run/github.com/someone"
+mkdir -p "$hub"
+save() { git add -A && git commit -q -m "$1"; }
+begin() {
+    cd "$HOME/Projects/$1"
+    rm -rf .git
+    printf '.env\nnode_modules/\ntarget/\n' >.gitignore
+    git init -q && save "Begin"
+    git clone -q --bare . "$hub/$1.git"
+    git remote add origin "$hub/$1.git"
+    git fetch -q && git branch -q -u origin/main
+}
+begin lantern
+mkdir -p node_modules/vite && truncate -s 48000000 node_modules/vite/bundle.js
+printf 'KEY=1\n' >.env
+begin tide-api
+truncate -s 9000000 fixtures.bin && save "Fixtures" && git push -q
+begin field-notes
+printf 'Tides\n' >tides.md && save "Tides"
+printf 'Wind\n' >wind.md && save "Wind"
+cd "$HOME/Projects/dotfiles" && git init -q && save "Begin"
+for name in lantern tide-api field-notes dotfiles; do
+    find "$HOME/Projects/$name" -exec touch -h -t 202609020900 {} +
+done
+begin orbit
+git switch -q -c feature/trails
+cat >docs/orbits.md <<'END'
+# Orbits
+
+A trail is the last few places of a body.
+END
+save "Notes about trails"
+git push -q -u origin feature/trails
+sed -i '' -e 's|    pub time: f64,|    pub time: f64,\
+    /// How many places a trail keeps.\
+    pub trail: usize,|' -e 's|time: 0.0 }|time: 0.0, trail: 120 }|' src/lib.rs
+printf '{\n  "gravity": 6.674e-11,\n  "bodies": 12\n}\n' >config.json
+git add config.json
+mkdir -p src/trails && printf 'pub fn fade() {}\n' >src/trails/fade.rs
+printf 'pub struct Trail;\n' >src/trails/mod.rs
+git rm -q --cached notes.txt && rm notes.txt
+printf 'KEY=1\n' >.env

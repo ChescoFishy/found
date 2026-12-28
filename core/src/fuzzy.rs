@@ -27,13 +27,14 @@ struct Scratch {
     is_upper: Vec<bool>,
     tmp: String,
     bonus: Vec<i32>,
-    match_dp: Vec<i32>,
+    bonus_ready: bool,
+    prev_match: Vec<i32>,
+    cur_match: Vec<i32>,
     back: Vec<u16>,
     best_score: Vec<i32>,
     best_idx: Vec<u16>,
     next_best_score: Vec<i32>,
     next_best_idx: Vec<u16>,
-    pos_idx: Vec<usize>,
 }
 
 /// Pre-parsed query reused across all candidates in a single `rank` call.
@@ -58,7 +59,14 @@ impl PreparedQuery {
             None
         };
         let full_query = if words.len() > 1 {
-            Some(name::fold(trimmed).chars().collect())
+            let mut full = Vec::new();
+            for (i, word) in words.iter().enumerate() {
+                if i > 0 {
+                    full.push(' ');
+                }
+                full.extend_from_slice(word);
+            }
+            Some(full)
         } else {
             None
         };
@@ -72,6 +80,7 @@ fn fold_with_offsets_into(text: &str, s: &mut Scratch) {
     s.chars.clear();
     s.offsets.clear();
     s.is_upper.clear();
+    s.bonus_ready = false;
     if text.is_ascii() {
         let bytes = text.as_bytes();
         s.chars.reserve(bytes.len());
@@ -151,19 +160,22 @@ fn match_token(query: &[char], s: &mut Scratch) -> Option<(i32, Vec<u32>)> {
         return None;
     }
 
-    // Precompute per-position word-boundary bonus on candidate.
-    s.bonus.clear();
-    s.bonus.resize(cn, 0);
-    for i in 0..cn {
-        if i == 0 {
-            s.bonus[i] = 24;
-        } else if s.chars[i - 1] == '/' {
-            s.bonus[i] = 28;
-        } else if is_separator(s.chars[i - 1]) {
-            s.bonus[i] = 20;
-        } else if s.is_upper[i] && !s.is_upper[i - 1] {
-            s.bonus[i] = 14;
+    // Precompute per-position word-boundary bonus once per candidate.
+    if !s.bonus_ready {
+        s.bonus.clear();
+        s.bonus.resize(cn, 0);
+        for i in 0..cn {
+            if i == 0 {
+                s.bonus[i] = 24;
+            } else if s.chars[i - 1] == '/' {
+                s.bonus[i] = 28;
+            } else if is_separator(s.chars[i - 1]) {
+                s.bonus[i] = 20;
+            } else if s.is_upper[i] && !s.is_upper[i - 1] {
+                s.bonus[i] = 14;
+            }
         }
+        s.bonus_ready = true;
     }
 
     // Fallback to greedy alignment only for extraordinarily long strings.
@@ -179,7 +191,10 @@ fn match_token(query: &[char], s: &mut Scratch) -> Option<(i32, Vec<u32>)> {
                     score += 18;
                 }
                 prev = Some(i);
-                matched.push(s.offsets[i]);
+                let off = s.offsets[i];
+                if matched.last().copied() != Some(off) {
+                    matched.push(off);
+                }
                 qi += 1;
                 if qi == qn {
                     break;
@@ -190,12 +205,15 @@ fn match_token(query: &[char], s: &mut Scratch) -> Option<(i32, Vec<u32>)> {
     }
 
     const NEG_INF: i32 = i32::MIN / 4;
-    // match_dp[qi * cn + ci]: best score matching query[0..=qi] ending at cand[ci].
+    // prev_match[ci] / cur_match[ci]: best score matching query[0..=qi] ending at cand[ci].
     // best_score[ci]: best score matching query[0..=qi-1] ending at <= ci.
-    s.match_dp.clear();
-    s.match_dp.resize(qn * cn, NEG_INF);
-    s.back.clear();
-    s.back.resize(qn * cn, 0);
+    let needed = qn * cn;
+    if s.back.len() < needed {
+        s.back.resize(needed, 0);
+    }
+    s.prev_match.clear();
+    s.prev_match.resize(cn, NEG_INF);
+    s.cur_match.resize(cn, NEG_INF);
     s.best_score.clear();
     s.best_score.resize(cn, NEG_INF);
     s.best_idx.clear();
@@ -205,6 +223,7 @@ fn match_token(query: &[char], s: &mut Scratch) -> Option<(i32, Vec<u32>)> {
 
     for (qi, &qch) in query.iter().enumerate() {
         let row = qi * cn;
+        s.cur_match[..cn].fill(NEG_INF);
         s.next_best_score[..cn].fill(NEG_INF);
         s.next_best_idx[..cn].fill(0);
 
@@ -216,18 +235,19 @@ fn match_token(query: &[char], s: &mut Scratch) -> Option<(i32, Vec<u32>)> {
                     (char_score - (ci as i32) / 2, 0u16)
                 } else {
                     // Option 1: consecutive match right after ci - 1.
-                    let consec = s.match_dp[(qi - 1) * cn + (ci - 1)];
+                    let consec = s.prev_match[ci - 1];
                     let consec_s = if consec > NEG_INF / 2 {
                         consec + char_score + 18
                     } else {
                         NEG_INF
                     };
                     // Option 2: best earlier match up to ci - 1 with a gap penalty.
-                    let prev_s = s.best_score[ci - 1];
+                    // best_score[k] stores max_{p <= k} (prev_match[p] + p), so
+                    // subtracting (ci - 1) yields exact max_{p <= ci - 1} (prev_match[p] - ((ci - 1) - p)).
+                    let prev_adj = s.best_score[ci - 1];
                     let prev_p = s.best_idx[ci - 1];
-                    let gap_s = if prev_s > NEG_INF / 2 {
-                        let gap = (ci - 1) as i32 - prev_p as i32;
-                        prev_s + char_score - 3 - gap
+                    let gap_s = if prev_adj > NEG_INF / 2 {
+                        prev_adj - (ci - 1) as i32 + char_score - 3
                     } else {
                         NEG_INF
                     };
@@ -237,49 +257,68 @@ fn match_token(query: &[char], s: &mut Scratch) -> Option<(i32, Vec<u32>)> {
                         (gap_s, prev_p)
                     }
                 };
-                s.match_dp[row + ci] = sc;
+                s.cur_match[ci] = sc;
                 s.back[row + ci] = prev_ci;
             }
 
-            let cur = s.match_dp[row + ci];
-            if ci == qi || cur >= s.next_best_score[ci - 1] {
-                s.next_best_score[ci] = cur;
+            let cur = s.cur_match[ci];
+            let cur_adj = if cur > NEG_INF / 2 { cur + ci as i32 } else { NEG_INF };
+            if ci == qi || cur_adj >= s.next_best_score[ci - 1] {
+                s.next_best_score[ci] = cur_adj;
                 s.next_best_idx[ci] = ci as u16;
             } else {
                 s.next_best_score[ci] = s.next_best_score[ci - 1];
                 s.next_best_idx[ci] = s.next_best_idx[ci - 1];
             }
         }
+        std::mem::swap(&mut s.prev_match, &mut s.cur_match);
         std::mem::swap(&mut s.best_score, &mut s.next_best_score);
         std::mem::swap(&mut s.best_idx, &mut s.next_best_idx);
     }
 
-    let final_score = s.best_score[cn - 1];
+    let mut final_score = NEG_INF;
+    let mut best_end = 0usize;
+    for (ci, &sc) in s.prev_match[..cn].iter().enumerate().skip(qn - 1) {
+        if sc >= final_score {
+            final_score = sc;
+            best_end = ci;
+        }
+    }
     if final_score <= NEG_INF / 2 {
         return None;
     }
 
-    // Reconstruct optimal match positions.
-    s.pos_idx.clear();
-    let mut ci = s.best_idx[cn - 1] as usize;
+    // Reconstruct optimal match positions directly in reverse; offsets are monotonic.
+    let mut byte_positions = Vec::with_capacity(qn);
+    let mut ci = best_end;
+    let mut contiguous = true;
+    let mut next_ci = 0usize;
+    let mut first_ci = 0usize;
     for qi in (0..qn).rev() {
-        s.pos_idx.push(ci);
+        if qi + 1 < qn && ci + 1 != next_ci {
+            contiguous = false;
+        }
+        next_ci = ci;
+        if qi == 0 {
+            first_ci = ci;
+        }
+        let off = s.offsets[ci];
+        if byte_positions.last().copied() != Some(off) {
+            byte_positions.push(off);
+        }
         if qi > 0 {
             ci = s.back[qi * cn + ci] as usize;
         }
     }
-    s.pos_idx.reverse();
+    byte_positions.reverse();
 
     let mut extra = -(cn as i32) / 4;
-    if qn == cn && s.pos_idx[0] == 0 {
+    if qn == cn && first_ci == 0 {
         extra += 100; // exact full match
-    } else if s.pos_idx[0] == 0 && s.pos_idx.windows(2).all(|w| w[1] == w[0] + 1) {
+    } else if first_ci == 0 && contiguous {
         extra += 30; // contiguous prefix match
     }
 
-    let mut byte_positions: Vec<u32> = s.pos_idx.iter().map(|&i| s.offsets[i]).collect();
-    byte_positions.sort_unstable();
-    byte_positions.dedup();
     Some((final_score + extra, byte_positions))
 }
 
@@ -352,16 +391,16 @@ pub fn rank(
     max_results: usize,
 ) -> Vec<FuzzyMatch> {
     let trimmed = query.trim();
+    let prepared = if trimmed.is_empty() { None } else { Some(PreparedQuery::parse(trimmed)) };
     let mut out = Vec::new();
 
-    if trimmed.is_empty() {
+    if prepared.as_ref().map_or(true, |p| p.words.is_empty()) {
         out.reserve(candidates.len());
         for (index, _) in candidates.iter().enumerate() {
             let base = base_scores.get(index).copied().unwrap_or(0);
             out.push(FuzzyMatch { index, score: base, positions: Vec::new() });
         }
-    } else {
-        let prepared = PreparedQuery::parse(trimmed);
+    } else if let Some(prepared) = prepared {
         let mut scratch = Scratch::default();
         for (index, &cand) in candidates.iter().enumerate() {
             if let Some((match_score, positions)) = score_prepared(&prepared, cand, &mut scratch) {
@@ -377,10 +416,14 @@ pub fn rank(
         }
     }
 
-    out.sort_unstable_by(|a, b| b.score.cmp(&a.score).then_with(|| a.index.cmp(&b.index)));
+    let cmp = |a: &FuzzyMatch, b: &FuzzyMatch| {
+        b.score.cmp(&a.score).then_with(|| a.index.cmp(&b.index))
+    };
     if max_results > 0 && out.len() > max_results {
+        out.select_nth_unstable_by(max_results, cmp);
         out.truncate(max_results);
     }
+    out.sort_unstable_by(cmp);
     out
 }
 

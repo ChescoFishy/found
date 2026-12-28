@@ -12,6 +12,7 @@
 # A folder is one in the made-up home. FOUND_SNAP_LANG=es draws in Spanish.
 # Whether anything else changed: draw the same before and after, and compare.
 #   scripts/snap.sh --compare build/snaps/before build/snaps/after
+# With --git the projects are real repositories, made by scripts/snap-git.sh.
 # Without options it says what else there is.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,6 +44,7 @@ export HOME="$run/home" FOUND_GPUI_DATA="$run/data"
 # What it takes out of archives goes away with the rest.
 export TMPDIR="$run/data/tmp"
 mkdir -p "$TMPDIR"
+if [[ " $* " == *" --git "* ]]; then "$root/scripts/snap-git.sh" "$run"; fi
 args=()
 while (($#)); do
     case "$1" in

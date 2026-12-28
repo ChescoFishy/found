@@ -10,35 +10,37 @@ pub fn import_settings() -> Settings {
     if std::env::var_os("FOUND_GPUI_DATA").is_some() {
         return s;
     }
-    let Some(d) = NSUserDefaults::initWithSuiteName(
-        NSUserDefaults::alloc(),
-        Some(&NSString::from_str("app.found.Found")),
-    ) else {
-        return s;
-    };
-    let read = |key: &str| d.integerForKey(&NSString::from_str(key));
-    if d.objectForKey(&NSString::from_str("viewMode")).is_some() {
-        s.base.mode = read("viewMode").clamp(0, 2) as usize
-    }
-    s.base.sort = (
-        read("sortKey").clamp(0, 4) as usize,
-        read("sortDescending") == 0,
-    );
-    s.base.first = read("foldersMixed") == 0;
-    s.base.hidden = read("showHidden") != 0;
-    if read("iconSize") > 0 {
-        s.base.size = read("iconSize").clamp(40, 200) as f32
-    }
-    s.theme = d
-        .stringForKey(&NSString::from_str("theme"))
-        .and_then(|s| theme::index(&s.to_string()))
-        .unwrap_or(0);
-    s.density = read("rowDensity").clamp(-1, 1) as i8;
-    s.hide_extensions = read("hideExtensions") != 0;
-    s.still = read("animationsOff") != 0;
-    s.dates = read("dateStyle").clamp(0, 3) as usize;
-    s.everywhere = read("viewChanges") != 0;
-    s
+    objc2::rc::autoreleasepool(|_| {
+        let Some(d) = NSUserDefaults::initWithSuiteName(
+            NSUserDefaults::alloc(),
+            Some(&NSString::from_str("app.found.Found")),
+        ) else {
+            return s;
+        };
+        let read = |key: &str| d.integerForKey(&NSString::from_str(key));
+        if d.objectForKey(&NSString::from_str("viewMode")).is_some() {
+            s.base.mode = read("viewMode").clamp(0, 2) as usize
+        }
+        s.base.sort = (
+            read("sortKey").clamp(0, 4) as usize,
+            read("sortDescending") == 0,
+        );
+        s.base.first = read("foldersMixed") == 0;
+        s.base.hidden = read("showHidden") != 0;
+        if read("iconSize") > 0 {
+            s.base.size = read("iconSize").clamp(40, 200) as f32
+        }
+        s.theme = d
+            .stringForKey(&NSString::from_str("theme"))
+            .and_then(|s| theme::index(&s.to_string()))
+            .unwrap_or(0);
+        s.density = read("rowDensity").clamp(-1, 1) as i8;
+        s.hide_extensions = read("hideExtensions") != 0;
+        s.still = read("animationsOff") != 0;
+        s.dates = read("dateStyle").clamp(0, 3) as usize;
+        s.everywhere = read("viewChanges") != 0;
+        s
+    })
 }
 pub mod app_drag;
 pub mod file_drag;

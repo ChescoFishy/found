@@ -213,6 +213,11 @@ pub struct Tabs {
     over: Option<usize>,
 }
 impl Tabs {
+    /// Whether a tab has a folder open, or something inside of it.
+    pub fn are_in(&self, root: &Path) -> bool {
+        let mut panes = self.open.iter().flat_map(|t| &t.panes);
+        panes.any(|h| h.path.starts_with(root))
+    }
     pub fn new(path: PathBuf) -> Self {
         Self {
             open: vec![Tab::new(path)],
@@ -298,6 +303,11 @@ impl Windows {
             all.windows.retain(|(known, _)| *known != id);
             Self::save_all(cx)
         }
+        let all = cx.global::<Self>();
+        if !all.quitting && all.windows.is_empty() && all.settings.is_none() && all.intro.is_none()
+        {
+            menu::sync_windowless(cx);
+        }
     }
 }
 impl Browser {
@@ -354,9 +364,21 @@ impl Browser {
         self.active = t.active;
         self.inspector = t.inspector;
         self.sidebar = !t.sidebar_hidden;
-        self.panel = "";
+        if self.panel != "Confirm" {
+            self.panel = "";
+        }
+        self.close_palette();
+        self.edit.clear();
+        self.rename_after = None;
         self.message = None;
         self.grab = None;
+        self.active_slider = None;
+        self.swipe = None;
+        self.pinch = None;
+        self.zoom_bar = None;
+        self.zoom_hide = None;
+        self.pressed = None;
+        self.forced = false;
         let panes = t
             .panes
             .into_iter()
@@ -400,6 +422,9 @@ impl Browser {
         cx.notify()
     }
     fn close_tab(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        if i >= self.tabs.open.len() {
+            return;
+        }
         if self.tabs.open.len() == 1 {
             w.remove_window();
             return;
@@ -464,7 +489,7 @@ impl Browser {
                         .when(!on, |d| d.hover(|s| s.text_color(t.ink))),
                 })
                 .text_color(ink)
-                .on_drag(TabDrag(i, title.clone()), |d, _, _, cx| {
+                .on_drag(TabDrag(self.window_id, i, title.clone()), |d, _, _, cx| {
                     cx.new(|_| d.clone())
                 })
                 .drag_over::<TabDrag>(move |s, _, _, _| {
@@ -474,7 +499,11 @@ impl Browser {
                         s.bg(pressed)
                     }
                 })
-                .on_drop(cx.listener(move |app, from: &TabDrag, _, cx| app.move_tab(from.0, i, cx)))
+                .on_drop(cx.listener(move |app, from: &TabDrag, _, cx| {
+                    if from.0 == app.window_id {
+                        app.move_tab(from.1, i, cx)
+                    }
+                }))
                 // Files held over a tab for a moment open it, to go on inside.
                 .on_drag_move(
                     cx.listener(move |app, e: &DragMoveEvent<drag::Drag>, _, cx| {
@@ -705,6 +734,9 @@ impl Browser {
         ] {
             let enabled = many || cmd == "Duplicate Tab";
             m.line(tr(cmd), enabled, Some(false), None, move |app, w, cx| {
+                if i >= app.tabs.open.len() {
+                    return;
+                }
                 if app.tabs.index != i {
                     app.switch_tab(i, cx)
                 }
@@ -911,12 +943,12 @@ impl Browser {
             "Merge All Windows" => self.merge_windows(cx),
             "Last Tab" => self.switch_tab(n - 1, cx),
             _ if let Some(tab) = cmd.strip_prefix("Tab ") => match tab.parse::<usize>() {
-                Ok(tab) if tab <= n => self.switch_tab(tab - 1, cx),
+                Ok(tab) if (1..=n).contains(&tab) => self.switch_tab(tab - 1, cx),
                 _ => return false,
             },
             "New Tab" => self.new_tab(
                 if self.settings.fresh_tabs {
-                    self.settings.start.clone().unwrap_or_else(home)
+                    self.settings.first_folder()
                 } else {
                     p.path().to_owned()
                 },
@@ -924,13 +956,16 @@ impl Browser {
             ),
             "Open in New Tab" => {
                 let files = p
-                    .rows
-                    .iter()
-                    .filter(|e| p.selected.contains(&e.path) && archive::leads_in(e))
+                    .chosen()
+                    .filter(|e| archive::leads_in(e))
                     .map(|e| e.path.clone())
                     .collect::<Vec<_>>();
-                for path in files {
-                    self.new_tab(path, cx)
+                for (idx, path) in files.into_iter().enumerate() {
+                    if idx == 0 {
+                        self.new_tab(path, cx)
+                    } else {
+                        self.new_tab_behind(path, cx)
+                    }
                 }
             }
             "Duplicate Tab" => {
@@ -976,6 +1011,11 @@ impl Browser {
             "Two Panes" => {
                 let path = p.path().to_owned();
                 self.leave_field(w, cx);
+                self.grab = None;
+                self.swipe = None;
+                self.pinch = None;
+                self.zoom_bar = None;
+                self.active_slider = None;
                 if self.panes.len() == 2 {
                     self.panes.remove(1 - self.active);
                     self.active = 0
@@ -1079,7 +1119,7 @@ fn moved_index(shown: usize, from: usize, to: usize) -> usize {
     }
 }
 #[derive(Clone)]
-struct TabDrag(usize, String);
+struct TabDrag(WindowId, usize, String);
 impl Render for TabDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = look();
@@ -1091,7 +1131,7 @@ impl Render for TabDrag {
             .text_color(t.ink)
             .text_size(px(12.))
             .shadow_md()
-            .child(self.1.clone())
+            .child(self.2.clone())
     }
 }
 #[::core::prelude::v1::test]

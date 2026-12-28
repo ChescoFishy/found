@@ -108,6 +108,8 @@ impl Browser {
                     .child(view::button(tr("Cancel"), "Dismiss", cx))
                     .child(if error.is_some() {
                         view::disabled_button(label, "Apply Theme Edit")
+                    } else if remove {
+                        dialog::risky(view::button(label, "Apply Theme Edit", cx))
                     } else {
                         view::main_button(label, "Apply Theme Edit", cx)
                     }),

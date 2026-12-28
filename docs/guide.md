@@ -5,14 +5,14 @@ The [README](../README.md) is the short version of this page.
 ## Finding things
 
 - A command palette (⌥⌘K) for folders, files, themes and every menu command. It opens with the places and commands you are likely to want, and ⌘Return shows a file in its folder
-- Search as you type that ignores accents and word order, marks what it matched and puts the best match first. It also understands `*.rs`, `>10mb`, `today`, `kind:image`, `folder:src` and `text:orbit`, which looks inside files up to 64 MB and marks what it found in Info
+- Search as you type that ignores accents and word order, marks what it matched and puts the best match first. It also understands `*.rs`, `>10mb`, `today`, `kind:image`, `folder:src`, `git:changed` and `text:orbit`, which looks inside files up to 64 MB and marks what it found in Info
 - Type in a folder to go to a file: every match is underlined, and ⌘A selects them all
 - Go to Folder (⇧⌘G, or click the path) with Tab completion and a few letters of each step, as in `~/p/or/s`. A copied path can be pasted there. ⌘Return opens it in a new tab
 - Each arrow in the path lists the folders next to that one (⌥⌘↑), and holding Back or Forward lists where you were
 
 ## Looking at files
 
-- Code and text to read beside the list, in the details (⌘I) or as the last column, with light coloring from the theme
+- Code and text to read beside the list, in the details (⌘I) or as the last column, with light coloring from the theme. For a file that Git says has changed they show the diff, and a switch above it goes to the contents and back
 - Tables in the same place: the first 500 rows of a `.csv` or `.tsv`, of a `.json` with a list of flat objects, and of a SQLite database, with a menu to choose the table. Databases are only read, and nothing is ever written next to them. What an app has not yet moved from the `-wal` file into the database is not shown
 - Item counts or folder sizes in the list (View menu)
 - View, order, icon size and list columns for all folders in Settings (⌘,) or for one folder and those inside it (⌘J)
@@ -54,12 +54,56 @@ Dragging from an archive to another app does not work yet. Take the file out fir
 - Settings > Routines lists them with what each did last. Turn them on or off, change the pattern and the folders, delete one, or write one yourself
 - To notice a habit, Found keeps the names of the files in your last 40 moves, for 30 days, in its own settings folder. Turning suggestions off deletes them
 
+## Running projects
+
+- Give a folder a command to run (⌘R) and one to build (⌘B) with File > Project > Set Up Run and Build…, or with the button next to the path in a folder that looks like a project. Found offers what it finds in `package.json`, `Cargo.toml`, `Makefile` and others
+- The buttons are next to the path anywhere inside the project, on its row in the list, and in the toolbar if you add them (View > Customize Toolbar…). While it runs, the same button stops it
+- Show Output has what it printed, also after an error. A local address such as `localhost:5173` gets a button that opens it
+- Commands run in your login shell, in that folder, and only when you press the button. They stop when Found quits. Found keeps them in its settings, not in the project
+
 ## The window
 
 - Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T). Each keeps its selection and place, and windows and tabs come back at the next launch
 - A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
 - Customize the sidebar in Settings > Sidebar or View > Edit Sidebar. Drag folders and sections or use the arrows to reorder them. Choose icon style, size, row spacing and how many folders appear in Most Used. Select a folder to change its sidebar name, symbol or color
 - Trackpad gestures: swipe with two fingers to go back and forward (or three, as set in System Settings > Trackpad > More Gestures), force click a file for Quick Look. The side buttons of a mouse go back and forward too
+
+## Git projects and worktrees
+
+Open **Git → Projects** (⇧⌘P) or click **Projects** in the sidebar. Search by project, group, path, branch, detected language, remote or status. Press Return to open the first match. The command palette (⌥⌘K) also finds worktrees by project and branch.
+
+Found looks in `~/Developer`, `~/Projects` and `~/.t3/projects` by default. **Git → Developer Settings** lets you change the scan folders, editor, terminal, default destinations and Git decorations. Scans stop at a repository, skip symlinks, hidden subfolders and common build directories, and cover up to six levels and 20,000 entries. Add a more specific scan folder for a deeper checkout. Found can also remember repositories as you browse. Project names, groups, pins and paths are stored locally in `projects.json` alongside the other settings.
+
+- Expand a project to see its checkouts, including ones created outside Found. Separate clones stay separate. The branch button in the path bar opens the worktree menu. **Refresh Projects** updates the library on demand.
+- Click a branch to switch folders. Found keeps your relative subfolder if it exists in the other checkout. Use **Open Beside Current Folder** for a side-by-side view, ⌘-click for a new tab, or middle-click for a background tab.
+- Right-click a checkout to create, move, lock or remove a linked worktree. New worktrees default to `~/Developer/.worktrees/<project>/<branch>` with slashes in the branch replaced by hyphens. Choose a different parent with the folder button. Copying `.env` is opt-in and never overwrites a file.
+- Removal keeps the branch and requires a clean, unlocked linked checkout on a branch. Found also checks for ignored files. **Hide Project** only changes the library and sidebar.
+- **Git Changes** shows staged and unstaged changes, deletions and untracked items. Click a row for a diff or use the plus and minus buttons to stage and unstage. **Commit Staged** commits the index. **Git History** shows the latest 100 commits. The date in Projects reflects the most recent local branch tip.
+
+### Changes next to the files
+
+- The path bar says which branch you are on and how many files changed. `2/5` means two in this folder and five in the whole checkout. The branch opens the worktree menu
+- Click that number, or use **Git → Show Only Changes**, to see nothing but what changed. The list opens the folders that lead to it, hidden files show too, and deleted files are counted next to the number of items. It ends when you click again or leave the checkout
+- Files have the letter of Git next to their name (M, A, D, R, or ? for one it does not know) in the list, in icons and in columns. A dot marks a folder with changes inside, also a whole checkout seen from the folder it is in
+- Choose a changed file to read its diff in Info (⌘I) or in the last column. `git:changed` in a search finds changes anywhere below the folder, together with words and other filters
+- What you do in a terminal shows by itself: commits, staging, another branch. Found never runs programs that a repository names in its own settings just because you look at it
+
+### Cleaning repositories you don’t use
+
+**Git → Repository Cleanup…** frees the space of clones you no longer use, and brings them back when you need them. It is off until you turn it on.
+
+- **When.** After 2 months without use, or the time you choose, for all of them or for one: right-click a project, then Cleanup. One can also be left alone forever. Opening the folder in Found, using Git in it and changing files all count as use. What tools generate, such as `node_modules` or `target`, does not
+- **What goes.** *Only what is on GitHub* asks GitHub right before. Changes, stashes, commits or branches that are only on this Mac keep a repository where it is, and so does no network or any other doubt. *Everything* also takes those, says so in red, and always goes to the Trash
+- **What never goes.** Repositories open in a tab or in use by a program, with linked worktrees, with a submodule in one of these states, or with Git LFS or encrypted files, which can’t be checked. The list gives the reason next to each one
+- **The first time** Found shows the list and waits for you to agree, and again whenever you change the rules. After that it tells you in a corner of the window. You can also clean a single one by hand
+- **Where it goes.** To the Trash. Deleting right away is an option, only for what is on GitHub
+- **Coming back.** A cleaned repository stays in Projects with a cloud. **Clone Again** puts it in the same place, on the same branch and commit, with ignored files such as `.env` that Found kept. If something else is there by then, Found leaves it alone and says so
+
+Kept files are in `Cleaned Repositories`, in the folder with Found’s settings, and only your user can read them.
+
+The code is in `app/src/projects/changed.rs`, `app/src/inspector/diff.rs` and `app/src/projects/clean/`.
+
+Git features use the installed Git CLI and existing Git credentials. Authentication must work without a terminal prompt. Ahead and behind counts use local tracking refs. Fetch to update them. Pull uses fast-forward only. Git operations are separate from file-manager Undo.
 
 ## Themes and motion
 

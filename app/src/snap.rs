@@ -74,6 +74,15 @@ pub fn preview(files: Vec<PathBuf>) {
 pub fn end_preview() {
     preview(vec![])
 }
+/// A command could do anything to this Mac, and someone who does a bit of
+/// everything types names into every field. Only a script for a picture may.
+pub fn may_run(command: &str) -> bool {
+    let may = std::env::var_os("FOUND_SNAP_RUNS").is_some();
+    if !may {
+        instead("run", &[Path::new(command)])
+    }
+    may
+}
 /// Commands for the desktop, or for a server far away. There is neither here.
 pub fn leaves(cmd: &str) -> bool {
     let away = [
@@ -177,6 +186,8 @@ struct Shot {
     modes: Vec<bool>,
     view: usize,
     steps: Vec<String>,
+    /// With the repositories scripts/snap-git.sh made.
+    git: bool,
     check: bool,
     sheet: usize,
     settings: Option<String>,
@@ -208,13 +219,15 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
       let one do that now (offered:!CMD if they do);  files:FOLDER  prints what is on the disk;
       save:FILE  as another app would
       show:WHAT, for what cannot be reached with a click: progress, done,
-      update, loading, ready, failed, card, trouble, many, routines
+      update, loading, ready, failed, card, trouble, many, routines, cleanup-asks,
+      cleanup-cleaned
       menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
       pick:TITLE  from the context menu a right click opened
       window:N  goes on in another window, window:new in a new one
       cmd-click:X,Y  shift-click:X,Y
       random:SEED,COUNT[,room]  so many things someone could do;  undoall  redoall
   --steps FILE               the steps in a file, on lines that begin with do
+  --git                      with real repositories, whose GitHub is a folder
   --check                    after each step, look whether all is as it has to
                              be; says BROKEN and ends with 4 if it is not
 FoundGpui --compare BEFORE AFTER   two pictures, or two folders of them:
@@ -231,6 +244,7 @@ fn parse() -> Result<Shot, String> {
         modes: vec![false],
         view: 1,
         steps: vec![],
+        git: false,
         check: false,
         sheet: 0,
         settings: None,
@@ -281,6 +295,7 @@ fn parse() -> Result<Shot, String> {
                 shot.steps.extend(steps.map(str::to_owned))
             }
             "--check" => shot.check = true,
+            "--git" => shot.git = true,
             _ => return Err(format!("unknown {flag}\n{HELP}")),
         }
     }
@@ -455,8 +470,14 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
         cx.set_global(session::Shelf::default());
         cx.set_global(session::Windows::default());
         cx.set_global(jobs::Jobs::default());
+        cx.set_global(run::Runs::default());
         cx.set_global(update::Updates::default());
         cx.set_global(settings);
+        if shot.git {
+            projects::init_git(cx)
+        } else {
+            projects::init_empty(cx)
+        }
         menu::install(cx);
         routines::start(cx);
     });
@@ -906,6 +927,7 @@ fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
             let more = (0..20).map(|n| inside(&n.to_string())).collect();
             app.report(&operations::Work::Trash(more), errors, true)
         }
+        _ if let Some(what) = what.strip_prefix("cleanup-") => projects::clean::pretend(what, cx),
         _ => {
             update::pretend(what, cx);
             if what != "card" {

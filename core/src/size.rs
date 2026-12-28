@@ -1,16 +1,18 @@
 //! Adding up what folders contain, using bulk reads and all available cores.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
     AtomicBool, AtomicU64, AtomicUsize,
-    Ordering::{AcqRel, Relaxed},
+    Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
-use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::job::{Job, State};
-use crate::listing::{dir_prefix, join_bytes};
+use crate::listing::join_bytes;
 use crate::sys;
 
 /// Size result for one folder.
@@ -38,11 +40,21 @@ impl Budget {
 
 /// The last known size of each folder. Listings read it so size columns fill in
 /// at once and "sort by size" works on folders; every visit measures again.
-static CACHE: LazyLock<Mutex<HashMap<PathBuf, Measured>>> = LazyLock::new(Default::default);
+#[derive(Default)]
+struct SizeCache {
+    by_parent: HashMap<PathBuf, HashMap<OsString, Measured>>,
+    total: usize,
+}
+
+static CACHE: LazyLock<RwLock<SizeCache>> = LazyLock::new(Default::default);
 static HAS_CACHED: AtomicBool = AtomicBool::new(false);
 
-pub fn has_cached() -> bool {
-    HAS_CACHED.load(Relaxed)
+#[inline]
+fn split_path(path: &Path) -> (&Path, &OsStr) {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => (parent, name),
+        _ => (Path::new(""), path.as_os_str()),
+    }
 }
 
 pub fn cached(dir: &Path) -> Option<u64> {
@@ -53,17 +65,72 @@ pub fn cached_info(dir: &Path) -> Option<Measured> {
     if !HAS_CACHED.load(Relaxed) {
         return None;
     }
-    CACHE.lock().unwrap().get(dir).copied()
+    let (parent, name) = split_path(dir);
+    CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .by_parent
+        .get(parent)?
+        .get(name)
+        .copied()
+}
+
+/// Snapshot of cached folder sizes directly inside `dir`, or `None` if none are cached.
+pub fn cached_children(dir: &Path) -> Option<HashMap<OsString, Measured>> {
+    if !HAS_CACHED.load(Relaxed) {
+        return None;
+    }
+    CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .by_parent
+        .get(dir)
+        .cloned()
 }
 
 const MAX_CACHED_FOLDERS: usize = 16_384;
+const EVICT_TARGET: usize = MAX_CACHED_FOLDERS * 3 / 4;
 
 fn cache_insert(dir: PathBuf, measured: Measured) {
-    let mut cache = CACHE.lock().unwrap();
-    if cache.len() >= MAX_CACHED_FOLDERS && !cache.contains_key(&dir) {
-        cache.clear();
+    let mut cache = CACHE.write().unwrap_or_else(|e| e.into_inner());
+    let (parent, name) = split_path(&dir);
+    let exists = cache
+        .by_parent
+        .get(parent)
+        .is_some_and(|children| children.contains_key(name));
+    if cache.total >= MAX_CACHED_FOLDERS && !exists {
+        // Evict other parent directories first so sibling results in the active
+        // batch remain intact while keeping memory bounded.
+        let mut to_remove = Vec::new();
+        let mut remaining = cache.total;
+        for (p, children) in &cache.by_parent {
+            if p.as_path() == parent {
+                continue;
+            }
+            to_remove.push(p.clone());
+            remaining = remaining.saturating_sub(children.len());
+            if remaining <= EVICT_TARGET {
+                break;
+            }
+        }
+        for p in to_remove {
+            if let Some(children) = cache.by_parent.remove(&p) {
+                cache.total = cache.total.saturating_sub(children.len());
+            }
+        }
+        if cache.total >= MAX_CACHED_FOLDERS {
+            cache.by_parent.clear();
+            cache.total = 0;
+        }
     }
-    cache.insert(dir, measured);
+    let (parent, name) = split_path(&dir);
+    let children = match cache.by_parent.get_mut(parent) {
+        Some(children) => children,
+        None => cache.by_parent.entry(parent.to_path_buf()).or_default(),
+    };
+    let before = children.len();
+    children.insert(name.to_os_string(), measured);
+    cache.total += children.len() - before;
     HAS_CACHED.store(true, Relaxed);
 }
 
@@ -119,6 +186,7 @@ struct WorkQueue {
     /// Stack (LIFO) so workers finish one root quickly while sharing deep trees.
     tasks: Vec<(usize, PathBuf)>,
     busy: usize,
+    waiting: usize,
 }
 
 /// Measure `dirs` in parallel — both across multiple folders and within a
@@ -154,9 +222,16 @@ fn start_inner(dirs: Vec<PathBuf>, budget: Option<Budget>, local_only: bool) -> 
             if job.is_cancelled() {
                 return;
             }
-            if local_only && (sys::is_cloud_storage(&path) || !sys::is_local_volume(&path)) {
-                job.items_done.fetch_add(1, Relaxed);
-                continue;
+            if local_only {
+                let real = std::fs::canonicalize(&path).ok();
+                let check = real.as_deref().unwrap_or(&path);
+                if sys::is_cloud_storage(&path)
+                    || sys::is_cloud_storage(check)
+                    || !sys::is_local_volume(check)
+                {
+                    job.items_done.fetch_add(1, Relaxed);
+                    continue;
+                }
             }
             let Ok(meta) = std::fs::metadata(&path) else {
                 job.items_done.fetch_add(1, Relaxed);
@@ -176,7 +251,8 @@ fn start_inner(dirs: Vec<PathBuf>, budget: Option<Budget>, local_only: bool) -> 
         }
         initial_tasks.reverse();
 
-        let queue = Mutex::new(WorkQueue { tasks: initial_tasks, busy: 0 });
+        let queue = Mutex::new(WorkQueue { tasks: initial_tasks, busy: 0, waiting: 0 });
+        let waiting = AtomicUsize::new(0);
         let ready = Condvar::new();
         // 4 threads match APFS VFS scaling best; more threads contend on mount locks.
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(4);
@@ -184,7 +260,7 @@ fn start_inner(dirs: Vec<PathBuf>, budget: Option<Budget>, local_only: bool) -> 
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
-                    run_worker(&roots, &queue, &ready, job, true);
+                    run_worker(&roots, &queue, &waiting, &ready, job, true, local_only);
                 });
             }
         });
@@ -209,13 +285,14 @@ pub fn measure(root: &Path, job: &State) -> Option<u64> {
     let mut subdirs = Vec::new();
     let mut local_total = 0u64;
     let mut local_linked = Vec::new();
-    scan_one(root, &acc, job, &mut local_total, &mut local_linked, &mut subdirs);
+    let mut prefix = Vec::with_capacity(256);
+    scan_one(root, &acc, job, false, &mut prefix, &mut local_total, &mut local_linked, &mut subdirs);
     if job.is_cancelled() {
         return None;
     }
     acc.total.fetch_add(local_total, Relaxed);
     if !local_linked.is_empty() {
-        let mut linked = acc.linked.lock().unwrap();
+        let mut linked = acc.linked.lock().unwrap_or_else(|e| e.into_inner());
         for (id, bytes) in local_linked {
             if linked.insert(id) {
                 acc.total.fetch_add(bytes, Relaxed);
@@ -232,16 +309,17 @@ pub fn measure(root: &Path, job: &State) -> Option<u64> {
     let tasks: Vec<(usize, PathBuf)> = subdirs.into_iter().map(|d| (0, d)).collect();
     let workers = tasks.len().min(std::thread::available_parallelism().map_or(4, |n| n.get()).min(4));
 
-    let queue = Mutex::new(WorkQueue { tasks, busy: 0 });
+    let queue = Mutex::new(WorkQueue { tasks, busy: 0, waiting: 0 });
+    let waiting = AtomicUsize::new(0);
     let ready = Condvar::new();
 
     if workers <= 1 {
-        run_worker(&roots, &queue, &ready, job, false);
+        run_worker(&roots, &queue, &waiting, &ready, job, false, false);
     } else {
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
-                    run_worker(&roots, &queue, &ready, job, false);
+                    run_worker(&roots, &queue, &waiting, &ready, job, false, false);
                 });
             }
         });
@@ -257,38 +335,79 @@ pub fn measure(root: &Path, job: &State) -> Option<u64> {
 fn run_worker(
     roots: &[RootAcc],
     queue: &Mutex<WorkQueue>,
+    waiting: &AtomicUsize,
     ready: &Condvar,
     job: &State,
     publish: bool,
+    local_only: bool,
 ) {
+    struct BusyGuard<'a> {
+        queue: &'a Mutex<WorkQueue>,
+        ready: &'a Condvar,
+        active: bool,
+    }
+    impl Drop for BusyGuard<'_> {
+        fn drop(&mut self) {
+            if self.active {
+                let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                q.busy = q.busy.saturating_sub(1);
+                self.ready.notify_all();
+            }
+        }
+    }
+
     let mut subdirs = Vec::new();
     let mut local_linked = Vec::new();
+    let mut local_tasks: Vec<(usize, PathBuf)> = Vec::new();
+    let mut prefix = Vec::with_capacity(256);
+    let mut guard = BusyGuard { queue, ready, active: false };
 
-    let mut q = queue.lock().unwrap();
+    let mut current: Option<(usize, PathBuf)> = None;
     loop {
-        if job.is_cancelled() || (q.tasks.is_empty() && q.busy == 0) {
-            ready.notify_all();
-            return;
-        }
-        let Some((root_idx, dir)) = q.tasks.pop() else {
-            q = ready.wait(q).unwrap();
-            continue;
+        let (root_idx, dir) = match current.take() {
+            Some(task) => task,
+            None => {
+                let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if job.is_cancelled() || (q.tasks.is_empty() && q.busy == 0) {
+                        ready.notify_all();
+                        return;
+                    }
+                    if let Some(task) = q.tasks.pop() {
+                        q.busy += 1;
+                        guard.active = true;
+                        break task;
+                    }
+                    q.waiting += 1;
+                    waiting.store(q.waiting, Release);
+                    q = ready.wait(q).unwrap_or_else(|e| e.into_inner());
+                    q.waiting -= 1;
+                    waiting.store(q.waiting, Release);
+                }
+            }
         };
-        q.busy += 1;
-        drop(q);
 
         let root = &roots[root_idx];
         subdirs.clear();
         local_linked.clear();
         if !root.budget_exceeded() {
             let mut local_total = 0u64;
-            scan_one(&dir, root, job, &mut local_total, &mut local_linked, &mut subdirs);
+            scan_one(
+                &dir,
+                root,
+                job,
+                local_only,
+                &mut prefix,
+                &mut local_total,
+                &mut local_linked,
+                &mut subdirs,
+            );
 
             if local_total > 0 {
                 root.total.fetch_add(local_total, Relaxed);
             }
             if !local_linked.is_empty() {
-                let mut linked = root.linked.lock().unwrap();
+                let mut linked = root.linked.lock().unwrap_or_else(|e| e.into_inner());
                 let mut extra = 0u64;
                 for (id, bytes) in local_linked.drain(..) {
                     if linked.insert(id) {
@@ -323,29 +442,64 @@ fn run_worker(
             job.notify_now();
         }
 
-        q = queue.lock().unwrap();
-        if !subdirs.is_empty() && !job.is_cancelled() {
+        if !job.is_cancelled() {
             for sub in subdirs.drain(..) {
-                q.tasks.push((root_idx, sub));
+                local_tasks.push((root_idx, sub));
             }
-            ready.notify_all();
+            // Share excess local tasks only when another worker is idle.
+            if local_tasks.len() > 1 && waiting.load(Acquire) > 0 {
+                let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                if q.waiting > 0 {
+                    let keep = (local_tasks.len() / 2).max(1);
+                    q.tasks.extend(local_tasks.drain(keep..));
+                    if q.waiting == 1 {
+                        ready.notify_one();
+                    } else {
+                        ready.notify_all();
+                    }
+                }
+            }
+            if let Some(next) = local_tasks.pop() {
+                current = Some(next);
+                continue;
+            }
+        } else {
+            subdirs.clear();
+            local_tasks.clear();
         }
+
+        let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
         q.busy -= 1;
-        if q.tasks.is_empty() && q.busy == 0 {
+        guard.active = false;
+        if job.is_cancelled() || (q.tasks.is_empty() && q.busy == 0) {
             ready.notify_all();
+            return;
+        }
+        if let Some(next) = q.tasks.pop() {
+            q.busy += 1;
+            guard.active = true;
+            current = Some(next);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_one(
     dir: &Path,
     root: &RootAcc,
     job: &State,
+    local_only: bool,
+    prefix: &mut Vec<u8>,
     local_total: &mut u64,
     local_linked: &mut Vec<((u64, u64), u64)>,
     subdirs: &mut Vec<PathBuf>,
 ) {
-    let prefix = dir_prefix(dir);
+    prefix.clear();
+    let dir_bytes = dir.as_os_str().as_bytes();
+    prefix.extend_from_slice(dir_bytes);
+    if !prefix.ends_with(b"/") {
+        prefix.push(b'/');
+    }
     let has_budget = root.budget.is_some();
     let mut seen_here = 0usize;
     let _ = sys::read_dir_bulk(dir, sys::ScanMode::Size, |item| {
@@ -364,7 +518,12 @@ fn scan_one(
         }
         if item.is_dir {
             if !item.is_mountpoint && item.dev == root.device {
-                subdirs.push(join_bytes(&prefix, item.name));
+                let sub = join_bytes(prefix, item.name);
+                if !local_only || !sys::is_cloud_storage(&sub) {
+                    subdirs.push(sub);
+                } else {
+                    root.budget_hit.store(true, Relaxed);
+                }
             }
         } else if item.link_count < 2 {
             *local_total += item.size;

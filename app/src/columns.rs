@@ -46,7 +46,7 @@ impl Pane {
     }
     /// Make another column the one with the keyboard. The path follows, but
     /// going back leads out of all of them.
-    pub fn enter(&mut self, n: usize) {
+    pub fn enter(&mut self, n: usize) -> bool {
         let here = self.before.len();
         let to = if n < here {
             let mut level = self.before.swap_remove(n);
@@ -54,6 +54,7 @@ impl Pane {
             self.before.truncate(n);
             self.selected = HashSet::from([level.chosen.clone()]).into();
             self.after = None;
+            self.after_watch = None;
             level
         } else if n > here
             && let Some(next) = self.after.take()
@@ -71,19 +72,20 @@ impl Pane {
             self.here_watch = self.after_watch.take();
             next
         } else {
-            return;
+            return false;
         };
+        self.size_task = None;
         self.history.path = to.path;
         self.rows = to.rows;
         self.scroll = to.scroll;
         self.error = to.error;
         self.unseen = to.unseen;
-        self.cursor = self
-            .rows
-            .iter()
-            .position(|e| self.selected.contains(&e.path));
+        self.cursor = (!self.selected.is_empty())
+            .then(|| self.rows.iter().position(|e| self.selected.contains(&e.path)))
+            .flatten();
         self.anchor = self.cursor;
-        self.renew()
+        self.renew();
+        true
     }
     /// A column that does not have the keyboard.
     pub fn level(&mut self, path: &Path) -> Option<&mut Level> {
@@ -94,7 +96,8 @@ impl Pane {
     pub fn fold(&mut self) {
         self.history.path = self.base().to_owned();
         self.before.clear();
-        self.after = None
+        self.after = None;
+        self.after_watch = None
     }
     /// The only one chosen, which has something to show in the next column.
     fn sole(&self) -> Option<&Entry> {
@@ -160,6 +163,7 @@ impl Browser {
         let hidden = p.hidden;
         let ticket = p.ticket;
         let folder = path.clone();
+        let only = p.only_changes().then(|| self.projects.index.changed());
         let clock = cx.background_executor().clone();
         let task = cx.background_executor().spawn(async move {
             let packed = archive::around(&folder);
@@ -169,7 +173,10 @@ impl Browser {
                 // Going down a list with the arrows passes many of them.
                 clock.timer(std::time::Duration::from_millis(120)).await
             }
-            let rows = archive::peek(&folder, hidden, o.order(), &stop);
+            let mut rows = archive::peek(&folder, hidden, o.order(), &stop);
+            if let (Some(only), Ok(rows)) = (only, &mut rows) {
+                only.keep(rows)
+            }
             let empty = rows.as_ref().is_ok_and(Vec::is_empty);
             let unseen = empty.then(|| files::notice::unseen(&folder, hidden));
             (rows, unseen.unwrap_or_default(), watch, watched.clone())
@@ -195,11 +202,11 @@ impl Browser {
                     unseen,
                     watch: None,
                 });
+                p.across.scroll_to_item(p.before.len() + 1);
                 cx.notify();
                 let (watch, stop) =
                     watch.filter(|_| p.after.as_ref().is_some_and(|l| l.error.is_none()))?;
                 p.after_watch = Some(stop);
-                p.across.scroll_to_item(p.before.len() + 1);
                 Some(watch)
             });
             let Ok(Some(watch)) = watch else { return };
@@ -221,6 +228,13 @@ impl Browser {
         })
         .detach()
     }
+    pub fn enter_column(&mut self, n: usize, cx: &mut Cx) -> bool {
+        if !self.current().enter(n) {
+            return false;
+        }
+        self.watch_pane(self.active, cx);
+        true
+    }
     /// The arrow keys to the sides.
     pub fn across(&mut self, right: bool, cx: &mut Cx) {
         let p = self.current();
@@ -229,10 +243,11 @@ impl Browser {
             if p.after.as_ref().is_none_or(|l| l.rows.is_empty()) {
                 return;
             }
-            p.enter(here + 1);
-            p.select(0, Modifiers::default())
+            if self.enter_column(here + 1, cx) {
+                self.current().select(0, Modifiers::default());
+            }
         } else if here > 0 {
-            p.enter(here - 1)
+            self.enter_column(here - 1, cx);
         } else {
             return;
         }
@@ -327,7 +342,7 @@ impl Browser {
                             cx.stop_propagation();
                             app.leave_field(w, cx);
                             app.activate(i, cx);
-                            app.current().enter(n);
+                            app.enter_column(n, cx);
                             app.current().selected.clear();
                             app.follow(cx);
                             cx.notify()
@@ -339,7 +354,7 @@ impl Browser {
                             cx.stop_propagation();
                             app.leave_field(w, cx);
                             app.activate(i, cx);
-                            app.current().enter(n);
+                            app.enter_column(n, cx);
                             app.current().selected.clear();
                             app.follow(cx);
                             app.folder_menu(w, cx);

@@ -40,8 +40,9 @@ pub fn adopt() -> usize {
     if let Some(bar) = bar {
         gather(&bar, &mut items)
     }
-    ITEMS.replace(items.clone());
-    items.len()
+    let len = items.len();
+    ITEMS.replace(items);
+    len
 }
 fn with(i: usize, change: impl FnOnce(&NSMenuItem)) {
     ITEMS.with_borrow(|all| {
@@ -152,7 +153,7 @@ pub fn rebind(i: usize, key: &str) {
             item.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
             return;
         }
-        let Ok(ks) = gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Mac) else {
+        let Ok(ks) = Keystroke::parse_with_os(key, OperatingSystem::Mac) else {
             item.setKeyEquivalent(&NSString::from_str(""));
             item.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
             return;

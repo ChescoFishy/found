@@ -10,7 +10,9 @@ pub fn col() -> Div {
 }
 /// A system symbol, or an empty place of its size if macOS has none by the name.
 pub fn symbol(name: &str, size: f32, color: Rgba) -> Div {
-    let picture = platform::symbol(name, size, color);
+    symbol_picture(platform::symbol(name, size, color))
+}
+pub fn symbol_picture(picture: Option<platform::Picture>) -> Div {
     div()
         .flex()
         .flex_shrink_0()
@@ -81,10 +83,6 @@ pub fn main_button(
         .active(move |s| s.bg(accent))
         .text_color(t.on_accent)
         .highlight(accent, t.accent_hover, false)
-}
-/// White or black, whichever reads better on the accent.
-pub fn on_accent(t: &theme::Look) -> Rgba {
-    t.on_accent
 }
 /// The words that show up while the pointer rests on something.
 pub struct Tip(pub SharedString);
@@ -182,12 +180,13 @@ impl Browser {
     }
     /// How wide each pane is. Everything in a pane is laid out from this.
     fn pane_widths(&self, w: &Window) -> [f32; 2] {
-        let room = f32::from(w.viewport_size().width) - self.side_width() - self.info_width(w);
+        let room =
+            (f32::from(w.viewport_size().width) - self.side_width() - self.info_width(w)).max(0.);
         if self.panes.len() < 2 {
             return [room, 0.];
         }
         let first = (room * self.split).clamp(200f32.min(room / 2.), (room - 200.).max(room / 2.));
-        [first.round(), room - first.round()]
+        [first.round(), (room - first.round()).max(0.)]
     }
     fn dragged(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Cx) {
         let Some(grab) = self.grab.clone() else {
@@ -221,10 +220,12 @@ impl Browser {
             }
             Grab::Split => {
                 let [a, b] = self.pane_widths(w);
-                self.split = ((x - self.side_width()) / (a + b)).clamp(0.2, 0.8);
-                // Snaps to equal halves, which is hard to hit by hand.
-                if (self.split - 0.5).abs() < 0.015 {
-                    self.split = 0.5
+                if a + b > 0. {
+                    self.split = ((x - self.side_width()) / (a + b)).clamp(0.2, 0.8);
+                    // Snaps to equal halves, which is hard to hit by hand.
+                    if (self.split - 0.5).abs() < 0.015 {
+                        self.split = 0.5
+                    }
                 }
             }
             Grab::Column(n, from, width) => {
@@ -378,7 +379,13 @@ impl Render for Browser {
         let typing_filter =
             self.page == Some("Shortcuts") && self.input.focus_handle(cx).is_focused(w);
         self.keep_renaming();
-        if self.panel.is_empty() && !typing_filter && !self.focus.is_focused(w) {
+        let modal_without_input = matches!(
+            self.panel,
+            "Confirm" | "Error" | "About Found" | update::PANEL
+        );
+        if (modal_without_input || (self.panel.is_empty() && !typing_filter))
+            && !self.focus.is_focused(w)
+        {
             w.focus(&self.focus, cx)
         }
         // A click on the toolbar or the sidebar took the keyboard from it.
@@ -424,6 +431,8 @@ impl Render for Browser {
         for i in 0..self.panes.len() {
             if self.shows_sheet(i) {
                 self.inspect(i, inspector::Place::Column, cx)
+            } else if !(inspecting && i == self.active) {
+                self.clear_inspector(i, cx)
             }
         }
         if self.titled != *self.pane().base() {
@@ -463,11 +472,19 @@ impl Render for Browser {
             // The buttons at the side of a mouse, and a swipe with three fingers.
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(|app, _, w, cx| app.run("Back", w, cx)),
+                cx.listener(|app, _, w, cx| {
+                    if app.panel.is_empty() {
+                        app.run("Back", w, cx)
+                    }
+                }),
             )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Forward),
-                cx.listener(|app, _, w, cx| app.run("Forward", w, cx)),
+                cx.listener(|app, _, w, cx| {
+                    if app.panel.is_empty() {
+                        app.run("Forward", w, cx)
+                    }
+                }),
             )
             .children(sidebar)
             .child(
@@ -600,7 +617,10 @@ impl Browser {
         if self.page.is_none()
             && (self.panel == "Edit Sidebar"
                 || self.custom.in_editor()
-                    && matches!(self.panel, "Sidebar Name" | "Icon and Color"))
+                    && matches!(
+                        self.panel,
+                        "Sidebar Name" | "Icon and Color" | "Reset the sidebar?"
+                    ))
         {
             let sheet = div()
                 .size_full()
@@ -744,7 +764,7 @@ impl Browser {
     }
     /// Whether a pane has its strip with the path. Turned off it still comes
     /// back for as long as it has something to ask or to say.
-    pub fn shows_bar(&self, i: usize) -> bool {
+    fn shows_bar(&self, i: usize) -> bool {
         look().bar_shown
             || self.active == i
                 && (matches!(self.panel, "Go to Folder" | beside::PANEL) || self.message.is_some())
@@ -815,7 +835,7 @@ impl Browser {
                 cx.listener(move |app, _, _, cx| app.activate(i, cx)),
             )
             .on_any_mouse_down(cx.listener(move |app, e: &MouseDownEvent, w, cx| {
-                if matches!(e.button, MouseButton::Navigate(_)) {
+                if matches!(e.button, MouseButton::Navigate(_)) && app.panel.is_empty() {
                     app.leave_field(w, cx);
                     app.activate(i, cx)
                 }

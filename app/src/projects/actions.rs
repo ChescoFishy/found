@@ -1,0 +1,730 @@
+use super::*;
+use git::{command, output};
+use locale::trf;
+
+pub(super) fn absolute(value: &str) -> git::Result<PathBuf> {
+    let list = paths::candidates(value, None);
+    // Prefer an existing path first, otherwise the unescaped shell candidate.
+    list.iter()
+        .find(|p| p.exists())
+        .cloned()
+        .or_else(|| list.into_iter().last())
+        .ok_or_else(|| tr("Enter an absolute folder path."))
+}
+
+pub(super) fn destination(
+    parent: &Path,
+    root: &Path,
+    branch: &str,
+    custom: Option<&Path>,
+) -> PathBuf {
+    let directory = custom
+        .map(Path::to_owned)
+        .unwrap_or_else(|| parent.join(root.file_name().unwrap_or_default()));
+    directory.join(branch.replace('/', "-"))
+}
+
+pub(super) fn copy_env(root: &Path, to: &Path) -> git::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = root.join(".env");
+    let copy = || -> std::io::Result<()> {
+        let mut src = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(file)?;
+        if !src.metadata()?.is_file() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let mut dst = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(to.join(".env"))?;
+        std::io::copy(&mut src, &mut dst)?;
+        Ok(())
+    };
+    copy().map_err(|e| trf("Worktree created. Could not copy .env (%@).", &[&e]))
+}
+
+pub(super) fn clone_repo(url: &str, dest: &Path) -> git::Result<()> {
+    let valid = url.starts_with("git@")
+        || url.starts_with('/')
+        || url::Url::parse(url)
+            .is_ok_and(|u| matches!(u.scheme(), "https" | "ssh" | "http" | "file"));
+    if !valid {
+        return Err(tr("Use an HTTPS or SSH URL, or a local path."));
+    }
+    if fs::symlink_metadata(dest).is_ok() {
+        return Err(tr("Choose a new folder that does not exist yet."));
+    }
+    output(command(&home()).args(["clone", "--", url]).arg(dest))?;
+    Ok(())
+}
+
+impl Browser {
+    pub(super) fn open_tree(&mut self, to: PathBuf, mode: &str, w: &mut Window, cx: &mut Cx) {
+        let current = self.pane().path().to_owned();
+        let relative = self
+            .projects
+            .index
+            .at(&current)
+            .and_then(|(r, t)| {
+                (r.trees.iter().any(|other| other.root == to) && t.root != to)
+                    .then(|| current.strip_prefix(&t.root).ok())
+                    .flatten()
+            })
+            .map(Path::to_owned);
+        self.dismiss(w, cx);
+        if mode == "beside" {
+            self.run(
+                if self.panes.len() == 1 {
+                    "Two Panes"
+                } else {
+                    "Other Pane"
+                },
+                w,
+                cx,
+            );
+        }
+        if mode == "tab" {
+            return self.new_tab(to, cx);
+        }
+        if mode == "behind" {
+            return self.new_tab_behind(to, cx);
+        }
+        if let Some(path) = relative.filter(|p| !p.as_os_str().is_empty()) {
+            let ticket = self.pane().ticket;
+            let task = cx.background_executor().spawn(async move {
+                let child = to.join(path);
+                if child.is_dir() { child } else { to }
+            });
+            cx.spawn(async move |this, cx| {
+                let path = task.await;
+                this.update(cx, |app, cx| {
+                    if app.pane().ticket == ticket {
+                        app.go(path, cx)
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.go(to, cx)
+        }
+    }
+
+    pub(super) fn target_tree(&mut self, path: &Path) {
+        self.projects.target = path.to_owned();
+        self.projects.id = self
+            .projects
+            .index
+            .at(path)
+            .map_or_default(|(r, _)| r.id.clone());
+    }
+
+    pub(super) fn form(
+        &mut self,
+        action: &'static str,
+        detail: String,
+        first: (&'static str, String),
+        second: (&'static str, String),
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let s = &mut self.projects;
+        s.branch = s.index.at(&s.target).map(|(_, tree)| tree.branch.clone());
+        s.action = action;
+        s.description = detail;
+        s.input = first.0;
+        s.other = second.0;
+        s.existing = false;
+        s.copy_env = false;
+        s.destination = None;
+        s.open_editor = false;
+        self.panel = "Git Form";
+        if !second.0.is_empty() {
+            self.other.update(cx, |input, cx| {
+                input.hint(tr(second.0));
+                input.set(second.1, 0, w, cx)
+            });
+        }
+        if !first.0.is_empty() {
+            self.prompt("Git Form", first.1, w, cx);
+            self.input.update(cx, |input, _| input.hint(tr(first.0)));
+        } else {
+            w.focus(&self.focus, cx)
+        }
+        cx.notify()
+    }
+
+    pub fn project_action(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) -> bool {
+        let path = self.pane().path().to_owned();
+        let no = ("", String::new());
+        match cmd {
+            "Projects" => {
+                self.prompt("Projects", String::new(), w, cx);
+                self.input.update(cx, |input, _| {
+                    input.hint(tr("Search projects, paths, languages or branches…"))
+                });
+                refresh(cx);
+            }
+            "Refresh Projects" => refresh(cx),
+            changed::ONLY => self.only_action(cx),
+            "Show Hidden Projects" => self.configure(cx, |p| p.excluded.clear()),
+            "Developer Settings" => {
+                self.panel = "Developer Settings";
+                w.focus(&self.focus, cx)
+            }
+            "Add Scan Folder" => self.form(
+                cmd,
+                tr("Look for repositories inside this folder."),
+                ("Folder", paths::short(&path)),
+                no,
+                w,
+                cx,
+            ),
+            "Clone Repository" => self.form(
+                cmd,
+                tr("Leave the destination empty to use the default projects folder."),
+                ("Repository URL", String::new()),
+                ("Destination", String::new()),
+                w,
+                cx,
+            ),
+            "Initialize Repository" => {
+                self.target_tree(&path);
+                self.form(cmd, paths::short(&path), no.clone(), no, w, cx)
+            }
+            "Developer Folders" => {
+                let p = &self.projects.index.prefs;
+                self.form(
+                    cmd,
+                    String::new(),
+                    ("Projects folder", paths::short(&p.projects)),
+                    ("Worktrees folder", paths::short(&p.worktrees)),
+                    w,
+                    cx,
+                )
+            }
+            "Developer Apps" => {
+                let p = &self.projects.index.prefs;
+                self.form(
+                    cmd,
+                    String::new(),
+                    ("Editor", p.editor.clone()),
+                    ("Terminal", p.terminal.clone()),
+                    w,
+                    cx,
+                )
+            }
+            "Target Commit" => self.tree_action("Commit Staged", w, cx),
+            "Target History" => self.tree_action("Git History", w, cx),
+            "Target Changes" => self.tree_action("Git Changes", w, cx),
+            "Git Apply" => self.submit_git(w, cx),
+            "Open in Editor" => {
+                platform::open_with(self.projects.index.prefs.editor.clone().into(), vec![path])
+            }
+            "Git Changes" | "Git History" | "New Worktree" | "Switch Branch"
+            | "Copy Relative Path" | "Open Remote" | "Commit Staged" | "Fetch" | "Pull"
+            | "Push" | "Stage Selection" | "Unstage Selection" => {
+                let Some((_, t)) = self.projects.index.at(&path) else {
+                    return true;
+                };
+                let root = t.root.clone();
+                self.target_tree(&root);
+                self.tree_action(cmd, w, cx);
+            }
+            _ => return self.clean_action(cmd, w, cx),
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn tree_action(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
+        let root = self.projects.target.clone();
+        let Some((repo, tree)) = self.projects.index.at(&root) else {
+            return;
+        };
+        let detail = format!(
+            "{}  /  {}\n{}",
+            self.projects.index.prefs.title(repo),
+            tree.branch,
+            paths::short(&root)
+        );
+        let no = ("", String::new());
+        match cmd {
+            "Open Remote" => {
+                if let Some(remote) = &repo.remote {
+                    cx.open_url(remote)
+                }
+            }
+            "Copy Relative Path" => {
+                let mut paths = self.pane().paths();
+                if paths.is_empty() {
+                    paths.push(self.pane().path().to_owned())
+                }
+                let lines = paths
+                    .iter()
+                    .filter_map(|p| p.strip_prefix(&root).ok())
+                    .map(|p| {
+                        if p.as_os_str().is_empty() {
+                            ".".into()
+                        } else {
+                            p.display().to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                self.copy_text(lines.join("\n"), cx)
+            }
+            "Git Changes" => {
+                self.panel = cmd;
+                w.focus(&self.focus, cx);
+                visit(&root, cx)
+            }
+            "Git History" => self.read_git(None, w, cx),
+            "Edit Project" => {
+                let label = self
+                    .projects
+                    .index
+                    .prefs
+                    .labels
+                    .get(&repo.id)
+                    .cloned()
+                    .unwrap_or_default();
+                self.form(
+                    cmd,
+                    paths::short(repo.root()),
+                    ("Display name", label.alias),
+                    ("Group", label.group),
+                    w,
+                    cx,
+                )
+            }
+            "New Worktree" => self.form(
+                cmd,
+                detail,
+                ("Branch", String::new()),
+                ("Base revision", "HEAD".into()),
+                w,
+                cx,
+            ),
+            "Move Worktree" => {
+                self.form(cmd, detail, ("Destination", paths::short(&root)), no, w, cx)
+            }
+            "Switch Branch" => self.form(cmd, detail, ("Local branch", String::new()), no, w, cx),
+            "Commit Staged" => self.form(cmd, detail, ("Commit message", String::new()), no, w, cx),
+            "Stage Selection" | "Unstage Selection" => {
+                self.projects.selection = self.pane().paths();
+                self.submit_action(cmd, String::new(), String::new(), w, cx);
+            }
+            "Remove Worktree" => {
+                let warning = tr(
+                    "Remove this folder and its checkout? The branch will be kept. This cannot be undone.",
+                );
+                self.form(cmd, format!("{detail}\n{warning}"), no.clone(), no, w, cx)
+            }
+            "Lock Worktree" | "Unlock Worktree" | "Fetch" | "Pull" | "Push" => {
+                self.form(cmd, detail, no.clone(), no, w, cx)
+            }
+            _ => {}
+        }
+        cx.notify()
+    }
+
+    pub(super) fn pick_git_folder(&self, second: bool, w: &Window, cx: &mut Cx) {
+        let action = self.projects.action;
+        let response = cx.prompt_for_paths(PathPromptOptions {
+            directories: true,
+            files: false,
+            multiple: false,
+            prompt: Some(tr("Choose Folder…").into()),
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = response.await
+                && let Some(path) = paths.first()
+            {
+                this.update_in(cx, |a, w, cx| {
+                    if a.panel != "Git Form" || a.projects.action != action {
+                        return;
+                    }
+                    if action == "New Worktree" {
+                        a.projects.destination = Some(path.clone())
+                    } else {
+                        let field = if second { &a.other } else { &a.input };
+                        field.update(cx, |input, cx| input.set(paths::short(path), 0, w, cx));
+                    }
+                    cx.notify()
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+    pub fn git_two_fields(&self) -> bool {
+        self.panel == "Git Form" && !self.projects.other.is_empty() && !self.projects.existing
+    }
+    pub fn submit_git(&mut self, w: &mut Window, cx: &mut Cx) {
+        if cx.global::<Library>().index.busy {
+            return;
+        }
+        let first = self.input.read(cx).content.trim().to_owned();
+        let second = self.other.read(cx).content.trim().to_owned();
+        let cmd = self.projects.action;
+        if !self.projects.input.is_empty() && first.is_empty() && cmd != "Edit Project" {
+            return;
+        }
+        if matches!(cmd, "New Worktree" | "Developer Folders" | "Developer Apps")
+            && self.git_two_fields()
+            && second.is_empty()
+        {
+            return;
+        }
+        let result = (|| -> git::Result<bool> {
+            match cmd {
+                "Add Scan Folder" => {
+                    let dir = absolute(&first)?;
+                    if !dir.is_dir() {
+                        return Err(tr("Folder not found"));
+                    }
+                    self.configure(cx, |p| {
+                        if !p.roots.contains(&dir) {
+                            p.roots.push(dir)
+                        }
+                    });
+                }
+                "Developer Folders" => {
+                    let (a, b) = (absolute(&first)?, absolute(&second)?);
+                    self.configure(cx, |p| {
+                        p.projects = a;
+                        p.worktrees = b
+                    })
+                }
+                "Developer Apps" => {
+                    if second.is_empty() {
+                        return Err(tr("Enter both application names."));
+                    }
+                    self.configure(cx, |p| {
+                        p.editor = first.clone();
+                        p.terminal = second.clone()
+                    })
+                }
+                "Edit Project" => {
+                    let id = self.projects.id.clone();
+                    self.configure(cx, |p| {
+                        p.labels.insert(
+                            id,
+                            Label {
+                                alias: first.clone(),
+                                group: second.clone(),
+                            },
+                        );
+                    });
+                }
+                "Cleanup Time" => self.accept_clean_time(&first, cx)?,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })();
+        match result {
+            Ok(true) => {
+                self.dismiss(w, cx);
+                self.run(
+                    if cmd == "Cleanup Time" {
+                        clean::PANEL
+                    } else if matches!(cmd, "Developer Folders" | "Developer Apps") {
+                        "Developer Settings"
+                    } else {
+                        "Projects"
+                    },
+                    w,
+                    cx,
+                )
+            }
+            Err(e) => {
+                self.dismiss(w, cx);
+                self.fail(tr(cmd), e)
+            }
+            Ok(false) => self.submit_action(cmd, first, second, w, cx),
+        }
+    }
+
+    pub(super) fn submit_action(
+        &mut self,
+        cmd: &'static str,
+        first: String,
+        second: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if cx.global::<Library>().index.busy {
+            return;
+        }
+        let root = self.projects.target.clone();
+        let id = self.projects.id.clone();
+        let prefs = self.projects.index.prefs.clone();
+        let existing = self.projects.existing;
+        let env = self.projects.copy_env;
+        let custom = self.projects.destination.clone();
+        let editor =
+            (cmd == "New Worktree" && self.projects.open_editor).then(|| prefs.editor.clone());
+        let files = std::mem::take(&mut self.projects.selection);
+        let base = root.clone();
+        let from = self.panel;
+        let expected = if from == "Git Form" {
+            self.projects.branch.clone()
+        } else {
+            None
+        };
+        let ticket = self.pane().ticket;
+        self.dismiss(w, cx);
+        Arc::make_mut(&mut cx.global_mut::<Library>().index).busy = true;
+        self.announce(format!("{}…", tr(cmd)), "arrow.triangle.2.circlepath", cx);
+        let task = cx.background_executor().spawn(async move {
+            if cmd == "Clone Repository" {
+                let dest = if second.is_empty() {
+                    let part = first
+                        .trim_end_matches('/')
+                        .rsplit(['/', ':'])
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches(".git");
+                    if matches!(part, "" | "." | "..") {
+                        return Err(tr("Enter a destination."));
+                    }
+                    prefs.projects.join(part)
+                } else {
+                    absolute(&second)?
+                };
+                clone_repo(&first, &dest)?;
+                return Ok(Some(dest));
+            }
+            if cmd == "Initialize Repository" {
+                if root.join(".git").exists() {
+                    return Err(tr("Already a Git repository."));
+                }
+                output(command(&root).arg("init"))?;
+                return Ok(Some(root));
+            }
+            git::validate(&root, &id)?;
+            if let Some(expected) = expected {
+                git::check_branch(&root, &expected)?;
+            }
+            match cmd {
+                "New Worktree" => {
+                    let dest = destination(
+                        &prefs.worktrees,
+                        &name_root(&root)?,
+                        &first,
+                        custom.as_deref(),
+                    );
+                    git::add(&root, &first, (!existing).then_some(second.as_str()), &dest)?;
+                    if env {
+                        copy_env(&root, &dest)?
+                    }
+                    return Ok(Some(dest));
+                }
+                "Move Worktree" => {
+                    let dest = absolute(&first)?;
+                    if fs::symlink_metadata(&dest).is_ok() {
+                        return Err(tr("Choose a new folder that does not exist yet."));
+                    }
+                    output(
+                        command(&id)
+                            .args(["worktree", "move", "--"])
+                            .arg(&root)
+                            .arg(&dest),
+                    )?;
+                    return Ok(Some(dest));
+                }
+                "Remove Worktree" => {
+                    let fallback = surviving_tree(&root)?;
+                    git::remove(&root, &id)?;
+                    return Ok(fallback);
+                }
+                "Lock Worktree" | "Unlock Worktree" => {
+                    output(
+                        command(&id)
+                            .args([
+                                "worktree",
+                                if cmd == "Lock Worktree" {
+                                    "lock"
+                                } else {
+                                    "unlock"
+                                },
+                                "--",
+                            ])
+                            .arg(&root),
+                    )?;
+                }
+                "Switch Branch" => {
+                    output(command(&root).args([
+                        "show-ref",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/heads/{first}"),
+                    ]))
+                    .map_err(|_| tr("Choose an existing local branch."))?;
+                    output(command(&root).args(["switch", "--", &first]))?;
+                }
+                "Stage Selection" | "Unstage Selection" => {
+                    git::stage(&root, &files, cmd == "Stage Selection")?
+                }
+                "Commit Staged" => {
+                    output(command(&root).args(["commit", "-m", &first]))?;
+                }
+                "Fetch" => {
+                    output(command(&root).arg("fetch"))?;
+                }
+                "Pull" => {
+                    output(command(&root).args(["pull", "--ff-only"]))?;
+                }
+                "Push" => {
+                    output(command(&root).args(["push", "--no-force"]))?;
+                }
+                _ => return Err(tr("Unknown Git operation")),
+            }
+            Ok(None)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            cx.update(|cx| {
+                Arc::make_mut(&mut cx.global_mut::<Library>().index).busy = false;
+                let path = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| p.as_ref())
+                    .unwrap_or(&base);
+                let _ = cx
+                    .global::<Library>()
+                    .requests
+                    .send(Request::Visit(path.clone()));
+            });
+            this.update(cx, |app, cx| {
+                match result {
+                    Err(e) if app.panel.is_empty() => app.fail(tr(cmd), e),
+                    Err(e) => {
+                        app.announce(format!("{} • {e}", tr(cmd)), "exclamationmark.triangle", cx)
+                    }
+                    Ok(to) => {
+                        if let Some(path) = to {
+                            if let Some(editor) = editor {
+                                platform::open_with(editor.into(), vec![path.clone()])
+                            }
+                            if matches!(cmd, "Clone Repository" | "New Worktree") {
+                                if app.pane().ticket == ticket && app.panel.is_empty() {
+                                    app.new_tab(path, cx)
+                                } else {
+                                    app.new_tab_behind(path, cx)
+                                }
+                            } else if app.panel.is_empty() && app.pane().path().starts_with(&base) {
+                                app.go(path, cx)
+                            }
+                        }
+                        if from == "Git Changes"
+                            && app.panel.is_empty()
+                            && app.pane().ticket == ticket
+                            && app.projects.target == base
+                        {
+                            app.panel = from
+                        }
+                        app.announce(format!("{} ✓", tr(cmd)), "checkmark", cx)
+                    }
+                }
+                cx.notify()
+            })
+            .ok();
+        })
+        .detach()
+    }
+
+    pub(super) fn read_git(&mut self, change: Option<git::Change>, w: &mut Window, cx: &mut Cx) {
+        let root = self.projects.target.clone();
+        let id = self.projects.id.clone();
+        self.panel = if change.is_some() {
+            "Git Diff"
+        } else {
+            "Git History"
+        };
+        w.focus(&self.focus, cx);
+        self.projects.serial += 1;
+        let serial = self.projects.serial;
+        self.projects.preview = Arc::new(vec![SharedString::from(tr("Loading…"))]);
+        self.projects.preview_list = Some(
+            ListState::new(1, ListAlignment::Top, px(160.)).with_uniform_item_height(px(17.)),
+        );
+        let task = cx.background_executor().spawn(async move {
+            let value = (|| -> git::Result<String> {
+                git::validate(&root, &id)?;
+                let Some(change) = change else {
+                    return output(command(&root).args([
+                        "log",
+                        "-100",
+                        "--format=%h   %as   %an   %s",
+                    ]))
+                    .map(|s| String::from_utf8_lossy(&s).into_owned());
+                };
+                git::diff(&root, &change)
+            })()
+            .unwrap_or_else(|e| e);
+            let mut lines: Vec<SharedString> = Vec::new();
+            for line in value.lines() {
+                if lines.len() == 3000 {
+                    lines.push(tr("Preview truncated").into());
+                    break;
+                }
+                lines.push(line.to_owned().into());
+            }
+            if lines.is_empty() {
+                lines.push(tr("Working tree clean").into());
+            }
+            Arc::new(lines)
+        });
+        cx.spawn(async move |this, cx| {
+            let lines = task.await;
+            this.update(cx, |app, cx| {
+                if serial == app.projects.serial {
+                    let count = lines.len();
+                    app.projects.preview = lines;
+                    app.projects.preview_list = Some(
+                        ListState::new(count, ListAlignment::Top, px(160.))
+                            .with_uniform_item_height(px(17.)),
+                    );
+                    cx.notify()
+                }
+            })
+            .ok();
+        })
+        .detach()
+    }
+}
+
+fn name_root(root: &Path) -> git::Result<PathBuf> {
+    let raw = output(command(root).args(["worktree", "list", "--porcelain", "-z"]))?;
+    git::worktrees(&raw)
+        .into_iter()
+        .next()
+        .map(|t| t.root)
+        .ok_or_else(|| tr("No worktrees found"))
+}
+
+fn surviving_tree(removed: &Path) -> git::Result<Option<PathBuf>> {
+    let raw = output(command(removed).args(["worktree", "list", "--porcelain", "-z"]))?;
+    Ok(git::worktrees(&raw)
+        .into_iter()
+        .find(|t| t.available() && t.root != removed)
+        .map(|t| t.root))
+}
+
+impl Browser {
+    pub fn project_terminal(&self, dir: PathBuf) {
+        let app = &self.projects.index.prefs.terminal;
+        if app == "Terminal" {
+            platform::terminal(dir)
+        } else {
+            platform::open_with(app.into(), vec![dir])
+        }
+    }
+    pub fn git_accepts_return(&self) -> bool {
+        self.projects.action != "Remove Worktree"
+    }
+}

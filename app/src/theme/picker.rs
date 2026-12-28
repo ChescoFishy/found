@@ -210,7 +210,7 @@ impl Browser {
                 .child(
                     div()
                         .p(px(2.))
-                        .rounded(px(10.))
+                        .rounded(round(10.))
                         .border_2()
                         .border_color(ring)
                         .child(sample::sample(&worn, folder, LARGE)),
