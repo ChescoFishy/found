@@ -185,7 +185,9 @@ impl Browser {
         let mut shown = None;
         let mut folder = Folder::Plain;
         let mut previewed = false;
-        if side > 32. && !e.is_dir {
+        // One that is only in an archive has nothing to read these from.
+        let there = !archive::is_inside(&e.path);
+        if side > 32. && !e.is_dir && there {
             let key = own("preview");
             match self.known(key) {
                 Some(Known { text: Some(t), .. }) => {
@@ -199,7 +201,7 @@ impl Browser {
                 None => self.read_preview(key, e.path.clone(), size, cx),
             }
         }
-        if shown.is_none() && is_own(e) {
+        if shown.is_none() && is_own(e) && there {
             let own = own("icon");
             match self.known(own) {
                 Some(k) => {

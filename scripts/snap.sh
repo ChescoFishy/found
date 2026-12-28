@@ -40,6 +40,9 @@ run="$(mktemp -d "$stage/run.XXXXXX")"
 trap 'chmod -R u+rwx "$run" 2>/dev/null; rm -rf "$run"' EXIT
 cp -cpR "$model/home" "$run/home"
 export HOME="$run/home" FOUND_GPUI_DATA="$run/data"
+# What it takes out of archives goes away with the rest.
+export TMPDIR="$run/data/tmp"
+mkdir -p "$TMPDIR"
 args=()
 while (($#)); do
     case "$1" in

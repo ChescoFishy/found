@@ -2,7 +2,7 @@
 //! of what else is inside the folder before it. Typing narrows it down, and
 //! the arrow keys walk through it and along the path.
 use super::*;
-use found_core::{listing, name::fold};
+use found_core::name::fold;
 use locale::trf;
 use theme::look;
 use view::{col, row, symbol_in};
@@ -89,6 +89,7 @@ impl Browser {
         self.panel = PANEL;
         w.focus(&self.focus, cx);
         let folder = inside.clone();
+        let from = here.clone();
         self.beside = Beside {
             pane: i,
             inside,
@@ -98,8 +99,13 @@ impl Browser {
         let options = settings::Options::default();
         let hidden = self.settings.hidden_for(self.settings.get(&folder));
         let reading = cx.background_executor().spawn(async move {
-            let all = listing::list_with_hidden(&folder, hidden, options.order())?;
-            let folders = all.into_iter().filter(|e| e.is_folder());
+            let stop = Default::default();
+            let all = archive::list(&folder, hidden, options.order(), &stop)?;
+            // Next to an archive on show, others are neighbors as well.
+            let packed = archive::is_file(&from) || archive::is_inside(&folder);
+            let folders = all
+                .into_iter()
+                .filter(|e| e.is_folder() || packed && archive::enters(e));
             Ok::<_, std::io::Error>(folders.map(|e| e.path).collect::<Vec<_>>())
         });
         self.beside.task = Some(cx.spawn(async move |this, cx| {

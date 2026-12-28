@@ -1,5 +1,6 @@
 mod access;
 mod actions;
+mod archive;
 mod bar;
 mod beside;
 mod browser;
@@ -12,6 +13,7 @@ mod files;
 mod history;
 mod icons;
 mod input;
+mod inside;
 mod inspector;
 mod intro;
 mod jobs;
@@ -92,6 +94,7 @@ struct Browser {
     icons: icons::Icons,
     /// What Quick Look shows for this window.
     previewed: Vec<PathBuf>,
+    leaving: inside::Leaving,
     sidebar: bool,
     side_open: f32,
     info_open: f32,
@@ -197,6 +200,7 @@ impl Browser {
         })
         .detach();
         let settings = cx.global::<Settings>().clone();
+        archive::set_entering(!settings.unpack_archives);
         let mut app = Self {
             window_id: w.window_handle().window_id(),
             tabs,
@@ -233,6 +237,7 @@ impl Browser {
             counts: Default::default(),
             icons: Default::default(),
             previewed: vec![],
+            leaving: Default::default(),
             sidebar: true,
             side_open: 1.,
             info_open: 0.,
@@ -377,6 +382,9 @@ fn main() {
         cx.set_global(session::Windows::default());
         cx.set_global(jobs::Jobs::default());
         cx.set_global(update::Updates::default());
+        cx.background_executor()
+            .spawn(async { archive::tidy_up() })
+            .detach();
         let data = cx.background_executor().spawn(async move {
             locale::init();
             let mut settings = Settings::read();
@@ -428,6 +436,7 @@ fn main() {
         .detach();
         cx.on_app_quit(|cx| {
             cx.global_mut::<session::Windows>().quitting = true;
+            archive::clean_up();
             async {}
         })
         .detach();

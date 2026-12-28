@@ -485,8 +485,12 @@ pub fn current_generation() -> u64 {
 fn outside_operation_mask(
     from_shelf: bool,
     shelf_action: settings::ShelfAction,
+    packed: bool,
 ) -> NSDragOperation {
-    if from_shelf && shelf_action != settings::ShelfAction::Move {
+    if packed {
+        // Its path is one only Found can follow.
+        NSDragOperation::None
+    } else if from_shelf && shelf_action != settings::ShelfAction::Move {
         // Preserve originals when dropping a Copy/Ask shelf drag onto another app.
         NSDragOperation::Copy | NSDragOperation::Link | NSDragOperation::Generic
     } else {
@@ -695,7 +699,11 @@ pub fn start(
         let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = async_channel::bounded(1);
         let source = FoundFileDragSource::alloc(mtm).set_ivars(SourceIvars {
-            outside_mask: outside_operation_mask(from_shelf, shelf_action),
+            outside_mask: outside_operation_mask(
+                from_shelf,
+                shelf_action,
+                files.iter().any(|(p, _)| archive::is_inside(p)),
+            ),
             generation,
             ended: tx,
         });
@@ -895,18 +903,19 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn outside_operation_mask_protects_copy_and_ask_shelf_drags() {
-        let regular = outside_operation_mask(false, settings::ShelfAction::Ask);
+        let regular = outside_operation_mask(false, settings::ShelfAction::Ask, false);
         assert!(regular.contains(NSDragOperation::Move));
         assert!(regular.contains(NSDragOperation::Copy));
 
-        let shelf_move = outside_operation_mask(true, settings::ShelfAction::Move);
+        let shelf_move = outside_operation_mask(true, settings::ShelfAction::Move, false);
         assert!(shelf_move.contains(NSDragOperation::Move));
         assert!(shelf_move.contains(NSDragOperation::Copy));
 
         for action in [settings::ShelfAction::Ask, settings::ShelfAction::Copy] {
-            let mask = outside_operation_mask(true, action);
+            let mask = outside_operation_mask(true, action, false);
             assert!(!mask.contains(NSDragOperation::Move));
             assert!(mask.contains(NSDragOperation::Copy));
+            assert!(outside_operation_mask(true, action, true).is_empty());
         }
     }
 

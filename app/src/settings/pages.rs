@@ -504,6 +504,15 @@ impl Browser {
                 row().child(menu_button("always-hidden", hidden, self, cx)),
             )
             .note(hidden_note)
+            .section(tr("Archives"))
+            .toggle(
+                "archives",
+                tr("Open archives like folders"),
+                !s.unpack_archives,
+                cx,
+                |app, _, cx| app.set(cx, |s| s.unpack_archives = !s.unpack_archives),
+            )
+            .note(tr("Goes inside .zip, .tar and similar files without unpacking them. When off, opening one unpacks it."))
             .section(tr("Shelf"))
             .row(tr("Transfer files:"), row().child(menu_button("shelf-action", shelf, self, cx)))
             .note(tr("Copy keeps the originals. Move removes them from their original location after transfer."))

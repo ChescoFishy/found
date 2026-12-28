@@ -114,9 +114,11 @@ impl Browser {
         };
         let editing = active && self.panel == "Go to Folder";
         let message = active && self.message.is_some();
-        let paste =
-            (self.clip.files > 0 && !editing && p.width >= if message { 300. } else { 180. })
-                .then(|| self.paste_title());
+        let paste = (self.clip.files > 0
+            && self.can_paste(i)
+            && !editing
+            && p.width >= if message { 300. } else { 180. })
+        .then(|| self.paste_title());
         let slider = p.opts.mode == 0 && p.query.is_empty() && p.width >= 400. && !editing;
         let undo = (message && !editing && self.offers_undo(cx)).then(|| tr("Undo"));
         // For a moment the path makes room for what a narrow pane has to say.
@@ -868,6 +870,13 @@ impl Browser {
             && self.active == i
         {
             parts.push(trf("%@ available", &[&platform::bytes(Some(free))]))
+        }
+        if archive::covers(p.path()) && p.width >= NARROW {
+            parts.push(if archive::is_cut(p.path()) {
+                tr("incomplete, read-only")
+            } else {
+                tr("read-only")
+            })
         }
         parts.retain(|p| !p.is_empty());
         (

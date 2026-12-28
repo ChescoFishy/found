@@ -23,6 +23,13 @@ const PLACES: &[&str] = &[
     "Desktop",
     "Pictures/Lisbon",
     ".Trash",
+    "Public",
+    "Public",
+    "Public/orbit-0.4.0.zip",
+    "Public/orbit-0.4.0.zip/orbit-0.4.0",
+    "Public/docs.tar.xz",
+    "Public/secret.zip",
+    "Public/half a download.tar.gz",
     "Public/away",
 ];
 const NAMES: &[&str] = &[
@@ -510,7 +517,7 @@ fn pane_truths(p: &Pane) -> Result<(), String> {
     if p.query.is_empty() {
         shows(p.path(), &p.rows, p, true)?
     } else if !MEDDLED.load(Relaxed)
-        && let Some(e) = p.rows.iter().find(|e| e.path.symlink_metadata().is_err())
+        && let Some(e) = p.rows.iter().find(|e| archive::entry(&e.path).is_none())
     {
         return Err(format!("{:?} was found but is gone", named(&e.path)));
     }
@@ -519,9 +526,9 @@ fn pane_truths(p: &Pane) -> Result<(), String> {
 /// A list has in it what is on the disk.
 fn shows(dir: &Path, rows: &[Entry], p: &Pane, tree: bool) -> Result<(), String> {
     fn read(dir: &Path, p: &Pane, tree: bool, out: &mut HashSet<PathBuf>) {
-        let all = listing::list_with_hidden(dir, p.hidden, p.opts.order());
+        let all = archive::list(dir, p.hidden, p.opts.order(), &Default::default());
         for e in all.unwrap_or_default() {
-            if tree && e.is_folder() && p.expanded.contains(&e.path) {
+            if tree && archive::leads_in(&e) && p.expanded.contains(&e.path) {
                 read(&e.path, p, tree, out)
             }
             out.insert(e.path);
@@ -578,7 +585,9 @@ impl Stage {
             format!("{x},{y}")
         };
         let away = |p: &Pane| {
-            let real = p.path().canonicalize().unwrap_or_default();
+            let packed = archive::outermost(p.path());
+            let real = packed.as_deref().unwrap_or(p.path()).canonicalize();
+            let real = real.unwrap_or_default();
             !real.starts_with(stage().canonicalize().unwrap_or_default())
         };
         let (panel, page, lost) = self.cx.read_entity(&self.app, |app, _| {
@@ -699,6 +708,7 @@ impl Stage {
                     "..",
                     "~/nowhere/at/all",
                     "~/Projects/orbit/src/main.rs",
+                    "~/Public/orbit-0.4.0.tar.gz/or",
                     "",
                 ]);
                 let then = dice.one(&["tab", "enter", "enter", "cmd-enter", "down", "escape"]);

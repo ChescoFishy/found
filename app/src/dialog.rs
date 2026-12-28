@@ -309,11 +309,11 @@ impl Browser {
         let task = cx.background_executor().spawn(async move {
             let exact = paths::candidates(&text, Some(&base))
                 .into_iter()
-                .find_map(Entry::read);
+                .find_map(|p| archive::entry(&p));
             // Return can come before the list does.
             exact.or_else(|| {
                 let places = typed.then(|| paths::complete(&text, &base).places)?;
-                Entry::read(places.into_iter().next()?.path)
+                archive::entry(&places.into_iter().next()?.path)
             })
         });
         cx.spawn(async move |this, cx| {
@@ -328,7 +328,8 @@ impl Browser {
                             app.panel = "";
                             app.edit.options.clear()
                         }
-                        app.show_file(e.path, e.is_dir && !e.is_package, tab, cx)
+                        let place = e.is_dir && !e.is_package || typed && archive::enters(&e);
+                        app.show_file(e.path, place, tab, cx)
                     }
                     None if typed => app.edit.missing = true,
                     None => app.announce(

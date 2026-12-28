@@ -22,6 +22,7 @@ Apple silicon, macOS 14 or later. Windows comes next.
 - **Two panes side by side.** Copy across with F5, move with F6, and compare two folders.
 - **Cut and paste for files.** ⌘X and ⌘V, as you’d expect.
 - **A command palette.** Folders, files, themes and every menu command, a few letters away.
+- **Archives that open like folders.** Look inside a `.zip` or `.tar.gz`, read a file and take out only what you need.
 - **Search that looks inside files.** Filters like `>10mb`, `today` or `kind:image` narrow it down.
 - **A shelf.** Gather files from anywhere, then drop them all in one place.
 - **Undo, with a button.** For moves, copies, renames and the Trash.
@@ -41,6 +42,12 @@ Marks show what is only on one side, newer, older or different. **Select Differe
 `text:orbit` finds every file that says “orbit”. Put quotes around several words to keep them together.
 
 <img src="docs/pictures/search.webp" width="860" alt="A search for the text orbit, with nine files that contain it">
+
+### Look inside without unpacking
+
+Double-click a `.zip`, `.tar`, `.tar.gz`, `.tar.bz2` or `.tar.xz` and you are in it, as in any folder. Copy or drag out what you want, or choose **Extract Here** for all of it. Nothing inside is ever changed.
+
+Tables can be read too: ⌘I shows the first rows of a `.csv`, a list in `.json` or a SQLite database.
 
 ### Make it yours
 

@@ -201,7 +201,7 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
       run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
       move:X,Y  drag:X1,Y1,X2,Y2  hold:X1,Y1,X2,Y2 (a drag not let go)
       select:NAME[,NAME…]  wait:MS  go:FOLDER (in the home)
-      wheel:X,Y,BY  clip:TEXT (\\n is a new line) as if copied in another app
+      wheel:X,Y,BY[,ACROSS]  clip:TEXT (\\n is a new line) as if copied in another app
       tell:WORD  prints where each pane is, what is chosen, what is open and
       what has the keyboard;  expect:TEXT  stops if none of that has TEXT in it
       (expect:!TEXT if it has);  offered:CMD  stops if the menus don't
@@ -737,7 +737,8 @@ impl Stage {
             }
             "wheel" => {
                 self.point_to(at(0), None);
-                let delta = ScrollDelta::Pixels(point(px(0.), px(numbers[2])));
+                let across = numbers.get(3).copied().unwrap_or_default();
+                let delta = ScrollDelta::Pixels(point(px(across), px(numbers[2])));
                 self.event(PlatformInput::Scroll(ScrollEvent {
                     position: at(0),
                     delta,

@@ -887,3 +887,37 @@
 
 /* First hour */
 "Widen the window to see Info" = "Amplía la ventana para ver la información";
+
+/* Archives and tables */
+"Extract" = "Extraer";
+"Extract Here" = "Extraer aquí";
+"Extract To…" = "Extraer en…";
+"Extract to “%@”" = "Extraer en “%@”";
+"Extracting %1$@ to “%2$@”" = "Extrayendo en “%2$@”: %1$@";
+"Extracted %@ here" = "Extraído aquí: %@";
+"Extracted %1$@ to “%2$@”" = "Extraído en “%2$@”: %1$@";
+"“%@” couldn’t be extracted." = "No se pudo extraer “%@”.";
+"%d items couldn’t be extracted." = "No se pudieron extraer %d ítems.";
+"“%@” couldn’t be opened." = "No se pudo abrir “%@”.";
+"%d items couldn’t be opened." = "No se pudieron abrir %d ítems.";
+"Open in Default App" = "Abrir en su app";
+"Archives can only be read here" = "Aquí los comprimidos solo se pueden leer";
+"Extract it first: it is in an archive" = "Extráelo primero: está dentro de un comprimido";
+"Taking “%@” out of the archive…" = "Sacando “%@” del comprimido…";
+"read-only" = "solo lectura";
+"incomplete, read-only" = "incompleto, solo lectura";
+"Incomplete" = "Incompleto";
+"Left Out" = "Omitidos";
+"Found can’t open this archive" = "Found no puede abrir este comprimido";
+"Open it to download it and see what is in it." = "Ábrelo para descargarlo y ver qué contiene.";
+"The archive is damaged or incomplete." = "El comprimido está dañado o incompleto.";
+"It is protected with a password, which Found can’t open." = "Está protegido con una contraseña y Found no puede abrirlo.";
+"It is packed in a way Found can’t read." = "Está comprimido de una forma que Found no sabe leer.";
+"The archive has too many items." = "El comprimido tiene demasiados ítems.";
+"The archive unpacks to far more than its size suggests." = "El comprimido ocupa al extraerlo mucho más de lo que sugiere su tamaño.";
+"It leads out of the archive, so it was left there." = "Lleva fuera del comprimido, así que se dejó ahí.";
+"The archive changed in the meantime." = "El comprimido cambió mientras tanto.";
+"It needs %1$@, and only %2$@ are free." = "Necesita %1$@ y solo hay %2$@ libres.";
+"Open archives like folders" = "Abrir los comprimidos como carpetas";
+"Goes inside .zip, .tar and similar files without unpacking them. When off, opening one unpacks it." = "Entra en archivos .zip, .tar y similares sin descomprimirlos. Si lo desactivas, al abrir uno se descomprime.";
+"Newer changes may still be in its -wal file, which is not shown." = "Puede haber cambios más recientes en su archivo -wal, que no se muestra.";

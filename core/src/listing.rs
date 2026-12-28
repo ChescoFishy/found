@@ -162,6 +162,28 @@ impl Entry {
         }
     }
 
+    /// An item that is not on a disk by itself, as those in an archive. Its
+    /// other facts can be filled in afterwards.
+    pub fn made(path: PathBuf, name: String, is_dir: bool, size: Option<u64>) -> Entry {
+        Entry {
+            is_hidden: name.starts_with('.'),
+            is_package: is_dir && name::is_package_name(&name),
+            ext_start: ext_offset(name.as_bytes()),
+            key: name::sort_key(&name),
+            is_dir,
+            is_symlink: false,
+            size_estimated: false,
+            size,
+            modified: 0,
+            created: 0,
+            changed: 0,
+            accessed: 0,
+            opens: 0,
+            path,
+            name,
+        }
+    }
+
     #[inline]
     pub(crate) fn extension_bytes(&self) -> &[u8] {
         &self.name.as_bytes()[self.ext_start as usize..]

@@ -61,7 +61,8 @@ impl Needle {
         self.is_read(&mut file.take(LARGEST), space, stopped)
     }
 
-    fn is_read(&self, file: &mut impl Read, space: &mut Vec<u8>, stopped: impl Fn() -> bool) -> bool {
+    /// The same for what comes from anywhere else.
+    pub fn is_read(&self, file: &mut impl Read, space: &mut Vec<u8>, stopped: impl Fn() -> bool) -> bool {
         // The end of one piece stays before the next, as it may begin there.
         let kept = self.bytes.len() - 1;
         space.resize(PIECE + kept, 0);

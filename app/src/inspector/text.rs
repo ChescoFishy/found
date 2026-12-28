@@ -370,6 +370,21 @@ pub fn read(path: &Path, wanted: &[Needle]) -> Option<Text> {
     bytes.truncate(most);
     Text::new(&decode(&bytes, cut)?, cut, &name, wanted)
 }
+/// The same for a file in an archive, or why it can't be read there.
+pub fn read_packed(
+    path: &Path,
+    wanted: &[Needle],
+    stop: &crate::archive::Stop,
+) -> std::io::Result<Option<Text>> {
+    let name = crate::name(path).to_lowercase();
+    if name.ends_with(".svg") {
+        return Ok(None);
+    }
+    let most = if wanted.is_empty() { BYTES } else { LOOKED };
+    let (bytes, cut) = crate::archive::head(path, most, stop)?;
+    let text = decode(&bytes, cut);
+    Ok(text.and_then(|text| Text::new(&text, cut, &name, wanted)))
+}
 
 #[cfg(test)]
 mod tests {

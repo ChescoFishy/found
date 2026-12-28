@@ -382,6 +382,29 @@ impl Query {
         self.within.iter().all(|w| steps.iter().any(|step| step.contains(w.as_str())))
     }
 
+    /// The same question as the search asks, about an item that is already in
+    /// a list. What has to be inside files is for whoever can read them.
+    pub fn matches(&self, root: &Path, e: &Entry) -> bool {
+        let folder = e.path.parent().unwrap_or(root);
+        let item = sys::BulkItem {
+            name: e.name.as_bytes(),
+            is_dir: e.is_dir,
+            is_symlink: e.is_symlink,
+            is_hidden: e.is_hidden,
+            size: e.size.unwrap_or(0),
+            modified: e.modified,
+            created: e.created,
+            changed: e.changed,
+            accessed: e.accessed,
+            dev: 0,
+            ino: 0,
+            link_count: 1,
+            is_mountpoint: false,
+        };
+        self.allows_folder(root, folder)
+            && self.matches_item(&item, &e.name, &name::fold(&e.name), &dir_prefix(folder))
+    }
+
     fn matches_item(
         &self,
         item: &sys::BulkItem<'_>,

@@ -74,6 +74,9 @@ impl Browser {
                 Some((tr("Show Hidden Files"), "Show Hidden Files")),
             ),
             None if trash => ("trash", tr("The Trash is empty"), String::new(), None),
+            None if archive::covers(path) => {
+                ("folder", tr("This folder is empty"), String::new(), None)
+            }
             None => (
                 "folder",
                 tr("This folder is empty"),
@@ -84,6 +87,20 @@ impl Browser {
                     (tr("New Folder"), "New Folder")
                 }),
             ),
+            Some(code) if let Some(why) = archive::Trouble::from_code(code) => match why {
+                archive::Trouble::Away => (
+                    "icloud",
+                    tr("In iCloud"),
+                    tr("Open it to download it and see what is in it."),
+                    None,
+                ),
+                why => (
+                    "archivebox",
+                    tr("Found can’t open this archive"),
+                    why.words(),
+                    Some((tr("Open in Default App"), "Open in Default App")),
+                ),
+            },
             Some(libc::EPERM) => (
                 "lock",
                 tr("Found can’t open this folder yet"),
@@ -198,7 +215,8 @@ pub fn unseen(path: &Path, hidden: listing::Hidden) -> usize {
         return 0;
     }
     let order = settings::Options::default().order();
-    let all = listing::list_with_hidden(path, listing::Hidden::All, order).unwrap_or_default();
+    let stop = Default::default();
+    let all = archive::list(path, listing::Hidden::All, order, &stop).unwrap_or_default();
     let notes = [".DS_Store", ".localized"];
     all.iter()
         .filter(|e| !notes.contains(&e.name.as_str()))

@@ -410,6 +410,13 @@ impl Browser {
                     (text, "checkmark.circle")
                 }
                 Work::Compress(_) => (tr("Compressed"), "archivebox"),
+                Work::Extract(..) => {
+                    let text = match then.place.as_deref().filter(|_| !here) {
+                        None => trf("Extracted %@ here", &[&n]),
+                        Some(p) => trf("Extracted %1$@ to “%2$@”", &[&n, &paths::shown(p)]),
+                    };
+                    (text, "archivebox")
+                }
                 Work::Rename(items) if items.len() > 1 => {
                     (trf("Renamed %@", &[&n]), "character.cursor.ibeam")
                 }
@@ -522,6 +529,11 @@ impl Browser {
         mut then: Then,
         cx: &mut Cx,
     ) {
+        if archive::covers(&dir) {
+            return self.announce(tr("Archives can only be read here"), "lock", cx);
+        }
+        // Nothing leaves an archive, so all that can be had is a copy.
+        let moving = moving && !paths.iter().any(|p| archive::is_inside(p));
         let items: operations::Pairs = operations::outermost(paths)
             .into_iter()
             .filter_map(|a| {

@@ -117,6 +117,10 @@ impl Browser {
     pub fn folder_menu(&mut self, w: &Window, cx: &mut Cx) {
         self.check_clip(cx);
         let mut m = Choices::default();
+        if archive::covers(self.pane().path()) {
+            m.named(self, self.extract_title(), "Extract Here");
+            m.command(self, "Extract To…").rule();
+        }
         m.commands(self, &["New Folder", "New File"]).rule();
         m.named(self, self.paste_title(), "Paste").rule();
         if self.clip.text {
@@ -143,6 +147,8 @@ impl Browser {
         let task = cx.background_executor().spawn(async move {
             if folders > 0 {
                 vec![]
+            } else if archive::is_within(&first) {
+                platform::apps_for_type(platform::extension(&name(&first)))
             } else {
                 platform::apps_for(&first)
             }
@@ -166,9 +172,14 @@ impl Browser {
     ) {
         let mut m = Choices::default();
         m.command(self, "Open");
-        if folders > 0 {
+        if self.pane().leads_on() {
             m.command(self, "Open in New Tab");
-        } else {
+        }
+        let archives = self.can_extract();
+        if folders == 0 {
+            if archives && !archive::covers(self.pane().path()) {
+                m.command(self, "Open in Default App");
+            }
             m.sub(tr("Open With"), |m| {
                 for (i, path) in apps.into_iter().enumerate() {
                     let title = name(&path);
@@ -180,7 +191,12 @@ impl Browser {
                     };
                     let files = paths.clone();
                     let mark = Some(Mark::App(path.clone()));
-                    m.line(title, true, Some(false), mark, move |_, _, _| {
+                    m.line(title, true, Some(false), mark, move |app, _, cx| {
+                        if files.iter().any(|p| archive::is_inside(p)) {
+                            let open =
+                                |_: &mut Self, files, _: &mut Cx| platform::open_with(path, files);
+                            return app.take_out(files, u64::MAX, cx, open);
+                        }
                         settings::record_access(&files);
                         platform::open_with(path, files)
                     });
@@ -189,6 +205,24 @@ impl Browser {
         }
         if !self.pane().query.is_empty() {
             m.command(self, "Show in Its Folder");
+        }
+        if archives {
+            m.rule().named(self, self.extract_title(), "Extract Here");
+            m.command(self, "Extract To…");
+        }
+        let packed = self.is_sealed("Rename");
+        if packed {
+            m.rule()
+                .commands(self, &["Quick Look", "Copy", "Copy Path"])
+                .rule();
+            if self.panes.len() == 2 {
+                m.command(self, "Copy to Other Pane");
+                if self.enabled("Open in Other Pane") {
+                    m.command(self, "Open in Other Pane");
+                }
+            }
+            // All the rest would change it, or give others what they can't read.
+            return m.open(w, cx);
         }
         m.rule().command(self, "Move to Trash").rule();
         m.commands(self, &["Rename", "Duplicate", "Compress", "Quick Look"]);
@@ -239,7 +273,7 @@ impl Browser {
         m.add(tr("Open in New Tab"), move |app, _, cx| app.new_tab(to, cx));
         let text = path.display().to_string();
         m.add(tr("Copy Path"), move |app, _, cx| app.copy_text(text, cx));
-        if self.clip.files > 0 {
+        if self.clip.files > 0 && !archive::covers(&path) {
             m.add(
                 trf("Paste into “%@”", &[&name(&path)]),
                 move |app, _, cx| app.paste_into(path, false, cx),

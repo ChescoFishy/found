@@ -44,7 +44,7 @@ shot options "${orbit[@]}" --do "run:View Options"
 shot shelf "${orbit[@]}" --do select:README.md,src --do "run:Add to Shelf"
 shot sidebar-editor "${orbit[@]}" --do "run:Edit Sidebar"
 shot toolbar-editor "${orbit[@]}" --do "run:Customize Toolbar"
-shot empty --folder Public "${both[@]}"
+shot empty --folder Documents/Travel "${both[@]}"
 shot small "${orbit[@]}" --size 640x380
 shot large "${orbit[@]}" --size 1700x1000
 shot contrast "${orbit[@]}" --contrast --do select:README.md
