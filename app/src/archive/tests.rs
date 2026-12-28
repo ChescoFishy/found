@@ -912,3 +912,92 @@ fn a_long_name_and_a_large_size_are_understood() {
     let archive = f.write("c.tar", &tar(&notes));
     assert_eq!(names(&archive), ["._b", "a"]);
 }
+#[::core::prelude::v1::test]
+fn files_with_holes_have_them_again() {
+    let f = Folder::new("holes");
+    f.write("disk/plain", b"plain");
+    let image = f.0.join("disk/image");
+    let mut file = fs::File::create(&image).unwrap();
+    file.set_len(3 << 20).unwrap();
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(1 << 20)).unwrap();
+    file.write_all(&b"here".repeat(4096)).unwrap();
+    drop(file);
+    let empty = fs::File::create(f.0.join("disk/only a hole")).unwrap();
+    empty.set_len(1 << 20).unwrap();
+    let done = std::process::Command::new("/usr/bin/tar")
+        .args(["-czf", "a.tgz", "disk"])
+        .current_dir(&f.0)
+        .status();
+    assert!(done.unwrap().success());
+    let archive = f.0.join("a.tgz");
+    // Without the folder that programs see that know nothing about holes.
+    let mut inside = names(&archive.join("disk"));
+    inside.sort();
+    assert_eq!(inside, ["image", "only a hole", "plain"]);
+    let size = |name: &str| entry(&archive.join(name)).unwrap().size;
+    assert_eq!(size("disk/image"), Some(3 << 20));
+    assert!(unpack(&archive, &f.out()).errors.is_empty());
+    for name in ["image", "only a hole", "plain"] {
+        let [was, is] = [&f.0, &f.out()].map(|at| fs::read(at.join("disk").join(name)).unwrap());
+        assert!(was == is, "{name}")
+    }
+
+    // Lists of parts that make no sense, or more of them than there is.
+    let sparse = |list: &str, size: &str, name: &str| {
+        let line = |key: &str, value: &str| {
+            let rest = key.len() + value.len() + 3;
+            let len = (rest + 1..)
+                .find(|n| n.to_string().len() + rest == *n)
+                .unwrap();
+            format!("{len} {key}={value}\n")
+        };
+        let facts = [
+            line("GNU.sparse.major", "1"),
+            line("GNU.sparse.minor", "0"),
+            line("GNU.sparse.realsize", size),
+            line("GNU.sparse.name", name),
+        ];
+        let mut bytes = list.as_bytes().to_vec();
+        bytes.resize(512, 0);
+        bytes.extend(b"12345");
+        [
+            page(b"facts", b'x', "", facts.concat().as_bytes()),
+            page(b"GNUSparseFile.0/x", b'0', "", &bytes),
+        ]
+        .concat()
+    };
+    let bad = [
+        ("1\n0\n6\n", "9"),
+        ("1\n8\n5\n", "9"),
+        ("2\n4\n1\n0\n4\n", "9"),
+        ("1\n0\n", "9"),
+        ("1\n0\n99999999999999999999999\n", "9"),
+        ("9999999\n", "9"),
+        ("-1\n", "9"),
+        ("", "9"),
+    ];
+    let mut pages = vec![sparse("2\n1\n2\n6\n3\n", "10", "good")];
+    for (n, (list, size)) in bad.iter().enumerate() {
+        pages.push(sparse(list, size, &format!("bad{n}")))
+    }
+    pages.push(sparse("0\n", "4000000000000000000", "huge"));
+    pages.push(page(b"last", b'0', "", b"last"));
+    let archive = f.write("b.tar", &tar(&pages));
+    let read = |name: &str| head(&archive.join(name), 99, &Stop::default());
+    assert_eq!(read("good").unwrap().0, b"\x0012\0\0\x00345\0");
+    for n in 0..bad.len() {
+        assert!(read(&format!("bad{n}")).is_err(), "{n}")
+    }
+    assert_eq!(read("huge").unwrap().0, [0; 99]);
+    // One that says it is larger than any disk ends before it begins.
+    let out = unpack(&archive, &f.out());
+    assert_eq!((out.errors.len(), out.made.len()), (1, 0));
+    let to = f.out().join("b");
+    let wants = ["good", "bad0", "bad3", "last"];
+    let wants = wants.map(|name| (archive.join(name), to.join(name)));
+    fs::create_dir(&to).unwrap();
+    let out = copy(wants.into(), None);
+    assert_eq!(out.errors.len(), 2);
+    assert_eq!(f.read("out/b/last"), "last");
+    assert_eq!(fs::read(to.join("good")).unwrap().len(), 10);
+}

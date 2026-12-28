@@ -401,8 +401,14 @@ impl<'a> Taking<'a> {
                 continue;
             }
             from.go(place.at)?;
-            let made = self.write(want, &mut (&mut from).take(node.size))?;
-            last = made.map(|path| (place.at, path))
+            last = match from.file(place, node.size) {
+                Ok(mut from) => self.write(want, &mut *from)?,
+                Err(e) => {
+                    self.fail(&want.from, &e);
+                    None
+                }
+            }
+            .map(|path| (place.at, path))
         }
         self.archive.check(&same)
     }

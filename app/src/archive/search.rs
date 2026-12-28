@@ -77,7 +77,9 @@ pub fn search(
                 };
                 // Another name for the one before starts where that did.
                 match tar.go(place.at) {
-                    Ok(()) => tar.take(node.size).read_to_end(&mut bytes),
+                    Ok(()) => tar
+                        .file(place, node.size)
+                        .and_then(|mut from| from.read_to_end(&mut bytes)),
                     Err(_) => continue,
                 }
             }

@@ -127,6 +127,41 @@ task "another folder is not compared yet" Downloads/orbit-main key:shift-cmd-2 g
     key:ctrl-cmd-c wait:100 go:Documents "+run:Select Differences" 'expect:!chosen 4'
 task "tab before the list" $orbit "run:Go to Folder" "type:~/Projects/or" wait:200 key:cmd-a \
     "type:~/Pic" +key:tab wait:300 'expect:~/Pictures/'
+# Archives, which open like folders, and what comes out of them.
+packed=Public/orbit-0.4.0.zip
+task "into an archive and back" Public select:orbit-0.4.0.zip key:cmd-down wait:300 \
+    'expect:* "Public/orbit-0.4.0.zip" of 1' select:orbit-0.4.0 key:cmd-down wait:300 'expect:of 13' \
+    key:cmd-[ wait:200 key:cmd-[ wait:300 'expect:* "Public" of 8' key:cmd-] wait:300 \
+    'expect:* "Public/orbit-0.4.0.zip" of 1' key:cmd-up wait:300 'expect:cursor "orbit-0.4.0.zip"'
+task "a double click goes into an archive" Public double:400,246 wait:300 'expect:* "Public/orbit-0.4.0.zip" of 1'
+task "archives open in columns" Public "menu:as Columns" select:orbit-0.4.0.tar.gz wait:400 key:right \
+    wait:300 'expect:* "Public/orbit-0.4.0.tar.gz" of 1' key:right wait:400 'expect:of 13'
+task "a typed place in an archive" $orbit "run:Go to Folder" "type:~/$packed/orbit-0.4.0/src" key:enter \
+    wait:400 'expect:* "Public/orbit-0.4.0.zip/orbit-0.4.0/src" of 6'
+task "nothing changes in an archive" $packed/orbit-0.4.0 select:notes.txt 'offered:!Rename' \
+    'offered:!Move to Trash' 'offered:!New Folder' 'offered:!Cut' offered:Copy key:cmd-backspace \
+    'expect:Archives can only be read here' wait:300 'expect:of 13'
+task "copy out of an archive" $packed/orbit-0.4.0 select:notes.txt,src key:cmd-c go:Documents/Travel \
+    wait:300 key:cmd-v wait:700 'expect:"Documents/Travel" of 2' 'expect:!panel "Error"' go:Documents/Travel/src \
+    wait:300 'expect:of 6' go:Documents/Travel wait:200 key:cmd-z wait:600 'expect:"Documents/Travel" of 0'
+task "from an archive to the other pane" $packed/orbit-0.4.0 key:shift-cmd-2 go:Documents/Travel wait:300 \
+    key:tab select:README.md key:f5 wait:700 'expect:"Documents/Travel" of 1'
+task "extract here and undo" Public select:orbit-0.4.0.zip "menu:Extract Here" wait:700 \
+    'expect:of 9' 'expect:cursor "orbit-0.4.0"' key:cmd-z wait:600 'expect:of 8'
+task "extract a part beside the archive" $packed/orbit-0.4.0 select:docs "menu:Extract Here" wait:700 \
+    go:Public wait:300 'expect:of 9' go:Public/docs wait:300 'expect:of 3'
+task "a locked archive says so" Public/secret.zip select:README.md "menu:Extract Here" wait:700 \
+    'expect:panel "Error"' key:escape go:Public wait:300 'expect:of 8'
+task "part of a download comes out" Public "select:half a download.tar.gz" "menu:Extract Here" wait:700 \
+    'expect:panel "Error" 2 items' key:escape wait:200 'expect:of 9'
+task "no archive at all" Downloads select:dataset.zip key:cmd-down wait:400 'expect:"Downloads/dataset.zip" of 0'
+task "find inside an archive" $packed key:cmd-f type:lib wait:600 key:down 'expect:cursor "lib.rs"' \
+    key:cmd-a "type:text:constant" wait:700 key:down 'expect:cursor "lib.rs"' key:cmd-enter wait:400 \
+    'expect:/orbit-0.4.0/src"'
+task "an archive that goes away" $packed/orbit-0.4.0 window:new go:Public select:orbit-0.4.0.zip \
+    key:cmd-backspace wait:900 window:0 wait:500 'expect:!orbit-0.4.0.zip'
+task "a new folder beside a chosen archive" Public "menu:as Columns" select:orbit-0.4.0.zip wait:400 \
+    key:shift-cmd-n wait:400 'expect:"Public" of 9' key:escape
 # A picture can be of any folder, but changes only the made-up ones.
 elsewhere="$(mktemp -d)"
 echo kept >"$elsewhere/probe"

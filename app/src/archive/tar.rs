@@ -13,10 +13,14 @@ use std::{
 #[derive(Clone, Copy)]
 pub struct Place {
     pub at: u64,
+    /// What it takes in there, if its holes were left out, or else zero.
+    holes: u64,
 }
 const PAGE: usize = 512;
 /// Long names and other facts about a file.
 const FACTS: u64 = 1 << 20;
+/// Parts of a file with holes between them.
+const PARTS: usize = 1 << 20;
 /// How much memory xz may ask for. Its strongest setting takes 64 MB.
 const XZ: u32 = 200 << 10;
 
@@ -87,6 +91,14 @@ impl Source {
         }
         Ok(())
     }
+    /// The file that begins here, where `go` went before.
+    pub fn file(&mut self, place: Place, size: u64) -> io::Result<Box<dyn Read + '_>> {
+        Ok(if place.holes == 0 {
+            Box::new(self.take(size))
+        } else {
+            Box::new(Holes::new(self.take(place.holes), size)?)
+        })
+    }
     fn is_note(&mut self, name: &str, size: u64) -> io::Result<bool> {
         let last = name.rsplit('/').next().unwrap_or_default();
         if !last.starts_with("._") || size < 26 {
@@ -141,6 +153,95 @@ impl Read for Source {
         Ok(n)
     }
 }
+/// A file whose holes were left out, with them. This is how the tar of macOS
+/// packs any file that has some. The parts that are there come one after the
+/// other, behind a list of where each begins and how long it is.
+struct Holes<R> {
+    from: R,
+    parts: std::vec::IntoIter<(u64, u64)>,
+    /// Where the current part begins and ends.
+    part: (u64, u64),
+    at: u64,
+    size: u64,
+}
+impl<R: Read> Holes<R> {
+    fn new(mut from: R, size: u64) -> io::Result<Self> {
+        let mut page = [0; PAGE];
+        let mut next = PAGE;
+        // Numbers in digits, each on a line of its own, first how many follow.
+        let mut number = || {
+            let mut n = None;
+            loop {
+                if next == PAGE {
+                    from.read_exact(&mut page).map_err(|_| Trouble::Broken)?;
+                    next = 0
+                }
+                let byte = page[next];
+                next += 1;
+                match (byte, n) {
+                    (b'\n', Some(n)) => return Ok::<u64, Trouble>(n),
+                    (b'0'..=b'9', _) => {
+                        let more = n.unwrap_or(0u64).checked_mul(10);
+                        let more = more.and_then(|n| n.checked_add(u64::from(byte - b'0')));
+                        n = Some(more.ok_or(Trouble::Broken)?)
+                    }
+                    _ => return Err(Trouble::Broken),
+                }
+            }
+        };
+        let count = number()?;
+        if count > PARTS as u64 {
+            return Err(Trouble::Unsupported.into());
+        }
+        let mut parts = vec![];
+        let mut last = 0;
+        for _ in 0..count {
+            let (from, len) = (number()?, number()?);
+            let to = from.checked_add(len).filter(|to| *to <= size);
+            let to = to.filter(|_| from >= last).ok_or(Trouble::Broken)?;
+            parts.push((from, to));
+            last = to
+        }
+        Ok(Self {
+            from,
+            parts: parts.into_iter(),
+            part: (0, 0),
+            at: 0,
+            size,
+        })
+    }
+}
+impl<R: Read> Read for Holes<R> {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        while self.at >= self.part.1
+            && let Some(next) = self.parts.next()
+        {
+            self.part = next
+        }
+        let (from, end) = self.part;
+        let is_hole = self.at < from || self.at >= end;
+        let until = if self.at < from {
+            from
+        } else if is_hole {
+            self.size
+        } else {
+            end
+        };
+        let most = (until - self.at).min(to.len() as u64) as usize;
+        let to = &mut to[..most];
+        let n = if is_hole {
+            to.fill(0);
+            most
+        } else {
+            self.from.read(to)?
+        };
+        if n == 0 && most > 0 {
+            return Err(Trouble::Broken.into());
+        }
+        self.at += n as u64;
+        Ok(n)
+    }
+}
 /// What pages before a file say about it, in the place of its own.
 #[derive(Default)]
 struct Facts {
@@ -148,7 +249,12 @@ struct Facts {
     link: Option<String>,
     size: Option<u64>,
     modified: Option<i64>,
+    /// Its holes were left out, and then its name and size are not the real ones.
     sparse: bool,
+    /// In the one way of telling where they are that is understood here.
+    mapped: bool,
+    real_name: Option<String>,
+    real_size: Option<u64>,
 }
 pub fn read(file: File, tree: &mut Tree, stop: &Stop) -> io::Result<()> {
     let mut from = Source::new(file, stop)?;
@@ -222,7 +328,7 @@ fn next(from: &mut Source, tree: &mut Tree, facts: &mut Facts, some: bool) -> io
     }
     let facts = std::mem::take(facts);
     let size = facts.size.unwrap_or(size);
-    let name = facts.name.unwrap_or_else(|| {
+    let name = facts.real_name.or(facts.name).unwrap_or_else(|| {
         let name = words(until_zero(&page[..100]));
         let above = words(until_zero(&page[345..500]));
         if &page[257..263] == b"ustar\0" && !above.is_empty() {
@@ -286,17 +392,20 @@ fn next(from: &mut Source, tree: &mut Tree, facts: &mut Facts, some: bool) -> io
             tree.add(&name, same)?;
         }
         0 | b'0' | b'7' => {
-            let data = if facts.sparse {
-                Data::Bad(Trouble::Unsupported)
+            let whole = facts.real_size.unwrap_or(size);
+            let data = if !facts.sparse {
+                Data::Tar(Place { at, holes: 0 })
+            } else if facts.mapped && size > 0 {
+                Data::Tar(Place { at, holes: size })
             } else {
-                Data::Tar(Place { at })
+                Data::Bad(Trouble::Unsupported)
             };
             // The tar of macOS puts what only a Mac knows about a file in another
             // one in front of it. It takes them for one, and so does this.
             let id = if from.is_note(&name, size)? {
                 None
             } else {
-                tree.add(&name, item(Kind::File, size, data))?
+                tree.add(&name, item(Kind::File, whole, data))?
             };
             if let Err(e) = from.go(at.checked_add(size).ok_or(Trouble::Broken)?) {
                 if super::trouble(&e) != Some(Trouble::Broken) {
@@ -387,7 +496,17 @@ fn learn(mut all: &[u8], facts: &mut Facts) {
                 let seconds = text().parse::<f64>().ok().filter(|s| s.is_finite());
                 facts.modified = seconds.map(|s| (s * 1000.) as i64)
             }
-            key if key.starts_with(b"GNU.sparse") => facts.sparse = true,
+            key if key.starts_with(b"GNU.sparse.") => {
+                facts.sparse = true;
+                match &key[11..] {
+                    b"major" => facts.mapped = value == b"1",
+                    b"name" => facts.real_name = Some(text()),
+                    b"realsize" | b"size" => {
+                        facts.real_size = text().parse().ok().filter(|n| *n < 1 << 62)
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }

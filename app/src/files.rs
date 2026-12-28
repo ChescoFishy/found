@@ -484,7 +484,7 @@ impl Browser {
             })
             .child(name_part)
             .children(details)
-            .when(!list && folder, |d| {
+            .when(!list && opens, |d| {
                 let ink = if shade == Shade::Chosen {
                     soft
                 } else {

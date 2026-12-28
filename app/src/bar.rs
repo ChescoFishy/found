@@ -871,9 +871,8 @@ impl Browser {
         {
             parts.push(trf("%@ available", &[&platform::bytes(Some(free))]))
         }
-        let place = self.target(i);
-        if archive::covers(&place) && p.width >= NARROW {
-            parts.push(if archive::is_cut(&place) {
+        if archive::covers(p.path()) && p.width >= NARROW {
+            parts.push(if archive::is_cut(p.path()) {
                 tr("incomplete, read-only")
             } else {
                 tr("read-only")

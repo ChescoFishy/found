@@ -652,7 +652,7 @@ impl Archive {
             Data::Tar(place) => {
                 let mut from = tar::Source::new(file, stop)?;
                 from.go(place.at)?;
-                read(&mut from.take(node.size))
+                read(&mut *from.file(place, node.size)?)
             }
         }
     }
