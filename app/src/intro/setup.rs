@@ -10,13 +10,14 @@ impl Browser {
         let modes = row()
             .p(px(3.))
             .gap(px(3.))
-            .rounded(px(8.))
-            .bg(rgb(DEEP))
-            .border_1()
-            .border_color(rgb(EDGE))
+            .rounded(corner(10., 8.))
+            .map(|d| match dev() {
+                true => d.bg(rgb(DEEP)).border_1().border_color(rgb(EDGE)),
+                false => d.bg(chalk(0.09)),
+            })
             .children((0..3).map(|i| {
                 let on = mode == i;
-                let ink = if on { rgb(DEEP) } else { chalk(0.85) };
+                let ink = if on { rgb(colors().ink) } else { chalk(0.85) };
                 row()
                     .id(MODES[i])
                     .role(Role::RadioButton)
@@ -26,7 +27,11 @@ impl Browser {
                     .h(px(30.))
                     .justify_center()
                     .rounded(px(5.))
-                    .when_else(on, |d| d.bg(rgb(PAPER)), |d| d.hover(|s| s.bg(chalk(0.1))))
+                    .when_else(
+                        on,
+                        |d| d.bg(rgb(colors().paper)),
+                        |d| d.hover(|s| s.bg(chalk(0.1))),
+                    )
                     .child(symbol(icons[i], 14., ink))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.change_view(cx, |o| o.mode = i);
@@ -114,7 +119,7 @@ impl Browser {
             )
             .child(
                 stage()
-                    .top(px(STAGE.origin.y + 18. + 16. * (1. - part)))
+                    .top(px(layout().stage.y + 18. + 16. * (1. - part)))
                     .opacity(part)
                     .child(sample),
             )
@@ -308,6 +313,8 @@ impl Browser {
         let open = self.intro.access == Some(true);
         let explain = if open {
             tr("Full Disk Access is on. Found can open every folder without asking again.")
+        } else if !dev() {
+            tr("This lets Found read protected files across your Mac, including Mail and Messages.")
         } else {
             tr("The next step looks for your projects. With this, Found can look in Documents, Desktop and everywhere else without macOS asking for each folder.")
         };
@@ -342,18 +349,22 @@ impl Browser {
         } else {
             "Full Disk Access"
         }))
-        .gap(px(12.))
+        .when(!dev(), |d| d.top(px(layout().top - 11.)).gap(px(9.)))
         .child(words(explain))
         .when(!open, |d| {
             d.child(list.pt(px(4.)))
                 .child(
                     row().pt(px(6.)).child(
                         pill("privacy", access::button_label(), false)
-                            .bg(rgb(0x303744))
+                            .bg(raised())
                             .on_click(|_, _, cx| access::open(cx)),
                     ),
                 )
-                .child(note(tr("Optional, and Found works without it. macOS gives access to everything at once, Mail and Messages included.")))
+                .child(note(tr(if dev() {
+                    "Optional, and Found works without it. macOS gives access to everything at once, Mail and Messages included."
+                } else {
+                    "Optional. You can still use Found without it."
+                })))
         });
         div()
             .size_full()

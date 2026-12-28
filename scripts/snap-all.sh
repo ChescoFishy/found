@@ -50,5 +50,11 @@ shot large "${orbit[@]}" --size 1700x1000
 shot contrast "${orbit[@]}" --contrast --do select:README.md
 for page in General Views Files Sidebar Routines Shortcuts Themes; do shot "settings-$page" --page "$page" "${both[@]}"; done
 shot settings-routines-some --page Routines "${both[@]}" --do show:routines
-for step in 0 1 2 3 4 5 6 7 8 9 10; do shot "intro-$step" --page "Welcome:$step" --scale 1; done
+for step in 0 1 2 3 4 7 8 9; do shot "intro-$step" --page "Welcome:$step" --scale 1; done
+for step in 0 1 2 3 4 5 6 7 8 9 10; do
+    shot "intro-dev-$step" --page "Welcome:$step" --settings '{"developer":true}' --scale 1
+done
+for at in 0.6 0.9 1.3 1.9 2.6; do
+    shot "intro-turn-$at" --page Welcome:0 --do "show:welcome-turn-$at" --scale 1
+done
 wait

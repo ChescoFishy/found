@@ -220,7 +220,8 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
       save:FILE  as another app would
       show:WHAT, for what cannot be reached with a click: progress, done,
       update, loading, ready, failed, card, trouble, many, routines, cleanup-asks,
-      cleanup-cleaned, projects-found (all kept but lantern), welcome-SECONDS (the introduction, at that moment of its step)
+      cleanup-cleaned, projects-found (all kept but lantern), welcome-SECONDS (the introduction, at that moment
+      of its step), welcome-turn-SECONDS (becoming the one for developers, or back)
       menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
       pick:TITLE  from the context menu a right click opened
       window:N  goes on in another window, window:new in a new one
@@ -498,6 +499,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
                     return Browser::new(tabs, w, cx);
                 }
                 let mut app = Browser::with_page(tabs, page, w, cx);
+                app.intro_dress();
                 if let Some(step) = step {
                     app.intro_to(step, cx)
                 }
@@ -961,6 +963,10 @@ fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
             });
             search.toggle(&inside("../lantern/.git").canonicalize().expect("--git"));
             projects::find::keep(search, cx)
+        }
+        _ if let Some(at) = what.strip_prefix("welcome-turn-") => {
+            app.intro.held = at.parse().ok();
+            app.intro_turn(!app.settings.developer, cx)
         }
         _ if let Some(at) = what.strip_prefix("welcome-") => app.intro.held = at.parse().ok(),
         _ if let Some(what) = what.strip_prefix("cleanup-") => projects::clean::pretend(what, cx),

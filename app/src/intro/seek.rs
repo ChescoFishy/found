@@ -48,7 +48,7 @@ impl Browser {
                     d.child(
                         row().child(
                             pill("give-access", tr("Turn On Full Disk Access"), false)
-                                .bg(rgb(0x303744))
+                                .bg(raised())
                                 .on_click(cx.listener(|app, _, _, cx| app.intro_to(ACCESS, cx))),
                         ),
                     )
@@ -138,7 +138,7 @@ impl Browser {
             .top(px(14.))
             .left_0()
             .w_full()
-            .h(px(STAGE.size.height - 14.))
+            .h(px(STAGE.height - 14.))
             .rounded(px(10.))
             .overflow_hidden()
             .border_1()

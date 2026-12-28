@@ -74,7 +74,7 @@ Open **Git → Projects** (⇧⌘P) or point at the **Projects** heading in the 
 
 Found looks in `~/Developer`, `~/Projects` and `~/.t3/projects` by default. **Settings → Git** (also **Git → Developer Settings**) lets you change the scan folders, editor, terminal, default destinations and Git decorations. Scans stop at a repository, skip symlinks, hidden subfolders and common build directories, and cover up to six levels and 20,000 entries. Add a more specific scan folder for a deeper checkout.
 
-**Git → Find Projects…** looks through your whole home folder once, up to nine levels deep, and lists every Git repository as it finds it. All of them are checked. Uncheck what you don’t want in Projects and click **Done**; **Settings → Git → Show Hidden Projects** brings it back. The introduction does the same as its last step. The search only reads folder names and the small files that say what a repository is. It runs nothing in them, and it leaves out hidden folders, Library, Applications, Movies, Music, Pictures, Public and folders of packages. Without Full Disk Access, macOS asks before it opens Desktop, Documents and Downloads.
+**Git → Find Projects…** looks through your whole home folder once, up to nine levels deep, and lists every Git repository as it finds it. All of them are checked. Uncheck what you don’t want in Projects and click **Done**; **Settings → Git → Show Hidden Projects** brings it back. The introduction for developers does the same as its last step. The search only reads folder names and the small files that say what a repository is. It runs nothing in them, and it leaves out hidden folders, Library, Applications, Movies, Music, Pictures, Public and folders of packages. Without Full Disk Access, macOS asks before it opens Desktop, Documents and Downloads.
 
 Found can also remember repositories as you browse. Project names, groups, pins and paths are stored locally in `projects.json` alongside the other settings.
 
@@ -136,7 +136,9 @@ You can also adjust the shape of tabs and toolbar groups, path bar visibility (a
 
 ## The first launch
 
-The first time Found opens, an introduction shows six things it does differently from Finder, each as a small scene next to a diff of what Finder does and what Found does. The last two are about projects: worktrees under their project, and the map of its history. Then it sets up the theme, how folders look and Full Disk Access, and looks for your projects. Its steps are listed at the left; click one to go there. The theme is Finder-like, Found or Custom, which opens every theme and the colors to mix with it. It can be skipped at any point, and Settings > General > Replay Introduction… plays it again. It never shows by itself to someone who already has settings. If Found quits halfway, as macOS asks after giving Full Disk Access, the introduction goes on from the same page.
+The first time Found opens, a short animated introduction shows four things it does differently from Finder, then sets up the theme, how folders look and Full Disk Access. The theme is Finder-like, Found or Custom, which opens every theme and the colors to mix with it. It can be skipped at any point, and Settings > General > Replay Introduction… plays it again. It never shows by itself to someone who already has settings. If Found quits halfway, as macOS asks after giving Full Disk Access, the introduction goes on from the same page.
+
+Its first page asks **Are you a developer?** Click there and it turns into the introduction for developers. That one also shows worktrees under their project and the map of a project's history, has its steps listed at the left, and ends by looking for the projects in your home folder. **Go back** on the same page returns to the other one. Found remembers the answer, and **Settings → General → Introduction for developers** changes it. Every feature is there either way.
 
 ## Settings and tabs
 

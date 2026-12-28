@@ -41,9 +41,10 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 | `theme/table.rs`, `theme/sets/` | The themes, one entry each. A test checks that the text of every theme has enough contrast |
 | `theme/options.rs` | What can be adjusted about every theme |
 | `theme/motion.rs` | Animations |
-| `intro.rs` | The window of the introduction and its steps |
-| `intro/rail.rs` | Its steps down the side, as commits |
-| `intro/scenes.rs`, `intro/art.rs` | The six comparisons, and what they are drawn with. `scripts/snap.sh --page Welcome:5 --do show:welcome-2.1` draws one at a moment |
+| `intro.rs` | The window of the introduction and its steps, for developers and for everyone else |
+| `intro/turn.rs` | How the one becomes the other. `scripts/snap.sh --page Welcome:0 --do show:welcome-turn-1.2` draws it at a moment |
+| `intro/rail.rs` | The steps for developers down the side, as commits |
+| `intro/scenes.rs`, `intro/art.rs` | The six comparisons, and what they are drawn with. `scripts/snap.sh --page Welcome:3 --do show:welcome-2.1` draws one at a moment |
 | `intro/look.rs`, `intro/portrait.rs` | The choice of a theme with its paint, and the window that shows it |
 | `intro/setup.rs` | The pages about folders and Full Disk Access |
 | `intro/seek.rs`, `projects/find.rs` | The page that lists the projects in the home folder, and the search behind it |

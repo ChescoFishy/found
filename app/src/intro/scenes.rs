@@ -419,10 +419,10 @@ fn shelf(t: f32, folder: Folders) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(MINT))
+            .bg(rgb(if dev() { MINT } else { colors().paper }))
             .text_size(px(11.))
             .font_weight(FontWeight::BOLD)
-            .text_color(rgb(DEEP))
+            .text_color(rgb(colors().ink))
             .opacity(1. - span(t, 4.55, 4.7))
             .child(gathered.to_string())
     });

@@ -19,6 +19,7 @@ task() {
     if [[ "${1:-}" == --git ]]; then steps=(--git); shift; fi
     if [[ "${1:-}" == --size ]]; then steps+=(--size "$2"); shift 2; fi
     if [[ "${1:-}" == --page ]]; then steps+=(--page "$2"); shift 2; fi
+    if [[ "${1:-}" == --dev ]]; then steps+=(--settings '{"developer":true}'); shift; fi
     [[ "$name" == *"$only"* ]] || return 0
     for step in "$@"; do steps+=(--do "$step"); done
     while (($(jobs -rp | wc -l) >= 4)); do sleep 0.05; done
@@ -232,13 +233,19 @@ task "projects stay open on the way back and a worktree is found alone" Document
     run:Projects wait:350 click:318,250 wait:350 click:330,306 key:cmd-down wait:400 \
     'expect:* "Worktrees/orbit/docs"' key:cmd-[ wait:400 'expect:of 8' click:330,278 key:cmd-down wait:400 \
     'expect:* "Projects/orbit"' key:cmd-[ wait:400 key:cmd-f type:gravity wait:400 'expect:of 1'
-task "the welcome finds the projects and lets one take some out" . --git --page Welcome:9 \
-    key:enter wait:200 'expect:welcome 10 found 0' key:enter wait:900 \
+task "the welcome finds the projects and lets one take some out" . --git --page Welcome:9 --dev \
+    key:enter wait:200 'expect:welcome dev 10 found 0' key:enter wait:900 \
     'expect:found 5 chosen 5 done true' key:space 'expect:chosen 4' key:down key:space \
     'expect:chosen 3' key:up key:space 'expect:chosen 4'
-task "the welcome goes on and back with the arrows" . --page Welcome:0 key:right key:right \
-    'expect:welcome 2' key:left 'expect:welcome 1' click:160,300 'expect:welcome 5' \
-    click:960,576 'expect:welcome 6'
+task "the welcome asks who is a developer and goes on from there" . --page Welcome:0 \
+    'expect:welcome usual 0' click:530,553 wait:100 'expect:welcome dev 0' key:right \
+    'expect:welcome dev 1' key:left click:530,553 wait:100 'expect:welcome usual 0'
+task "the usual welcome has no steps about projects" . --page Welcome:4 key:right \
+    'expect:welcome usual 7' key:left 'expect:welcome usual 4' key:right key:right key:right \
+    'expect:welcome usual 9'
+task "the welcome goes on and back with the arrows" . --page Welcome:0 --dev key:right key:right \
+    'expect:welcome dev 2' key:left 'expect:welcome dev 1' click:160,300 'expect:welcome dev 5' \
+    click:960,576 'expect:welcome dev 6'
 task "finding projects by itself starts at once" . --git --page Welcome:find wait:900 \
     'expect:found 5 chosen 5' click:780,120 'expect:chosen 0' click:780,120 'expect:chosen 5'
 task "what was taken out of the found projects is not listed" Documents --git wait:2500 \

@@ -314,6 +314,8 @@ pub struct Settings {
     /// Whoever has settings from before it existed knows Found already.
     #[serde(default)]
     pub welcome: Option<usize>,
+    /// Whoever said so gets the introduction for developers.
+    pub developer: bool,
     pub theme: usize,
     /// Another one for the dark. Without it `theme` is for both.
     pub night: Option<usize>,
@@ -378,6 +380,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             welcome: Some(0),
+            developer: false,
             theme: 0,
             night: None,
             appearance: Default::default(),

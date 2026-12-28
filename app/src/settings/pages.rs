@@ -293,6 +293,13 @@ impl Browser {
                 tr("Welcome to Found"),
                 row().child(button(tr("Replay Introduction…"), "Welcome to Found", cx)),
             )
+            .toggle(
+                "developer",
+                tr("Introduction for developers"),
+                s.developer,
+                cx,
+                |app, _, cx| app.set(cx, |s| s.developer = !s.developer),
+            )
             .section(tr("Updates"))
             .toggle(
                 "updates",

@@ -181,10 +181,10 @@ impl Browser {
                 studio.throw(FIRST + EVERY * i as f32, rgb(color), hit, until);
                 until = (theme::index(name).unwrap_or(0), Touches::default());
             }
-            studio.throw(RUNS - FLIGHT, rgb(MINT), LAST, until);
+            studio.throw(RUNS - FLIGHT, rgb(colors().bright), LAST, until);
             studio.since = Some(Instant::now());
         } else {
-            studio.throw(0.12, rgb(MINT), LAST, before);
+            studio.throw(0.12, rgb(colors().bright), LAST, before);
         }
         self.wear(dress, cx);
     }
@@ -206,7 +206,7 @@ impl Browser {
             let color = SWATCHES[studio.pick(SWATCHES.len())];
             *field(&mut touches) = (studio.chance() < 0.7).then_some(color);
         }
-        let color = touches.accent.or(touches.selection).unwrap_or(MINT);
+        let color = touches.accent.or(touches.selection).unwrap_or(colors().bright);
         self.try_on(Some(rgb(color)), (id, touches), cx)
     }
 
@@ -222,7 +222,7 @@ impl Browser {
         let come = land(span(t, 0.1, 0.5));
         let mut place = Bounds::new(
             point(0., lerp(18., 0., small) + 16. * (1. - come)),
-            size(STAGE.size.width, lerp(330., 190., small)),
+            size(STAGE.width, lerp(330., 190., small)),
         );
         for t in &studio.throws {
             // It gives way to what hits it.
@@ -284,7 +284,7 @@ impl Browser {
             )
             .child(stage)
             .when(!paint.is_empty() || show < RUNS + 1.2, |d| {
-                let place = Bounds::new(STAGE.origin + place.origin, place.size);
+                let place = Bounds::new(layout().stage + place.origin, place.size);
                 d.child(
                     canvas(
                         |_, _, _| {},
@@ -336,12 +336,16 @@ impl Browser {
             .h(px(60.))
             .px(px(12.))
             .gap(px(12.))
-            .rounded(px(8.))
+            .rounded(corner(12., 8.))
             .border_1()
-            .border_color(if on { rgb(EDGE) } else { rgba(0) })
+            .border_color(match on {
+                true if dev() => rgb(EDGE),
+                true => chalk(0.3),
+                false => rgba(0),
+            })
             .when_else(
                 on,
-                |d| d.bg(rgb(DEEP)),
+                |d| d.bg(if dev() { rgb(DEEP) } else { chalk(0.12) }),
                 |d| d.hover(|s| s.bg(chalk(0.07))),
             )
             .child(picture)
@@ -364,7 +368,8 @@ impl Browser {
                     ),
             )
             .when(on, |d| {
-                d.child(symbol("checkmark", 13., rgb(MINT)))
+                let mark = if dev() { "checkmark" } else { "checkmark.circle.fill" };
+                d.child(symbol(mark, 14., rgb(colors().bright)))
             })
             .on_click(cx.listener(move |app, _, _, cx| app.choose(choice, cx)))
     }
@@ -376,7 +381,7 @@ impl Browser {
             let part = span(show, RUNS + after, RUNS + after + 0.3).min(small);
             (land(part), 10. * (1. - land(part)))
         };
-        let mark = |on: bool| if on { rgb(PAPER) } else { rgba(0) };
+        let mark = |on: bool| if on { rgb(colors().paper) } else { rgba(0) };
         let place = |i: usize, extra: f32| {
             at(
                 (i % 7) as f32 * CHIP_STEP,
@@ -407,7 +412,7 @@ impl Browser {
                 .aria_selected(on)
                 .h(px(22.))
                 .px(px(9.))
-                .rounded(px(6.))
+                .rounded(corner(11., 6.))
                 .text_color(chalk(if on { 0.94 } else { 0.66 }))
                 .when_else(
                     on,
@@ -421,7 +426,7 @@ impl Browser {
                 }))
         });
         let names = row().gap(px(4.)).children(names.collect::<Vec<_>>());
-        let head = at(-4., 203. + down, STAGE.size.width + 4., 22.)
+        let head = at(-4., 203. + down, STAGE.width + 4., 22.)
             .flex()
             .items_center()
             .justify_between()
@@ -436,7 +441,7 @@ impl Browser {
                     .h(px(22.))
                     .px(px(10.))
                     .gap(px(6.))
-                    .rounded(px(6.))
+                    .rounded(corner(11., 6.))
                     .bg(chalk(0.14))
                     .hover(|s| s.bg(chalk(0.22)))
                     .child(symbol("dice.fill", 12., chalk(0.94)))
@@ -547,7 +552,7 @@ impl Browser {
             .child(head)
             // Two rows of them; should a group ever have more, they scroll.
             .child(
-                at(0., 231., STAGE.size.width + 6., 88.)
+                at(0., 231., STAGE.width + 6., 88.)
                     .id("looks-shown")
                     .overflow_y_scroll()
                     .children(themes),
@@ -656,7 +661,7 @@ fn palette(room: Bounds<Pixels>, w: &mut Window) {
         (36., 11., 10., 0x1F9BFF),
         (22., 25., 8., 0xFFD52E),
         (39., 26., 6., 0x8B5CF6),
-        (26., 15., 6., MINT),
+        (26., 15., 6., colors().bright),
     ];
     for (x, y, r, color) in drops {
         drop_at(room.origin + point(px(x), px(y)), r, rgb(color), w)
@@ -748,10 +753,10 @@ fn drop_at(at: Point<Pixels>, r: f32, color: Rgba, w: &mut Window) {
     w.paint_quad(fill(room, color).corner_radii(r))
 }
 /// The mouth of the small folder the steps come out of.
-const MOUTH: Point<f32> = Point {
-    x: ROOT.x,
-    y: ROOT.y - 12.,
-};
+fn mouth() -> Point<f32> {
+    let l = layout();
+    point(l.root.x, l.root.y - 190. * l.small)
+}
 const CORNER: f32 = 12.;
 
 /// One throw as it is at one moment.
@@ -779,8 +784,8 @@ impl Splash {
                     continue;
                 }
                 let at = point(
-                    lerp(MOUTH.x, hit.x, part),
-                    lerp(MOUTH.y, hit.y, part * part) - 70. * bump(part),
+                    lerp(mouth().x, hit.x, part),
+                    lerp(mouth().y, hit.y, part * part) - 70. * bump(part),
                 );
                 let r = lerp(6., 15., part) * (1. - 0.13 * i as f32);
                 drop_at(on(at), r, self.color, w)
@@ -829,7 +834,7 @@ fn run_out(t: f32, zero: Point<Pixels>, window: Bounds<f32>, w: &mut Window) {
         if x <= 0. || t > 0.75 {
             continue;
         }
-        let to = STAGE.origin + swatch_at(i + 1, 0);
+        let to = layout().stage + swatch_at(i + 1, 0);
         let at = point(
             lerp(from.x, to.x, land(x)),
             lerp(from.y, to.y, x * x) - 60. * bump(x),
@@ -887,7 +892,7 @@ mod tests {
         }
         let live = (0, Touches::default());
         let mut studio = Studio::default();
-        studio.throw(0.5, rgb(MINT), LAST, (4, live.1));
+        studio.throw(0.5, rgb(0xFF8F5C), LAST, (4, live.1));
         assert_eq!(studio.dress(live).0, 4);
         studio.throws[0].start = Instant::now()
             .checked_sub(Duration::from_secs_f32(FLIGHT + COVERED + 0.01))

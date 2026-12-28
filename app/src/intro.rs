@@ -1,8 +1,9 @@
 //! What someone sees when they open Found for the first time: where it differs
-//! from Finder, each thing shown and not only said, then the few settings worth
-//! choosing right away, and the projects there are. The steps are commits down
-//! the side, what Found does for projects on a branch of its own. It stands on
-//! a dark ground; only the small windows in it wear the theme.
+//! from Finder, each thing shown and not only said, and then the few settings
+//! worth choosing right away. It asks whether one is a developer, and for those
+//! it turns into another one: its steps are commits down the side, with what
+//! Found does for projects on a branch and a search for them at the end. Both
+//! stand on a dark ground; only the small windows in them wear the theme.
 use super::*;
 use std::time::Duration;
 use view::{col, row, symbol};
@@ -14,6 +15,7 @@ mod rail;
 mod scenes;
 mod seek;
 mod setup;
+mod turn;
 use art::*;
 use portrait::portrait;
 use rail::ROOT;
@@ -34,16 +36,43 @@ pub const ALONE: Size<f32> = Size {
     height: HEIGHT,
 };
 /// The room to the right of the words.
-const STAGE: Bounds<f32> = Bounds {
-    origin: Point { x: 566., y: 86. },
-    size: Size {
-        width: 450.,
-        height: 410.,
-    },
+const STAGE: Size<f32> = Size {
+    width: 450.,
+    height: 410.,
 };
-/// Where the words begin and how wide they may run.
-const MARGIN: f32 = RAIL + 42.;
-const COLUMN: f32 = 280.;
+const COLUMN: f32 = 282.;
+/// Where things are in the window. For developers they make room for the side.
+struct Layout {
+    stage: Point<f32>,
+    /// Where the words begin.
+    margin: f32,
+    top: f32,
+    /// The middle of the small folder, and its size.
+    root: Point<f32>,
+    small: f32,
+    footer: f32,
+}
+fn layout() -> &'static Layout {
+    if dev() {
+        &Layout {
+            stage: Point { x: 566., y: 86. },
+            margin: RAIL + 42.,
+            top: 100.,
+            root: ROOT,
+            small: 0.066,
+            footer: HEIGHT - 60.,
+        }
+    } else {
+        &Layout {
+            stage: Point { x: 478., y: 92. },
+            margin: 148.,
+            top: 188.,
+            root: Point { x: 174., y: 136. },
+            small: 0.092,
+            footer: HEIGHT - 78.,
+        }
+    }
+}
 
 const HELLO: usize = 0;
 /// From here to the theme it is about projects, before it about files.
@@ -53,6 +82,11 @@ const FOLDERS: usize = 8;
 const ACCESS: usize = 9;
 const PROJECTS: usize = 10;
 const STEPS: usize = 11;
+/// The steps there are, for everyone else and for developers.
+const USUAL: &[usize] = &[HELLO, 1, 2, 3, 4, THEME, FOLDERS, ACCESS];
+const ALL: &[usize] = &[
+    HELLO, 1, 2, 3, 4, TREES, 6, THEME, FOLDERS, ACCESS, PROJECTS,
+];
 /// When the welcome is complete, in seconds.
 const OPENED: f32 = 4.2;
 /// How long the folder takes to close behind everything.
@@ -75,7 +109,11 @@ pub struct Intro {
     pub search: projects::find::Search,
     cursor: usize,
     scroll: ScrollHandle,
-    /// Only that step, for someone who has long been welcomed.
+    /// The one for developers.
+    dev: bool,
+    /// When it became the other one, for as long as that can be seen.
+    turned: Option<Instant>,
+    /// Only the search, for someone who has long been welcomed.
     alone: bool,
     /// A moment of the step to stand still at, for a picture of it.
     #[cfg(feature = "snapshots")]
@@ -96,6 +134,8 @@ impl Default for Intro {
             search: Default::default(),
             cursor: 0,
             scroll: Default::default(),
+            dev: false,
+            turned: None,
             alone: false,
             #[cfg(feature = "snapshots")]
             held: None,
@@ -103,6 +143,29 @@ impl Default for Intro {
     }
 }
 impl Intro {
+    fn steps(&self) -> &'static [usize] {
+        if self.dev {
+            ALL
+        } else {
+            USUAL
+        }
+    }
+    /// The step that is so many further, if there is one.
+    fn further(&self, by: isize) -> Option<usize> {
+        let steps = self.steps();
+        let at = steps.iter().position(|s| *s == self.step)?;
+        steps.get(at.checked_add_signed(by)?).copied()
+    }
+    /// Seconds into becoming the other one.
+    fn turning(&self) -> Option<f32> {
+        let since = self.turned?;
+        #[cfg(feature = "snapshots")]
+        if let Some(t) = self.held {
+            return Some(t);
+        }
+        let t = since.elapsed().as_secs_f32();
+        (theme::moves() && t < turn::length(self.dev)).then_some(t)
+    }
     /// Seconds into this step. Without motion everything has already happened.
     fn time(&self) -> f32 {
         #[cfg(feature = "snapshots")]
@@ -126,6 +189,7 @@ impl Intro {
     /// too, after the button has already gone on to a step of its own.
     fn hurry(&mut self) {
         let whole = Duration::from_secs_f32(OPENED);
+        self.turned = None;
         if self.step == HELLO && self.since.elapsed() < whole {
             self.since = Instant::now()
                 .checked_sub(whole)
@@ -137,7 +201,8 @@ impl Intro {
         let s = &self.search;
         let names = s.found.iter().map(|one| name(&one.root));
         format!(
-            "welcome {} found {} chosen {} done {} {}",
+            "welcome {} {} found {} chosen {} done {} {}",
+            if self.dev { "dev" } else { "usual" },
             self.step,
             s.found.len(),
             s.chosen(),
@@ -197,8 +262,10 @@ fn open_as(waiting: Option<Vec<Tabs>>, alone: bool, cx: &mut App) {
         cx.new(|cx| {
             let mut app = Browser::with_page(Tabs::new(home()), Some(PAGE), w, cx);
             // macOS restarts Found once it was let in. Go on from there.
+            app.intro_dress();
             if let Some(step) = app.settings.welcome.filter(|s| first && *s > 0) {
-                app.intro_to(step.min(STEPS - 1), cx)
+                let last = app.intro.steps().last().copied();
+                app.intro_to(step.min(last.unwrap_or(HELLO)), cx)
             }
             if alone {
                 app.intro_alone(cx)
@@ -243,6 +310,7 @@ impl Browser {
         }
         (i.from, i.moved) = (i.step, now);
         i.step = step;
+        i.turned = None;
         // Nobody needs to see the files come together twice.
         i.since = match step {
             HELLO => now
@@ -260,21 +328,38 @@ impl Browser {
         }
         cx.notify()
     }
+    /// The one for whoever this is, as far as that is known.
+    pub(crate) fn intro_dress(&mut self) {
+        self.intro.dev = self.settings.developer
+    }
+    /// The same welcome, for the others. It is what is remembered, too.
+    pub(crate) fn intro_turn(&mut self, dev: bool, cx: &mut Cx) {
+        self.set(cx, |s| s.developer = dev);
+        let now = Instant::now();
+        let i = &mut self.intro;
+        i.dev = dev;
+        i.turned = Some(now);
+        // Everything but that has happened already.
+        i.since = now
+            .checked_sub(Duration::from_secs_f32(OPENED))
+            .unwrap_or(now);
+        cx.notify()
+    }
     /// Straight to the projects, and at it.
     pub(crate) fn intro_alone(&mut self, cx: &mut Cx) {
-        self.intro.alone = true;
+        (self.intro.alone, self.intro.dev) = (true, true);
         self.intro_to(PROJECTS, cx);
         self.look_for_projects(cx)
     }
     fn intro_next(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.intro.step + 1 < STEPS {
-            return self.intro_to(self.intro.step + 1, cx);
+        if let Some(next) = self.intro.further(1) {
+            return self.intro_to(next, cx);
         }
         let search = &self.intro.search;
         if self.intro.closing.is_some() || search.on {
             return;
         }
-        if !search.done {
+        if self.intro.step == PROJECTS && !search.done {
             return self.look_for_projects(cx);
         }
         self.intro_over(w, cx)
@@ -303,7 +388,9 @@ impl Browser {
         if self.intro.alone {
             return;
         }
-        self.intro_to(self.intro.step.saturating_sub(1), cx)
+        if let Some(back) = self.intro.further(-1) {
+            self.intro_to(back, cx)
+        }
     }
     pub(super) fn intro_key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Cx) {
         if k.modifiers.modified() {
@@ -327,16 +414,25 @@ impl Browser {
 
     pub(super) fn intro_window(&mut self, w: &mut Window, cx: &mut Cx) -> AnyElement {
         let i = &self.intro;
-        let (step, t) = (i.step, i.time());
+        wear(i.dev);
+        let (step, t, turning) = (i.step, i.time(), i.turning());
         let closing = i.closing.map(|since| since.elapsed().as_secs_f32());
-        if t < i.length() || i.since_moved() < 1. || closing.is_some() || i.studio.moving() {
+        if turning.is_some()
+            || t < i.length()
+            || i.since_moved() < 1.
+            || closing.is_some()
+            || i.studio.moving()
+        {
             w.request_animation_frame()
         }
-        let emblem = self.emblem(t, closing);
+        let emblem = match turning {
+            Some(u) => turn::emblem(self.intro.dev, u),
+            None => self.emblem(t, closing),
+        };
         // The words leave before the folder closes.
         let there = 1. - land(span(closing.unwrap_or(0.), 0., 0.25));
         let content = match step {
-            HELLO => self.hello(t, cx).into_any_element(),
+            HELLO => self.hello(t, turning, cx).into_any_element(),
             THEME => self.theme_step(t, w, cx).into_any_element(),
             FOLDERS => self.folders_step(t, cx).into_any_element(),
             ACCESS => self.access_step(t, cx).into_any_element(),
@@ -355,11 +451,11 @@ impl Browser {
             )
         };
         let i = &self.intro;
-        let alone = i.alone;
+        let (alone, dev) = (i.alone, i.dev);
         // It comes in from the side as the folder gets there.
         let part = glide(span(i.since_moved(), 0., 0.6));
         let rail = match (i.from == HELLO, step == HELLO) {
-            _ if alone => 0.,
+            _ if alone || !dev => 0.,
             (true, true) => 0.,
             (true, false) => part,
             (false, true) => 1. - part,
@@ -370,9 +466,10 @@ impl Browser {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgb(SLATE))
-            .text_color(rgb(PAPER))
+            .bg(ground())
+            .text_color(if dev { rgb(PAPER) } else { chalk(0.94) })
             .font_family(".SystemUIFont")
+            .children(turning.map(|u| turn::behind(dev, u)))
             .children(steps)
             .when(!alone, |d| d.child(emblem.show()))
             .child(
@@ -384,7 +481,7 @@ impl Browser {
                     .h_full()
                     .opacity(there)
                     .child(content)
-                    .child(self.footer(t, cx)),
+                    .child(self.footer(t, w, cx)),
             )
             .child(
                 view::moves_window(div().id("intro-top"), cx)
@@ -412,8 +509,8 @@ impl Browser {
         // The file goes down into the folder and throws paint coming up.
         let ducks = i.studio.ducks();
         let small = Emblem {
-            center: ROOT,
-            scale: 0.066 * (1. + 0.1 * ducks),
+            center: layout().root,
+            scale: layout().small * (1. + 0.1 * ducks),
             out: 1. - 0.8 * ducks,
             ..Emblem::opening(OPENED, point(0., 0.), 1.)
         };
@@ -446,7 +543,11 @@ impl Browser {
             (false, false) => small,
         }
     }
-    fn hello(&self, t: f32, cx: &mut Cx) -> Div {
+    /// `turning` is how long ago it was the other one's.
+    fn hello(&self, t: f32, turning: Option<f32>, cx: &mut Cx) -> Div {
+        let dev = self.intro.dev;
+        // What stands here comes back from the folder in the same order.
+        let t = turning.map_or(t, |u| turn::clock(dev, u));
         let rise = |from: f32| land(span(t, from, from + 0.6));
         let line = |y: f32, from: f32| {
             let part = rise(from);
@@ -456,6 +557,23 @@ impl Browser {
                 .opacity(part)
                 .when(part <= 0., |d| d.invisible())
         };
+        let (title, about, ..) = hello_words(dev);
+        let title = tr(title);
+        let title = line(352., 3.1).child(if dev {
+            div()
+                .font_family(theme::MONO)
+                .text_size(px(30.))
+                .child(turn::decoded(&title, span(t, 3.1, 3.9)))
+        } else {
+            div()
+                .text_size(px(34.))
+                .font_weight(FontWeight::BOLD)
+                .child(title)
+        });
+        let question = line(536., 3.6).child(
+            question("developer", dev)
+                .on_click(cx.listener(move |app, _, _, cx| app.intro_turn(!dev, cx))),
+        );
         div()
             .size_full()
             // A click hurries it along.
@@ -469,22 +587,17 @@ impl Browser {
                         cx.notify()
                     })),
             )
-            .child(
-                line(352., 3.1)
-                    .text_size(px(32.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("Welcome to Found")),
-            )
+            // What was there before goes first.
+            .children(turning.map(|u| turn::before(dev, u)))
+            .child(title)
             .child(
                 line(400., 3.25)
                     .text_size(px(15.))
                     .text_color(chalk(0.72))
-                    .child(tr(
-                        "Everything Finder does, for people whose folders are Git repositories.",
-                    )),
+                    .child(tr(about)),
             )
             .child(
-                line(460., 3.45).child(
+                line(456., 3.45).child(
                     row()
                         .gap(px(12.))
                         .child(
@@ -497,6 +610,7 @@ impl Browser {
                         ),
                 ),
             )
+            .child(question)
     }
     /// One thing Finder does its way and Found another, and both of them acted
     /// out next to the words.
@@ -549,10 +663,61 @@ impl Browser {
             )
             .child(line("-", ROSE, words.finder, 1. - turn))
             .child(line("+", MINT, words.found, turn));
+        let side = |mark: AnyElement, who: &'static str, text: &str, lit: f32| {
+            row()
+                .items_start()
+                .gap(px(12.))
+                .opacity(lerp(0.5, 1., lit.max(ended)))
+                .child(
+                    div()
+                        .w(px(16.))
+                        .h(px(20.))
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .child(mark),
+                )
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(chalk(0.72))
+                                .child(who),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .line_height(px(20.))
+                                .child(tr(text)),
+                        ),
+                )
+        };
+        let compared = if dev() {
+            diff
+        } else {
+            let dot = div().size(px(8.)).rounded_full().bg(rgb(0x9A9BAA));
+            let file = page(12., true);
+            col()
+                .pt(px(8.))
+                .gap(px(20.))
+                .child(side(
+                    dot.into_any_element(),
+                    "Finder",
+                    words.finder,
+                    1. - turn,
+                ))
+                .child(side(file.into_any_element(), "Found", words.found, turn))
+        };
         let scene = self.scene(step, t, cx);
         div()
             .size_full()
-            .child(column(tr(words.title)).child(diff))
+            .child(column(tr(words.title)).child(compared))
             .child(
                 stage()
                     .id("scene")
@@ -566,9 +731,9 @@ impl Browser {
                     .child(scene),
             )
     }
-    fn footer(&self, t: f32, cx: &mut Cx) -> Div {
+    fn footer(&self, t: f32, w: &mut Window, cx: &mut Cx) -> Div {
         let (step, alone) = (self.intro.step, self.intro.alone);
-        let place = at(0., HEIGHT - 60., WIDTH, 32.);
+        let place = at(0., layout().footer, WIDTH, 32.);
         if step == HELLO {
             return place.invisible();
         }
@@ -582,7 +747,7 @@ impl Browser {
         let next = match step {
             PROJECTS if !search.on && !search.done => "Scan for Projects",
             PROJECTS if alone => "Done",
-            PROJECTS => "Open Found",
+            _ if self.intro.further(1).is_none() => "Open Found",
             _ => "Continue",
         };
         let other = match step {
@@ -592,20 +757,43 @@ impl Browser {
             _ if step < THEME => Some("Skip to Setup"),
             _ => None,
         };
+        // Developers see at the side how far they are.
+        let steps = &self.intro.steps()[1..];
+        let dots = steps.iter().filter(|_| !dev()).map(|n| {
+            let on = theme::distance(("dot", *n), f32::from(*n == step), w);
+            div()
+                .h(px(6.))
+                .w(px(lerp(6., 20., on)))
+                .rounded_full()
+                .bg(chalk(lerp(0.28, 0.9, on)))
+        });
+        let dots: Vec<_> = dots.collect();
         place
             .opacity(part)
+            .child(
+                row()
+                    .absolute()
+                    .inset_0()
+                    .justify_center()
+                    .gap(px(7.))
+                    .children(dots),
+            )
             .when(!alone, |d| {
                 d.child(
-                    row().absolute().left(px(MARGIN - 14.)).top_0().child(
-                        pill("back", tr("Back"), false)
-                            .on_click(cx.listener(|app, _, _, cx| app.intro_back(cx))),
-                    ),
+                    row()
+                        .absolute()
+                        .left(px(layout().margin - 14.))
+                        .top_0()
+                        .child(
+                            pill("back", tr("Back"), false)
+                                .on_click(cx.listener(|app, _, _, cx| app.intro_back(cx))),
+                        ),
                 )
             })
             .child(
                 row()
                     .absolute()
-                    .right(px(WIDTH - STAGE.right()))
+                    .right(px(WIDTH - layout().stage.x - STAGE.width))
                     .top_0()
                     .gap(px(10.))
                     .children(other.map(|title| {
@@ -629,31 +817,84 @@ impl Browser {
             )
     }
 }
+/// The title, what it says under it, and what leads to the other one.
+fn hello_words(dev: bool) -> (&'static str, &'static str, &'static str, &'static str) {
+    if dev {
+        (
+            "Hello, dev",
+            "Everything Finder does, plus your repositories, branches and worktrees.",
+            "Not a developer?",
+            "Go back",
+        )
+    } else {
+        (
+            "Welcome to Found",
+            "It does what Finder does, plus the things you kept wishing it did.",
+            "Are you a developer?",
+            "Click here",
+        )
+    }
+}
+/// What leads to the other one, for the one it is in.
+fn question(id: &'static str, dev: bool) -> Stateful<Div> {
+    let (.., ask, answer) = hello_words(dev);
+    row()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(format!("{} {}", tr(ask), tr(answer)))
+        .h(px(34.))
+        .pl(px(12.))
+        .pr(px(14.))
+        .gap(px(9.))
+        .rounded(corner(17., 7.))
+        .border_1()
+        .border_color(chalk(0.16))
+        .text_size(px(13.))
+        .hover(|s| s.bg(chalk(0.08)).border_color(chalk(0.3)))
+        .active(|s| s.bg(chalk(0.13)))
+        .when(!dev, |d| {
+            d.child(
+                div()
+                    .font_family(theme::MONO)
+                    .text_size(px(12.))
+                    .text_color(rgb(MINT))
+                    .child("</>"),
+            )
+        })
+        .child(div().text_color(chalk(0.72)).child(tr(ask)))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(tr(answer)))
+}
 /// The words at the left.
 fn column(title: impl IntoElement) -> Div {
     col()
         .absolute()
-        .left(px(MARGIN))
-        .top(px(STAGE.origin.y + 14.))
+        .left(px(layout().margin))
+        .top(px(layout().top))
         .w(px(COLUMN))
-        .gap(px(14.))
+        .gap(px(if dev() { 14. } else { 12. }))
         .child(
             div()
-                .text_size(px(24.))
-                .line_height(px(29.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .map(|d| match dev() {
+                    true => d
+                        .text_size(px(24.))
+                        .line_height(px(29.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                    false => d
+                        .text_size(px(27.))
+                        .line_height(px(32.))
+                        .font_weight(FontWeight::BOLD),
+                })
                 .child(title),
         )
 }
 fn stage() -> Div {
-    at(
-        STAGE.origin.x,
-        STAGE.origin.y,
-        STAGE.size.width,
-        STAGE.size.height,
-    )
+    let Point { x, y } = layout().stage;
+    at(x, y, STAGE.width, STAGE.height)
 }
 fn pill(id: &'static str, label: String, main: bool) -> Stateful<Div> {
+    let Colors {
+        paper, shade, ink, ..
+    } = *colors();
     row()
         .id(id)
         .role(Role::Button)
@@ -662,16 +903,16 @@ fn pill(id: &'static str, label: String, main: bool) -> Stateful<Div> {
         .px(px(if main { 18. } else { 14. }))
         .flex_shrink_0()
         .justify_center()
-        .rounded(px(7.))
+        .rounded(corner(16., 7.))
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .when_else(
             main,
             |d| {
-                d.bg(rgb(PAPER))
-                    .text_color(rgb(DEEP))
+                d.bg(rgb(paper))
+                    .text_color(rgb(ink))
                     .hover(|s| s.bg(rgb(0xFFFFFF)))
-                    .active(|s| s.bg(rgb(SHADE)))
+                    .active(|s| s.bg(rgb(shade)))
             },
             |d| {
                 d.text_color(chalk(0.8))
@@ -685,6 +926,12 @@ fn pill(id: &'static str, label: String, main: bool) -> Stateful<Div> {
 fn each_step_ends_and_says_something_in_spanish() {
     assert_eq!(scenes::WORDS.len(), THEME - 1);
     let spanish = include_str!("es.strings");
+    for dev in [false, true] {
+        let (a, b, c, d) = hello_words(dev);
+        for text in [a, b, c, d] {
+            assert!(spanish.contains(&format!("\"{text}\" = ")), "{text}");
+        }
+    }
     for name in rail::NAMES {
         assert!(spanish.contains(&format!("\"{name}\" = ")), "{name}");
     }
@@ -708,4 +955,30 @@ fn a_click_hurries_the_welcome_and_nothing_after_it() {
         intro.hurry();
         assert!(intro.since.elapsed().as_secs_f32() < 1., "{step}");
     }
+}
+#[::core::prelude::v1::test]
+fn only_developers_get_the_steps_about_projects() {
+    let walk = |dev: bool| {
+        let mut intro = Intro {
+            dev,
+            ..Default::default()
+        };
+        let mut all = vec![HELLO];
+        while let Some(next) = intro.further(1) {
+            intro.step = next;
+            all.push(next)
+        }
+        for back in all.iter().rev().skip(1) {
+            assert_eq!(intro.further(-1), Some(*back));
+            intro.step = *back
+        }
+        assert_eq!(intro.further(-1), None);
+        all
+    };
+    assert_eq!(walk(true), (0..STEPS).collect::<Vec<_>>());
+    let usual = walk(false);
+    for step in [TREES, 6, PROJECTS] {
+        assert!(!usual.contains(&step))
+    }
+    assert_eq!(usual.last(), Some(&ACCESS));
 }

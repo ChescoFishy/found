@@ -1276,7 +1276,6 @@
 "To Push" = "Por enviar";
 "To Pull" = "Por recibir";
 
-"Everything Finder does, for people whose folders are Git repositories." = "Todo lo que hace Finder, para quienes tienen repositorios de Git en sus carpetas.";
 "Two panes" = "Dos paneles";
 "Cut and paste" = "Cortar y pegar";
 "History map" = "Mapa del historial";
@@ -1309,3 +1308,13 @@
 "Your projects will be listed here" = "Aquí aparecerán tus proyectos";
 "All of them go into Projects" = "Todos van a Proyectos";
 "%d of %d go into Projects" = "%d de %d van a Proyectos";
+"It does what Finder does, plus the things you kept wishing it did." = "Hace lo que hace Finder, y también lo que siempre quisiste que hiciera.";
+"This lets Found read protected files across your Mac, including Mail and Messages." = "Permite a Found leer archivos protegidos de tu Mac, incluidos los de Mail y Mensajes.";
+"Optional. You can still use Found without it." = "Es opcional. Puedes usar Found sin este permiso.";
+"Hello, dev" = "Hola, dev";
+"Everything Finder does, plus your repositories, branches and worktrees." = "Todo lo que hace Finder, y también tus repositorios, ramas y árboles de trabajo.";
+"Are you a developer?" = "¿Eres developer?";
+"Click here" = "Haz clic aquí";
+"Not a developer?" = "¿No eres developer?";
+"Go back" = "Volver";
+"Introduction for developers" = "Presentación para developers";
