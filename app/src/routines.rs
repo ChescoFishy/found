@@ -896,7 +896,14 @@ fn pane_affected(p: &Pane, moved: &operations::Pairs) -> bool {
     if moved.is_empty() {
         return false;
     }
-    if !p.query.is_empty() {
+    if p.find.projects {
+        return moved.iter().any(|(from, to)| {
+            p.rows
+                .iter()
+                .any(|e| e.path.starts_with(from) || e.path.starts_with(to))
+        });
+    }
+    if p.searching() {
         let root = if p.find.ways()[0] {
             home()
         } else {

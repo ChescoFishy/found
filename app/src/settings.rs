@@ -781,7 +781,7 @@ impl Browser {
             let p = &mut self.panes[i];
             let before = p.opts;
             let mut next = self.settings.get(p.base());
-            if !p.query.is_empty() {
+            if p.searching() {
                 next.mode = 1
             }
             let turned = before.mode != next.mode;
@@ -801,7 +801,7 @@ impl Browser {
                 p.expanded.clear();
                 p.reveal = true;
             }
-            if reordered && !p.query.is_empty() && p.hidden == next_hidden {
+            if reordered && p.searching() && p.hidden == next_hidden {
                 self.resort(i, next, cx)
             } else if reordered || turned || other {
                 if whole && !other {
@@ -905,7 +905,7 @@ impl Browser {
             return;
         }
         let scale = (1. + e.delta).clamp(0.5, 2.0);
-        let icons = self.pane().opts.mode == 0 && self.pane().query.is_empty();
+        let icons = self.pane().opts.mode == 0 && !self.pane().searching();
         if icons {
             let prev = match self.pinch {
                 Some((true, v)) if e.phase != TouchPhase::Started => v,
@@ -1035,7 +1035,7 @@ impl Browser {
             }
             _ => {
                 let p = self.pane();
-                let icons = p.opts.mode == 0 && p.query.is_empty();
+                let icons = p.opts.mode == 0 && !p.searching();
                 if !icons && matches!(cmd, "Larger Icons" | "Smaller Icons" | "Actual Size") {
                     let z = self.settings.zoom;
                     self.settings.zoom = match cmd {

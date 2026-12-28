@@ -136,7 +136,7 @@ impl Browser {
             m.command(self, "Go to Copied Path");
         }
         m.commands(self, &["Copy Path", "Open in Terminal"]).rule();
-        if self.in_repo() {
+        if !self.pane().find.projects && self.in_repo() {
             m.sub(tr("Git"), |m| {
                 m.commands(
                     self,
@@ -239,7 +239,10 @@ impl Browser {
                 }
             });
         }
-        if !self.pane().query.is_empty() {
+        if self.pane().find.projects && paths.len() == 1 {
+            m.sub(tr("Git"), |m| self.tree_choices(m, &paths[0]));
+        }
+        if self.pane().searching() {
             m.command(self, "Show in Its Folder");
         }
         if archives {
@@ -282,7 +285,7 @@ impl Browser {
         if folders > 0 {
             m.command(self, "Add to Sidebar");
         }
-        if self.in_repo() {
+        if !self.pane().find.projects && self.in_repo() {
             m.sub(tr("Git"), |m| {
                 m.commands(
                     self,

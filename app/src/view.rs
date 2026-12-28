@@ -435,7 +435,13 @@ impl Render for Browser {
                 self.clear_inspector(i, cx)
             }
         }
-        if self.titled != *self.pane().base() {
+        if self.pane().find.projects {
+            if !self.titled.as_os_str().is_empty() {
+                self.titled.clear();
+                w.set_window_title(&tr("Projects"));
+                w.set_document_path(None);
+            }
+        } else if self.titled != *self.pane().base() {
             self.titled = self.pane().base().to_owned();
             w.set_window_title(&name(&self.titled));
             w.set_document_path(Some(&self.titled))
@@ -745,7 +751,7 @@ impl Browser {
         let edge = self.side_width() + widths[..=self.active].iter().sum::<f32>();
         let slider = self.shows_bar(self.active)
             && self.pane().opts.mode == 0
-            && self.pane().query.is_empty()
+            && !self.pane().searching()
             && widths[self.active] >= 400.;
         let width = f32::from(w.viewport_size().width);
         let right = width - edge + if slider { 60. } else { 8. };

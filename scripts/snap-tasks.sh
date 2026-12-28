@@ -218,6 +218,22 @@ FOUND_SNAP_RUNS=1 task "a build that fails says so" $orbit menu:Build key:cmd-a 
 FOUND_SNAP_RUNS=1 task "commands follow a renamed project" Projects select:orbit menu:Run key:cmd-a \
     "type:sleep 20" key:enter wait:200 select:orbit key:enter key:cmd-a type:orbit2 key:enter wait:500 \
     select:orbit2 menu:Run wait:900 'expect:panel ""' offered:Stop
+task "projects open in the pane and remember the filter" Documents --git wait:1500 \
+    run:Projects wait:350 'expect:of 5' 'expect:panel "Find"' type:feature wait:400 'expect:of 1' \
+    key:enter wait:350 'expect:* "Projects/orbit"' key:cmd-[ wait:350 'expect:query "feature"' \
+    key:cmd-[ wait:300 'expect:* "Documents" of 10' 'expect:query ""'
+task "projects can go back while filtering" Documents --git wait:1500 \
+    run:Projects type:feature wait:400 key:cmd-[ wait:350 'expect:* "Documents" of 10' 'expect:panel ""'
+task "projects move with their section and independently" Documents --git wait:1500 \
+    drag:45,391,55,268 wait:350 drag:65,376,54,293 wait:350 click:58,293 wait:500 \
+    'expect:* "Projects/orbit"'
+task "projects use the selected checkout for Git" Documents --git wait:1500 \
+    run:Projects 'offered:!Open in Editor' type:feature wait:400 key:down 'offered:Open in Editor' \
+    'offered:!Stage Selection' 'menu:Git Changes' 'expect:panel "Git Changes"'
+task "a click beside Git closes it but keeps a message" $orbit --git wait:1500 \
+    "run:Git Changes" wait:300 click:500,400 wait:200 'expect:panel "Git Changes"' click:1000,500 wait:200 \
+    'expect:panel ""' "run:Git History" wait:300 click:1000,500 wait:200 'expect:panel ""' \
+    "run:Commit Staged…" wait:300 click:1000,500 wait:200 'expect:panel "Git Form"'
 task "only what changed and back" $orbit --git wait:1500 wait:300 "run:Show Only Changes" wait:500 \
     key:cmd-a 'expect:chosen 4' "run:Show Only Changes" wait:500 key:cmd-a 'expect:chosen 15'
 task "find what changed" $orbit --git wait:1500 wait:300 key:cmd-f 'type:git:changed lib' wait:600 \

@@ -457,10 +457,28 @@ impl Browser {
         let named = paths::told_apart(&named).into_iter();
         let tabs = named.zip(&folders).enumerate().map(|(i, (named, path))| {
             let on = self.tabs.index == i;
+            let projects = if on {
+                self.pane().find.projects
+            } else {
+                let tab = &self.tabs.open[i];
+                tab.panes[tab.active]
+                    .here
+                    .as_ref()
+                    .is_some_and(|s| s.projects)
+            };
+            let named = if projects {
+                (tr("Projects"), None)
+            } else {
+                named
+            };
             let own = named.0.len();
             let title = paths::titled(named.0, named.1);
             let ink = if on { t.ink } else { t.soft };
-            let symbol_of = customize::tab_symbol(path);
+            let symbol_of = if projects {
+                "arrow.triangle.branch"
+            } else {
+                customize::tab_symbol(path)
+            };
             let lit = if self.front { accent } else { t.faint };
             drag::target(row().id(("tab", i)), path.to_owned(), cx)
                 .group("tab")
@@ -551,7 +569,11 @@ impl Browser {
                             title.into_any_element()
                         }),
                 )
-                .tooltip(tip(paths::short(path)))
+                .tooltip(tip(if projects {
+                    tr("Projects")
+                } else {
+                    paths::short(path)
+                }))
                 .when(style == TabStyle::Flat, |d| {
                     d.child(
                         row()

@@ -444,6 +444,10 @@ impl Browser {
             "Hide Others" => cx.hide_other_apps(),
             "Show All" => cx.unhide_other_apps(),
             "About Found" => self.panel = cmd,
+            "Back" if p.find.projects => {
+                self.leave_field(w, cx);
+                self.end_search(cx);
+            }
             "Back" => self.step(false, cx),
             "Forward" => self.step(true, cx),
             // In columns that is the one before.
@@ -539,7 +543,7 @@ impl Browser {
         if self.slider_key(k, cx) {
             return;
         }
-        if key == "escape" && !self.pane().query.is_empty() {
+        if key == "escape" && self.pane().searching() {
             return self.end_search(cx);
         }
         if self.is_typing() && !m.modified() {

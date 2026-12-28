@@ -343,7 +343,7 @@ impl Browser {
                 let (into, beside) = match one {
                     Some(e) if e.is_folder() => (e.path.clone(), None),
                     // The folder that was just copied is not where it goes.
-                    _ if p.query.is_empty() => (pasted, Some(folder)),
+                    _ if !p.searching() => (pasted, Some(folder)),
                     _ => (folder, None),
                 };
                 return self.paste(into, beside, cmd == "Move Item Here", cx);

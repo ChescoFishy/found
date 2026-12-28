@@ -43,6 +43,8 @@ impl Selection {
     }
 }
 #[derive(Clone)]
+struct ProjectDrag(PathBuf, String);
+#[derive(Clone)]
 pub(super) struct Shortcut(pub Selection, pub String);
 impl Render for Shortcut {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -59,6 +61,9 @@ impl Render for Shortcut {
     }
 }
 impl Layout {
+    pub(crate) fn side_size(&self, side: &theme::Side) -> f32 {
+        side.size + 2. * f32::from(self.size)
+    }
     pub(super) fn icons(&self, side: &theme::Side) -> Icons {
         match self.style {
             IconStyle::Theme => side.icons,
@@ -331,7 +336,7 @@ impl Browser {
             cx.new(|_| drag.clone())
         });
         // Most Used fills itself; only the section as a whole can move.
-        let fixed = selection.section == MOST_USED;
+        let fixed = matches!(selection.section, MOST_USED | PROJECTS);
         cell.drag_over::<Shortcut>(move |s, d, _, _| {
             if fixed && d.0.path.is_some() {
                 return s;
@@ -391,6 +396,76 @@ impl Browser {
         .w(px(self.settings.layout.icon_width(side)))
         .flex_shrink_0()
     }
+    fn place_cell(
+        &self,
+        id: impl Into<ElementId>,
+        place: &Place,
+        title: String,
+        height: f32,
+        chosen: bool,
+    ) -> Stateful<Div> {
+        let t = look();
+        let side = &t.theme.side;
+        let size = self.settings.layout.side_size(side);
+        let ink = if chosen { t.side_chosen } else { t.side_ink };
+        row()
+            .id(id)
+            .role(Role::ListItem)
+            .aria_label(title.clone())
+            .aria_selected(chosen)
+            .group("place")
+            .relative()
+            .h(px(height))
+            .flex_shrink_0()
+            .px(px(10.))
+            .gap(px(if t.theme.chrome.large_places { 8. } else { 6. }))
+            .text_size(px(size))
+            .font_weight(side.weight)
+            .text_color(ink)
+            .when(chosen, |d| d.child(sidebar_selection()))
+            .child(self.sidebar_icon(place, chosen).relative())
+    }
+    pub(crate) fn project_cell(
+        &self,
+        id: impl Into<ElementId>,
+        icon: &str,
+        title: String,
+        height: f32,
+        chosen: bool,
+    ) -> Stateful<Div> {
+        let place = Place {
+            icon: icon.into(),
+            ..Default::default()
+        };
+        let hover = look().hover;
+        self.place_cell(id, &place, title.clone(), height, chosen)
+            .rounded(sidebar_corner())
+            .when(!chosen, |d| d.hover(move |s| s.bg(hover)))
+            .child(div().relative().flex_1().min_w_0().truncate().child(title))
+    }
+    pub(crate) fn project_drop(
+        &self,
+        cell: Stateful<Div>,
+        before: Option<PathBuf>,
+        title: String,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let accent = look().accent;
+        let cell = if let Some(id) = &before {
+            cell.on_drag(ProjectDrag(id.clone(), title), |drag, _, _, cx| {
+                cx.new(|_| Shortcut(Selection::header(PROJECTS), drag.1.clone()))
+            })
+        } else {
+            cell
+        };
+        cell.drag_over::<ProjectDrag>(move |s, _, _, _| {
+            s.border_t_2().rounded_none().border_color(accent)
+        })
+        .on_drop(cx.listener(move |app, drag: &ProjectDrag, _, cx| {
+            cx.stop_propagation();
+            app.move_project(&drag.0, before.as_deref(), cx);
+        }))
+    }
     fn sidebar_row(
         &self,
         id: u64,
@@ -406,7 +481,7 @@ impl Browser {
         let disks = &self.custom.disks;
         let title = place.title(disks);
         let path = place.path.clone();
-        let chosen = path == self.pane().base();
+        let chosen = !self.pane().find.projects && path == self.pane().base();
         let naming = self.is_naming(&selection, false);
         let ink = if chosen { t.side_chosen } else { t.side_ink };
         let (menu, tab, eject) = (selection.clone(), path.clone(), path.clone());
@@ -429,23 +504,15 @@ impl Browser {
             edges * 2. + icon + 8. * 2. + words + eject <= self.full_side_width()
         };
         let free = free.filter(|free| !naming && fits(free));
-        let cell = row()
-            .id(SharedString::from(format!("{id}-{}", path.display())))
-            .role(Role::ListItem)
-            .aria_label(title.clone())
-            .aria_selected(chosen)
+        let cell = self
+            .place_cell(
+                SharedString::from(format!("{id}-{}", path.display())),
+                place,
+                title.clone(),
+                height,
+                chosen,
+            )
             .when_some(available, |d, words| d.aria_description(words))
-            .group("place")
-            .relative()
-            .h(px(height))
-            .flex_shrink_0()
-            .px(px(10.))
-            .gap(px(if t.theme.chrome.large_places { 8. } else { 6. }))
-            .text_size(px(size))
-            .font_weight(side.weight)
-            .text_color(ink)
-            .when(chosen, |d| d.child(sidebar_selection()))
-            .child(self.sidebar_icon(place, chosen).relative())
             .child(if naming {
                 self.name_field()
             } else {
@@ -519,7 +586,7 @@ impl Browser {
     }
     /// Folders from outside dropped here get a shortcut in this section.
     fn pins(&self, cell: Stateful<Div>, id: u64, cx: &mut Cx) -> Stateful<Div> {
-        if id == MOST_USED {
+        if matches!(id, MOST_USED | PROJECTS) {
             return cell;
         }
         let accent = look().accent;
@@ -613,12 +680,29 @@ impl Browser {
             .gap(px(4.))
             .text_size(px(theme::heading_size(side.header)))
             .font_weight(side.header_weight)
-            .text_color(t.side_soft)
+            .text_color(if id == PROJECTS && self.pane().find.projects {
+                t.accent_text
+            } else {
+                t.side_soft
+            })
             .child(if naming {
                 self.name_field()
             } else {
                 let title = theme::heading(title, t.theme.details);
-                div().flex_1().min_w_0().truncate().child(title)
+                div().flex_1().min_w_0().truncate().child(
+                    div().id("section-title").truncate().child(title).when(
+                        id == PROJECTS && !s.collapsed,
+                        |d| {
+                            d.role(Role::Button)
+                                .aria_label(tr("Projects…"))
+                                .on_click(cx.listener(|app, _, w, cx| {
+                                    cx.stop_propagation();
+                                    app.leave_field(w, cx);
+                                    app.run("Projects", w, cx)
+                                }))
+                        },
+                    ),
+                )
             })
             .when(!naming, |d| {
                 let arrow = if s.collapsed {
@@ -668,9 +752,7 @@ impl Browser {
             .overflow_y_scroll()
             .px(px(if t.theme.compact { 8. } else { 10. }))
             .pb(px(12.));
-        let projects = self.project_sidebar(row_height, cx);
-        let mut first = projects.is_none();
-        list = list.children(projects);
+        let mut first = true;
         for s in l.sections.iter().filter(|s| !s.hidden) {
             let mut places = self.places_in(s);
             places.retain(|p| {
@@ -685,6 +767,10 @@ impl Browser {
             if open == 0. {
                 continue;
             }
+            if s.id == PROJECTS {
+                list = list.child(self.project_sidebar(row_height, open, cx));
+                continue;
+            }
             let height = row_height * places.len() as f32 + if s.id == MOST_USED { 0. } else { 5. };
             let mut group = col()
                 .id(("places", s.id))
@@ -697,7 +783,7 @@ impl Browser {
                         .rounded(sidebar_corner())
                         .highlight(
                             rgba(0),
-                            if p.path == self.pane().base() {
+                            if !self.pane().find.projects && p.path == self.pane().base() {
                                 rgba(0)
                             } else {
                                 t.hover
@@ -729,6 +815,25 @@ impl Browser {
             }
             list = list.child(group);
         }
+        // A section can also go below the last visible header.
+        list = list.child(
+            div()
+                .id("sections-end")
+                .min_h(px(12.))
+                .flex_1()
+                .drag_over::<Shortcut>(move |s, drag, _, _| {
+                    if drag.0.path.is_none() {
+                        s.border_t_2().border_color(accent)
+                    } else {
+                        s
+                    }
+                })
+                .on_drop(cx.listener(|app, drag: &Shortcut, _, cx| {
+                    if drag.0.path.is_none() {
+                        app.layout_edit(cx, |l| l.move_section(drag.0.section, None))
+                    }
+                })),
+        );
         col()
             .id("places")
             .role(Role::Navigation)
@@ -873,7 +978,7 @@ impl Browser {
         });
         m.sub(tr("Move To"), |m| {
             for s in &l.sections {
-                if s.id != id && s.id != MOST_USED {
+                if s.id != id && !matches!(s.id, MOST_USED | PROJECTS) {
                     let (to, path) = (s.id, path.clone());
                     m.add(s.title(), move |app, _, cx| {
                         app.layout_edit(cx, |l| l.place(vec![path], to, None))
@@ -901,7 +1006,19 @@ impl Browser {
         m.add(tr("Rename…"), move |app, w, cx| {
             app.name_place(Selection::header(id), w, cx)
         });
-        if id == MOST_USED {
+        if id == PROJECTS {
+            m.commands(
+                self,
+                &[
+                    "Projects…",
+                    "Add Scan Folder…",
+                    "Clone Repository…",
+                    "Initialize Repository…",
+                    "Developer Settings…",
+                ],
+            );
+            self.project_order_choices(m);
+        } else if id == MOST_USED {
             self.used_lines(m)
         } else {
             // The folder you are in is usually the one to keep at hand.
@@ -915,7 +1032,12 @@ impl Browser {
             });
         }
         m.rule();
-        let around: Vec<_> = l.sections.iter().map(|s| s.id).collect();
+        let around: Vec<_> = l
+            .sections
+            .iter()
+            .filter(|s| !s.hidden && (s.id != MOST_USED || !self.custom.used.is_empty()))
+            .map(|s| s.id)
+            .collect();
         if let Some(i) = around.iter().position(|s| *s == id) {
             moves(m, i, &around, move |app, before, cx| {
                 app.layout_edit(cx, |l| l.move_section(id, before))
@@ -925,7 +1047,7 @@ impl Browser {
         m.add(tr("Hide Section"), move |app, _, cx| {
             app.layout_edit(cx, |l| l.toggle(&Selection::header(id)))
         });
-        if id > LOCATIONS {
+        if custom_section(id) {
             m.add(tr("Remove Section"), move |app, _, cx| {
                 app.layout_edit(cx, |l| l.remove(&Selection::header(id)))
             });
@@ -965,7 +1087,7 @@ impl Browser {
     }
 }
 /// Changing the order without a mouse. `to` gets what it goes in front of.
-fn moves<T: Clone + 'static>(
+pub(crate) fn moves<T: Clone + 'static>(
     m: &mut Choices,
     i: usize,
     around: &[T],
@@ -1133,14 +1255,36 @@ mod tests {
         assert_eq!(order(&l, FAVORITES), ["/b", "/a", "/c"]);
     }
     #[::core::prelude::v1::test]
+    fn legacy_projects_join_the_layout_without_taking_over_a_custom_section() {
+        let mut l: Layout =
+            serde_json::from_str(r#"{"sections":[{"id":3,"label":"Personal"}]}"#).unwrap();
+        l.include_projects(true, true);
+        l.normalize();
+        assert!(!l.shows_projects());
+        assert!(l.section(PROJECTS).unwrap().collapsed);
+        assert_eq!(l.section(3).unwrap().title(), "Personal");
+        l.toggle_projects();
+        l.drop_at(&Selection::header(PROJECTS), &Selection::header(MOST_USED));
+        let mut restored: Layout =
+            serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        restored.include_projects(true, true);
+        restored.normalize();
+        assert!(restored == l);
+        restored.drop_at(
+            &Selection::place(LOCATIONS, Path::new("/")),
+            &Selection::header(PROJECTS),
+        );
+        assert!(restored == l);
+    }
+    #[::core::prelude::v1::test]
     fn sections_change_places() {
         let mut l = Layout::default();
         let ids = |l: &Layout| l.sections.iter().map(|s| s.id).collect::<Vec<_>>();
         l.move_section(FAVORITES, Some(LOCATIONS));
-        assert_eq!(ids(&l), [MOST_USED, FAVORITES, LOCATIONS]);
+        assert_eq!(ids(&l), [MOST_USED, FAVORITES, LOCATIONS, PROJECTS]);
         l.move_section(MOST_USED, None);
-        assert_eq!(ids(&l), [FAVORITES, LOCATIONS, MOST_USED]);
+        assert_eq!(ids(&l), [FAVORITES, LOCATIONS, PROJECTS, MOST_USED]);
         l.move_section(LOCATIONS, Some(FAVORITES));
-        assert_eq!(ids(&l), [LOCATIONS, FAVORITES, MOST_USED]);
+        assert_eq!(ids(&l), [LOCATIONS, FAVORITES, PROJECTS, MOST_USED]);
     }
 }

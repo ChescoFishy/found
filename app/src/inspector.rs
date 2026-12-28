@@ -260,7 +260,7 @@ fn subject(p: &Pane, chosen: &[&Entry], git: &projects::Index) -> u64 {
         (e.path.as_os_str().as_encoded_bytes(), e.changed).hash(&mut h)
     }
     match chosen {
-        [] => (p.path(), p.query.is_empty()).hash(&mut h),
+        [] => (p.path(), !p.searching()).hash(&mut h),
         // Git can hear of a change after the file was read.
         [e] => git.code(&e.path).hash(&mut h),
         _ => {}
@@ -329,7 +329,7 @@ impl Browser {
             .collect();
         let date = |ms| platform::date(ms, dates).to_string();
         // Without a selection it is about the folder on show.
-        let here = chosen.is_empty() && p.query.is_empty() && p.error.is_none();
+        let here = chosen.is_empty() && !p.searching() && p.error.is_none();
         let here = here.then(|| p.path().to_owned());
         let mut folder = here.is_some();
         match chosen[..] {

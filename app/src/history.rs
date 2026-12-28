@@ -125,6 +125,7 @@ pub struct Seen {
     pub folder: PathBuf,
     query: String,
     find: [bool; 3],
+    pub projects: bool,
     /// How the folder was before that search.
     under: Option<Arc<Seen>>,
 }
@@ -171,15 +172,17 @@ impl Pane {
             folder: self.path().to_owned(),
             query: self.query.clone(),
             find: self.find.ways(),
+            projects: self.find.projects,
             under: self.find.before(),
         })
     }
     /// Before the folder is read: what has to be known for that. `mode` is how
     /// the folder is shown now.
     pub fn come_back(&mut self, seen: Arc<Seen>, mode: usize) {
-        if !seen.query.is_empty() {
+        if seen.projects || !seen.query.is_empty() {
             self.query = seen.query.clone();
             self.find = search::Find::again(seen.find, seen.under.clone());
+            self.find.projects = seen.projects;
             self.selected.clear();
         } else if mode == 2 && !seen.columns.is_empty() {
             let columns = seen.columns.iter().cloned();

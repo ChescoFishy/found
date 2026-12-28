@@ -1,14 +1,15 @@
-//! What there is to set: seven pages in a window of their own, and the view
+//! What there is to set: pages in a window of their own, and the view
 //! options of one folder over its bar.
 use super::*;
 use locale::trf;
 use view::{button, col, row, symbol};
 
-pub const PAGES: [(&str, &str); 7] = [
+pub const PAGES: [(&str, &str); 8] = [
     ("General", "gearshape"),
     ("Views", "square.grid.2x2"),
     ("Files", "doc"),
     ("Sidebar", "sidebar.leading"),
+    ("Git", "arrow.triangle.branch"),
     ("Routines", "wand.and.stars"),
     ("Shortcuts", "keyboard"),
     ("Themes", "paintpalette"),
@@ -119,6 +120,7 @@ impl Browser {
             "Views" => self.views_page(cx).into_any_element(),
             "Files" => self.files_page(cx).into_any_element(),
             "Sidebar" => self.sidebar_editor(cx).into_any_element(),
+            "Git" => self.git_settings(cx).into_any_element(),
             "Routines" => self.routines_page(cx).into_any_element(),
             "Shortcuts" => self.shortcuts_page(w, cx).into_any_element(),
             _ => self.theme_picker(cx).into_any_element(),
@@ -884,6 +886,15 @@ impl Browser {
             return;
         }
         match cmd {
+            "Developer Apps"
+            | "Developer Folders"
+            | "Show Hidden Projects"
+            | "Add Scan Folder"
+            | "Git Apply"
+                if self.page == Some("Git") =>
+            {
+                self.project_action(cmd, w, cx);
+            }
             "Ask to Reset" | "Reset Sidebar" if self.page == Some("Sidebar") => {
                 self.leave_field(w, cx);
                 self.customize(cmd, w, cx);

@@ -8,11 +8,17 @@ use view::{col, row, symbol};
 mod editor;
 mod places;
 mod toolbar;
-pub use places::{sidebar_corner, sidebar_selection};
+pub(crate) use places::moves;
+use places::{sidebar_corner, sidebar_selection};
 
 const FAVORITES: u64 = 0;
 const MOST_USED: u64 = 1;
 const LOCATIONS: u64 = 2;
+// Earlier versions assigned 3 and up to user-created sections.
+const PROJECTS: u64 = u64::MAX;
+fn custom_section(id: u64) -> bool {
+    id > LOCATIONS && id != PROJECTS
+}
 const COUNTS: [usize; 5] = [3, 5, 8, 10, 15];
 /// Folders asked about each time Found comes to the front. A slow disk behind
 /// one of them should not hold up hundreds.
@@ -142,6 +148,7 @@ impl Section {
                 FAVORITES => "Favorites",
                 MOST_USED => "Most Used",
                 LOCATIONS => "Locations",
+                PROJECTS => "Projects",
                 _ => "New Section",
             })
         } else {
@@ -200,6 +207,7 @@ impl Default for Layout {
                 Section::new(FAVORITES, places),
                 Section::new(MOST_USED, vec![]),
                 Section::new(LOCATIONS, vec![trash()]),
+                Section::new(PROJECTS, vec![]),
             ],
             excluded: Default::default(),
             visits: Default::default(),
@@ -212,6 +220,26 @@ impl Default for Layout {
     }
 }
 impl Layout {
+    // Import the old standalone section only once. The layout owns it from then on.
+    pub fn include_projects(&mut self, hidden: bool, collapsed: bool) -> bool {
+        if self.section(PROJECTS).is_none() {
+            self.sections.push(Section {
+                hidden,
+                collapsed,
+                ..Section::new(PROJECTS, vec![])
+            });
+            return true;
+        }
+        false
+    }
+    pub fn shows_projects(&self) -> bool {
+        self.section(PROJECTS).is_some_and(|s| !s.hidden)
+    }
+    pub fn toggle_projects(&mut self) {
+        if let Some(s) = self.section_mut(PROJECTS) {
+            s.hidden ^= true;
+        }
+    }
     /// Put right what an older version or someone's own editing left out. Other
     /// code relies on these sections being there.
     pub fn normalize(&mut self) {
@@ -238,6 +266,7 @@ impl Layout {
                 }
             }
         }
+        self.include_projects(false, false);
         self.size = self.size.clamp(-1, 1);
         self.spacing = self.spacing.clamp(-1, 1);
         if !COUNTS.contains(&self.count) {
@@ -270,7 +299,7 @@ impl Layout {
         })
     }
     fn place(&mut self, paths: Vec<PathBuf>, section: u64, before: Option<&Path>) {
-        if section == MOST_USED || self.section(section).is_none() {
+        if matches!(section, MOST_USED | PROJECTS) || self.section(section).is_none() {
             return;
         }
         let mut placed = HashSet::new();
@@ -686,7 +715,7 @@ mod tests {
         )
         .unwrap();
         l.normalize();
-        assert_eq!(l.sections.len(), 4);
+        assert_eq!(l.sections.len(), 5);
         assert_eq!(l.section(7).unwrap().items.len(), 1);
         assert!(l.item(Path::new("/")).is_some() && l.item(&trash()).is_some());
         assert_eq!((l.size, l.count), (1, 5));

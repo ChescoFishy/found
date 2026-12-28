@@ -5,104 +5,6 @@ use std::borrow::Cow;
 use theme::look;
 use view::*;
 
-#[derive(Clone)]
-pub(super) enum ProjectRow {
-    Header {
-        repo_idx: usize,
-        pinned: bool,
-        title: SharedString,
-        details: SharedString,
-        add_root: Option<PathBuf>,
-    },
-    Tree {
-        repo_idx: usize,
-        tree_idx: usize,
-    },
-    Cleaned {
-        cleaned_idx: usize,
-        record: Arc<clean::Record>,
-    },
-    Empty(SharedString),
-    Issue(SharedString),
-}
-
-pub(super) struct SheetCache {
-    index: Arc<Index>,
-    version: u64,
-    query: String,
-    rows: Arc<Vec<ProjectRow>>,
-    list: ListState,
-}
-
-fn build_project_rows(index: &Index, query: &str) -> Vec<ProjectRow> {
-    let p = &index.prefs;
-    let words: Vec<&str> = query.split_whitespace().collect();
-    let mut rows = Vec::new();
-    let mut any = false;
-    for (repo_idx, r) in index.repos.iter().enumerate() {
-        if p.excluded.contains(&r.id) {
-            continue;
-        }
-        let matching_trees: Vec<usize> = r
-            .trees
-            .iter()
-            .enumerate()
-            .filter(|(_, tree)| matches_filter_words(p, r, tree, &words))
-            .map(|(ti, _)| ti)
-            .collect();
-        if matching_trees.is_empty() {
-            continue;
-        }
-        any = true;
-        let details: SharedString = [p.group(r), r.language, &activity(r.last)]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("   ·   ")
-            .into();
-        let add_root = r
-            .trees
-            .iter()
-            .find(|t| t.available())
-            .map(|t| t.root.clone());
-        rows.push(ProjectRow::Header {
-            repo_idx,
-            pinned: index.is_pinned(&r.id),
-            title: p.title(r).into(),
-            details,
-            add_root,
-        });
-        for tree_idx in matching_trees {
-            rows.push(ProjectRow::Tree { repo_idx, tree_idx });
-        }
-    }
-    for (cleaned_idx, record) in index.clean.missing(index).enumerate() {
-        if record.matches(query) {
-            any = true;
-            rows.push(ProjectRow::Cleaned {
-                cleaned_idx,
-                record: record.clone(),
-            });
-        }
-    }
-    if !any {
-        rows.push(ProjectRow::Empty(
-            tr(if index.scanning {
-                "Scanning…"
-            } else if query.is_empty() {
-                "Add a folder containing repositories, or clone a project."
-            } else {
-                "No matching projects"
-            })
-            .into(),
-        ));
-    }
-    if let Some(issue) = &index.issue {
-        rows.push(ProjectRow::Issue(issue.clone().into()));
-    }
-    rows
-}
-
 #[allow(clippy::ptr_arg)]
 fn shared_code(code: &Cow<'static, str>) -> SharedString {
     match code {
@@ -118,16 +20,6 @@ pub(super) fn tool(
     action: impl Fn(&mut Browser, &mut Window, &mut Cx) + 'static,
     cx: &mut Cx,
 ) -> Stateful<Div> {
-    tool_tinted(id, icon, label, look().accent_text, action, cx)
-}
-fn tool_tinted(
-    id: impl Into<SharedString>,
-    icon: &str,
-    label: String,
-    color: Rgba,
-    action: impl Fn(&mut Browser, &mut Window, &mut Cx) + 'static,
-    cx: &mut Cx,
-) -> Stateful<Div> {
     let t = look();
     let hover = t.hover;
     row()
@@ -139,7 +31,7 @@ fn tool_tinted(
         .flex_shrink_0()
         .rounded(theme::round(5.))
         .hover(move |s| s.bg(hover))
-        .child(symbol(icon, 12., color))
+        .child(symbol(icon, 12., t.accent_text))
         .tooltip(tip(label))
         .on_click(cx.listener(move |app, _, w, cx| {
             cx.stop_propagation();
@@ -178,13 +70,6 @@ pub(super) fn toggle(
             action(a, cx);
             cx.notify()
         }))
-}
-fn matches_filter(p: &Preferences, r: &Repo, t: &Tree, q: &str) -> bool {
-    if q.is_empty() {
-        return true;
-    }
-    let words: Vec<&str> = q.split_whitespace().collect();
-    matches_filter_words(p, r, t, &words)
 }
 fn matches_filter_words(p: &Preferences, r: &Repo, t: &Tree, words: &[&str]) -> bool {
     if words.is_empty() {
@@ -225,305 +110,364 @@ pub(super) fn activity(last: Option<u64>) -> String {
     }
 }
 
+impl Index {
+    // Read real directory entries off the UI thread so all file commands
+    // operate on the checkout path, even when a project has a display alias.
+    pub fn entries(&self, query: &str, stop: &archive::Stop) -> Vec<Entry> {
+        let query = query.to_lowercase();
+        let words: Vec<_> = query.split_whitespace().collect();
+        let mut rows = Vec::new();
+        for repo in self.listed() {
+            for tree in &repo.trees {
+                if stop.is_asked() {
+                    return rows;
+                }
+                if tree.available()
+                    && matches_filter_words(&self.prefs, repo, tree, &words)
+                    && let Some(entry) = Entry::read(tree.root.clone())
+                {
+                    rows.push(entry);
+                }
+            }
+        }
+        rows
+    }
+    pub fn project_title(&self, path: &Path, include_branch: bool) -> Option<String> {
+        let (repo, tree) = self.at(path)?;
+        let title = self.prefs.title(repo);
+        Some(if include_branch {
+            format!("{title}  /  {}", tree.branch)
+        } else {
+            title
+        })
+    }
+    pub fn project_branch(&self, path: &Path) -> SharedString {
+        self.at(path)
+            .map_or_default(|(_, tree)| tree.branch.clone().into())
+    }
+    pub fn project_status(&self, path: &Path) -> SharedString {
+        self.at(path).map_or_default(|(_, tree)| {
+            if tree.summary.is_empty() {
+                tr("Clean").into()
+            } else {
+                tree.summary.clone()
+            }
+        })
+    }
+    pub fn project_detail(&self, path: &Path) -> Option<String> {
+        let (repo, _) = self.at(path)?;
+        Some(
+            [self.prefs.group(repo), repo.language, &activity(repo.last)]
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join("   ·   "),
+        )
+    }
+}
 impl Browser {
-    pub fn project_sidebar(&self, h: f32, cx: &mut Cx) -> Option<Div> {
+    pub fn projects_bar(&self, bar: Stateful<Div>, i: usize, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
         let index = &self.projects.index;
-        let p = &index.prefs;
-        if p.hidden {
-            return None;
-        }
-        let hover = t.hover;
-        let count = index.listed_count;
-        let mut block = col()
-            .flex_shrink_0()
-            .text_size(px(t.theme.side.size))
-            .text_color(t.side_ink)
-            .child(
+        let p = &self.panes[i];
+        let status = if index.scanning {
+            tr("Scanning…")
+        } else if let Some(issue) = &index.issue {
+            issue.clone()
+        } else if !p.query.is_empty() {
+            locale::count(p.rows.len())
+        } else if index.listed_count == 1 {
+            tr("1 project")
+        } else {
+            trf("%d projects", &[&index.listed_count])
+        };
+        bar.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(t.soft)
+                .child(status),
+        )
+        .when(p.room() >= 520., |d| {
+            d.child(button(tr("Add Scan Folder…"), "Add Scan Folder", cx).h(px(21.)))
+                .child(button(tr("Clone Repository…"), "Clone Repository", cx).h(px(21.)))
+        })
+        .when(p.room() < 520., |d| {
+            d.child(tool(
+                format!("project-add-{i}"),
+                "plus",
+                tr("Add Project"),
+                move |a, w, cx| {
+                    a.activate(i, cx);
+                    let mut menu = Choices::default();
+                    menu.commands(a, &["Add Scan Folder…", "Clone Repository…"]);
+                    menu.open(w, cx)
+                },
+                cx,
+            ))
+        })
+    }
+    pub fn no_projects(&self, i: usize, cx: &mut Cx) -> Div {
+        let t = look();
+        let index = &self.projects.index;
+        let filter = self.panes[i].query.to_lowercase();
+        let message = if index.scanning {
+            "Scanning…"
+        } else if filter.is_empty() {
+            "Add a folder containing repositories, or clone a project."
+        } else {
+            "No matching projects"
+        };
+        col()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .px(px(20.))
+            .text_center()
+            .child(symbol("folder", 32., t.faint))
+            .child(tr(message))
+            .when(
+                self.panes[i].room() < 520. && !index.scanning && filter.is_empty(),
+                |d| d.child(button(tr("Add Scan Folder…"), "Add Scan Folder", cx)),
+            )
+            .when(
+                index.clean.missing(index).any(|r| r.matches(&filter)),
+                |d| d.child(button(tr("Repository Cleanup…"), "Repository Cleanup", cx)),
+            )
+    }
+    pub fn git_settings(&self, cx: &mut Cx) -> settings::Form {
+        let t = look();
+        let p = &self.projects.index.prefs;
+        let mut form = settings::Form::default()
+            .section(tr("Projects"))
+            .toggle(
+                "show-projects",
+                tr("Show Projects in sidebar"),
+                self.settings.layout.shows_projects(),
+                cx,
+                |a, _, cx| a.set(cx, |s| s.layout.toggle_projects()),
+            )
+            .toggle(
+                "discover-projects",
+                tr("Discover repositories while browsing"),
+                p.discover,
+                cx,
+                |a, _, cx| a.configure(cx, |p| p.discover ^= true),
+            )
+            .toggle(
+                "git-status",
+                tr("Show Git status next to filenames"),
+                p.decorations,
+                cx,
+                |a, _, cx| a.configure(cx, |p| p.decorations ^= true),
+            )
+            .toggle(
+                "dim-ignored",
+                tr("Dim ignored files"),
+                p.dim_ignored,
+                cx,
+                |a, _, cx| a.configure(cx, |p| p.dim_ignored ^= true),
+            )
+            .section(tr("Scan folders"));
+        for (n, dir) in p.roots.iter().enumerate() {
+            let root = dir.clone();
+            form = form.item(
                 row()
-                    .h(px(h + 5.))
-                    .gap(px(3.))
-                    .child(
-                        tool_tinted(
-                            "fold-projects",
-                            if p.collapsed {
-                                "chevron.right"
-                            } else {
-                                "chevron.down"
-                            },
-                            tr("Projects"),
-                            t.side_soft,
-                            |a, _, cx| a.configure(cx, |p| p.collapsed ^= true),
-                            cx,
-                        )
-                        .aria_expanded(!p.collapsed),
-                    )
-                    .child(
-                        row()
-                            .id("all-projects")
-                            .role(Role::Button)
-                            .aria_label(tr("Projects…"))
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(5.))
-                            .text_color(t.side_soft)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(12.))
-                            .child(div().truncate().child(tr("Projects")))
-                            .child(count.to_string())
-                            .on_click(cx.listener(|app, _, w, cx| app.run("Projects", w, cx))),
-                    )
-                    .child(tool_tinted(
-                        "project-add",
-                        "plus",
-                        tr("Add Project"),
-                        t.side_soft,
-                        |app, w, cx| {
-                            let mut m = Choices::default();
-                            m.commands(
-                                app,
-                                &[
-                                    "Clone Repository…",
-                                    "Add Scan Folder…",
-                                    "Initialize Repository…",
-                                    "Developer Settings…",
-                                ],
-                            );
-                            m.open(w, cx)
-                        },
+                    .px(px(12.))
+                    .h(px(32.))
+                    .gap(px(8.))
+                    .child(symbol("folder", 13., t.accent_text))
+                    .child(div().flex_1().min_w_0().truncate().child(paths::short(dir)))
+                    .child(tool(
+                        format!("remove-scan-{n}"),
+                        "minus.circle",
+                        tr("Remove Scan Folder"),
+                        move |a, _, cx| a.configure(cx, |p| p.roots.retain(|d| d != &root)),
                         cx,
                     )),
             );
-        if p.collapsed {
-            return Some(block);
         }
-        if count == 0 && index.clean.missing(index).next().is_none() {
-            let label = tr(if index.scanning {
-                "Scanning…"
-            } else {
-                "Find Projects…"
-            });
-            return Some(
-                block.child(
-                    row()
-                        .id("browse-projects")
-                        .role(Role::Button)
-                        .aria_label(label.clone())
-                        .pl(px(10.))
-                        .h(px(h))
-                        .gap(px(6.))
-                        .rounded(customize::sidebar_corner())
-                        .hover(move |d| d.bg(hover))
-                        .child(symbol("folder.badge.plus", 14., t.side_icon))
-                        .child(div().truncate().child(label))
-                        .on_click(cx.listener(|a, _, w, cx| a.run("Projects", w, cx))),
-                ),
+        form = form.item(row().px(px(12.)).py(px(7.)).gap(px(8.)).flex_wrap()
+            .child(button(tr("Add Scan Folder…"), "Add Scan Folder", cx))
+            .when(!p.excluded.is_empty(), |d| d.child(button(tr("Show Hidden Projects"), "Show Hidden Projects", cx))))
+            .note(tr("Found also remembers repositories you visit. Removing a scan folder keeps known projects."));
+        form = form.gap();
+        for (cmd, a, b) in [
+            (
+                "Developer Folders",
+                paths::short(&p.projects),
+                paths::short(&p.worktrees),
+            ),
+            ("Developer Apps", p.editor.clone(), p.terminal.clone()),
+        ] {
+            form = form.item(
+                row()
+                    .px(px(12.))
+                    .py(px(7.))
+                    .gap(px(12.))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(3.))
+                            .child(tr(cmd))
+                            .child(note(format!("{a}   ·   {b}")).truncate()),
+                    )
+                    .child(button(tr("Edit…"), cmd, cx)),
             );
         }
-        let current = index.at(self.pane().path());
-        let current_repo = current.map(|(r, _)| r.id.as_path());
-        let current_tree = current.map(|(_, t)| t.root.as_path());
+        form
+    }
+
+    pub fn project_sidebar(&self, h: f32, open: f32, cx: &mut Cx) -> Div {
+        let t = look();
+        let index = &self.projects.index;
+        let current = (!self.pane().find.projects)
+            .then(|| index.at(self.pane().path()))
+            .flatten();
+        let mut rows = Vec::new();
         for (n, r) in index.listed().enumerate() {
+            let expanded = self.projects.expanded.contains(&r.id);
+            let tree = r
+                .trees
+                .iter()
+                .find(|t| t.available())
+                .unwrap_or(&r.trees[0]);
+            let active = !expanded && current.is_some_and(|(repo, _)| repo.id == r.id);
+            let title = index.prefs.title(r);
             let id = r.id.clone();
-            let open = self.projects.expanded.contains(&id);
-            let chosen_tree = r.trees.iter().find(|t| t.available()).unwrap_or(&r.trees[0]);
-            let root = chosen_tree.root.clone();
-            let short = chosen_tree.short_root.clone();
-            let title: SharedString = p.title(r).into();
-            let menu = root.clone();
-            let tab = root.clone();
-            let pin = index.is_pinned(&id);
-            let active = current_repo == Some(r.id.as_path());
-            let mut line = row()
-                .id(("project", n))
-                .role(Role::ListItem)
-                .aria_label(format!("{title}   {short}"))
-                .aria_selected(active)
-                .aria_expanded(open)
-                .flex_shrink_0()
-                .h(px(h))
-                .rounded(customize::sidebar_corner())
-                .gap(px(5.))
-                .pr(px(6.))
-                .hover(move |d| d.bg(hover))
+            let icon = if index.is_pinned(&id) {
+                "pin"
+            } else {
+                "folder"
+            };
+            let ink = if active { t.side_chosen } else { t.side_soft };
+            let arrow = row()
+                .id("disclose")
+                .role(Role::Button)
+                .aria_label(tr("Worktrees"))
+                .aria_expanded(expanded)
+                .relative()
+                .w(px(20.))
+                .h_full()
+                .justify_center()
                 .child(
-                    tool_tinted(
-                        format!("expand-{n}"),
-                        if open {
+                    symbol(
+                        if expanded {
                             "chevron.down"
                         } else {
                             "chevron.right"
                         },
-                        title.to_string(),
-                        t.side_soft,
-                        move |app, _, cx| {
-                            if !app.projects.expanded.remove(&id) {
-                                app.projects.expanded.insert(id.clone());
-                            }
-                            cx.notify()
-                        },
-                        cx,
+                        9.,
+                        ink,
                     )
-                    .aria_expanded(open),
+                    .when(!expanded && r.trees.len() == 1, |d| {
+                        d.invisible().group_hover("place", |s| s.visible())
+                    }),
                 )
-                .child(symbol(
-                    if pin { "pin.fill" } else { "folder.fill" },
-                    14.,
-                    t.side_icon,
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(title),
-                )
-                .tooltip(tip(short))
-                .on_click(cx.listener(move |a, _, w, cx| a.open_tree(root.clone(), "here", w, cx)))
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |a, _, w, cx| a.open_tree(tab.clone(), "behind", w, cx)),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |a, _, w, cx| a.tree_menu(&menu, w, cx)),
-                );
-            if !open {
-                line = line.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(t.side_soft)
-                        .child(r.trees.len().to_string()),
-                )
-            }
-            block = block.child(line);
-            if open {
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    cx.stop_propagation();
+                    if !app.projects.expanded.remove(&id) {
+                        app.projects.expanded.insert(id.clone());
+                    }
+                    cx.notify()
+                }));
+            let line = self
+                .project_cell(("project", n), icon, title.clone(), h, active)
+                .aria_expanded(expanded)
+                .child(arrow);
+            let line = self.project_link(line, tree, cx);
+            rows.push(self.project_drop(line, Some(r.id.clone()), title, cx));
+            if expanded {
                 for tree in &r.trees {
-                    block = block.child(self.tree_row(tree, true, h, current_tree, cx))
+                    let chosen = current.is_some_and(|(_, t)| t.root == tree.root);
+                    let line = self
+                        .project_cell(
+                            SharedString::from(format!("tree-{}", tree.root.display())),
+                            "arrow.triangle.branch",
+                            tree.branch.clone(),
+                            h,
+                            chosen,
+                        )
+                        .pl(px(28.))
+                        .when(!tree.summary.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .relative()
+                                    .max_w(relative(0.4))
+                                    .truncate()
+                                    .text_size(px(
+                                        self.settings.layout.side_size(&t.theme.side) - 2.
+                                    ))
+                                    .text_color(if chosen { t.side_chosen } else { t.side_soft })
+                                    .child(tree.summary.clone()),
+                            )
+                        });
+                    rows.push(self.project_link(line, tree, cx));
                 }
             }
         }
-        for (n, r) in index.clean.missing(index).enumerate() {
-            block = block.child(self.cleaned_side_row(n, h, r, cx))
+        for (n, record) in index.clean.missing(index).enumerate() {
+            rows.push(self.cleaned_side_row(n, h, record, cx))
         }
-        Some(block)
+        if rows.is_empty() {
+            let title = tr(if index.scanning {
+                "Scanning…"
+            } else {
+                "Add Scan Folder…"
+            });
+            rows.push(
+                self.project_cell("find-projects", "folder.badge.plus", title, h, false)
+                    .on_click(cx.listener(|a, _, w, cx| a.run("Add Scan Folder", w, cx))),
+            );
+        }
+        let end = div().id("projects-end").h(px(7.)).flex_shrink_0();
+        col()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .h(px((h * rows.len() as f32 + 7.) * open))
+            .opacity(open)
+            .children(rows)
+            .child(self.project_drop(end, None, String::new(), cx))
     }
 
-    fn tree_row(
-        &self,
-        tree: &Tree,
-        side: bool,
-        h: f32,
-        current_tree: Option<&Path>,
-        cx: &mut Cx,
-    ) -> Stateful<Div> {
-        let t = look();
+    fn project_link(&self, line: Stateful<Div>, tree: &Tree, cx: &mut Cx) -> Stateful<Div> {
         let root = tree.root.clone();
-        let [tab, menu, more, beside] = std::array::from_fn(|_| root.clone());
-        let chosen = current_tree == Some(root.as_path());
-        let hover = t.hover;
-        let soft = if side { t.side_soft } else { t.soft };
-        let ink = if side && chosen {
-            t.side_chosen
-        } else if side {
-            t.side_ink
-        } else {
-            t.ink
-        };
-        let short = tree.short_root.clone();
-        let summary = tree.summary.clone();
-        let mut line = row()
-            .id(SharedString::from(format!(
-                "tree-{side}-{}",
-                root.display()
-            )))
-            .role(Role::ListItem)
-            .aria_label(format!("{}   {short}   {summary}", tree.branch))
-            .aria_selected(chosen)
-            .relative()
-            .h(px(h))
-            .flex_shrink_0()
-            .gap(px(7.))
-            .pl(px(if side { 28. } else { 10. }))
-            .pr(px(6.))
-            .rounded(if side {
-                customize::sidebar_corner()
-            } else {
-                theme::round(6.)
-            })
-            .when(side && chosen, |d| d.child(customize::sidebar_selection()))
-            .when(!side && chosen, |d| d.bg(t.idle))
-            .when(!chosen, |d| d.hover(move |d| d.bg(hover)))
-            .child(
-                symbol(
-                    "arrow.triangle.branch",
-                    12.,
-                    if chosen { ink } else { soft },
-                )
-                .relative(),
-            )
-            .child(
-                col()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().text_color(ink).child(tree.branch.clone()))
-                    .when(!side, |d| d.child(note(short.to_string()).truncate())),
-            )
-            .child(
-                div()
-                    .relative()
-                    .text_size(px(11.))
-                    .max_w(relative(0.4))
-                    .truncate()
-                    .text_color(if chosen { ink } else { soft })
-                    .child(summary),
-            )
-            .tooltip(tip(tree
-                .error
-                .clone()
-                .unwrap_or_else(|| short.to_string())));
+        let (tab, menu) = (root.clone(), root.clone());
+        let hint = format!("{}  {}\n{}", tree.branch, tree.summary, tree.short_root);
         if !tree.available() {
-            return line.opacity(0.65);
+            return line
+                .opacity(0.65)
+                .tooltip(tip(tree.error.clone().unwrap_or(hint)));
         }
-        if !side {
-            line = line
-                .child(tool(
-                    format!("beside-{}", root.display()),
-                    "rectangle.split.2x1",
-                    tr("Open Beside Current Folder"),
-                    move |a, w, cx| a.open_tree(beside.clone(), "beside", w, cx),
+        line.tooltip(tip(hint))
+            .on_click(cx.listener(move |a, e: &ClickEvent, w, cx| {
+                a.leave_field(w, cx);
+                a.open_tree(
+                    root.clone(),
+                    if e.modifiers().platform {
+                        "tab"
+                    } else {
+                        "here"
+                    },
+                    w,
                     cx,
-                ))
-                .child(tool(
-                    format!("menu-{}", root.display()),
-                    "ellipsis.circle",
-                    tr("Worktree Actions"),
-                    move |a, w, cx| a.tree_menu(&more, w, cx),
-                    cx,
-                ));
-        }
-        line.on_click(cx.listener(move |a, e: &ClickEvent, w, cx| {
-            a.open_tree(
-                root.clone(),
-                if e.modifiers().platform {
-                    "tab"
-                } else {
-                    "here"
-                },
-                w,
-                cx,
+                )
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |a, _, w, cx| a.open_tree(tab.clone(), "behind", w, cx)),
             )
-        }))
-        .on_mouse_down(
-            MouseButton::Middle,
-            cx.listener(move |a, _, w, cx| a.open_tree(tab.clone(), "behind", w, cx)),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |a, _, w, cx| a.tree_menu(&menu, w, cx)),
-        )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |a, _, w, cx| {
+                    cx.stop_propagation();
+                    a.leave_field(w, cx);
+                    a.tree_menu(&menu, w, cx)
+                }),
+            )
     }
 
     pub fn branch_button(&self, i: usize, width: f32, cx: &mut Cx) -> Option<Stateful<Div>> {
@@ -564,11 +508,15 @@ impl Browser {
     }
 
     fn tree_menu(&mut self, path: &Path, w: &Window, cx: &mut Cx) {
+        let mut m = Choices::default();
+        self.tree_choices(&mut m, path);
+        m.open(w, cx)
+    }
+    pub fn tree_choices(&self, m: &mut Choices, path: &Path) {
         let Some((r, t)) = self.projects.index.at(path) else {
             return;
         };
         let target = path.to_owned();
-        let mut m = Choices::default();
         for (label, mode) in [
             ("Open", "here"),
             ("Open in New Tab", "tab"),
@@ -627,7 +575,7 @@ impl Browser {
             });
         }
         let id = r.id.clone();
-        let pinned = self.projects.index.prefs.pins.contains(&id);
+        let pinned = self.projects.index.is_pinned(&id);
         let edit_root = target.clone();
         m.rule()
             .add(tr("Edit Project"), move |a, w, cx| {
@@ -640,27 +588,24 @@ impl Browser {
                 } else {
                     "Pin Project"
                 }),
-                move |a, _, cx| {
-                    a.configure(cx, |p| {
-                        p.pins.retain(|i| *i != id);
-                        if !pinned {
-                            p.pins.insert(0, id)
-                        }
-                    })
-                },
+                move |a, _, cx| a.configure(cx, |p| p.pin(id, !pinned)),
             );
         if pinned {
             let id = r.id.clone();
             m.add(tr("Move Pin to Top"), move |a, _, cx| {
-                a.configure(cx, |p| {
-                    p.pins.retain(|i| *i != id);
-                    p.pins.insert(0, id)
-                })
+                a.configure(cx, |p| p.pin(id, true))
+            });
+        }
+        let around: Vec<_> = self.projects.index.listed().map(|r| r.id.clone()).collect();
+        if let Some(n) = around.iter().position(|id| *id == r.id) {
+            let id = r.id.clone();
+            customize::moves(m, n, &around, move |app, before, cx| {
+                app.move_project(&id, before.as_deref(), cx)
             });
         }
         let hide = r.id.clone();
         let hidden = self.projects.index.prefs.excluded.contains(&hide);
-        self.clean_choices(&mut m, &hide);
+        self.clean_choices(m, &hide);
         m.add(
             tr(if hidden {
                 "Show Project"
@@ -675,28 +620,12 @@ impl Browser {
                 })
             },
         );
-        m.open(w, cx)
-    }
-
-    pub fn open_first_project(&mut self, w: &mut Window, cx: &mut Cx) {
-        let query = self.input.read(cx).content.to_lowercase();
-        let index = self.projects.index.clone();
-        for r in index.listed() {
-            if let Some(tree) = r
-                .trees
-                .iter()
-                .find(|t| t.available() && matches_filter(&index.prefs, r, t, &query))
-            {
-                return self.open_tree(tree.root.clone(), "here", w, cx);
-            }
-        }
     }
 
     pub fn project_sheet(&self, w: &Window, cx: &mut Cx) -> Div {
         let t = look();
         let s = &self.projects;
         let index = &s.index;
-        let p = &index.prefs;
         let title = if self.panel == "Git Form" {
             s.action
         } else {
@@ -712,45 +641,31 @@ impl Browser {
             .child(dialog::heading(tr(title)))
             .child(div().flex_1())
             .when(busy, |d| d.child(note(tr("Working…"))))
-            .when(self.panel == "Projects", |d| {
-                let count = index.listed_count;
-                d.child(note(if index.scanning {
-                    tr("Scanning…")
-                } else if count == 1 {
-                    tr("1 project")
-                } else {
-                    trf("%d projects", &[&count])
-                }))
-                .child(tool(
-                    "refresh-git",
-                    "arrow.clockwise",
-                    tr("Refresh Projects"),
-                    |_, _, cx| refresh(cx),
+            .when(self.panel != "Git Form", |d| {
+                d.child(tool(
+                    "close-git",
+                    "xmark",
+                    tr("Close"),
+                    |a, w, cx| a.dismiss(w, cx),
                     cx,
                 ))
-                .child(tool(
-                    "developer-options",
-                    "gearshape",
-                    tr("Developer Settings"),
-                    |a, w, cx| a.run("Developer Settings", w, cx),
-                    cx,
-                ))
-            })
-            .child(tool(
-                "close-projects",
-                "xmark",
-                tr("Close"),
-                |a, w, cx| a.dismiss(w, cx),
-                cx,
-            ));
+            });
         let sheet =
             dialog::sheet((width - 44.).min(if self.panel == "Git Form" { 520. } else { 760. }))
                 .text_size(px(13.))
                 .child(head);
         if self.panel == "Git Form" {
+            let sheet = sheet.when(self.page == Some("Git"), |d| {
+                d.on_mouse_down_out(cx.listener(|app, _, w, cx| app.dismiss(w, cx)))
+            });
             return self.git_form(sheet, cx);
         }
-        let mut sheet = sheet.h(px((height - 52.).min(590.)));
+        // Nothing is typed in these two, so a click beside them loses nothing.
+        let mut sheet = sheet
+            .h(px((height - 52.).min(590.)))
+            .when(matches!(self.panel, "Git Changes" | "Git History"), |d| {
+                d.on_mouse_down_out(cx.listener(|app, _, w, cx| app.dismiss(w, cx)))
+            });
         let mut list = col()
             .id(self.panel)
             .flex_1()
@@ -759,196 +674,6 @@ impl Browser {
             .gap(px(3.));
         let mut footer = row().gap(px(8.)).flex_shrink_0();
         match self.panel {
-            "Projects" => {
-                let query = self.input.read(cx).content.to_lowercase();
-                sheet = sheet.child(field(&self.input));
-                let (cached_rows, list_state) = {
-                    let mut cache = s.sheet_cache.borrow_mut();
-                    let hit = cache.as_ref().is_some_and(|c| {
-                        Arc::ptr_eq(&c.index, index)
-                            && c.version == index.version
-                            && c.query == query
-                    });
-                    if !hit {
-                        let rows = Arc::new(build_project_rows(index, &query));
-                        let list = ListState::new(rows.len(), ListAlignment::Top, px(240.));
-                        *cache = Some(SheetCache {
-                            index: index.clone(),
-                            version: index.version,
-                            query,
-                            rows,
-                            list,
-                        });
-                    }
-                    let c = cache.as_ref().unwrap();
-                    (c.rows.clone(), c.list.clone())
-                };
-                let current_tree = index
-                    .at(self.pane().path())
-                    .map(|(_, t)| t.root.clone());
-                let entity = cx.entity().clone();
-                let list_index = index.clone();
-                let rows = gpui::list(list_state, move |i, _, cx| {
-                    let Some(item) = cached_rows.get(i).cloned() else {
-                        return div().into_any_element();
-                    };
-                    let current_tree = current_tree.clone();
-                    let list_index = list_index.clone();
-                    entity.update(cx, |app, cx| match item {
-                        ProjectRow::Header {
-                            repo_idx,
-                            pinned,
-                            title,
-                            details,
-                            add_root,
-                        } => {
-                            let t = look();
-                            let mut header = row()
-                                .pt(px(7.))
-                                .pb(px(3.))
-                                .px(px(8.))
-                                .gap(px(8.))
-                                .flex_shrink_0()
-                                .child(symbol(
-                                    if pinned { "pin.fill" } else { "folder.fill" },
-                                    15.,
-                                    t.accent,
-                                ))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(title),
-                                )
-                                .child(note(details.to_string()).truncate())
-                                .child(div().flex_1());
-                            if let Some(root) = add_root {
-                                header = header.child(tool(
-                                    format!("new-tree-{repo_idx}"),
-                                    "plus",
-                                    tr("New Worktree"),
-                                    move |a, w, cx| {
-                                        a.target_tree(&root);
-                                        a.tree_action("New Worktree", w, cx)
-                                    },
-                                    cx,
-                                ))
-                            }
-                            header.pb(px(6.)).into_any_element()
-                        }
-                        ProjectRow::Tree { repo_idx, tree_idx } => {
-                            let Some(tree) = list_index
-                                .repos
-                                .get(repo_idx)
-                                .and_then(|r| r.trees.get(tree_idx))
-                            else {
-                                return div().into_any_element();
-                            };
-                            div()
-                                .pb(px(3.))
-                                .child(app.tree_row(
-                                    tree,
-                                    false,
-                                    44.,
-                                    current_tree.as_deref(),
-                                    cx,
-                                ))
-                                .into_any_element()
-                        }
-                        ProjectRow::Cleaned {
-                            cleaned_idx,
-                            record,
-                        } => div()
-                            .pb(px(3.))
-                            .child(app.cleaned_row(cleaned_idx, &record, cx))
-                            .into_any_element(),
-                        ProjectRow::Empty(msg) => {
-                            note(msg.to_string()).mt(px(24.)).into_any_element()
-                        }
-                        ProjectRow::Issue(msg) => note(msg.to_string()).into_any_element(),
-                    })
-                })
-                .size_full();
-                list = col().id("Projects").flex_1().min_h_0().child(rows);
-                footer = footer
-                    .child(button(tr("Add Scan Folder…"), "Add Scan Folder", cx))
-                    .child(button(tr("Clone Repository…"), "Clone Repository", cx))
-                    .child(button(tr("Repository Cleanup…"), "Repository Cleanup", cx))
-                    .child(div().flex_1())
-                    .child(note(tr("⌘-click to open a tab")).truncate());
-            }
-            "Developer Settings" => {
-                list=list.child(dialog::heading(tr("Scan folders")))
-                    .child(note(tr("Found also remembers repositories you visit. Removing a scan folder keeps known projects.")));
-                if !p.excluded.is_empty() {
-                    list = list.child(row().child(button(
-                        tr("Show Hidden Projects"),
-                        "Show Hidden Projects",
-                        cx,
-                    )));
-                }
-                for (n, dir) in p.roots.iter().enumerate() {
-                    let root = dir.clone();
-                    list = list.child(
-                        row()
-                            .flex_shrink_0()
-                            .gap(px(8.))
-                            .child(symbol("folder", 13., t.accent))
-                            .child(div().flex_1().min_w_0().truncate().child(paths::short(dir)))
-                            .child(tool(
-                                format!("remove-scan-{n}"),
-                                "minus.circle",
-                                tr("Remove Scan Folder"),
-                                move |a, _, cx| a.configure(cx, |p| p.roots.retain(|d| d != &root)),
-                                cx,
-                            )),
-                    );
-                }
-                list = list
-                    .child(row().py(px(8.)).child(button(
-                        tr("Add Scan Folder…"),
-                        "Add Scan Folder",
-                        cx,
-                    )))
-                    .child(toggle(
-                        "Discover repositories while browsing",
-                        p.discover,
-                        |a, cx| a.configure(cx, |p| p.discover ^= true),
-                        cx,
-                    ))
-                    .child(toggle(
-                        "Show Projects in sidebar",
-                        !p.hidden,
-                        |a, cx| a.configure(cx, |p| p.hidden ^= true),
-                        cx,
-                    ))
-                    .child(toggle(
-                        "Show Git status next to filenames",
-                        p.decorations,
-                        |a, cx| a.configure(cx, |p| p.decorations ^= true),
-                        cx,
-                    ))
-                    .child(toggle(
-                        "Dim ignored files",
-                        p.dim_ignored,
-                        |a, cx| a.configure(cx, |p| p.dim_ignored ^= true),
-                        cx,
-                    ))
-                    .child(dialog::heading(tr("Developer Folders")).mt(px(12.)))
-                    .child(note(format!(
-                        "{}   ·   {}",
-                        paths::short(&p.projects),
-                        paths::short(&p.worktrees)
-                    )))
-                    .child(dialog::heading(tr("Developer Apps")).mt(px(12.)))
-                    .child(note(format!("{}   ·   {}", p.editor, p.terminal)));
-                footer = footer
-                    .child(button(tr("Developer Folders"), "Developer Folders", cx))
-                    .child(button(tr("Developer Apps"), "Developer Apps", cx))
-                    .child(button(tr("Repository Cleanup…"), "Repository Cleanup", cx))
-                    .child(div().flex_1())
-                    .child(main_button(tr("Projects"), "Projects", cx));
-            }
             "Git Changes" => {
                 if let Some((_, tree)) = index.at(&s.target) {
                     sheet = sheet.child(
@@ -1129,7 +854,7 @@ impl Browser {
                     cx,
                 ))
             }
-            if matches!(s.action, "Add Scan Folder" | "Developer Folders") {
+            if s.action == "Developer Folders" {
                 label = label.child(tool(
                     "choose-projects",
                     "folder",
@@ -1193,7 +918,6 @@ impl Browser {
         let label = tr(match s.action {
             "Developer Folders" | "Developer Apps" | "Edit Project" | "Cleanup Time" => "Save",
             "New Worktree" => "Create",
-            "Add Scan Folder" => "Add",
             cmd => cmd,
         });
         let apply = if !valid {

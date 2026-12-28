@@ -16,6 +16,8 @@ impl Browser {
                 let ends = !table && (field == 3 || field == 6 || compact && field != 0);
                 let title = tr(match field {
                     settings::LOCATION => "Location",
+                    BRANCH => "Branch",
+                    CHANGES => "Changes",
                     1 if compact => "Modified",
                     field => FIELDS[field],
                 });

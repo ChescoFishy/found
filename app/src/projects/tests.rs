@@ -348,3 +348,68 @@ fn validate_and_multi_worktree_inspect_work_with_merged_rev_parse() {
     assert_eq!(repo.trees[2].summary(), "● 1");
     assert!(!repo.trees[2].has_staged);
 }
+
+#[::core::prelude::v1::test]
+fn manual_project_order_survives_partial_scans_and_does_not_pin_or_move_folders() {
+    let f = Fixture::new();
+    let original = f.init();
+    let clone = f.0.join("another");
+    actions::clone_repo(original.to_str().unwrap(), &clone).unwrap();
+    let a = Arc::new(inspect(&original));
+    let b = Arc::new(inspect(&clone));
+    let mut index = Index {
+        repos: vec![b.clone(), a.clone()],
+        ..Default::default()
+    };
+    let order = index.moved_order(&a.id, Some(&b.id));
+    let prefs = Preferences {
+        order,
+        ..Default::default()
+    };
+    index.prefs = Arc::new(serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap());
+    index.repos.clear();
+    index.repos.push(b.clone());
+    index.sort();
+    index.repos.push(a.clone());
+    index.sort();
+    index.reindex();
+    assert_eq!(index.listed().next().unwrap().id, a.id);
+    assert!(!index.is_pinned(&a.id));
+    assert_eq!(index.moved_order(&a.id, None), [b.id.clone(), a.id.clone()]);
+    assert!(clone.is_dir() && original.is_dir());
+    Arc::make_mut(&mut index.prefs).pin(b.id.clone(), true);
+    index.sort();
+    assert_eq!(index.listed().next().unwrap().id, b.id);
+}
+
+#[::core::prelude::v1::test]
+fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
+    let f = Fixture::new();
+    let root = f.init();
+    let linked = f.0.join("linked tree");
+    git::add(&root, "feature/one", Some("main"), &linked).unwrap();
+    let repo = Arc::new(inspect(&root));
+    let mut index = Index {
+        repos: vec![repo.clone()],
+        ..Default::default()
+    };
+    Arc::make_mut(&mut index.prefs).labels.insert(
+        repo.id.clone(),
+        Label {
+            alias: "Library".into(),
+            group: "Tools".into(),
+        },
+    );
+    index.reindex();
+    let stop = archive::Stop::default();
+    assert_eq!(index.entries("", &stop).len(), 2);
+    let entries = index.entries("LIBRARY tools feature", &stop);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, linked);
+    assert_eq!(entries[0].name, "linked tree");
+    assert!(entries[0].is_folder());
+    Arc::make_mut(&mut index.prefs)
+        .excluded
+        .insert(repo.id.clone());
+    assert!(index.entries("", &stop).is_empty());
+}

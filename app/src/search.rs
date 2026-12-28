@@ -14,6 +14,8 @@ mod tips;
 /// What a pane knows about its search besides the text. It goes with the search.
 #[derive(Default)]
 pub struct Find {
+    /// The Git index is a collection even without a text filter.
+    pub projects: bool,
     /// Folded, to mark in the names.
     words: Vec<String>,
     /// The filters in the text: where each is and what it means.
@@ -41,6 +43,16 @@ pub struct Find {
     before: Option<Arc<history::Seen>>,
 }
 impl Pane {
+    pub fn display_title(&self) -> String {
+        if self.find.projects {
+            tr("Projects")
+        } else {
+            paths::shown(self.base())
+        }
+    }
+    pub fn searching(&self) -> bool {
+        self.find.projects || !self.query.is_empty()
+    }
     /// Whether what is there now is not yet the answer to what was typed.
     fn awaits(&self) -> bool {
         self.loading && (self.rows.is_empty() || !self.find.fresh)
@@ -74,10 +86,11 @@ impl Pane {
     }
     /// The words by which the results are ordered, if they are.
     fn best_by(&self) -> Option<Vec<String>> {
-        (!self.find.sorted && !self.find.words.is_empty()).then(|| self.find.words.clone())
+        (!self.find.sorted && !self.find.projects && !self.find.words.is_empty())
+            .then(|| self.find.words.clone())
     }
     pub fn shows_best_first(&self) -> bool {
-        !self.query.is_empty() && !self.find.sorted && !self.find.words.is_empty()
+        self.searching() && !self.find.sorted && (self.find.projects || !self.find.words.is_empty())
     }
 }
 fn arrange(
@@ -317,6 +330,9 @@ impl Browser {
             cx.notify();
         }
         self.search_for(text, cx);
+        if self.pane().find.projects {
+            return;
+        }
         let raw = self.input.read(cx).content.to_string();
         let last = tail(&raw);
         let choices = if last.contains(':')
@@ -333,15 +349,24 @@ impl Browser {
         find.choice = 0;
     }
     fn search_for(&mut self, text: String, cx: &mut Cx) {
-        if self.pane().query == text {
+        self.search_in(text, self.pane().find.projects, cx)
+    }
+    pub fn browse_projects(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.dismiss(w, cx);
+        self.search_in(String::new(), true, cx);
+        self.run("Find", w, cx);
+    }
+    fn search_in(&mut self, text: String, projects: bool, cx: &mut Cx) {
+        if self.pane().query == text && self.pane().find.projects == projects {
             return;
         }
-        if text.is_empty() {
+        if text.is_empty() && !projects {
             return self.end_search(cx);
         }
         let p = self.current();
-        if p.query.is_empty() {
+        if !p.searching() {
             p.find = Find {
+                projects,
                 before: Some(p.seen()),
                 ..Default::default()
             };
@@ -360,6 +385,14 @@ impl Browser {
         p.scroll = Default::default();
         p.find.fresh = false;
         p.find.waiting = None;
+        if p.find.projects != projects {
+            p.find = Find {
+                projects,
+                before: p.find.before.take(),
+                ..Default::default()
+            };
+            browser::replace_rows(p, Arc::default(), cx);
+        }
         p.query = text;
         self.refresh_search(self.active, cx)
     }
@@ -375,7 +408,7 @@ impl Browser {
     pub fn end_search(&mut self, cx: &mut Cx) {
         let mode = self.settings.get(self.pane().path()).mode;
         let p = self.current();
-        if p.query.is_empty() {
+        if !p.searching() {
             return;
         }
         p.query.clear();
@@ -412,21 +445,26 @@ impl Browser {
         p.find.chips.clear();
         p.find.texts.clear();
         p.find.changed = false;
-        p.find.unasked = engine::Query::parse(&query, 0).is_empty();
-        for part in engine::parts(&query) {
-            if let Some(Filter::Text(text)) = &part.filter {
-                let Some(needle) = Needle::new(text) else {
-                    continue;
-                };
-                p.find.texts.push(needle)
-            }
-            p.find.changed |= part.filter == Some(Filter::Changed);
-            if let Some(filter) = &part.filter {
-                let means = chip(filter, &query[part.range.clone()]);
-                p.find.chips.push((part.range, means.into()))
-            }
-            if !part.word.is_empty() {
-                p.find.words.push(part.word)
+        let projects = p.find.projects.then(|| self.projects.index.clone());
+        p.find.unasked = !p.find.projects && engine::Query::parse(&query, 0).is_empty();
+        if p.find.projects {
+            p.find.words = query.split_whitespace().map(fold).collect();
+        } else {
+            for part in engine::parts(&query) {
+                if let Some(Filter::Text(text)) = &part.filter {
+                    let Some(needle) = Needle::new(text) else {
+                        continue;
+                    };
+                    p.find.texts.push(needle)
+                }
+                p.find.changed |= part.filter == Some(Filter::Changed);
+                if let Some(filter) = &part.filter {
+                    let means = chip(filter, &query[part.range.clone()]);
+                    p.find.chips.push((part.range, means.into()))
+                }
+                if !part.word.is_empty() {
+                    p.find.words.push(part.word)
+                }
             }
         }
         let best = p.best_by();
@@ -445,37 +483,59 @@ impl Browser {
         let leash = archive::Leash::default();
         let stopped = leash.stop();
         p.leash = Some(leash);
-        let among = p.find.changed.then(|| self.projects.index.changed().among());
+        let among = p
+            .find
+            .changed
+            .then(|| self.projects.index.changed().among());
+        let sorted = p.find.sorted;
         let delay = cx.background_executor().timer(Duration::from_millis(45));
         p.search_task = Some(cx.spawn(async move |this, cx| {
             delay.await;
-            let folder = root.clone();
-            let watch = cx
-                .background_executor()
-                .spawn(async move {
-                    let watched = archive::around(&folder).unwrap_or(folder);
-                    Watch::new(&watched, []).ok()
-                })
-                .await;
-            if let Some((watch, stop)) = watch {
-                let known = this.update(cx, |app, _| {
-                    let p = app.panes.iter_mut().find(|p| p.ticket == ticket)?;
-                    p.watch = Some(stop);
-                    Some(())
-                });
-                if !matches!(known, Ok(Some(()))) {
-                    return;
+            // Project results follow the shared index, independent of the folder underneath.
+            if projects.is_none() {
+                let folder = root.clone();
+                let watch = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let watched = archive::around(&folder).unwrap_or(folder);
+                        Watch::new(&watched, []).ok()
+                    })
+                    .await;
+                if let Some((watch, stop)) = watch {
+                    let known = this.update(cx, |app, _| {
+                        let p = app.panes.iter_mut().find(|p| p.ticket == ticket)?;
+                        p.watch = Some(stop);
+                        Some(())
+                    });
+                    if !matches!(known, Ok(Some(()))) {
+                        return;
+                    }
+                    let this = this.clone();
+                    cx.spawn(async move |cx| attend(this, watch, ticket, cx).await)
+                        .detach();
                 }
-                let this = this.clone();
-                cx.spawn(async move |cx| attend(this, watch, ticket, cx).await)
-                    .detach();
             }
             // Dropping the pane's task cancels its worker and drops Search,
             // which wakes the engine's folder walkers even without a new hit.
             let (tx, rx) = async_channel::bounded(1);
-            let _worker = cx
-                .background_executor()
-                .spawn(search(root, query, options, best, hidden, among, stopped, tx));
+            let _worker = cx.background_executor().spawn(async move {
+                if let Some(projects) = projects {
+                    let mut rows = projects.entries(&query, &stopped);
+                    if sorted {
+                        listing::sort(&mut rows, options.order());
+                    }
+                    let index = load::index(&rows);
+                    let _ = tx
+                        .send(Snapshot {
+                            rows: Arc::new(rows),
+                            index,
+                            done: true,
+                        })
+                        .await;
+                } else {
+                    search(root, query, options, best, hidden, among, stopped, tx).await
+                }
+            });
             while let Ok(Snapshot { rows, index, done }) = rx.recv().await {
                 let current = this.update(cx, |app, cx| {
                     let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) else {
@@ -536,7 +596,7 @@ impl Browser {
     pub fn resort(&mut self, i: usize, options: settings::Options, cx: &mut Cx) {
         let p = &self.panes[i];
         if p.loading {
-            return if p.query.is_empty() {
+            return if !p.searching() {
                 self.load(i, cx)
             } else {
                 self.refresh_search(i, cx)
@@ -579,10 +639,15 @@ impl Browser {
         let t = look();
         let p = self.pane();
         let typing = self.panel == "Find";
+        let label = if p.find.projects {
+            "Search projects…"
+        } else {
+            "Search this folder"
+        };
         theme::tool_field(row())
             .id("find")
             .role(Role::SearchInput)
-            .aria_label(tr("Search this folder"))
+            .aria_label(tr(label))
             .w(px(width))
             .h(px(t.tool_height()))
             .flex_shrink_0()
@@ -594,13 +659,13 @@ impl Browser {
             .gap(px(7.))
             .when(typing, |d| d.border_color(t.accent))
             .cursor_text()
-            .tooltip(tip(tr("Search this folder")))
+            .tooltip(tip(tr(label)))
             .child(symbol("magnifyingglass", 13., t.soft))
             .child(if typing {
                 div().flex_1().min_w_0().child(self.input.clone())
             } else {
                 let (text, ink) = if p.query.is_empty() {
-                    (tr("Search this folder"), t.soft)
+                    (tr(label), t.soft)
                 } else {
                     (p.query.clone(), t.ink)
                 };
@@ -611,7 +676,7 @@ impl Browser {
                     .text_color(ink)
                     .child(text)
             })
-            .when(!p.query.is_empty(), |d| {
+            .when(p.searching(), |d| {
                 d.child(
                     symbol("xmark.circle.fill", 13., t.soft)
                         .id("end-search")
@@ -649,7 +714,7 @@ impl Browser {
         if self.panel == "Command Palette" {
             return self.palette_key(k, w, cx);
         }
-        if self.tips_key(k, cx) {
+        if !self.pane().find.projects && self.tips_key(k, cx) {
             return;
         }
         if !k.modifiers.modified() && self.choosing_filter(self.active) {
@@ -674,6 +739,18 @@ impl Browser {
                 self.dismiss(w, cx);
                 self.end_search(cx)
             }
+            "enter" if self.pane().find.projects && !k.modifiers.modified() => {
+                let p = self.current();
+                if p.awaits() {
+                    p.find.waiting = Some(Some("Open"));
+                    return self.dismiss(w, cx);
+                }
+                if let Some(row) = p.rows.get(p.cursor.unwrap_or(0)) {
+                    let path = row.path.clone();
+                    self.dismiss(w, cx);
+                    self.go(path, cx)
+                }
+            }
             "enter" if k.modifiers.platform => {
                 const SHOW: &str = "Show in Its Folder";
                 let p = self.current();
@@ -689,6 +766,7 @@ impl Browser {
                     self.run(SHOW, w, cx)
                 }
             }
+            "tab" if self.pane().find.projects => self.enter_results(w, cx),
             "tab" if !k.modifiers.modified() => {
                 let text = self.input.read(cx).content.to_string();
                 let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
@@ -720,7 +798,7 @@ impl Browser {
     /// the field above the first of them.
     pub fn result_key(&self, k: &Keystroke) -> Option<&'static str> {
         let p = self.pane();
-        if p.query.is_empty() {
+        if !p.searching() {
             return None;
         }
         match k.key.as_str() {
@@ -732,8 +810,8 @@ impl Browser {
     }
     fn can_widen(&self) -> bool {
         let p = self.pane();
-        let nothing = !p.query.is_empty() && p.rows.is_empty() && !p.loading;
-        nothing && !p.find.home && self.has_wider(self.active)
+        let nothing = p.searching() && p.rows.is_empty() && !p.loading;
+        nothing && !p.find.projects && !p.find.home && self.has_wider(self.active)
     }
     /// Whether the home folder is more than what is searched anyway.
     fn has_wider(&self, i: usize) -> bool {
@@ -742,7 +820,7 @@ impl Browser {
     /// What the strip and the empty list offer. Says whether it was one of those.
     pub fn search_command(&mut self, cmd: &str, cx: &mut Cx) -> bool {
         let p = &mut self.panes[self.active];
-        if p.query.is_empty() {
+        if !p.searching() {
             return false;
         }
         match cmd {
@@ -771,11 +849,16 @@ impl Browser {
     /// if this pane shows no results.
     pub fn found_title(&self, i: usize, e: &Entry, chosen: bool) -> Option<StyledText> {
         let words = &self.panes[i].find.words;
-        if words.is_empty() {
+        let text = if self.panes[i].find.projects {
+            self.projects
+                .index
+                .project_title(&e.path, self.panes[i].room() < 340.)?
+        } else if words.is_empty() {
             return None;
-        }
+        } else {
+            self.shown_name(e)
+        };
         let t = look();
-        let text = self.shown_name(e);
         let style = t.found(chosen);
         let marks = fuzzy::occurrences(&text, words);
         Some(StyledText::new(text).with_highlights(marks.into_iter().map(|r| (r, style))))
@@ -830,7 +913,7 @@ impl Browser {
     pub fn search_bar(&self, i: usize, cx: &mut Cx) -> Option<Stateful<Div>> {
         let p = &self.panes[i];
         let typing = self.active == i && self.panel == "Find";
-        if p.query.is_empty() && !typing {
+        if !p.searching() && !typing {
             return None;
         }
         let t = look();
@@ -847,7 +930,12 @@ impl Browser {
             .text_size(px(11.))
             // The field keeps the keyboard.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(typing, |bar| bar.child(self.tips_button(cx)));
+            .when(typing && !p.find.projects, |bar| {
+                bar.child(self.tips_button(cx))
+            });
+        if p.find.projects {
+            return Some(self.projects_bar(bar, i, cx));
+        }
         if typing && self.edit.search_tips.is_some() {
             return Some(
                 bar.child(div().flex_1().truncate().child(tr("Search Tips")))
@@ -934,7 +1022,7 @@ impl Browser {
             reveal.then(|| hint("⌘↩", "Show in Its Folder")),
             (results && !typing && p.cursor.is_some()).then(|| hint("↩", "Open")),
         ];
-        let busy = (!choosing && p.loading && !p.query.is_empty() && p.width >= 520.).then(|| {
+        let busy = (!choosing && p.loading && p.searching() && p.width >= 520.).then(|| {
             // Most searches are over before anyone could read this.
             div()
                 .flex_shrink_0()
@@ -996,6 +1084,9 @@ impl Browser {
     pub fn nothing_found(&self, i: usize, cx: &mut Cx) -> Div {
         let t = look();
         let p = &self.panes[i];
+        if p.find.projects {
+            return self.no_projects(i, cx);
+        }
         if p.find.unasked {
             return col()
                 .size_full()

@@ -103,7 +103,7 @@ impl Pane {
     fn sole(&self) -> Option<&Entry> {
         let one =
             self.selected.iter().next().filter(|_| {
-                self.opts.mode == 2 && self.query.is_empty() && self.selected.len() == 1
+                self.opts.mode == 2 && !self.searching() && self.selected.len() == 1
             })?;
         let known = self.cursor.and_then(|j| self.rows.get(j));
         known

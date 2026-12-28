@@ -176,7 +176,7 @@ fn leading(tree: &Tree, folder: &Path) -> Vec<PathBuf> {
 impl Pane {
     /// Whether only what changed is on show. A search looks through everything.
     pub fn only_changes(&self) -> bool {
-        self.query.is_empty()
+        !self.searching()
             && self
                 .only
                 .as_ref()
@@ -222,7 +222,7 @@ impl Browser {
         let p = &mut self.panes[i];
         if p.only_changes() {
             p.show_all()
-        } else if let Some(root) = root.filter(|_| p.query.is_empty()) {
+        } else if let Some(root) = root.filter(|_| !p.searching()) {
             p.only = Some(Only {
                 root,
                 at: p.path().to_owned(),
@@ -242,16 +242,22 @@ impl Browser {
             cx.notify();
             return;
         }
-        if self.panel != "Projects" {
-            self.projects.sheet_cache.borrow_mut().take();
-        }
         let old = std::mem::replace(&mut self.projects.index, index);
+        if self.page.is_some() {
+            return cx.notify();
+        }
         for i in 0..self.panes.len() {
             let p = &self.panes[i];
-            if !p.only_changes() && !(p.find.changed && !p.query.is_empty()) {
+            if p.find.projects {
+                if old.version != self.projects.index.version {
+                    self.refresh_search(i, cx);
+                }
                 continue;
             }
-            let folder = if p.query.is_empty() {
+            if !(p.only_changes() || p.find.changed && p.searching()) {
+                continue;
+            }
+            let folder = if !p.searching() {
                 p.path().to_owned()
             } else {
                 p.search_root()
@@ -319,6 +325,9 @@ impl Browser {
         const ICON: f32 = 24.;
         const LEAST: f32 = 66.;
         let p = &self.panes[i];
+        if p.find.projects {
+            return None;
+        }
         let (_, tree) = self.projects.index.at(p.path())?;
         let t = look();
         let wide = |text: &str| bar::text_width(text, size, FontWeight::NORMAL, &t, w).ceil();

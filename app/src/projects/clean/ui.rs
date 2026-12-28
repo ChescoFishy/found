@@ -334,28 +334,7 @@ impl Browser {
         );
         m.open(w, cx)
     }
-    /// One that is gone, with the way back.
-    pub(in crate::projects) fn cleaned_row(
-        &self,
-        n: usize,
-        record: &Arc<Record>,
-        cx: &mut Cx,
-    ) -> Div {
-        let taken = self
-            .projects
-            .index
-            .repos
-            .iter()
-            .any(|r| r.root() == record.root);
-        self.cleaned_row_with(n, record, taken, cx)
-    }
-    fn cleaned_row_with(
-        &self,
-        n: usize,
-        record: &Arc<Record>,
-        taken: bool,
-        cx: &mut Cx,
-    ) -> Div {
+    fn cleaned_row_with(&self, n: usize, record: &Arc<Record>, taken: bool, cx: &mut Cx) -> Div {
         let mut parts = vec![trf(
             "Cleaned: %@",
             &[&projects::ui::activity(Some(record.at)).to_lowercase()],
@@ -407,29 +386,24 @@ impl Browser {
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let t = look();
-        let hover = t.hover;
         let (record, menu) = (r.clone(), r.clone());
-        let says = format!("{}   {}", r.title, tr("Cleaned. Click to clone it again."));
-        row()
-            .id(("cleaned", n))
-            .role(Role::ListItem)
-            .aria_label(says)
-            .flex_shrink_0()
-            .h(px(h))
-            .pl(px(28.))
-            .pr(px(6.))
-            .gap(px(5.))
-            .rounded(customize::sidebar_corner())
-            .hover(move |d| d.bg(hover))
-            .text_color(t.side_soft)
-            .child(symbol("icloud.and.arrow.down", 13., t.side_soft))
-            .child(div().flex_1().min_w_0().truncate().child(r.title.clone()))
-            .tooltip(tip(tr("Cleaned. Click to clone it again.")))
-            .on_click(cx.listener(move |app, _, w, cx| app.cleaned_menu(record.clone(), w, cx)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |app, _, w, cx| app.cleaned_menu(menu.clone(), w, cx)),
-            )
+        self.project_cell(
+            ("cleaned", n),
+            "icloud.and.arrow.down",
+            r.title.clone(),
+            h,
+            false,
+        )
+        .text_color(t.side_soft)
+        .tooltip(tip(tr("Cleaned. Click to clone it again.")))
+        .on_click(cx.listener(move |app, _, w, cx| app.cleaned_menu(record.clone(), w, cx)))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |app, _, w, cx| {
+                cx.stop_propagation();
+                app.cleaned_menu(menu.clone(), w, cx)
+            }),
+        )
     }
 
     pub fn clean_sheet(&self, w: &Window, cx: &mut Cx) -> Div {

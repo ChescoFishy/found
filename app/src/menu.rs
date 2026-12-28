@@ -858,7 +858,7 @@ impl Browser {
     /// shortcuts all ask here.
     pub fn enabled(&self, cmd: &str) -> bool {
         let (in_repo, has_remote) = match cmd {
-            "Open Remote" => self.projects.index.repo_state(self.pane().path()),
+            "Open Remote" => self.git_state(),
             "Stage Selection"
             | "Unstage Selection"
             | "Initialize Repository…"
@@ -886,19 +886,22 @@ impl Browser {
         }
         let p = self.pane();
         let n = p.selected.len();
-        let searching = !p.query.is_empty();
+        let searching = p.searching();
         let icons = p.opts.mode == 0 && !searching;
         if self.is_sealed(cmd) {
             return false;
         }
         match cmd {
-            "Stage Selection" | "Unstage Selection" => n > 0 && in_repo,
-            "Initialize Repository…" => !in_repo,
+            "Stage Selection" | "Unstage Selection" => n > 0 && in_repo && !p.find.projects,
+            "Initialize Repository…" => !in_repo && !p.find.projects,
+            "Open in Editor" | "Run" | "Build" | "Set Up Run and Build…" if p.find.projects => {
+                n == 1
+            }
             "Open Remote" => has_remote,
             projects::changed::ONLY => in_repo && !searching,
             "New Worktree…" | "Switch Branch…" | "Git Changes" | "Git History"
             | "Copy Relative Path" | "Commit Staged…" | "Fetch…" | "Pull…" | "Push…" => in_repo,
-            "Back" => p.history.can(false),
+            "Back" => p.find.projects || p.history.can(false),
             "Forward" => p.history.can(true),
             "Enclosing Folder" => p.path().parent().is_some(),
             beside::PANEL => bar::way(&self.target(self.active)).len() > 1,
@@ -1062,7 +1065,7 @@ impl Browser {
             _ => None,
         };
         let (in_repo, has_remote) = if self.page.is_none() {
-            self.projects.index.repo_state(self.pane().path())
+            self.git_state()
         } else {
             (false, false)
         };
@@ -1140,7 +1143,7 @@ impl Browser {
             _ => None,
         };
         let (in_repo, has_remote) = match cmd {
-            "Open Remote" => self.projects.index.repo_state(self.pane().path()),
+            "Open Remote" => self.git_state(),
             "Stage Selection"
             | "Unstage Selection"
             | "Initialize Repository…"
@@ -1181,6 +1184,7 @@ impl Browser {
                 self.enabled_with(cmd, in_repo, has_remote)
             }
             "Zoom" | "New Window" | "Close" => self.enabled_with(cmd, in_repo, has_remote),
+            "Back" if self.panel == "Find" && self.pane().find.projects => true,
             // From the search field the results are still at hand.
             "Enclosing Folder" | "Open Selection" => {
                 self.panel == "Find" && self.enabled_with(cmd, in_repo, has_remote)

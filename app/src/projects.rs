@@ -9,7 +9,6 @@ use super::*;
 use git::{Repo, Tree};
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::RefCell,
     collections::VecDeque,
     fs,
     sync::{
@@ -31,14 +30,18 @@ pub struct Preferences {
     roots: Vec<PathBuf>,
     remembered: Vec<PathBuf>,
     pins: Vec<PathBuf>,
+    order: Vec<PathBuf>,
     excluded: HashSet<PathBuf>,
     labels: HashMap<PathBuf, Label>,
     projects: PathBuf,
     worktrees: PathBuf,
     editor: String,
     terminal: String,
-    hidden: bool,
-    collapsed: bool,
+    // Migration from versions with a standalone project sidebar.
+    #[serde(skip_serializing)]
+    pub hidden: bool,
+    #[serde(skip_serializing)]
+    pub collapsed: bool,
     decorations: bool,
     dim_ignored: bool,
     /// Read what a changed file says now, not what changed in it.
@@ -59,6 +62,7 @@ impl Default for Preferences {
             projects,
             remembered: vec![],
             pins: vec![],
+            order: vec![],
             excluded: Default::default(),
             labels: Default::default(),
             editor: "Visual Studio Code".into(),
@@ -83,6 +87,16 @@ impl Preferences {
     }
     fn group(&self, r: &Repo) -> &str {
         self.labels.get(&r.id).map_or("", |l| l.group.as_str())
+    }
+    fn pin(&mut self, id: PathBuf, on: bool) {
+        self.pins.retain(|i| *i != id);
+        self.order.retain(|i| *i != id);
+        if on {
+            if !self.order.is_empty() {
+                self.order.insert(0, id.clone());
+            }
+            self.pins.insert(0, id);
+        }
     }
     fn save(&self) {
         static WRITER: std::sync::LazyLock<mpsc::Sender<Preferences>> =
@@ -141,8 +155,10 @@ impl<'a, 'd> DirGit<'a, 'd> {
 impl Index {
     fn sort(&mut self) {
         let p = &self.prefs;
+        let positions: HashMap<_, _> = p.order.iter().enumerate().map(|(n, id)| (id, n)).collect();
         self.repos.sort_by_cached_key(|r| {
             (
+                positions.get(&r.id).copied().unwrap_or(usize::MAX),
                 p.pins
                     .iter()
                     .position(|id| *id == r.id)
@@ -153,8 +169,25 @@ impl Index {
             )
         });
     }
-    // Look up the closest checkout, including nested projects. This runs
-    // for every visible file, so the cost should not grow with the library.
+    // Keep positions for checkouts that are temporarily offline during a scan.
+    fn moved_order(&self, id: &Path, before: Option<&Path>) -> Vec<PathBuf> {
+        let mut order = self.prefs.order.clone();
+        let known: HashSet<_> = self.prefs.order.iter().collect();
+        order.extend(
+            self.repos
+                .iter()
+                .filter(|r| !known.contains(&r.id))
+                .map(|r| r.id.clone()),
+        );
+        order.retain(|i| i != id);
+        let at = order
+            .iter()
+            .position(|i| Some(i.as_path()) == before)
+            .unwrap_or(order.len());
+        order.insert(at, id.to_owned());
+        order
+    }
+    // Cache the closest checkout for visible files independently of library size.
     fn reindex(&mut self) {
         self.by_root.clear();
         self.repo_roots.clear();
@@ -261,7 +294,6 @@ pub struct State {
     preview: Arc<Vec<SharedString>>,
     preview_list: Option<ListState>,
     preview_leash: Option<archive::Leash>,
-    sheet_cache: RefCell<Option<ui::SheetCache>>,
     changes_scroll: UniformListScrollHandle,
     serial: u64,
     watched: changed::Watched,
@@ -757,6 +789,20 @@ impl Browser {
         })
         .detach()
     }
+    pub fn project_order_choices(&self, m: &mut context::Choices) {
+        if !self.projects.index.prefs.order.is_empty() {
+            m.add(tr("Reset Project Order"), |app, _, cx| {
+                app.configure(cx, |p| p.order.clear())
+            });
+        }
+    }
+    pub fn move_project(&mut self, id: &Path, before: Option<&Path>, cx: &mut Cx) {
+        if before == Some(id) || !self.projects.index.listed().any(|r| r.id == id) {
+            return;
+        }
+        let order = self.projects.index.moved_order(id, before);
+        self.configure(cx, |p| p.order = order);
+    }
     fn configure(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Preferences)) {
         let lib = cx.global_mut::<Library>();
         let index = Arc::make_mut(&mut lib.index);
@@ -766,8 +812,8 @@ impl Browser {
         index.reindex();
         index.version = index.version.wrapping_add(1);
         index.prefs.save();
-        self.projects.index = lib.index.clone();
-        cx.notify()
+        let next = lib.index.clone();
+        self.changes_came(next, cx)
     }
     pub fn clear_git_preview(&mut self) {
         self.projects.serial += 1;
@@ -777,8 +823,23 @@ impl Browser {
             self.projects.preview_list = None;
         }
     }
+    // The folder underneath a Projects search must never receive a Git command.
+    pub fn git_path(&self) -> Option<&Path> {
+        let pane = self.pane();
+        if pane.find.projects {
+            if pane.selected.len() != 1 {
+                return None;
+            }
+            return pane.selected.iter().next().map(PathBuf::as_path);
+        }
+        Some(pane.path())
+    }
+    pub fn git_state(&self) -> (bool, bool) {
+        self.git_path()
+            .map_or((false, false), |path| self.projects.index.repo_state(path))
+    }
     pub fn in_repo(&self) -> bool {
-        self.projects.index.at(self.pane().path()).is_some()
+        self.git_state().0
     }
 }
 

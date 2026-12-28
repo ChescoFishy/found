@@ -228,7 +228,7 @@ impl Pane {
             && self.sizes == FolderSizes::Off
             && self.error.is_none()
             && self.watch.is_some()
-            && self.query.is_empty()
+            && !self.searching()
             && self.before.is_empty()
             && self.expanded.is_empty()
             && self.only.is_none()
@@ -290,13 +290,13 @@ impl Browser {
         let went = self.follow_moves(moves, cx);
         for i in 0..self.panes.len() {
             let p = &self.panes[i];
-            if went.contains(&i) || !p.query.is_empty() || p.error.is_some() {
+            if went.contains(&i) || p.searching() || p.error.is_some() {
                 self.load(i, cx)
             }
         }
     }
     pub fn load(&mut self, i: usize, cx: &mut Cx) {
-        if !self.panes[i].query.is_empty() {
+        if self.panes[i].searching() {
             return self.refresh_search(i, cx);
         }
         projects::visit_passive(self.panes[i].path(), cx);
@@ -492,7 +492,7 @@ impl Browser {
     pub fn expand(&mut self, i: usize, j: usize, cx: &mut Cx) {
         let p = &mut self.panes[i];
         if let Some(e) = p.rows.get(j).filter(|e| archive::leads_in(e))
-            && p.query.is_empty()
+            && !p.searching()
         {
             if !p.expanded.insert(e.path.clone()) {
                 p.expanded.retain(|path| !path.starts_with(&e.path))

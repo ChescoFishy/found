@@ -141,7 +141,7 @@ impl Layout {
             } else {
                 self.take(path);
             }
-        } else if s.section > LOCATIONS
+        } else if custom_section(s.section)
             && let Some(i) = self.sections.iter().position(|a| a.id == s.section)
         {
             let removed = self.sections.remove(i);
@@ -216,7 +216,9 @@ impl Browser {
     }
     pub(super) fn new_section(&mut self, after: Option<u64>, w: &mut Window, cx: &mut Cx) {
         let l = &self.settings.layout;
-        let id = l.sections.iter().map(|s| s.id).max().unwrap_or(LOCATIONS) + 1;
+        let id = (LOCATIONS + 1..PROJECTS)
+            .find(|id| l.section(*id).is_none())
+            .unwrap();
         self.layout_edit(cx, |l| {
             let at = l.sections.iter().position(|s| Some(s.id) == after);
             let at = at.map_or(l.sections.len(), |i| i + 1);
@@ -555,7 +557,7 @@ impl Browser {
         let mut m = context::Choices::default();
         // Most Used takes no folders of its own.
         let into = match self.custom.selection.section {
-            MOST_USED => FAVORITES,
+            MOST_USED | PROJECTS => FAVORITES,
             id => id,
         };
         m.add(tr("Add Folder…"), move |app, w, cx| {
@@ -682,7 +684,7 @@ impl Browser {
         let selected = &self.custom.selection;
         let place = selected.path.as_ref().and_then(|p| l.item(p));
         let section = l.section(selected.section);
-        let removable = place.is_some() || selected.section > LOCATIONS;
+        let removable = place.is_some() || custom_section(selected.section);
         let list = col()
             .id("sidebar-editor")
             .role(Role::List)
@@ -773,6 +775,7 @@ impl Browser {
         let detail = match &selected.path {
             Some(path) if self.custom.missing.contains(path) => tr("Not found"),
             Some(path) => paths::short(path),
+            None if selected.section == PROJECTS => tr("Git projects and worktrees"),
             None if selected.section == MOST_USED => tr("Folders you open most often"),
             None => locale::count(section.map_or(0, |s| s.items.len())),
         };
@@ -1007,11 +1010,13 @@ mod tests {
         assert!(l.sections[0].items[1].hidden);
         l.shift(&app, false);
         assert!(l == before);
-        let locations = Selection::header(LOCATIONS);
-        l.shift(&locations, true);
+        let projects = Selection::header(PROJECTS);
+        l.shift(&projects, true);
         assert!(l == before);
-        l.shift(&locations, false);
-        assert_eq!(l.sections[1].id, LOCATIONS);
+        l.shift(&projects, false);
+        assert_eq!(l.sections[2].id, PROJECTS);
+        l.remove(&projects);
+        assert!(l.section(PROJECTS).is_some());
     }
     #[::core::prelude::v1::test]
     fn sidebar_appearance_round_trips_and_resets_without_losing_history() {

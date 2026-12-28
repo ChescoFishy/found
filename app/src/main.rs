@@ -177,7 +177,6 @@ struct Browser {
 impl Browser {
     fn new(tabs: Tabs, w: &mut Window, cx: &mut Cx) -> Self {
         let mut app = Self::with_page(tabs, None, w, cx);
-        app.observe_projects(cx);
         app.load_tab(app.tabs.index, cx);
         app
     }
@@ -351,6 +350,7 @@ impl Browser {
                 app.prepare_shortcuts_page(cx);
             }
         }
+        app.observe_projects(cx);
         app.scan_places(cx);
         app
     }
@@ -476,7 +476,14 @@ fn main() {
         let data = cx.background_executor().spawn(async move {
             locale::init();
             let mut settings = Settings::read();
+            let prefs = projects::read_preferences();
+            let migrated = settings
+                .layout
+                .include_projects(prefs.hidden, prefs.collapsed);
             settings.normalize();
+            if migrated {
+                settings.store();
+            }
             settings::load_access(&settings.layout);
             let mut windows = if settings.no_restore || explicit.is_some() {
                 vec![]
@@ -500,7 +507,7 @@ fn main() {
                 };
                 windows.push(Tabs::new(first))
             }
-            (settings, windows, greet, open_file, projects::read_preferences())
+            (settings, windows, greet, open_file, prefs)
         });
         cx.spawn(async move |cx| {
             let (settings, windows, greet, open_file, prefs) = data.await;

@@ -42,7 +42,7 @@ impl Browser {
     /// has said how to run.
     pub fn run_tools(&self, i: usize, size: f32, w: &Window, cx: &App) -> Option<Tools> {
         let p = &self.panes[i];
-        if p.width < LEAST || !p.query.is_empty() {
+        if p.width < LEAST || p.searching() {
             return None;
         }
         let runs = cx.global::<Runs>();

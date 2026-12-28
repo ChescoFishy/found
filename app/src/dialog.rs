@@ -136,6 +136,7 @@ impl Browser {
         };
         let hint = match cmd {
             "Command Palette" => tr("Jump to folder, item, or command…"),
+            "Find" if self.pane().find.projects => tr("Search projects…"),
             "Find" => tr("Search this folder"),
             "Batch Rename" if self.edit.mode == 2 => tr("Custom Name"),
             _ => String::new(),
@@ -385,7 +386,6 @@ impl Browser {
         let text = self.input.read(cx).content.to_string();
         let work = match self.panel {
             "Git Form" if self.git_accepts_return() => return self.submit_git(w, cx),
-            "Projects" => return self.open_first_project(w, cx),
             "Go to Folder" => return self.accept_place(false, w, cx),
             run::SETUP => return self.save_commands(w, cx),
             "Rename" => {
@@ -544,8 +544,9 @@ impl Browser {
         match self.panel {
             _ if self.theme_prompt_open() => self.theme_dialog(cx).into_any_element(),
             _ if self.routine_sheet_open() => self.routine_sheet(cx),
-            "Projects" | "Developer Settings" | "Git Form" | "Git Changes" | "Git Diff"
-            | "Git History" => self.project_sheet(w, cx).into_any_element(),
+            "Git Form" | "Git Changes" | "Git Diff" | "Git History" => {
+                self.project_sheet(w, cx).into_any_element()
+            }
             projects::clean::PANEL | projects::clean::QUESTION => {
                 self.clean_sheet(w, cx).into_any_element()
             }

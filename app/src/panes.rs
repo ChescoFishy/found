@@ -108,7 +108,7 @@ impl Browser {
             return;
         }
         let [a, b] = &self.panes[..] else { return };
-        let quiet = |p: &Pane| p.query.is_empty() && p.error.is_none();
+        let quiet = |p: &Pane| !p.searching() && p.error.is_none();
         let ready = |p: &Pane| quiet(p) && !p.loading;
         let of = stamp(a, b);
         if self.compare.of.as_ref() == Some(&of) {
@@ -160,7 +160,7 @@ impl Browser {
         self.compare.done && current && !a.loading && !b.loading
     }
     pub fn compares(&self, i: usize) -> bool {
-        let quiet = self.panes.iter().all(|p| p.query.is_empty());
+        let quiet = self.panes.iter().all(|p| !p.searching());
         let known = self.compare.counts.is_some() && self.panes.len() == 2;
         self.compare.on && known && quiet && self.panes[i].error.is_none()
     }

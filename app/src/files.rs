@@ -27,6 +27,8 @@ enum Shade {
 }
 /// Room for the sort mark and the chevron.
 pub const COMPACT: f32 = 600.;
+const BRANCH: usize = settings::LOCATION + 1;
+const CHANGES: usize = BRANCH + 1;
 
 /// Digits of one width, so that dates and sizes line up under each other.
 fn even_digits() -> FontFeatures {
@@ -76,8 +78,17 @@ impl Pane {
         if self.opts.mode != 1 {
             return;
         }
-        let searching = !self.query.is_empty();
+        let searching = self.searching();
         let mut left = room - 60. - 140.;
+        if self.find.projects && room >= 340. {
+            let branch = (room * 0.24).clamp(110., 220.);
+            self.fields.push((BRANCH, branch));
+            left -= branch;
+            if left >= 115. {
+                self.fields.push((CHANGES, 104.));
+                left -= 104.;
+            }
+        }
         // Hide Location before it would crowd out the name in a split pane.
         if searching && left >= 100. {
             let width = (left / 2.).min(200.);
@@ -300,7 +311,9 @@ impl Browser {
             shade => shade,
         };
         let (git_dim, git_mark) = dir_git.row_decoration(e);
-        let git_mark = git_mark.map(str::to_owned);
+        let git_mark = git_mark
+            .filter(|_| !p.fields.iter().any(|(field, _)| *field == CHANGES))
+            .map(str::to_owned);
         let faint = e.is_hidden || self.cut.contains(&e.path) || git_dim;
         let ink = match shade {
             Shade::Chosen => t.chosen,
@@ -308,7 +321,7 @@ impl Browser {
             _ => t.ink,
         };
         let cursor = self.is_cursor(i, n, j, chosen);
-        let depth = if list && p.query.is_empty() {
+        let depth = if list && !p.searching() {
             e.path
                 .strip_prefix(p.path())
                 .map_or(0, |path| path.components().count().saturating_sub(1))
@@ -319,7 +332,7 @@ impl Browser {
         let folder = e.is_folder();
         // An archive opens in its place too, and is still a file.
         let opens = archive::leads_in(e);
-        let nested = list && p.query.is_empty();
+        let nested = list && !p.searching();
         let fields: smallvec::SmallVec<[(usize, f32); 8]> = if list {
             p.fields.iter().copied().collect()
         } else {
@@ -387,6 +400,16 @@ impl Browser {
                                 .unwrap_or_else(|| self.title(i, e, shade)),
                         ),
                 )
+                .when(self.panes[i].find.projects && name_room > 310., |d| {
+                    d.children(self.projects.index.project_detail(&e.path).map(|detail| {
+                        div()
+                            .text_size(px(detail_size))
+                            .text_color(soft)
+                            .max_w(relative(0.45))
+                            .truncate()
+                            .child(detail)
+                    }))
+                })
                 .children(git_mark.map(|code| {
                     div()
                         .flex_shrink_0()
@@ -417,6 +440,8 @@ impl Browser {
             .child(field);
         let details = fields.into_iter().map(|(field, width)| {
             let text: SharedString = match field {
+                BRANCH => self.projects.index.project_branch(&e.path),
+                CHANGES => self.projects.index.project_status(&e.path),
                 1 if compact => platform::date(e.modified, 4),
                 1 => platform::date(e.modified, self.settings.dates),
                 2 => platform::date(e.created, self.settings.dates),

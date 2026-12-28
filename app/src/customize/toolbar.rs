@@ -349,7 +349,7 @@ impl Browser {
     }
     /// Searching has a place of its own when the toolbar has none to give.
     pub fn needs_strip(&self, w: &Window) -> bool {
-        let wanted = self.panel == "Find" || !self.pane().query.is_empty();
+        let wanted = self.panel == "Find" || self.pane().searching();
         wanted && (self.settings.layout.toolbar.hidden || self.layout_tools(w).1 == 0.)
     }
     /// Stands on the sidebar while there is one, whose color can be far from
@@ -432,13 +432,13 @@ impl Browser {
             })
             .collect();
         let search = items.iter().position(|t| *t == Search);
-        let title = paths::shown(self.pane().base());
+        let title = self.pane().display_title();
         let title = bar::text_width(&title, 15., FontWeight::SEMIBOLD, &look(), w);
         let room = self.toolbar_width(w) - title.min(180.) - 20.;
         let (count, width) = fit(&widths, search, room);
         let collapsed = look().theme.chrome.glass_tools
             && self.panel != "Find"
-            && self.pane().query.is_empty()
+            && !self.pane().searching()
             && !self.customizing();
         (count, if collapsed { 0. } else { width })
     }
@@ -461,7 +461,7 @@ impl Browser {
             .text_size(px(15.))
             .font_family(t.theme.family)
             .font_weight(FontWeight::SEMIBOLD)
-            .child(paths::shown(self.pane().base()));
+            .child(self.pane().display_title());
         let line = view::moves_window(row().id("toolbar"), cx)
             .role(Role::Toolbar)
             .aria_label(tr("Toolbar"))
@@ -506,7 +506,7 @@ impl Browser {
             }
             if !titled {
                 // The name of the folder stands after the way back.
-                let title = paths::shown(self.pane().base());
+                let title = self.pane().display_title();
                 titled = true;
                 line = line.child(
                     div()

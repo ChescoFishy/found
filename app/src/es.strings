@@ -927,7 +927,9 @@
 
 /* Projects and worktrees */
 "Git" = "Git";
+"Git projects and worktrees" = "Proyectos de Git y árboles de trabajo";
 "Projects" = "Proyectos";
+"Reset Project Order" = "Restablecer el orden de los proyectos";
 "Projects…" = "Proyectos…";
 "Find Projects…" = "Buscar proyectos…";
 "Add Project" = "Agregar proyecto";
@@ -968,7 +970,7 @@
 "Enter an absolute folder path." = "Ingresa una ruta absoluta a la carpeta.";
 "Use an HTTPS or SSH URL, or a local path." = "Usa una URL HTTPS o SSH, o una ruta local.";
 "Choose a new folder that does not exist yet." = "Elige una carpeta nueva que todavía no exista.";
-"Search projects, paths, languages or branches…" = "Buscar proyectos, rutas, lenguajes o ramas…";
+"Search projects…" = "Buscar proyectos…";
 "Look for repositories inside this folder." = "Buscar repositorios dentro de esta carpeta.";
 "Leave the destination empty to use the default projects folder." = "Deja el destino vacío para usar la carpeta de proyectos predeterminada.";
 "Remove this folder and its checkout? The branch will be kept. This cannot be undone." = "¿Eliminar esta carpeta y su copia de trabajo? La rama se conservará. No se puede deshacer.";

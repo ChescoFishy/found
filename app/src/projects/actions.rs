@@ -158,31 +158,23 @@ impl Browser {
     }
 
     pub fn project_action(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) -> bool {
-        let path = self.pane().path().to_owned();
         let no = ("", String::new());
         match cmd {
-            "Projects" => {
-                self.prompt("Projects", String::new(), w, cx);
-                self.input.update(cx, |input, _| {
-                    input.hint(tr("Search projects, paths, languages or branches…"))
-                });
-                refresh(cx);
-            }
+            "Projects" => self.browse_projects(w, cx),
             "Refresh Projects" => refresh(cx),
             changed::ONLY => self.only_action(cx),
             "Show Hidden Projects" => self.configure(cx, |p| p.excluded.clear()),
-            "Developer Settings" => {
-                self.panel = "Developer Settings";
-                w.focus(&self.focus, cx)
-            }
-            "Add Scan Folder" => self.form(
-                cmd,
-                tr("Look for repositories inside this folder."),
-                ("Folder", paths::short(&path)),
-                no,
-                w,
-                cx,
-            ),
+            "Developer Settings" => cx.defer(|cx| Browser::open_settings("Git", cx)),
+            "Add Scan Folder" => self.choose_folders(true, w, cx, |app, folders, cx| {
+                app.configure(cx, |p| {
+                    for dir in folders {
+                        if !p.roots.contains(&dir) {
+                            p.roots.push(dir);
+                        }
+                    }
+                });
+                refresh(cx);
+            }),
             "Clone Repository" => self.form(
                 cmd,
                 tr("Leave the destination empty to use the default projects folder."),
@@ -192,6 +184,10 @@ impl Browser {
                 cx,
             ),
             "Initialize Repository" => {
+                if self.pane().find.projects {
+                    return true;
+                }
+                let path = self.pane().path().to_owned();
                 self.target_tree(&path);
                 self.form(cmd, paths::short(&path), no.clone(), no, w, cx)
             }
@@ -222,12 +218,25 @@ impl Browser {
             "Target Changes" => self.tree_action("Git Changes", w, cx),
             "Git Apply" => self.submit_git(w, cx),
             "Open in Editor" => {
-                platform::open_with(self.projects.index.prefs.editor.clone().into(), vec![path])
+                if let Some(path) = self.git_path() {
+                    platform::open_with(
+                        self.projects.index.prefs.editor.clone().into(),
+                        vec![path.to_owned()],
+                    )
+                }
             }
             "Git Changes" | "Git History" | "New Worktree" | "Switch Branch"
             | "Copy Relative Path" | "Open Remote" | "Commit Staged" | "Fetch" | "Pull"
             | "Push" | "Stage Selection" | "Unstage Selection" => {
-                let Some((_, t)) = self.projects.index.at(&path) else {
+                if self.pane().find.projects
+                    && matches!(cmd, "Stage Selection" | "Unstage Selection")
+                {
+                    return true;
+                }
+                let Some((_, t)) = self
+                    .git_path()
+                    .and_then(|path| self.projects.index.at(path))
+                else {
                     return true;
                 };
                 let root = t.root.clone();
@@ -381,17 +390,6 @@ impl Browser {
         }
         let result = (|| -> git::Result<bool> {
             match cmd {
-                "Add Scan Folder" => {
-                    let dir = absolute(&first)?;
-                    if !dir.is_dir() {
-                        return Err(tr("Folder not found"));
-                    }
-                    self.configure(cx, |p| {
-                        if !p.roots.contains(&dir) {
-                            p.roots.push(dir)
-                        }
-                    });
-                }
                 "Developer Folders" => {
                     let (a, b) = (absolute(&first)?, absolute(&second)?);
                     self.configure(cx, |p| {
@@ -428,17 +426,9 @@ impl Browser {
         match result {
             Ok(true) => {
                 self.dismiss(w, cx);
-                self.run(
-                    if cmd == "Cleanup Time" {
-                        clean::PANEL
-                    } else if matches!(cmd, "Developer Folders" | "Developer Apps") {
-                        "Developer Settings"
-                    } else {
-                        "Projects"
-                    },
-                    w,
-                    cx,
-                )
+                if cmd == "Cleanup Time" {
+                    self.run(clean::PANEL, w, cx)
+                }
             }
             Err(e) => {
                 self.dismiss(w, cx);

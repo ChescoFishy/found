@@ -70,15 +70,16 @@ Dragging from an archive to another app does not work yet. Take the file out fir
 
 ## Git projects and worktrees
 
-Open **Git → Projects** (⇧⌘P) or click **Projects** in the sidebar. Search by project, group, path, branch, detected language, remote or status. Press Return to open the first match. The command palette (⌥⌘K) also finds worktrees by project and branch.
+Open **Git → Projects** (⇧⌘P) or click the **Projects** heading in the sidebar. The current pane lists your checkouts. Search by project, group, path, branch, detected language, remote or status. Press Return to open the first match. Back takes you to the filtered list. Escape leaves the list and restores the original folder. The command palette (⌥⌘K) also finds worktrees by project and branch.
 
-Found looks in `~/Developer`, `~/Projects` and `~/.t3/projects` by default. **Git → Developer Settings** lets you change the scan folders, editor, terminal, default destinations and Git decorations. Scans stop at a repository, skip symlinks, hidden subfolders and common build directories, and cover up to six levels and 20,000 entries. Add a more specific scan folder for a deeper checkout. Found can also remember repositories as you browse. Project names, groups, pins and paths are stored locally in `projects.json` alongside the other settings.
+Found looks in `~/Developer`, `~/Projects` and `~/.t3/projects` by default. **Settings → Git** (also **Git → Developer Settings**) lets you change the scan folders, editor, terminal, default destinations and Git decorations. Scans stop at a repository, skip symlinks, hidden subfolders and common build directories, and cover up to six levels and 20,000 entries. Add a more specific scan folder for a deeper checkout. Found can also remember repositories as you browse. Project names, groups, pins and paths are stored locally in `projects.json` alongside the other settings.
 
+- Drag the Projects heading between sidebar sections, or move it in **Settings → Sidebar**. Use its arrow to collapse it. Drag a project to reorder it, or right-click it for **Move Up** and **Move Down**. This changes only the order in Found. Right-click the heading and choose **Reset Project Order** to sort by pins, group and name again.
 - Expand a project to see its checkouts, including ones created outside Found. Separate clones stay separate. The branch button in the path bar opens the worktree menu. **Refresh Projects** updates the library on demand.
 - Click a branch to switch folders. Found keeps your relative subfolder if it exists in the other checkout. Use **Open Beside Current Folder** for a side-by-side view, ⌘-click for a new tab, or middle-click for a background tab.
 - Right-click a checkout to create, move, lock or remove a linked worktree. New worktrees default to `~/Developer/.worktrees/<project>/<branch>` with slashes in the branch replaced by hyphens. Choose a different parent with the folder button. Copying `.env` is opt-in and never overwrites a file.
 - Removal keeps the branch and requires a clean, unlocked linked checkout on a branch. Found also checks for ignored files. **Hide Project** only changes the library and sidebar.
-- **Git Changes** shows staged and unstaged changes, deletions and untracked items. Click a row for a diff or use the plus and minus buttons to stage and unstage. **Commit Staged** commits the index. **Git History** shows the latest 100 commits. The date in Projects reflects the most recent local branch tip.
+- **Git Changes** shows staged and unstaged changes, deletions and untracked items. Click a row for a diff or use the plus and minus buttons to stage and unstage. **Commit Staged** commits the index. **Git History** shows the latest 100 commits. Date Modified in Projects is the checkout folder’s modification date.
 
 ### Changes next to the files
 

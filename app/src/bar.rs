@@ -119,7 +119,7 @@ impl Browser {
             && !editing
             && p.width >= if message { 300. } else { 180. })
         .then(|| self.paste_title());
-        let slider = p.opts.mode == 0 && p.query.is_empty() && p.width >= 400. && !editing;
+        let slider = p.opts.mode == 0 && !p.searching() && p.width >= 400. && !editing;
         let undo = (message && !editing && self.offers_undo(cx)).then(|| tr("Undo"));
         // For a moment the path makes room for what a narrow pane has to say.
         let alone = message && !stacked && !editing && p.width < NARROW;
@@ -194,6 +194,14 @@ impl Browser {
             self.path_editor(room, cx)
         } else if alone {
             div().flex_1().into_any_element()
+        } else if p.find.projects && p.selected.len() != 1 {
+            row()
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.))
+                .child(symbol("arrow.triangle.branch", 12., soft))
+                .child(div().truncate().child(tr("Projects")))
+                .into_any_element()
         } else {
             self.trail(i, room, w, cx)
         };
@@ -618,7 +626,7 @@ impl Browser {
                         && self
                             .panes
                             .get(i)
-                            .is_some_and(|p| p.opts.mode == 0 && p.query.is_empty())
+                            .is_some_and(|p| p.opts.mode == 0 && !p.searching())
                 }
                 Slider::RowContrast => {
                     self.adjusts_theme() && self.chosen_look().rows != theme::Rows::Plain
@@ -726,7 +734,7 @@ impl Browser {
         }
         let t = look();
         let p = &self.panes[i];
-        let icons = p.opts.mode == 0 && p.query.is_empty();
+        let icons = p.opts.mode == 0 && !p.searching();
         let (label, can_out, can_in, is_default) = if icons {
             let size = p.opts.size.round() as u32;
             (
@@ -859,19 +867,17 @@ impl Browser {
             return (self.compared(i), "");
         }
         if p.selected.is_empty() {
-            parts.push(
-                if p.loading && !p.query.is_empty() && !self.choosing_filter(i) {
-                    trf("Searching… %@", &[&locale::count(n)])
-                } else if p.find.unasked && !p.query.is_empty()
-                    || p.error.is_some()
-                    || p.loading && n == 0
-                    || self.choosing_filter(i)
-                {
-                    String::new()
-                } else {
-                    locale::count(n)
-                },
-            );
+            parts.push(if p.loading && p.searching() && !self.choosing_filter(i) {
+                trf("Searching… %@", &[&locale::count(n)])
+            } else if p.find.unasked && p.searching()
+                || p.error.is_some()
+                || p.loading && n == 0
+                || self.choosing_filter(i)
+            {
+                String::new()
+            } else {
+                locale::count(n)
+            });
             parts.extend(self.gone_from(i, p.path()))
         } else {
             let stacked = look().theme.chrome.status_height > 0.;
@@ -1316,7 +1322,7 @@ impl Browser {
         let one = p.selected.iter().next().filter(|_| p.selected.len() == 1);
         match (one, &p.after) {
             (Some(one), Some(level)) if level.path == *one => one.clone(),
-            (Some(one), _) if !p.query.is_empty() => {
+            (Some(one), _) if p.searching() => {
                 if p.chosen().next().is_some_and(|e| e.is_folder()) {
                     one.clone()
                 } else {

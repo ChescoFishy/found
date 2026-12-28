@@ -48,7 +48,7 @@ impl Browser {
     /// Why there is nothing to see, and the one thing that helps.
     pub fn notice(&self, i: usize, path: &Path, why: Why, cx: &mut Cx) -> Div {
         let t = look();
-        let searching = !self.panes[i].query.is_empty();
+        let searching = self.panes[i].searching();
         if why.loading && why.error.is_none() {
             return self.loading_placeholder(i, searching);
         }

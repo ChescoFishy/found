@@ -468,7 +468,7 @@ impl Browser {
                 })
                 .cloned()
                 .collect();
-            if !here.is_empty() && p.query.is_empty() {
+            if !here.is_empty() && !p.searching() {
                 p.selected = here.into();
                 p.cursor = None;
                 p.anchor = None;

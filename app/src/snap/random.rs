@@ -523,7 +523,7 @@ fn pane_truths(p: &Pane, only: Option<Changed>) -> Result<(), String> {
     if let Some(level) = &p.after {
         shows(&level.path, &level.rows, p, &only, false)?
     }
-    if p.query.is_empty() {
+    if !p.searching() {
         shows(p.path(), &p.rows, p, &only, true)?
     } else if !MEDDLED.load(Relaxed)
         && let Some(e) = p.rows.iter().find(|e| archive::entry(&e.path).is_none())
