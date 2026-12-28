@@ -86,6 +86,7 @@ impl Rules {
 }
 
 type Free = dyn Fn(&Path) -> Result<(), Skip> + Send + Sync;
+pub type Alternates = Vec<(PathBuf, Vec<PathBuf>)>;
 /// What the work needs of the world around it, so that a test can bring its own.
 #[derive(Clone)]
 pub struct World {
@@ -93,6 +94,8 @@ pub struct World {
     pub store: PathBuf,
     /// The other repositories there are.
     pub others: Vec<PathBuf>,
+    /// Pre-read canonicalized `.git/objects/info/alternates` entries for `others`.
+    pub alternates: Option<Arc<Alternates>>,
     /// Folders that must not go along with a repository around them.
     pub places: Vec<PathBuf>,
     pub github: fn(&Path, &str) -> bool,
@@ -103,6 +106,31 @@ pub struct World {
     pub extra: &'static [&'static str],
     /// How long a server may take to answer.
     pub patience: Duration,
+}
+impl World {
+    /// Pre-read non-empty `.git/objects/info/alternates` files once off the UI thread.
+    pub fn prepare_alternates(&mut self) {
+        use std::os::unix::ffi::OsStringExt;
+        let mut all = Vec::new();
+        for other in &self.others {
+            let file = other.join(".git/objects/info/alternates");
+            let Ok(lent) = fs::read(file) else {
+                continue;
+            };
+            let targets: Vec<PathBuf> = lent
+                .split(|&b| b == b'\n')
+                .filter(|l| !l.is_empty())
+                .filter_map(|l| {
+                    let path: PathBuf = std::ffi::OsString::from_vec(l.to_vec()).into();
+                    other.join(".git/objects").join(path).canonicalize().ok()
+                })
+                .collect();
+            if !targets.is_empty() {
+                all.push((other.clone(), targets));
+            }
+        }
+        self.alternates = Some(Arc::new(all));
+    }
 }
 
 pub fn now() -> u64 {

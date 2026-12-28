@@ -45,7 +45,7 @@ pub struct Details {
     /// The table of a database someone chose.
     picked: Option<(PathBuf, String)>,
     /// What changed in it since the last commit.
-    diff: Option<Arc<Text>>,
+    diff: Option<diff::Diff>,
     /// The line of it to begin with, until it was drawn.
     aim: Cell<Option<usize>>,
     /// What a chosen folder has in it.
@@ -72,7 +72,7 @@ pub enum Place {
 struct Read {
     text: Option<Text>,
     table: Option<Table>,
-    diff: Option<Text>,
+    diff: Option<diff::Diff>,
     inside: Vec<Entry>,
     note: String,
     /// Reading it now would fetch it from elsewhere.
@@ -145,8 +145,8 @@ fn read(
             out.note = tr("In iCloud")
         } else {
             out.diff = edit
-                .and_then(|edit| edit.read())
-                .and_then(|raw| diff::parse(&raw, &name(path).to_lowercase()));
+                .and_then(|edit| edit.read_with_stop(stop))
+                .and_then(|raw| diff::parse_diff(&raw, &name(path).to_lowercase()));
             out.table = table();
             if out.table.is_none() {
                 out.text = text::read(path, wanted)
@@ -379,7 +379,7 @@ impl Browser {
         let (hidden, order) = (p.hidden, p.opts.order());
         let wanted = p.find.texts.clone();
         let edit = match chosen[..] {
-            [e] if !e.is_folder() => self.projects.index.edit(&e.path),
+            [e] if !e.is_folder() && wanted.is_empty() => self.projects.index.edit(&e.path),
             _ => None,
         };
         let one = (chosen.len() == 1).then(|| chosen[0].path.clone());
@@ -448,7 +448,7 @@ impl Browser {
                     }
                     d.table = found.table.map(Arc::new);
                     if d.table.is_some() { d.picture = None; }
-                    d.diff = found.diff.map(Arc::new);
+                    d.diff = found.diff;
                     d.inside = Arc::new(found.inside);
                     d.note = found.note;
                     d.tags = found.tags;
@@ -714,7 +714,7 @@ impl Browser {
         };
         let shown = match self.details[i].diff.clone() {
             Some(diff) if self.reads_diff(i) => {
-                let text = self.text_view(i, &diff, place, width, cx);
+                let text = self.text_view(i, &diff.text, diff.max_line, place, width, cx);
                 col().flex_1().min_h_0().w_full().child(text)
             }
             _ => self.contents_now(i, place, width, cx),
@@ -730,7 +730,7 @@ impl Browser {
             return room.child(self.table_view(i, table, place, width, cx));
         }
         if let Some(text) = &d.text {
-            return room.child(self.text_view(i, text, place, width, cx));
+            return room.child(self.text_view(i, text, None, place, width, cx));
         }
         if let Some(picture) = &d.picture {
             return room.child(page(picture.clone()).size_full());
@@ -806,6 +806,7 @@ impl Browser {
         &self,
         i: usize,
         text: &Arc<Text>,
+        max_line: Option<usize>,
         place: Place,
         width: f32,
         cx: &mut Cx,
@@ -822,8 +823,7 @@ impl Browser {
         let lines = text.clone();
         // Numbers are for the wide one; beside the files every letter counts.
         let skipped = text.skipped;
-        let last = text.lines.iter().filter_map(|l| l.part?.number).max();
-        let digits = last.unwrap_or(skipped + text.lines.len());
+        let digits = max_line.unwrap_or(skipped + text.lines.len());
         let digits = digits.to_string().len();
         let numbers = place == Place::Column;
         // Every letter of Menlo is this wide.

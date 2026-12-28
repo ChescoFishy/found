@@ -103,6 +103,8 @@ pub struct Pane {
     pub unseen: usize,
     /// The cursor was last moved with the keyboard, so it should be seen.
     pub by_keys: bool,
+    /// Cached result of `run::looks_like_project(&self.rows)`, keyed by `(revision, ptr)`.
+    project_hint: std::cell::Cell<Option<(u64, usize, bool)>>,
 }
 impl Pane {
     pub fn new(path: PathBuf) -> Self {
@@ -119,6 +121,18 @@ impl Pane {
     /// Other rows are on show, however they came to be.
     pub fn renew(&mut self) {
         self.revision = revision()
+    }
+    /// Whether the current rows look like a project, cached until rows change.
+    pub fn looks_like_project(&self) -> bool {
+        let key = (self.revision, Arc::as_ptr(&self.rows) as usize);
+        if let Some((rev, ptr, yes)) = self.project_hint.get()
+            && (rev, ptr) == key
+        {
+            return yes;
+        }
+        let yes = run::looks_like_project(&self.rows);
+        self.project_hint.set(Some((key.0, key.1, yes)));
+        yes
     }
     pub fn select(&mut self, i: usize, m: Modifiers) {
         let Some(e) = self.rows.get(i) else { return };

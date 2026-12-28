@@ -50,6 +50,9 @@ pub struct Record {
     beside: Option<PathBuf>,
     returned: Option<Identity>,
     pub trash: Option<PathBuf>,
+    /// Cached Trash presence, refreshed off the UI thread so render frames never `lstat`.
+    #[serde(skip)]
+    pub(super) in_trash: bool,
 }
 
 fn identity(path: &Path) -> Option<Identity> {
@@ -146,25 +149,64 @@ impl Record {
             beside: None,
             returned: None,
             trash: None,
+            in_trash: false,
         }
     }
 }
 
+const CLONE_NOFOLLOW: u32 = 0x0001;
+unsafe extern "C" {
+    fn clonefile(src: *const libc::c_char, dst: *const libc::c_char, flags: u32) -> libc::c_int;
+}
+fn c_path(path: &Path) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::ErrorKind::InvalidInput.into())
+}
+
 /// One file or link with its dates and rights. Never over another one.
-fn copy_one(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(super) fn copy_one(
+    from: &Path,
+    to: &Path,
+    bufs: &mut Option<(Vec<u8>, Vec<u8>)>,
+) -> std::io::Result<()> {
     let meta = from.symlink_metadata()?;
     if meta.is_symlink() {
         return std::os::unix::fs::symlink(fs::read_link(from)?, to);
     }
+    if !meta.is_file() {
+        return Err(std::io::Error::other("copy"));
+    }
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    // On the same APFS volume this clones data and metadata atomically in one
+    // syscall, failing with EEXIST if `to` already exists and never following links.
+    // SAFETY: both pointers are valid NUL-terminated C strings for the call.
+    if unsafe { clonefile(c_from.as_ptr(), c_to.as_ptr(), CLONE_NOFOLLOW) } == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if !matches!(
+        err.raw_os_error(),
+        Some(libc::EXDEV | libc::ENOTSUP | libc::ENOTTY | libc::EINVAL)
+    ) {
+        return Err(err);
+    }
+    copy_verified(from, to, &meta, bufs)
+}
+pub(super) fn copy_verified(
+    from: &Path,
+    to: &Path,
+    meta: &fs::Metadata,
+    bufs: &mut Option<(Vec<u8>, Vec<u8>)>,
+) -> std::io::Result<()> {
     if is_there(to) {
         return Err(std::io::ErrorKind::AlreadyExists.into());
     }
-    // On the same disk this is a clone: at once, and without taking space.
     fs::copy(from, to)?;
     let (mut a, mut b) = (fs::File::open(from)?, fs::File::open(to)?);
-    let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    let (x, y) = bufs.get_or_insert_with(|| (vec![0u8; 1 << 16], vec![0u8; 1 << 16]));
     loop {
-        let n = a.read(&mut x)?;
+        let n = a.read(x)?;
         b.read_exact(&mut y[..n])?;
         if x[..n] != y[..n] {
             return Err(std::io::Error::other("copy"));
@@ -173,27 +215,22 @@ fn copy_one(from: &Path, to: &Path) -> std::io::Result<()> {
             break;
         }
     }
-    if b.read(&mut y)? != 0 {
+    if b.read(y)? != 0 {
         return Err(std::io::Error::other("copy"));
     }
-    // A file nobody may write to can't be opened for its dates. It has them
-    // already when it is a clone.
+    // A file nobody may write to can't be opened for its dates.
     if let Ok(file) = fs::File::options().write(true).open(to) {
         let times = fs::FileTimes::new()
             .set_modified(meta.modified()?)
             .set_accessed(meta.accessed()?);
         file.set_times(times)?;
     }
-    use std::os::fd::AsRawFd;
-    // SAFETY: the file is open. The record flushes the disk itself later.
-    if unsafe { libc::fsync(b.as_raw_fd()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
     Ok(())
 }
 /// Copy these with the folders they are in.
 fn copy_all(from: &Path, to: &Path, files: &[PathBuf]) -> Result<(), String> {
     let mut made = vec![];
+    let mut bufs = None;
     let result = files.iter().try_for_each(|file| {
         let (a, b) = (from.join(file), to.join(file));
         let dir = a.symlink_metadata().map_err(text)?.is_dir();
@@ -209,7 +246,18 @@ fn copy_all(from: &Path, to: &Path, files: &[PathBuf]) -> Result<(), String> {
         if dir {
             return Ok(());
         }
-        copy_one(&a, &b).map_err(|e| format!("{} • {e}", file.display()))
+        copy_one(&a, &b, &mut bufs).map_err(|e| format!("{} • {e}", file.display()))
+    });
+    // Sync the destination directories once rather than fsyncing every small file.
+    let result = result.and_then(|()| {
+        for part in &made {
+            fs::File::open(to.join(part))
+                .and_then(|d| d.sync_all())
+                .map_err(text)?;
+        }
+        fs::File::open(to)
+            .and_then(|d| d.sync_all())
+            .map_err(text)
     });
     // At the end, or nothing could be put into one that is read-only.
     for part in made.iter().rev() {
@@ -308,6 +356,7 @@ pub fn clean(
         beside: None,
         returned: None,
         trash: None,
+        in_trash: false,
     };
     let result = take(&mut record, &look, rule, &key, world);
     if let Err(why) = result {
@@ -317,6 +366,7 @@ pub fn clean(
         }
         return Err(why);
     }
+    record.in_trash = record.is_in_trash();
     Ok(record)
 }
 fn take(
@@ -345,7 +395,7 @@ fn take(
         }
         Ok(())
     };
-    look::standing(&root, &record.id, world)?;
+    look::standing_without_using(&root, &record.id, world)?;
     same(&root)?;
     look::free(&root, world)?;
     if identity(&root) != Some(record.identity) {
@@ -398,6 +448,10 @@ pub fn recover(store: &Path) -> Vec<Record> {
         .flatten()
         .filter_map(|e| Record::read(e.path()))
         .filter_map(settle)
+        .map(|mut r| {
+            r.in_trash = r.is_in_trash();
+            r
+        })
         .collect();
     all.sort_by_key(|r| std::cmp::Reverse(r.at));
     all
@@ -606,7 +660,8 @@ impl Record {
             if !from.is_dir() || from.is_symlink() {
                 let mut other = to.join(file).into_os_string();
                 other.push(".kept");
-                copy_one(&from, Path::new(&other)).map_err(text)?;
+                let mut bufs = None;
+                copy_one(&from, Path::new(&other), &mut bufs).map_err(text)?;
                 lost.push(file.display().to_string())
             }
         }

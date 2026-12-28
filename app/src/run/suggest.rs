@@ -1,7 +1,23 @@
 //! What a project is likely to be run and built with, from the files in it.
 //! These are only offered: nothing runs that nobody has agreed to.
 use super::Kind;
-use std::path::Path;
+use serde::Deserialize;
+use std::{
+    collections::HashSet,
+    ffi::{OsStr, OsString},
+    path::Path,
+};
+
+#[derive(Default, Deserialize)]
+struct Pkg {
+    #[serde(default)]
+    scripts: serde_json::Value,
+}
+#[derive(Default, Deserialize)]
+struct Deno {
+    #[serde(default)]
+    tasks: serde_json::Value,
+}
 
 /// Files that say a folder is a project that can be run or built.
 const MARKS: &[&str] = &[
@@ -32,8 +48,16 @@ pub fn marks(name: &str) -> bool {
 /// The best for each comes first. Reads the disk.
 pub fn all(dir: &Path) -> Vec<(Kind, String)> {
     use Kind::*;
-    let has = |name: &str| dir.join(name).exists();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let entries: HashSet<OsString> = rd.filter_map(Result::ok).map(|e| e.file_name()).collect();
+    let has = |name: &str| entries.contains(OsStr::new(name));
+    let has_nested = |name: &str| dir.join(name).exists();
     let read = |name: &str| {
+        if !has(name) {
+            return None;
+        }
         let path = dir.join(name);
         let about = path.metadata().ok()?;
         (about.is_file() && about.len() < 1 << 20)
@@ -47,7 +71,7 @@ pub fn all(dir: &Path) -> Vec<(Kind, String)> {
         }
     };
     if let Some(text) = read("package.json") {
-        let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let pkg: Pkg = serde_json::from_str(&text).unwrap_or_default();
         let tool = [
             ("pnpm-lock.yaml", "pnpm"),
             ("yarn.lock", "yarn"),
@@ -62,22 +86,22 @@ pub fn all(dir: &Path) -> Vec<(Kind, String)> {
             (Run, "serve"),
             (Build, "build"),
         ] {
-            if json["scripts"][script].is_string() {
+            if pkg.scripts[script].is_string() {
                 add(kind, &format!("{tool} run {script}"))
             }
         }
     }
     if let Some(text) = read("deno.json") {
-        let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let deno: Deno = serde_json::from_str(&text).unwrap_or_default();
         for (kind, task) in [(Run, "dev"), (Run, "start"), (Build, "build")] {
-            if json["tasks"][task].is_string() {
+            if deno.tasks[task].is_string() {
                 add(kind, &format!("deno task {task}"))
             }
         }
     }
     if let Some(text) = read("Cargo.toml") {
         // A library has nothing to run.
-        if has("src/main.rs") || has("src/bin") || text.contains("[[bin]]") {
+        if text.contains("[[bin]]") || has_nested("src/main.rs") || has_nested("src/bin") {
             add(Run, "cargo run")
         }
         add(Build, "cargo build")
@@ -127,7 +151,7 @@ pub fn all(dir: &Path) -> Vec<(Kind, String)> {
     if has("artisan") {
         add(Run, "php artisan serve")
     }
-    if has("Gemfile") && has("bin/rails") {
+    if has("Gemfile") && has_nested("bin/rails") {
         add(Run, "bin/rails server")
     }
     if has("gradlew") {
@@ -211,6 +235,23 @@ mod tests {
             first(&[("package.json", r#"{"scripts": 3}"#)]),
             some("", "")
         );
+        // Extra fields are skipped cleanly; deno.json and nested probes still work.
+        let big_pkg = r#"{"name":"x","dependencies":{"a":"1","b":{"c":[1,2,3]}},"scripts":{"serve":"s","build":42}}"#;
+        assert_eq!(first(&[("package.json", big_pkg)]), some("npm run serve", ""));
+        assert_eq!(
+            first(&[("deno.json", r#"{"imports":{"a":"b"},"tasks":{"dev":"d","build":"b"}}"#)]),
+            some("deno task dev", "deno task build")
+        );
+        assert_eq!(
+            first(&[("Cargo.toml", "[[bin]]\nname = \"a\"")]),
+            some("cargo run", "cargo build")
+        );
+        assert_eq!(first(&[("Gemfile", "")]), some("", ""));
+        assert_eq!(
+            first(&[("Gemfile", ""), ("bin/rails", "")]),
+            some("bin/rails server", "")
+        );
+        assert!(all(Path::new("/nonexistent-found-suggest-dir")).is_empty());
     }
     #[::core::prelude::v1::test]
     fn a_makefile_is_asked_for_its_targets() {

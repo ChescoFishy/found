@@ -58,6 +58,7 @@ impl Lab {
         World {
             store: self.0.join("store"),
             others: vec![],
+            alternates: None,
             places: vec![],
             // Everything in this folder counts as GitHub.
             github: |_, url| Path::new(url).parent().is_some_and(|p| p.ends_with("hub")),
@@ -999,4 +1000,144 @@ fn how_to_get_in_is_never_up_to_the_repository() {
     assert_eq!(said("system\0a\0global\0b\0"), "b");
     assert_eq!(said("local\0evil\0worktree\0evil\0"), "");
     assert_eq!(said(""), "");
+}
+
+#[::core::prelude::v1::test]
+fn batched_using_snapshot_detects_cwd_fd_and_argv_across_roots() {
+    let lab = Lab::new();
+    let r1 = lab.cloned("one");
+    let r2 = lab.cloned("two");
+    let r3 = lab.cloned("three");
+    let r4 = lab.cloned("four");
+
+    let c1 = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .current_dir(r1.join("src"))
+        .spawn()
+        .unwrap();
+    let open = fs::File::open(r2.join("Cargo.toml")).unwrap();
+    let c2 = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .stdin(open)
+        .spawn()
+        .unwrap();
+    let c3 = std::process::Command::new("/usr/bin/tail")
+        .args(["-f", "/dev/null"])
+        .arg(r3.join("missing"))
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let snap = using::snapshot(&[r1.as_path(), r2.as_path(), r3.as_path(), r4.as_path()]).unwrap();
+    assert_eq!(snap.get(&r1), Some(&Some("sleep".into())));
+    assert_eq!(snap.get(&r2), Some(&Some("sleep".into())));
+    assert_eq!(snap.get(&r3), Some(&Some("tail".into())));
+    assert_eq!(snap.get(&r4), Some(&None));
+
+    for mut c in [c1, c2, c3] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    assert!(using::snapshot(&[]).unwrap().is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn prepared_alternates_detects_lending_without_rereading() {
+    let lab = Lab::new();
+    let root = lab.cloned("app");
+    let borrower = lab.0.join("work/borrower");
+    run(
+        &lab.0,
+        &[
+            "clone",
+            "-q",
+            "--shared",
+            root.to_str().unwrap(),
+            borrower.to_str().unwrap(),
+        ],
+    );
+    let mut world = lab.world();
+    world.others = vec![root.clone(), borrower.clone()];
+    world.prepare_alternates();
+    assert!(world.alternates.as_ref().is_some_and(|a| a.len() == 1));
+    assert_eq!(
+        whole_look(&root, &root.join(".git"), Mode::Everything, &world).map(drop),
+        Err(Skip::Lent(borrower))
+    );
+}
+
+#[::core::prelude::v1::test]
+fn last_use_short_circuits_walk_within_24h() {
+    let lab = Lab::new();
+    let root = lab.cloned("app");
+    let (quick, walked) = look::last_use_with_walk(&root, &[], now(), true).unwrap();
+    assert!(now().saturating_sub(quick) < 86400);
+    assert!(walked.is_none(), "should skip walk(root) when used within 24h");
+    let (_, full) = look::last_use_with_walk(&root, &[], 0, false).unwrap();
+    assert!(full.is_some());
+}
+
+#[::core::prelude::v1::test]
+fn copy_one_clones_and_verified_fallback_preserves_invariants() {
+    let lab = Lab::new();
+    let src_dir = lab.0.join("copy_src");
+    let dst_dir = lab.0.join("copy_dst");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+
+    // Regular read-only-ish file with specific permissions (0o600).
+    let src = src_dir.join(".env");
+    fs::write(&src, "TOKEN=secret\n").unwrap();
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let dst = dst_dir.join(".env");
+    let mut bufs = None;
+    keep::copy_one(&src, &dst, &mut bufs).unwrap();
+    assert_eq!(fs::read_to_string(&dst).unwrap(), "TOKEN=secret\n");
+    assert_eq!(dst.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    // Never overwrites an existing file.
+    assert!(keep::copy_one(&src, &dst, &mut bufs).is_err());
+
+    // Never overwrites a dangling symlink.
+    let dangling = dst_dir.join("dangling");
+    std::os::unix::fs::symlink("/nowhere", &dangling).unwrap();
+    assert!(keep::copy_one(&src, &dangling, &mut bufs).is_err());
+
+    // Never follows a source symlink.
+    let link_src = src_dir.join("link");
+    std::os::unix::fs::symlink(".env", &link_src).unwrap();
+    let link_dst = dst_dir.join("link");
+    keep::copy_one(&link_src, &link_dst, &mut bufs).unwrap();
+    assert_eq!(fs::read_link(&link_dst).unwrap(), Path::new(".env"));
+
+    // Verified fallback path reuses 64 KiB buffers and preserves contents.
+    let meta = src.symlink_metadata().unwrap();
+    let fb1 = dst_dir.join("fb1");
+    let fb2 = dst_dir.join("fb2");
+    keep::copy_verified(&src, &fb1, &meta, &mut bufs).unwrap();
+    assert!(bufs.is_some());
+    let ptr_before = bufs.as_ref().unwrap().0.as_ptr();
+    keep::copy_verified(&src, &fb2, &meta, &mut bufs).unwrap();
+    assert_eq!(bufs.as_ref().unwrap().0.as_ptr(), ptr_before);
+    assert_eq!(fs::read_to_string(&fb2).unwrap(), "TOKEN=secret\n");
+    assert!(keep::copy_verified(&src, &fb2, &meta, &mut bufs).is_err());
+}
+
+#[::core::prelude::v1::test]
+fn gather_keeps_case_insensitive_personal_files_inside_generated_target() {
+    let lab = Lab::new();
+    let root = lab.cloned("app");
+    fs::create_dir_all(root.join("target/debug")).unwrap();
+    fs::write(root.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+    fs::write(root.join("target/debug/app"), "bin").unwrap();
+    fs::write(root.join("target/.ENV.local"), "A=1").unwrap();
+    fs::write(root.join("target/debug/DATA.SQLITE"), "db").unwrap();
+    // A nested python venv inside local/ (not built) should be skipped completely.
+    fs::create_dir_all(root.join("local/venv")).unwrap();
+    fs::write(root.join("local/venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    fs::write(root.join("local/venv/.env"), "ignore").unwrap();
+
+    let looked = local(&root, Mode::BackedUp).unwrap();
+    let keep: Vec<_> = looked.keep.iter().map(|p| p.to_str().unwrap()).collect();
+    assert_eq!(keep, ["target/.ENV.local", "target/debug/DATA.SQLITE"]);
 }

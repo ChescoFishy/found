@@ -28,22 +28,97 @@ fn span(word: &str) -> Option<(usize, usize)> {
     let start = numbers.next()?.ok()?;
     Some((start, numbers.next().and_then(Result::ok).unwrap_or(1)))
 }
+/// Parsed diff text along with precomputed summary counts and max line number
+/// so rendering `diff_switch` and `text_view` stays O(1) per frame.
+#[derive(Clone)]
+pub struct Diff {
+    pub text: Arc<Text>,
+    pub added: usize,
+    pub removed: usize,
+    pub max_line: Option<usize>,
+}
+/// Whether `raw` contains more than one `diff --` section header.
+fn has_multiple_diffs(raw: &str) -> bool {
+    let mut count = usize::from(raw.starts_with("diff --"));
+    let mut rest = raw;
+    while let Some(pos) = rest.find("\ndiff --") {
+        count += 1;
+        if count > 1 {
+            return true;
+        }
+        rest = &rest[pos + 8..];
+    }
+    false
+}
+/// Parse a hunk header `@@ ... @@` into `(marks, signs, left, at)`.
+fn hunk_header(line: &str) -> Option<(usize, usize, (i64, i64), usize)> {
+    let marks = line.bytes().take_while(|b| *b == b'@').count();
+    let mut words = line.split(' ').skip(1);
+    let was = words.next().and_then(span)?;
+    let is = words.nth(marks - 2).and_then(span)?;
+    let signs = marks - 1;
+    // One with two sides, after a merge, ends where the next begins.
+    let left = if signs == 1 {
+        (was.1 as i64, is.1 as i64)
+    } else {
+        (i64::MAX, i64::MAX)
+    };
+    // An empty file has no first line.
+    let at = is.0.max(1);
+    Some((marks, signs, left, at))
+}
+/// Scan only remaining hunk line prefixes (without tidying or highlighting) to
+/// detect whether any removed or context line exists beyond `LINES`.
+fn remaining_has_compare<'a>(
+    mut all: std::iter::Peekable<std::str::Lines<'a>>,
+    mut signs: usize,
+    mut left: (i64, i64),
+    mut at: usize,
+) -> bool {
+    while let Some(line) = all.next() {
+        if line.starts_with('\\') {
+            continue;
+        }
+        if all.peek().is_none() && line == tr("Preview truncated") {
+            break;
+        }
+        if at > 0 && lines_full(left, signs) && !line.starts_with("diff --") {
+            let sign = line.get(..signs).unwrap_or(line);
+            if !sign.contains('+') {
+                return true;
+            }
+            left.1 -= 1;
+            continue;
+        }
+        if line.starts_with("diff --") {
+            at = 0;
+        } else if line.starts_with("@@")
+            && let Some((_, next_signs, next_left, next_at)) = hunk_header(line)
+        {
+            signs = next_signs;
+            left = next_left;
+            at = next_at;
+        }
+    }
+    false
+}
 /// Reads what `git diff` says about one file, once for what is staged and once
 /// for the rest. Nothing if there is no text to compare, or nothing but new
 /// lines, which are the contents.
-pub fn parse(raw: &str, name: &str) -> Option<Text> {
-    let both = raw.lines().filter(|l| l.starts_with("diff --")).count() > 1;
+pub fn parse_diff(raw: &str, name: &str) -> Option<Diff> {
+    let both = has_multiple_diffs(raw);
     let mut lines: Vec<Line> = vec![];
-    let mut add = |text: String, inks, tone, number| {
-        let part = Part { tone, number };
-        lines.push(Line::changed(text, inks, part))
-    };
     // The old lines and the new ones are two texts, each with its own quotes
     // and comments that go on.
     let (mut old, mut new) = (Painter::new(name), Painter::new(name));
     let (mut signs, mut left, mut at) = (0, (0, 0), 0);
     let mut heading = "";
     let mut more = false;
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let mut same = 0usize;
+    let mut max_line: Option<usize> = None;
+    let mut has_compare = false;
     let mut all = raw.lines().peekable();
     while let Some(line) = all.next() {
         // That the last line has no end is nothing to read.
@@ -63,25 +138,55 @@ pub fn parse(raw: &str, name: &str) -> Option<Text> {
             } else {
                 Tone::Same
             };
+            if lines.len() == LINES {
+                more = true;
+                if tone != Tone::Added {
+                    has_compare = true;
+                } else if !has_compare {
+                    left.1 -= 1;
+                    has_compare = remaining_has_compare(all, signs, left, at);
+                }
+                break;
+            }
             let words = tidy(line.get(signs..).unwrap_or_default(), WIDE);
             let inks = match tone {
                 Tone::Removed => old.line(&words),
                 Tone::Added => new.line(&words),
                 _ => {
-                    old.line(&words);
-                    new.line(&words)
+                    if old.same_state(&new) {
+                        let inks = new.line(&words);
+                        old.sync_state_from(&new);
+                        inks
+                    } else {
+                        old.line(&words);
+                        new.line(&words)
+                    }
                 }
             };
             let inks = inks
                 .into_iter()
                 .map(|(r, ink)| (r.start + signs..r.end + signs, ink));
             let number = (tone != Tone::Removed).then_some(at);
-            add(
+            match tone {
+                Tone::Added => added += 1,
+                Tone::Removed => {
+                    removed += 1;
+                    has_compare = true;
+                }
+                Tone::Same => {
+                    same += 1;
+                    has_compare = true;
+                }
+                Tone::Place => {}
+            }
+            if let Some(n) = number {
+                max_line = Some(max_line.map_or(n, |m| m.max(n)));
+            }
+            lines.push(Line::changed(
                 format!("{sign:signs$}{words}"),
                 inks.collect(),
-                tone,
-                number,
-            );
+                Part { tone, number },
+            ));
             at += usize::from(tone != Tone::Removed);
             left.0 -= i64::from(tone != Tone::Added);
             left.1 -= i64::from(tone != Tone::Removed);
@@ -91,22 +196,34 @@ pub fn parse(raw: &str, name: &str) -> Option<Text> {
             (old, new) = (Painter::new(name), Painter::new(name));
             at = 0;
             if both && !heading.is_empty() {
-                add(heading.to_owned(), vec![], Tone::Place, None)
+                if lines.len() == LINES {
+                    more = true;
+                    if !has_compare {
+                        has_compare = remaining_has_compare(all, signs, left, at);
+                    }
+                    break;
+                }
+                lines.push(Line::changed(
+                    heading.to_owned(),
+                    vec![],
+                    Part {
+                        tone: Tone::Place,
+                        number: None,
+                    },
+                ));
             }
         } else if line.starts_with("@@") {
-            let marks = line.bytes().take_while(|b| *b == b'@').count();
-            let mut words = line.split(' ').skip(1);
-            let was = words.next().and_then(span)?;
-            let is = words.nth(marks - 2).and_then(span)?;
-            signs = marks - 1;
-            // One with two sides, after a merge, ends where the next begins.
-            left = if signs == 1 {
-                (was.1 as i64, is.1 as i64)
-            } else {
-                (i64::MAX, i64::MAX)
-            };
-            // An empty file has no first line.
-            at = is.0.max(1);
+            let (marks, next_signs, next_left, next_at) = hunk_header(line)?;
+            signs = next_signs;
+            left = next_left;
+            at = next_at;
+            if lines.len() == LINES {
+                more = true;
+                if !has_compare {
+                    has_compare = remaining_has_compare(all, signs, left, at);
+                }
+                break;
+            }
             let inside = line.splitn(3, &"@@@@"[..marks.min(4)]).nth(2);
             let inside = tidy(inside.unwrap_or_default().trim(), WIDE);
             let place = locale::trf("Line %@", &[&at]);
@@ -115,26 +232,39 @@ pub fn parse(raw: &str, name: &str) -> Option<Text> {
             } else {
                 format!("{place}  {inside}")
             };
-            add(text, vec![], Tone::Place, None)
+            lines.push(Line::changed(
+                text,
+                vec![],
+                Part {
+                    tone: Tone::Place,
+                    number: None,
+                },
+            ));
         } else if all.peek().is_some_and(|next| next.starts_with("diff --")) {
             heading = line
         }
     }
-    let of = |tone| move |l: &&Line| l.part.is_some_and(|p| p.tone == tone);
-    let old_ones = lines.iter().filter(of(Tone::Removed)).count();
-    let same = lines.iter().filter(of(Tone::Same)).count();
-    if old_ones + same == 0 {
+    if !has_compare && removed + same == 0 {
         return None;
     }
-    more |= lines.len() > LINES;
-    lines.truncate(LINES);
-    Some(Text::of(lines, more))
+    Some(Diff {
+        text: Arc::new(Text::of(lines, more)),
+        added,
+        removed,
+        max_line,
+    })
+}
+#[cfg(test)]
+pub fn parse(raw: &str, name: &str) -> Option<Text> {
+    let diff = parse_diff(raw, name)?;
+    Arc::try_unwrap(diff.text).ok()
 }
 /// Whether a part that began goes on.
 fn lines_full(left: (i64, i64), signs: usize) -> bool {
     signs > 0 && (left.0 > 0 || left.1 > 0)
 }
 /// How many lines came and went.
+#[allow(dead_code)]
 pub fn sums(text: &Text) -> (usize, usize) {
     let of = |tone| {
         let parts = text.lines.iter().filter_map(|l| l.part);
@@ -158,7 +288,7 @@ impl Browser {
             return None;
         }
         let t = look();
-        let (added, removed) = sums(diff);
+        let (added, removed) = (diff.added, diff.removed);
         let on = self.reads_diff(i);
         let choice = |id: &'static str, label: &str, on: bool, contents: bool, cx: &mut Cx| {
             row()
@@ -293,5 +423,43 @@ mod tests {
         let long = format!("Unstaged\n{HEAD}@@ -1 +1,{} @@\n a\n{long}", LINES + 11);
         let text = parse(&long, "a").unwrap();
         assert!(text.more && text.lines.len() == LINES);
+    }
+    #[::core::prelude::v1::test]
+    fn pure_addition_beyond_limit_is_none_and_late_context_is_kept() {
+        let pure_new = format!(
+            "Staged\ndiff --git a/a b/a\nnew file mode 100644\n--- /dev/null\n+++ b/a\n@@ -0,0 +1,{} @@\n{}",
+            LINES + 20,
+            "+new\n".repeat(LINES + 20)
+        );
+        assert!(parse_diff(&pure_new, "a").is_none());
+
+        let late_compare = format!(
+            "Unstaged\n{HEAD}@@ -1,1 +1,{} @@\n{}-old\n",
+            LINES + 5,
+            "+new\n".repeat(LINES + 5)
+        );
+        let diff = parse_diff(&late_compare, "a.rs").unwrap();
+        assert!(diff.text.more);
+        assert_eq!(diff.text.lines.len(), LINES);
+        assert_eq!((diff.added, diff.removed), (LINES - 1, 0));
+        assert_eq!(diff.max_line, Some(LINES - 1));
+    }
+    #[::core::prelude::v1::test]
+    fn context_highlighting_matches_diverged_multiline_state() {
+        // Opening a block comment only in the removed side diverges old vs new painter state.
+        let raw = format!(
+            "Unstaged\n{HEAD}@@ -1,3 +1,2 @@\n-/* old comment\n let x = 1;\n */"
+        );
+        let diff = parse_diff(&raw, "a.rs").unwrap();
+        assert_eq!((diff.added, diff.removed), (0, 1));
+        let same_line = &diff.text.lines[2];
+        assert_eq!(same_line.part.unwrap().tone, Tone::Same);
+        // `new` did not open a comment, so `let` is highlighted as a keyword.
+        assert!(
+            same_line
+                .inks
+                .iter()
+                .any(|(r, ink)| *ink == code::Ink::Word && &same_line.text[r.clone()] == "let")
+        );
     }
 }

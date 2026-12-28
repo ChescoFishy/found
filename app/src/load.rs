@@ -299,7 +299,8 @@ impl Browser {
         if !self.panes[i].query.is_empty() {
             return self.refresh_search(i, cx);
         }
-        projects::visit(self.panes[i].path(), cx);
+        projects::visit_passive(self.panes[i].path(), cx);
+        self.watch_git(cx);
         self.serial += 1;
         let ticket = self.serial;
         let p = &mut self.panes[i];

@@ -306,7 +306,7 @@ impl Browser {
             app.bring_back(r, false, cx)
         });
         let r = record.clone();
-        let there = free && r.is_in_trash();
+        let there = free && r.in_trash;
         m.line(
             tr("Put Back from the Trash"),
             there,
@@ -341,6 +341,21 @@ impl Browser {
         record: &Arc<Record>,
         cx: &mut Cx,
     ) -> Div {
+        let taken = self
+            .projects
+            .index
+            .repos
+            .iter()
+            .any(|r| r.root() == record.root);
+        self.cleaned_row_with(n, record, taken, cx)
+    }
+    fn cleaned_row_with(
+        &self,
+        n: usize,
+        record: &Arc<Record>,
+        taken: bool,
+        cx: &mut Cx,
+    ) -> Div {
         let mut parts = vec![trf(
             "Cleaned: %@",
             &[&projects::ui::activity(Some(record.at)).to_lowercase()],
@@ -354,11 +369,10 @@ impl Browser {
         let (again, more) = (record.clone(), record.clone());
         let trash = !record.is_cloneable();
         let index = &self.projects.index;
-        let taken = index.repos.iter().any(|r| r.root() == record.root);
         if taken {
             parts.push(tr("There is a repository in its place again"))
         }
-        let can = !index.busy && !taken && (!trash || record.is_in_trash());
+        let can = !index.busy && !taken && (!trash || record.in_trash);
         let label = tr(if trash { "Put Back" } else { "Clone Again" });
         line(
             "icloud.and.arrow.down",
@@ -533,30 +547,23 @@ impl Browser {
                     cx,
                 ))
             });
-        let mut list = col()
-            .id(PANEL)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap(px(1.));
-        let title = |text: String| {
-            div()
-                .pt(px(10.))
-                .pb(px(2.))
-                .px(px(8.))
-                .flex_shrink_0()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.soft)
-                .child(text)
-        };
+        enum CleanItem {
+            Heading(String),
+            Fit(usize, Arc<Repo>),
+            Gone(usize, Arc<Record>, bool),
+            Stay(usize, Arc<Repo>),
+        }
         let mut fits = vec![];
         let mut stay = vec![];
+        let mut total = 0u64;
         for r in index.listed() {
             match state.news.get(&r.id) {
-                Some(News::Fits(fit)) => fits.push((r, fit)),
-                Some(News::Stays(why)) => stay.push((r, Some(why))),
-                None => stay.push((r, None)),
+                Some(News::Fits(fit)) => {
+                    total += fit.size;
+                    fits.push(r.clone());
+                }
+                Some(News::Stays(why)) => stay.push((r.clone(), Some(why))),
+                None => stay.push((r.clone(), None)),
             }
         }
         // First what is only a matter of time, the nearest one before.
@@ -565,54 +572,103 @@ impl Browser {
             Some(Skip::Never) => (2, 0),
             _ => (1, 0),
         });
-        let total: u64 = fits.iter().map(|(_, fit)| fit.size).sum();
-        let menu = |n: String, id: PathBuf, cx: &mut Cx| {
-            tool(
-                n,
-                "ellipsis.circle",
-                tr("More"),
-                move |app, w, cx| app.clean_menu(&id, w, cx),
-                cx,
-            )
+        let taken_roots: HashSet<&Path> = if state.gone.is_empty() {
+            HashSet::new()
+        } else {
+            index.repos.iter().map(|r| r.root()).collect()
         };
+        let mut items = Vec::with_capacity(fits.len() + state.gone.len() + stay.len() + 3);
         if !fits.is_empty() {
-            list = list.child(title(tr("Can be cleaned now")));
-        }
-        for (n, (r, fit)) in fits.iter().enumerate() {
-            let detail = match &fit.risk {
-                Some(risk) => format!("{}   ·   {}", why(risk), about(fit)),
-                None => about(fit),
-            };
-            let id = r.id.clone();
-            list = list.child(
-                line("folder", index.prefs.title(r), detail, fit.risk.is_some())
-                    .child(size(fit.size))
-                    .child(menu(format!("fit-{n}"), id, cx)),
-            )
+            items.push(CleanItem::Heading(tr("Can be cleaned now")));
+            for (n, r) in fits.iter().enumerate() {
+                items.push(CleanItem::Fit(n, r.clone()));
+            }
         }
         if !state.gone.is_empty() {
-            list = list.child(title(tr("Cleaned")));
-        }
-        for (n, record) in state.gone.iter().enumerate() {
-            list = list.child(self.cleaned_row(n, record, cx))
+            items.push(CleanItem::Heading(tr("Cleaned")));
+            for (n, record) in state.gone.iter().enumerate() {
+                let taken = taken_roots.contains(record.root.as_path());
+                items.push(CleanItem::Gone(n, record.clone(), taken));
+            }
         }
         if !stay.is_empty() {
-            list = list.child(title(tr("Stay for now")));
+            items.push(CleanItem::Heading(tr("Stay for now")));
+            for (n, (r, _)) in stay.into_iter().enumerate() {
+                items.push(CleanItem::Stay(n, r));
+            }
         }
-        for (n, (r, reason)) in stay.iter().enumerate() {
-            let detail = match reason {
-                Some(reason) => why(reason),
-                None if state.looking => tr("Looking…"),
-                None => paths::short(r.root()),
-            };
-            list = list.child(
-                line("folder", index.prefs.title(r), detail, false).child(menu(
-                    format!("stay-{n}"),
-                    r.id.clone(),
-                    cx,
-                )),
-            )
-        }
+        let items = Arc::new(items);
+        let row_h = px(43.);
+        let list_items = items.clone();
+        let list = uniform_list(
+            PANEL,
+            items.len(),
+            cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
+                let t = look();
+                let index = &app.projects.index;
+                let state = &index.clean;
+                let menu = |n: String, id: PathBuf, cx: &mut Cx| {
+                    tool(
+                        n,
+                        "ellipsis.circle",
+                        tr("More"),
+                        move |app, w, cx| app.clean_menu(&id, w, cx),
+                        cx,
+                    )
+                };
+                range
+                    .filter_map(|i| list_items.get(i))
+                    .map(|item| match item {
+                        CleanItem::Heading(text) => div()
+                            .h(row_h)
+                            .w_full()
+                            .flex()
+                            .items_end()
+                            .pb(px(4.))
+                            .px(px(8.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.soft)
+                            .child(text.clone()),
+                        CleanItem::Fit(n, r) => {
+                            let (detail, bytes, risk) = match state.news.get(&r.id) {
+                                Some(News::Fits(fit)) => {
+                                    let detail = match &fit.risk {
+                                        Some(risk) => format!("{}   ·   {}", why(risk), about(fit)),
+                                        None => about(fit),
+                                    };
+                                    (detail, fit.size, fit.risk.is_some())
+                                }
+                                _ => (paths::short(r.root()), 0, false),
+                            };
+                            line("folder", index.prefs.title(r), detail, risk)
+                                .h(row_h)
+                                .w_full()
+                                .child(size(bytes))
+                                .child(menu(format!("fit-{n}"), r.id.clone(), cx))
+                        }
+                        CleanItem::Gone(n, record, taken) => app
+                            .cleaned_row_with(*n, record, *taken, cx)
+                            .h(row_h)
+                            .w_full(),
+                        CleanItem::Stay(n, r) => {
+                            let detail = match state.news.get(&r.id) {
+                                Some(News::Stays(reason)) => why(reason),
+                                None if state.looking => tr("Looking…"),
+                                _ => paths::short(r.root()),
+                            };
+                            line("folder", index.prefs.title(r), detail, false)
+                                .h(row_h)
+                                .w_full()
+                                .child(menu(format!("stay-{n}"), r.id.clone(), cx))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .w_full();
         let can = !fits.is_empty() && !state.looking && !index.busy;
         let label = tr("Clean…");
         let says = if fits.is_empty() {

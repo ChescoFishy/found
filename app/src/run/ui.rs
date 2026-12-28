@@ -69,7 +69,7 @@ impl Browser {
                 }
                 root
             }
-            None if Self::looks_like_project(&p.rows) => {
+            None if p.looks_like_project() => {
                 all.push((Tool::SetUp, None));
                 here
             }
@@ -333,13 +333,13 @@ impl Browser {
         let (going, address) = (job.state == State::Going, job.address.clone());
         let bad = matches!(job.state, State::Failed(_));
         let (words, command) = (job.words(), job.command.clone());
-        let log = job.log.clone();
-        let count = log.lock().unwrap().count();
+        let output = job.output.clone();
+        let count = output.log.lock().unwrap().count();
         self.keep_to_end(count);
         let back = t.button;
-        let lines = log.clone();
+        let lines = output.clone();
         let list = uniform_list("output", count, move |range, _, _| {
-            let log = lines.lock().unwrap();
+            let log = lines.log.lock().unwrap();
             range
                 .map(|n| {
                     div()

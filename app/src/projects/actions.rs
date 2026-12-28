@@ -364,7 +364,7 @@ impl Browser {
         self.panel == "Git Form" && !self.projects.other.is_empty() && !self.projects.existing
     }
     pub fn submit_git(&mut self, w: &mut Window, cx: &mut Cx) {
-        if cx.global::<Library>().index.busy {
+        if is_busy(cx) {
             return;
         }
         let first = self.input.read(cx).content.trim().to_owned();
@@ -456,7 +456,7 @@ impl Browser {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if cx.global::<Library>().index.busy {
+        if is_busy(cx) {
             return;
         }
         let root = self.projects.target.clone();
@@ -477,7 +477,7 @@ impl Browser {
         };
         let ticket = self.pane().ticket;
         self.dismiss(w, cx);
-        Arc::make_mut(&mut cx.global_mut::<Library>().index).busy = true;
+        cx.global_mut::<Library>().busy = true;
         self.announce(format!("{}…", tr(cmd)), "arrow.triangle.2.circlepath", cx);
         let task = cx.background_executor().spawn(async move {
             if cmd == "Clone Repository" {
@@ -506,14 +506,19 @@ impl Browser {
                 return Ok(Some(root));
             }
             git::validate(&root, &id)?;
-            if let Some(expected) = expected {
-                git::check_branch(&root, &expected)?;
+            let trees = if expected.is_some() || matches!(cmd, "New Worktree" | "Remove Worktree") {
+                Some(git::list_worktrees(&root)?)
+            } else {
+                None
+            };
+            if let (Some(expected), Some(trees)) = (expected, trees.as_deref()) {
+                git::check_branch_in(trees, &root, &expected)?;
             }
             match cmd {
                 "New Worktree" => {
                     let dest = destination(
                         &prefs.worktrees,
-                        &name_root(&root)?,
+                        name_root_in(trees.as_deref().unwrap_or(&[]))?,
                         &first,
                         custom.as_deref(),
                     );
@@ -537,8 +542,9 @@ impl Browser {
                     return Ok(Some(dest));
                 }
                 "Remove Worktree" => {
-                    let fallback = surviving_tree(&root)?;
-                    git::remove(&root, &id)?;
+                    let trees = trees.as_deref().unwrap_or(&[]);
+                    let fallback = surviving_tree_in(trees, &root);
+                    git::remove_checked(&root, &id, trees)?;
                     return Ok(fallback);
                 }
                 "Lock Worktree" | "Unlock Worktree" => {
@@ -588,7 +594,7 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             cx.update(|cx| {
-                Arc::make_mut(&mut cx.global_mut::<Library>().index).busy = false;
+                cx.global_mut::<Library>().busy = false;
                 let path = result
                     .as_ref()
                     .ok()
@@ -648,6 +654,9 @@ impl Browser {
         w.focus(&self.focus, cx);
         self.projects.serial += 1;
         let serial = self.projects.serial;
+        let leash = archive::Leash::default();
+        let stop = leash.stop();
+        self.projects.preview_leash = Some(leash);
         self.projects.preview = Arc::new(vec![SharedString::from(tr("Loading…"))]);
         self.projects.preview_list = Some(
             ListState::new(1, ListAlignment::Top, px(160.)).with_uniform_item_height(px(17.)),
@@ -663,7 +672,7 @@ impl Browser {
                     ]))
                     .map(|s| String::from_utf8_lossy(&s).into_owned());
                 };
-                git::diff(&root, &change)
+                git::diff_with_stop(&root, &change, &stop)
             })()
             .unwrap_or_else(|e| e);
             let mut lines: Vec<SharedString> = Vec::new();
@@ -698,21 +707,18 @@ impl Browser {
     }
 }
 
-fn name_root(root: &Path) -> git::Result<PathBuf> {
-    let raw = output(command(root).args(["worktree", "list", "--porcelain", "-z"]))?;
-    git::worktrees(&raw)
-        .into_iter()
-        .next()
-        .map(|t| t.root)
+fn name_root_in(trees: &[Tree]) -> git::Result<&Path> {
+    trees
+        .first()
+        .map(|t| t.root.as_path())
         .ok_or_else(|| tr("No worktrees found"))
 }
 
-fn surviving_tree(removed: &Path) -> git::Result<Option<PathBuf>> {
-    let raw = output(command(removed).args(["worktree", "list", "--porcelain", "-z"]))?;
-    Ok(git::worktrees(&raw)
-        .into_iter()
+fn surviving_tree_in(trees: &[Tree], removed: &Path) -> Option<PathBuf> {
+    trees
+        .iter()
         .find(|t| t.available() && t.root != removed)
-        .map(|t| t.root))
+        .map(|t| t.root.clone())
 }
 
 impl Browser {

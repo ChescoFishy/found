@@ -7,6 +7,9 @@ use locale::trf;
 /// happens once a day.
 const PAUSE: Duration = Duration::from_secs(60 * 60);
 const ROUND: u64 = 20 * 60 * 60;
+/// Serializes `found_core::size::measure` calls (each uses up to 4 APFS walk
+/// threads) so `review()` workers don't spawn 3 × 4 = 12 APFS walk threads.
+static SIZE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The sheet with the rules and every repository, and the question before
 /// anything goes, as `panel` calls them.
 pub const PANEL: &str = "Repository Cleanup";
@@ -44,6 +47,7 @@ pub struct Shown {
     pub card: Option<Card>,
     saved: Saved,
     turn: u64,
+    cancel: Arc<found_core::job::State>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,8 +66,14 @@ impl Saved {
 impl Shown {
     /// Those whose place is empty; what was cloned again by hand is no news.
     pub fn missing<'a>(&'a self, index: &'a Index) -> impl Iterator<Item = &'a Arc<Record>> {
-        let taken = |r: &Record| index.repos.iter().any(|repo| repo.root() == r.root);
-        self.gone.iter().filter(move |r| !taken(r))
+        let roots: HashSet<&Path> = if self.gone.is_empty() {
+            HashSet::new()
+        } else {
+            index.repos.iter().map(|repo| repo.root()).collect()
+        };
+        self.gone
+            .iter()
+            .filter(move |r| !roots.contains(r.root.as_path()))
     }
 }
 
@@ -77,46 +87,85 @@ pub struct Case {
     /// When it was seen open last.
     pub seen: u64,
 }
-/// Whether its time has come. Says when it was used last.
-pub fn is_due(case: &Case, visits: &[(PathBuf, u64)]) -> Result<u64, Skip> {
+enum Due {
+    Ready(u64, Option<look::Walk>),
+    Recent(u64, u32, Option<look::Walk>),
+    Never,
+}
+fn check_due(case: &Case, visits: &[(PathBuf, u64)]) -> Result<Due, Skip> {
     let Some(days) = case.rule.days else {
-        return Err(Skip::Never);
+        return Ok(Due::Never);
     };
-    let last = look::last_use(&case.root, visits, case.seen)?;
+    let (last, walk) = look::last_use_with_walk(&case.root, visits, case.seen, true)?;
     // A date from the future is no reason to hurry.
     match now().checked_sub(last) {
-        Some(past) if past >= u64::from(days) * 86400 => Ok(last),
-        _ => Err(Skip::Recent(last, days)),
+        Some(past) if past >= u64::from(days) * 86400 => Ok(Due::Ready(last, walk)),
+        _ => Ok(Due::Recent(last, days, walk)),
     }
+}
+/// Whether its time has come. Says when it was used last.
+pub fn is_due(case: &Case, visits: &[(PathBuf, u64)]) -> Result<u64, Skip> {
+    match check_due(case, visits)? {
+        Due::Ready(last, _) => Ok(last),
+        Due::Recent(last, days, _) => Err(Skip::Recent(last, days)),
+        Due::Never => Err(Skip::Never),
+    }
+}
+fn measure_bounded(root: &Path, cancel: &found_core::job::State) -> Option<u64> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let _guard = SIZE_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel.is_cancelled() {
+        return None;
+    }
+    found_core::size::measure(root, cancel)
+}
+fn judge_checked(
+    case: &Case,
+    last: u64,
+    walk: Option<look::Walk>,
+    world: &World,
+    using: Option<&look::UsingSnapshot>,
+    cancel: &found_core::job::State,
+) -> Option<News> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let look = match look::judge_look(&case.root, &case.id, case.rule.mode, world, walk, using) {
+        Ok(look) => look,
+        Err(why) => return Some(News::Stays(why)),
+    };
+    let size = measure_bounded(&case.root, cancel)?;
+    let kept = look
+        .keep
+        .iter()
+        .filter_map(|p| case.root.join(p).symlink_metadata().ok());
+    Some(News::Fits(Fit {
+        last,
+        size,
+        kept: kept.map(|m| m.len()).sum(),
+        keep: look.keep,
+        risk: look.risk,
+    }))
 }
 /// What would happen to it now. By hand it does not have to be due.
 pub fn judge(case: &Case, visits: &[(PathBuf, u64)], by_hand: bool, world: &World) -> News {
-    let look = || -> Result<Fit, Skip> {
-        let last = match is_due(case, visits) {
-            Err(Skip::Never | Skip::Recent(..)) if by_hand => {
-                look::last_use(&case.root, visits, case.seen)?
+    let cancel = found_core::job::State::default();
+    let (last, walk) = match check_due(case, visits) {
+        Ok(Due::Ready(last, walk)) => (last, walk),
+        Ok(Due::Recent(last, _, walk)) if by_hand => (last, walk),
+        Ok(Due::Recent(last, days, _)) => return News::Stays(Skip::Recent(last, days)),
+        Ok(Due::Never) if by_hand => {
+            match look::last_use_with_walk(&case.root, visits, case.seen, true) {
+                Ok(pair) => pair,
+                Err(why) => return News::Stays(why),
             }
-            last => last?,
-        };
-        let look = look::whole_look(&case.root, &case.id, case.rule.mode, world)?;
-        let nobody = found_core::job::State::default();
-        let size = found_core::size::measure(&case.root, &nobody).unwrap_or(0);
-        let kept = look
-            .keep
-            .iter()
-            .filter_map(|p| case.root.join(p).symlink_metadata().ok());
-        Ok(Fit {
-            last,
-            size,
-            kept: kept.map(|m| m.len()).sum(),
-            keep: look.keep,
-            risk: look.risk,
-        })
+        }
+        Ok(Due::Never) => return News::Stays(Skip::Never),
+        Err(why) => return News::Stays(why),
     };
-    match look() {
-        Ok(fit) => News::Fits(fit),
-        Err(why) => News::Stays(why),
-    }
+    judge_checked(case, last, walk, world, None, &cancel).unwrap_or(News::Stays(Skip::Working))
 }
 
 fn show<T>(cx: &mut App, change: impl FnOnce(&mut Shown) -> T) -> T {
@@ -168,6 +217,7 @@ fn world(index: &Index, cx: &mut App) -> World {
     World {
         store: store(),
         others: index.repos.iter().map(|r| r.root().to_owned()).collect(),
+        alternates: None,
         places: places.cloned().collect(),
         // In a made-up home it is a folder.
         #[cfg(feature = "snapshots")]
@@ -260,6 +310,43 @@ fn tick(cx: &mut App) {
         review(true, cx)
     }
 }
+/// Refresh cached `in_trash` flags off the UI thread, only notifying windows
+/// if any record's Trash presence changed.
+fn refresh_trash(cx: &mut App) {
+    let gone = cx.global::<Library>().index.clean.gone.clone();
+    if gone.is_empty() {
+        return;
+    }
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let changes: Vec<_> = gone
+            .into_iter()
+            .filter_map(|r| {
+                let now_in_trash = r.is_in_trash();
+                (now_in_trash != r.in_trash).then_some((r.root.clone(), r.at, now_in_trash))
+            })
+            .collect();
+        if !changes.is_empty() {
+            let _ = tx.send_blocking(changes);
+        }
+    });
+    cx.spawn(async move |cx| {
+        let Ok(changes) = rx.recv().await else {
+            return;
+        };
+        cx.update(|cx| {
+            show(cx, |s| {
+                for (root, at, in_trash) in changes {
+                    if let Some(rec) = s.gone.iter_mut().find(|r| r.root == root && r.at == at) {
+                        Arc::make_mut(rec).in_trash = in_trash;
+                    }
+                }
+            })
+        })
+    })
+    .detach()
+}
+
 /// Look at every repository. On its own it goes on to clean them, once someone
 /// has agreed to that.
 pub fn review(alone: bool, cx: &mut App) {
@@ -267,48 +354,153 @@ pub fn review(alone: bool, cx: &mut App) {
     if !index.clean.ready || index.clean.looking || index.busy {
         return;
     }
-    let turn = show(cx, |s| {
+    let (turn, cancel) = show(cx, |s| {
+        s.cancel
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let cancel = Arc::new(found_core::job::State::default());
+        s.cancel = cancel.clone();
         s.looking = true;
         s.turn += 1;
-        s.turn
+        (s.turn, cancel)
     });
-    let (cases, world) = (cases(&index), world(&index, cx));
-    let (tx, rx) = async_channel::unbounded();
-    let all: Vec<_> = cases.iter().map(|c| c.id.clone()).collect();
+    let (cases, mut world) = (cases(&index), world(&index, cx));
+    let (tx, rx) = async_channel::unbounded::<Vec<(PathBuf, News)>>();
+    let all: HashSet<PathBuf> = cases.iter().map(|c| c.id.clone()).collect();
     std::thread::spawn(move || {
+        if cancel.is_cancelled() {
+            return;
+        }
+        world.prepare_alternates();
         let visits = visits();
+
+        // Phase 1: check due status (short-circuiting walks for repos used today)
+        // and carry any completed `Walk` into Phase 2 without re-walking.
         let next = std::sync::atomic::AtomicUsize::new(0);
+        let early = std::sync::Mutex::new(Vec::<(PathBuf, News)>::new());
+        let due = std::sync::Mutex::new(Vec::<(usize, u64, Option<look::Walk>)>::new());
         std::thread::scope(|s| {
             for _ in 0..cases.len().min(3) {
                 s.spawn(|| {
-                    while let Some(case) =
-                        cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                    {
-                        let news = judge(case, &visits, false, &world);
-                        let _ = tx.send_blocking((case.id.clone(), news));
+                    let mut local_early = Vec::new();
+                    let mut local_due = Vec::new();
+                    loop {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(case) = cases.get(idx) else {
+                            break;
+                        };
+                        match check_due(case, &visits) {
+                            Ok(Due::Ready(last, walk)) => local_due.push((idx, last, walk)),
+                            Ok(Due::Recent(last, days, _)) => {
+                                local_early.push((case.id.clone(), News::Stays(Skip::Recent(last, days))))
+                            }
+                            Ok(Due::Never) => {
+                                local_early.push((case.id.clone(), News::Stays(Skip::Never)))
+                            }
+                            Err(why) => local_early.push((case.id.clone(), News::Stays(why))),
+                        }
+                    }
+                    if !local_early.is_empty() {
+                        early.lock().unwrap_or_else(|e| e.into_inner()).extend(local_early);
+                    }
+                    if !local_due.is_empty() {
+                        due.lock().unwrap_or_else(|e| e.into_inner()).extend(local_due);
                     }
                 });
             }
-        })
+        });
+        if cancel.is_cancelled() {
+            return;
+        }
+        let early = early.into_inner().unwrap_or_else(|e| e.into_inner());
+        if !early.is_empty() {
+            let _ = tx.send_blocking(early);
+        }
+        let mut due = due.into_inner().unwrap_or_else(|e| e.into_inner());
+        if due.is_empty() || cancel.is_cancelled() {
+            return;
+        }
+        due.sort_by_key(|(idx, _, _)| *idx);
+
+        // Phase 2: take ONE read-only `using::snapshot` across all due roots,
+        // then inspect due repositories in parallel.
+        let due_roots: Vec<&Path> = due.iter().map(|(i, _, _)| cases[*i].root.as_path()).collect();
+        let using_snap = using::snapshot(&due_roots);
+        if cancel.is_cancelled() {
+            return;
+        }
+        let queue = std::sync::Mutex::new(due.into_iter());
+        std::thread::scope(|s| {
+            for _ in 0..due_roots.len().min(3) {
+                s.spawn(|| loop {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+                    let Some((idx, last, walk)) = next else {
+                        break;
+                    };
+                    let case = &cases[idx];
+                    if let Some(news) =
+                        judge_checked(case, last, walk, &world, Some(&using_snap), &cancel)
+                        && !cancel.is_cancelled()
+                    {
+                        let _ = tx.send_blocking(vec![(case.id.clone(), news)]);
+                    }
+                });
+            }
+        });
     });
     cx.spawn(async move |cx| {
         let mut fits = vec![];
-        while let Ok((id, news)) = rx.recv().await {
-            if let News::Fits(fit) = &news {
-                fits.push((id.clone(), fit.size))
+        let mut pending = vec![];
+        let flush_interval = Duration::from_millis(150);
+        // Allow the first batch (Phase 1 non-due repos) to flush right away when visible.
+        let mut last_flush = Instant::now().checked_sub(flush_interval).unwrap_or_else(Instant::now);
+        while let Ok(first) = rx.recv().await {
+            pending.extend(first);
+            while let Ok(more) = rx.try_recv() {
+                pending.extend(more);
             }
-            cx.update(|cx| {
-                show(cx, |s| {
-                    if s.turn == turn {
-                        s.news.insert(id, news);
+            if !alone && last_flush.elapsed() >= flush_interval {
+                let batch = std::mem::take(&mut pending);
+                for (id, news) in &batch {
+                    if let News::Fits(fit) = news {
+                        fits.push((id.clone(), fit.size));
                     }
-                })
-            })
+                }
+                let ours = cx.update(|cx| {
+                    show(cx, |s| {
+                        if s.turn != turn {
+                            return false;
+                        }
+                        for (id, news) in batch {
+                            s.news.insert(id, news);
+                        }
+                        true
+                    })
+                });
+                last_flush = Instant::now();
+                if !ours {
+                    return;
+                }
+            }
+        }
+        for (id, news) in &pending {
+            if let News::Fits(fit) = news {
+                fits.push((id.clone(), fit.size));
+            }
         }
         cx.update(|cx| {
             let ours = show(cx, |s| {
                 if s.turn != turn {
                     return false;
+                }
+                for (id, news) in pending {
+                    s.news.insert(id, news);
                 }
                 s.looking = false;
                 s.news.retain(|id, _| all.contains(id));
@@ -338,6 +530,9 @@ pub fn review(alone: bool, cx: &mut App) {
 fn start_over(seen: bool, cx: &mut App) {
     let on = seen || cx.global::<Library>().index.prefs.cleaning.on;
     show(cx, |s| {
+        s.cancel
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         s.turn += 1;
         s.looking = false;
         s.news.clear();
@@ -368,10 +563,11 @@ fn clean(
             Some((case(&index, repo), size))
         })
         .collect();
-    let world = world(&index, cx);
+    let mut world = world(&index, cx);
     Arc::make_mut(&mut cx.global_mut::<Library>().index).busy = true;
     let (tx, rx) = async_channel::unbounded();
     std::thread::spawn(move || {
+        world.prepare_alternates();
         let visits = visits();
         for (case, size) in cases {
             let done = is_due(&case, &visits)
@@ -459,9 +655,13 @@ impl Browser {
                 self.panel = PANEL;
                 w.focus(&self.focus, cx);
                 show(cx, |s| s.card = None);
+                refresh_trash(cx);
                 review(false, cx)
             }
-            "Look Again" => review(false, cx),
+            "Look Again" => {
+                refresh_trash(cx);
+                review(false, cx)
+            }
             "Hide Cleanup" => show(cx, |s| s.card = None),
             QUESTION => {
                 let index = &self.projects.index;
@@ -503,9 +703,10 @@ impl Browser {
         self.projects.asked = vec![(id.clone(), None)];
         self.projects.by_hand = true;
         self.ask_to_clean(w, cx);
-        let (case, world) = (case(&index, repo), world(&index, cx));
+        let (case, mut world) = (case(&index, repo), world(&index, cx));
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
+            world.prepare_alternates();
             let _ = tx.send_blocking(judge(&case, &visits(), true, &world));
         });
         cx.spawn(async move |this, cx| {

@@ -2,7 +2,13 @@
 //! so what is meant for one, like colors and lines written over, is taken care
 //! of here.
 use gpui::SharedString;
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
 
 /// As wide as terminals always were. The command is told, and breaks its lines
 /// there itself.
@@ -10,14 +16,57 @@ pub const COLUMNS: usize = 80;
 /// A server can go on for days; nobody reads further back than this.
 const MOST: usize = 5000;
 
+/// Shared between the background PTY reader thread and the UI thread.
 #[derive(Default)]
+pub struct Output {
+    pub log: Mutex<Log>,
+    version: AtomicU64,
+    has_address: AtomicBool,
+}
+impl Output {
+    pub fn read(&self, bytes: &[u8]) {
+        let mut log = self.log.lock().unwrap();
+        let had_addr = log.address.is_some();
+        log.read(bytes);
+        let got_addr = !had_addr && log.address.is_some();
+        drop(log);
+        if got_addr {
+            self.has_address.store(true, Ordering::Release);
+        }
+        self.version.fetch_add(1, Ordering::Release);
+    }
+    pub fn close(&self) {
+        let mut log = self.log.lock().unwrap();
+        let had_addr = log.address.is_some();
+        log.close();
+        let got_addr = !had_addr && log.address.is_some();
+        drop(log);
+        if got_addr {
+            self.has_address.store(true, Ordering::Release);
+        }
+        self.version.fetch_add(1, Ordering::Release);
+    }
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+    pub fn has_address(&self) -> bool {
+        self.has_address.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 enum Escape {
     #[default]
     None,
     /// After the escape itself.
     Begun,
     /// Up to a letter, which says what it is about.
-    Control(String),
+    Control {
+        num: Option<usize>,
+        in_first: bool,
+        invalid: bool,
+        len: u8,
+    },
     /// A title or a link, up to a bell or another escape.
     Words,
 }
@@ -26,22 +75,76 @@ pub struct Line {
     /// It goes on in the next one.
     broken: bool,
 }
-#[derive(Default)]
 pub struct Log {
     pub lines: VecDeque<Line>,
     now: Vec<char>,
     at: usize,
     escape: Escape,
     /// The beginning of a letter whose rest has not come yet.
-    rest: Vec<u8>,
+    rest: [u8; 4],
+    rest_len: u8,
     /// Where a server says it can be reached on this Mac.
     pub address: Option<String>,
 }
+impl Default for Log {
+    fn default() -> Self {
+        Self {
+            lines: VecDeque::new(),
+            now: Vec::with_capacity(COLUMNS),
+            at: 0,
+            escape: Escape::None,
+            rest: [0; 4],
+            rest_len: 0,
+            address: None,
+        }
+    }
+}
 impl Log {
-    pub fn read(&mut self, bytes: &[u8]) {
-        self.rest.extend(bytes);
-        let bytes = std::mem::take(&mut self.rest);
-        let mut left = &bytes[..];
+    pub fn read(&mut self, mut bytes: &[u8]) {
+        while self.rest_len > 0 && !bytes.is_empty() {
+            let n = self.rest_len as usize;
+            let take = (4 - n).min(bytes.len());
+            let mut buf = self.rest;
+            buf[n..n + take].copy_from_slice(&bytes[..take]);
+            let total = n + take;
+            match std::str::from_utf8(&buf[..total]) {
+                Ok(text) => {
+                    self.rest_len = 0;
+                    text.chars().for_each(|c| self.letter(c));
+                    bytes = &bytes[take..];
+                    break;
+                }
+                Err(e) => {
+                    let valid = e.valid_up_to();
+                    if valid > 0 {
+                        self.rest_len = 0;
+                        std::str::from_utf8(&buf[..valid])
+                            .unwrap_or_default()
+                            .chars()
+                            .for_each(|c| self.letter(c));
+                        debug_assert!(valid >= n);
+                        bytes = &bytes[valid - n..];
+                        break;
+                    }
+                    let Some(skip) = e.error_len() else {
+                        self.rest = buf;
+                        self.rest_len = total as u8;
+                        return;
+                    };
+                    self.letter('\u{FFFD}');
+                    if skip >= n {
+                        self.rest_len = 0;
+                        bytes = &bytes[skip - n..];
+                        break;
+                    } else {
+                        let left = n - skip;
+                        self.rest.copy_within(skip..n, 0);
+                        self.rest_len = left as u8;
+                    }
+                }
+            }
+        }
+        let mut left = bytes;
         while !left.is_empty() {
             match std::str::from_utf8(left) {
                 Ok(text) => {
@@ -55,7 +158,9 @@ impl Log {
                         .chars()
                         .for_each(|c| self.letter(c));
                     let Some(skip) = e.error_len() else {
-                        self.rest = bad.to_vec();
+                        debug_assert!(bad.len() < 4);
+                        self.rest[..bad.len()].copy_from_slice(bad);
+                        self.rest_len = bad.len() as u8;
                         break;
                     };
                     self.letter('\u{FFFD}');
@@ -69,7 +174,12 @@ impl Log {
             Escape::None => {}
             Escape::Begun => {
                 self.escape = match c {
-                    '[' => Escape::Control(String::new()),
+                    '[' => Escape::Control {
+                        num: None,
+                        in_first: true,
+                        invalid: false,
+                        len: 0,
+                    },
                     ']' | 'P' | '_' | '^' => Escape::Words,
                     // One more letter follows these.
                     '(' | ')' | '#' | ' ' | '%' => Escape::Begun,
@@ -77,13 +187,41 @@ impl Log {
                 };
                 return;
             }
-            Escape::Control(so_far) => {
+            Escape::Control {
+                num,
+                in_first,
+                invalid,
+                len,
+            } => {
                 if ('\u{40}'..='\u{7E}').contains(&c) {
-                    let number = so_far.split(';').next().and_then(|n| n.parse().ok());
+                    let number = *num;
                     self.escape = Escape::None;
                     self.control(c, number)
-                } else if so_far.len() < 64 {
-                    so_far.push(c)
+                } else if *len < 64 {
+                    *len += c.len_utf8() as u8;
+                    if *in_first {
+                        if c == ';' {
+                            *in_first = false;
+                        } else if !*invalid {
+                            if c.is_ascii_digit() {
+                                let digit = (c as u8 - b'0') as usize;
+                                match num
+                                    .unwrap_or(0)
+                                    .checked_mul(10)
+                                    .and_then(|n| n.checked_add(digit))
+                                {
+                                    Some(n) => *num = Some(n),
+                                    None => {
+                                        *num = None;
+                                        *invalid = true;
+                                    }
+                                }
+                            } else {
+                                *num = None;
+                                *invalid = true;
+                            }
+                        }
+                    }
                 } else {
                     self.escape = Escape::None
                 }
@@ -141,23 +279,29 @@ impl Log {
         }
     }
     fn end(&mut self, broken: bool) {
-        let text: String = std::mem::take(&mut self.now).into_iter().collect();
+        let mut text = String::with_capacity(self.now.len());
+        text.extend(self.now.drain(..));
         self.at = 0;
         if self.address.is_none() {
             self.address = address(&text)
         }
-        let text = if broken { &text } else { text.trim_end() };
-        self.lines.push_back(Line {
-            text: text.to_owned().into(),
-            broken,
-        });
+        if !broken {
+            text.truncate(text.trim_end().len());
+        }
+        let text = if text.is_empty() {
+            SharedString::default()
+        } else {
+            SharedString::from(text)
+        };
+        self.lines.push_back(Line { text, broken });
         if self.lines.len() > MOST {
             self.lines.pop_front();
         }
     }
     /// The command is over: what is left is a line too.
     pub fn close(&mut self) {
-        if !std::mem::take(&mut self.rest).is_empty() {
+        if self.rest_len > 0 {
+            self.rest_len = 0;
             self.letter('\u{FFFD}')
         }
         self.escape = Escape::None;
@@ -177,7 +321,13 @@ impl Log {
     }
     /// All of it, with long lines as they were.
     pub fn text(&self) -> String {
-        let mut out = String::new();
+        let cap: usize = self
+            .lines
+            .iter()
+            .map(|l| l.text.len() + usize::from(!l.broken))
+            .sum::<usize>()
+            + self.now.len();
+        let mut out = String::with_capacity(cap);
         for line in &self.lines {
             out.push_str(&line.text);
             if !line.broken {
@@ -317,5 +467,60 @@ mod tests {
         let mut log = Log::default();
         log.read(b"http://localhost:\x1b[1m5173\x1b[22m/\n");
         assert_eq!(log.address.as_deref(), Some("http://localhost:5173/"));
+    }
+    #[::core::prelude::v1::test]
+    fn control_sequences_and_utf8_chunks_handle_edge_cases() {
+        // Private prefix '?' and overflow both yield None (not a bogus number).
+        assert_eq!(said(&[b"\x1b[?25lhi\n"]), ["hi"]);
+        assert_eq!(
+            said(&[b"abcde\rxy\x1b[999999999999999999999999999999K\n"]),
+            ["xy"]
+        );
+        assert_eq!(said(&[b"abcde\rxy\x1b[;2K\n"]), ["xy"]);
+        // Cursor positioning: G (1-based column), C (right), D (left).
+        assert_eq!(said(&[b"abcdef\x1b[3GX\x1b[2CY\x1b[1DZ\n"]), ["abXdeZ"]);
+        // Overlong CSI (>64 bytes) aborts escape without panicking.
+        let mut overlong = b"\x1b[".to_vec();
+        overlong.extend(std::iter::repeat_n(b'1', 70));
+        overlong.extend(b"ok\n");
+        assert!(said(&[&overlong])[0].ends_with("ok"));
+        // 4-byte UTF-8 character split byte-by-byte across chunks.
+        let emoji = "🎉\n".as_bytes();
+        assert_eq!(
+            said(&[&emoji[0..1], &emoji[1..2], &emoji[2..3], &emoji[3..4], &emoji[4..5]]),
+            ["🎉"]
+        );
+        // Split invalid continuation matches combined read.
+        assert_eq!(
+            said(&[&[0xF0, 0x9F], &[0x98, b'a', b'\n']]),
+            ["\u{FFFD}a"]
+        );
+        // Multi-byte char completing and immediately starting another incomplete char.
+        assert_eq!(
+            said(&[&[0xE2, 0x9C], &[0x93, 0xC3], &[0xB1, b'\n']]),
+            ["✓ñ"]
+        );
+        // Whitespace-only line trims to empty.
+        assert_eq!(said(&[b"   \nnext\n"]), ["", "next"]);
+    }
+    #[::core::prelude::v1::test]
+    fn output_tracks_version_and_address_across_reads_and_close() {
+        let out = Output::default();
+        assert_eq!(out.version(), 0);
+        assert!(!out.has_address());
+        out.read(b"starting...\n");
+        assert_eq!(out.version(), 1);
+        assert!(!out.has_address());
+        // Address on final line without trailing newline is discovered on close().
+        out.read(b"ready at http://localhost:4000/");
+        assert_eq!(out.version(), 2);
+        assert!(!out.has_address());
+        out.close();
+        assert_eq!(out.version(), 3);
+        assert!(out.has_address());
+        assert_eq!(
+            out.log.lock().unwrap().address.as_deref(),
+            Some("http://localhost:4000/")
+        );
     }
 }

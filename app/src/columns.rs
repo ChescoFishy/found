@@ -316,11 +316,16 @@ impl Browser {
                     };
                     self.notice(i, &path, why, cx)
                 } else {
+                    let col_path = path.clone();
                     let list = uniform_list(
                         ("column", (i << 8) + n),
                         rows.len(),
                         cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
-                            range.map(|j| app.line_at(i, n, j, cx)).collect::<Vec<_>>()
+                            let git_index = app.projects.index.clone();
+                            let dir_git = git_index.for_dir(&col_path);
+                            range
+                                .map(|j| app.line_at(i, n, j, &dir_git, cx))
+                                .collect::<Vec<_>>()
                         }),
                     )
                     .track_scroll(scroll)

@@ -2,7 +2,7 @@
 //! the repository, and whatever can't be found out counts as a reason to stay.
 use super::*;
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     hash::{Hash, Hasher},
     io::{Read, Write},
     os::unix::{
@@ -61,8 +61,13 @@ pub fn run(cmd: &mut Command, limit: Duration) -> Result<Vec<u8>, String> {
     feed(cmd, vec![], limit)
 }
 fn feed(cmd: &mut Command, input: Vec<u8>, limit: Duration) -> Result<Vec<u8>, String> {
+    let has_input = !input.is_empty();
     let mut child = cmd
-        .stdin(Stdio::piped())
+        .stdin(if has_input {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
@@ -73,36 +78,37 @@ fn feed(cmd: &mut Command, input: Vec<u8>, limit: Duration) -> Result<Vec<u8>, S
         // SAFETY: the child began a group of its own above.
         unsafe { libc::kill(-group, libc::SIGKILL) };
     };
-    let mut stdin = child.stdin.take();
-    std::thread::spawn(move || stdin.as_mut().map(|to| to.write_all(&input)));
+    if has_input {
+        let mut stdin = child.stdin.take();
+        std::thread::spawn(move || stdin.as_mut().map(|to| to.write_all(&input)));
+    }
     let read = |from: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut data = vec![];
             let whole = from.is_some_and(|mut f| f.read_to_end(&mut data).is_ok());
-            tx.send(whole.then_some(data))
+            let _ = tx.send(whole.then_some(data));
         });
         rx
     };
     let out = read(child.stdout.take().map(|p| Box::new(p) as _));
     let err = read(child.stderr.take().map(|p| Box::new(p) as _));
-    let start = Instant::now();
-    let mut pause = Duration::from_millis(1);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < limit => {}
-            other => {
-                end();
-                let _ = child.wait();
-                return Err(match other {
-                    Err(e) => e.to_string(),
-                    _ => tr("It took too long to answer."),
-                });
-            }
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done_tx.send(child.wait());
+    });
+    let status = match done_rx.recv_timeout(limit) {
+        Ok(Ok(status)) => status,
+        Ok(Err(e)) => {
+            end();
+            return Err(e.to_string());
         }
-        std::thread::sleep(pause);
-        pause = (pause * 2).min(Duration::from_millis(40));
+        Err(_) => {
+            end();
+            // Wait briefly for the waiter thread to reap the killed child.
+            let _ = done_rx.recv_timeout(Duration::from_secs(2));
+            return Err(tr("It took too long to answer."));
+        }
     };
     // What it left behind may still hold on to the other end.
     let wait = Duration::from_secs(5);
@@ -152,10 +158,13 @@ pub fn online(root: &Path, extra: &[&str]) -> Command {
 /// so nothing the settings inside `root` name is run. Those can come from
 /// anywhere, as with a repository that was unpacked and not cloned. How to get
 /// in is what the person or the Mac says, also just for the folder `root` is in.
-fn apart(dir: &Path, root: &Path, extra: &[&str]) -> Command {
-    let args = ["config", "-z", "--show-scope", "--get-all"];
-    let raw = run(quiet(root).args(args).arg("core.sshCommand"), LOCAL);
-    server(dir, extra, trusted(&raw.unwrap_or_default()))
+fn trusted_ssh(root: &Path) -> String {
+    let args = ["config", "-z", "--show-scope", "--get-all", "core.sshCommand"];
+    let raw = run(quiet(root).args(args), LOCAL);
+    trusted(&raw.unwrap_or_default())
+}
+fn apart_with(dir: &Path, extra: &[&str], ssh: &str) -> Command {
+    server(dir, extra, ssh.to_owned())
 }
 /// The last value that no repository gave, from `config -z --show-scope`.
 pub fn trusted(raw: &[u8]) -> String {
@@ -244,44 +253,111 @@ pub fn is_github(root: &Path, url: &str) -> bool {
         .any(known)
 }
 
-/// Whether a folder only has what a tool makes again. Its name alone says it
-/// for a few; for the rest there has to be a sign of the tool.
-pub fn is_generated(dir: &Path) -> bool {
-    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    if matches!(
+const M_TARGET: u16 = 1 << 0;
+const M_PACKAGE_JSON: u16 = 1 << 1;
+const M_GRADLE: u16 = 1 << 2;
+const M_PY: u16 = 1 << 3;
+const M_BUILD_OTHER: u16 = 1 << 4;
+const M_VENDOR: u16 = 1 << 5;
+const M_PODS: u16 = 1 << 6;
+const M_SWIFT: u16 = 1 << 7;
+const M_MIX: u16 = 1 << 8;
+const M_DUNE: u16 = 1 << 9;
+const M_ELM: u16 = 1 << 10;
+const M_XCODE: u16 = 1 << 11;
+const M_DOTNET: u16 = 1 << 12;
+
+fn is_generated_name(name: &[u8]) -> bool {
+    matches!(
         name,
-        "node_modules"
-            | "bower_components"
-            | "__pycache__"
-            | ".pytest_cache"
-            | ".mypy_cache"
-            | ".ruff_cache"
-            | ".tox"
-            | ".nox"
-            | ".next"
-            | ".nuxt"
-            | ".svelte-kit"
-            | ".turbo"
-            | ".parcel-cache"
-            | ".gradle"
-            | ".dart_tool"
-            | ".sass-cache"
-            | ".ipynb_checkpoints"
-    ) {
-        return true;
-    }
-    is_marked(dir) || is_built(dir, name)
+        b"node_modules"
+            | b"bower_components"
+            | b"__pycache__"
+            | b".pytest_cache"
+            | b".mypy_cache"
+            | b".ruff_cache"
+            | b".tox"
+            | b".nox"
+            | b".next"
+            | b".nuxt"
+            | b".svelte-kit"
+            | b".turbo"
+            | b".parcel-cache"
+            | b".gradle"
+            | b".dart_tool"
+            | b".sass-cache"
+            | b".ipynb_checkpoints"
+    )
 }
-fn is_marked(dir: &Path) -> bool {
-    if dir.join("pyvenv.cfg").is_file() {
-        return true;
+fn marker_bits(dir: &Path, name: &[u8], is_dir: bool, is_symlink: bool) -> u16 {
+    let mut bits = 0u16;
+    if name.ends_with(b".xcodeproj") || name.ends_with(b".xcworkspace") {
+        bits |= M_XCODE;
     }
+    if name.ends_with(b".csproj") || name.ends_with(b".fsproj") || name.ends_with(b".vbproj") {
+        bits |= M_DOTNET;
+    }
+    if !is_dir {
+        let file_bit = match name {
+            b"Cargo.toml" | b"pom.xml" | b"build.sbt" => M_TARGET,
+            b"package.json" => M_PACKAGE_JSON,
+            b"build.gradle" | b"build.gradle.kts" => M_GRADLE,
+            b"setup.py" | b"pyproject.toml" => M_PY,
+            b"CMakeLists.txt" | b"pubspec.yaml" | b"meson.build" => M_BUILD_OTHER,
+            b"composer.json" | b"go.mod" => M_VENDOR,
+            b"Podfile" => M_PODS,
+            b"Package.swift" => M_SWIFT,
+            b"mix.exs" => M_MIX,
+            b"dune-project" => M_DUNE,
+            b"elm.json" => M_ELM,
+            _ => 0,
+        };
+        if file_bit != 0 && (!is_symlink || dir.join(OsStr::from_bytes(name)).is_file()) {
+            bits |= file_bit;
+        }
+    }
+    bits
+}
+fn is_built_by_markers(name: &[u8], m: u16) -> bool {
+    match name {
+        b"target" => m & M_TARGET != 0,
+        b"build" => m & (M_PACKAGE_JSON | M_GRADLE | M_PY | M_BUILD_OTHER) != 0,
+        b"dist" => m & (M_PACKAGE_JSON | M_PY) != 0,
+        b"out" => m & (M_PACKAGE_JSON | M_GRADLE) != 0,
+        b"coverage" | b".output" | b".angular" => m & M_PACKAGE_JSON != 0,
+        b"vendor" => m & M_VENDOR != 0,
+        b"Pods" => m & M_PODS != 0,
+        b".build" => m & M_SWIFT != 0,
+        b"_build" => m & (M_MIX | M_DUNE) != 0,
+        b"deps" => m & M_MIX != 0,
+        b"elm-stuff" => m & M_ELM != 0,
+        b"DerivedData" => m & (M_XCODE | M_SWIFT) != 0,
+        b"bin" | b"obj" => m & M_DOTNET != 0,
+        _ => false,
+    }
+}
+fn has_cachedir_signature(file: &Path) -> bool {
     let mut start = [0u8; 43];
-    fs::File::open(dir.join("CACHEDIR.TAG"))
+    fs::File::open(file)
         .and_then(|mut f| f.read_exact(&mut start))
         .is_ok_and(|()| &start == b"Signature: 8a477f597d28d172789f06886806bc55")
+}
+
+/// Whether a folder only has what a tool makes again. Its name alone says it
+/// for a few; for the rest there has to be a sign of the tool.
+#[cfg(test)]
+pub fn is_generated(dir: &Path) -> bool {
+    let Some(name) = dir.file_name() else {
+        return false;
+    };
+    if is_generated_name(name.as_bytes()) {
+        return true;
+    }
+    is_marked(dir) || name.to_str().is_some_and(|n| is_built(dir, n))
+}
+#[cfg(test)]
+fn is_marked(dir: &Path) -> bool {
+    dir.join("pyvenv.cfg").is_file() || has_cachedir_signature(&dir.join("CACHEDIR.TAG"))
 }
 fn is_built(dir: &Path, name: &str) -> bool {
     let Some(parent) = dir.parent() else {
@@ -329,53 +405,114 @@ fn has_beside(dir: &Path, endings: &[&str]) -> bool {
         })
     })
 }
+#[inline]
+fn starts_with_ignore_ascii_case(s: &[u8], prefix: &[u8]) -> bool {
+    s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+#[inline]
+fn ends_with_ignore_ascii_case(s: &[u8], suffix: &[u8]) -> bool {
+    s.len() >= suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
 /// What people put next to what was built, and no tool makes again.
-fn is_personal(name: &str) -> bool {
-    let name = name.to_lowercase();
-    name.starts_with(".env")
+fn is_personal(name: &[u8]) -> bool {
+    starts_with_ignore_ascii_case(name, b".env")
         || [
-            ".sqlite",
-            ".sqlite3",
-            ".db",
-            ".db3",
-            ".pem",
-            ".p12",
-            ".key",
-            ".keystore",
-            ".jks",
+            b".sqlite".as_slice(),
+            b".sqlite3",
+            b".db",
+            b".db3",
+            b".pem",
+            b".p12",
+            b".key",
+            b".keystore",
+            b".jks",
         ]
         .iter()
-        .any(|end| name.ends_with(end))
+        .any(|end| ends_with_ignore_ascii_case(name, end))
 }
-fn is_litter(name: &str) -> bool {
-    matches!(name, ".DS_Store" | "Thumbs.db") || name.ends_with(".pyc")
+fn is_litter(name: &[u8]) -> bool {
+    matches!(name, b".DS_Store" | b"Thumbs.db") || name.ends_with(b".pyc")
 }
 /// Files to keep of something Git ignores, one by one.
-fn gather(root: &Path, inside: &Path, built: bool, keep: &mut Vec<PathBuf>) -> Kept<()> {
+fn gather(root: &Path, inside: &Path, keep: &mut Vec<PathBuf>) -> Kept<()> {
     let path = root.join(inside);
     let meta = path.symlink_metadata().map_err(doubt)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let kind = meta.file_type();
+    let name_bytes = path.file_name().unwrap_or_default().as_bytes();
     if kind.is_dir() {
-        // What tools fetch has thousands of files for tests with such names.
-        if name == "node_modules" || is_marked(&path) && !is_built(&path, &name) {
-            return Ok(());
+        let dir_is_built = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| is_built(&path, n));
+        gather_dir(root, inside, name_bytes, dir_is_built, false, keep)
+    } else if (kind.is_file() || kind.is_symlink()) && !is_litter(name_bytes) {
+        keep.push(inside.to_owned());
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+fn gather_dir(
+    root: &Path,
+    inside: &Path,
+    name: &[u8],
+    dir_is_built: bool,
+    parent_built: bool,
+    keep: &mut Vec<PathBuf>,
+) -> Kept<()> {
+    // What tools fetch has thousands of files for tests with such names.
+    if name == b"node_modules" {
+        return Ok(());
+    }
+    let path = root.join(inside);
+    let mut any = false;
+    let mut marked = false;
+    let mut markers = 0u16;
+    let mut files = Vec::new();
+    let mut subdirs = Vec::new();
+
+    for entry in fs::read_dir(&path).map_err(doubt)? {
+        let entry = entry.map_err(doubt)?;
+        any = true;
+        let kind = entry.file_type().map_err(doubt)?;
+        let fname = entry.file_name();
+        let bytes = fname.as_bytes();
+        let is_dir = kind.is_dir();
+        let is_symlink = kind.is_symlink();
+        if (bytes == b"pyvenv.cfg"
+            && (kind.is_file() || (is_symlink && path.join(&fname).is_file())))
+            || (bytes == b"CACHEDIR.TAG"
+                && !is_dir
+                && has_cachedir_signature(&path.join(&fname)))
+        {
+            marked = true;
         }
-        let built = built || is_generated(&path);
-        let mut any = false;
-        for entry in fs::read_dir(&path).map_err(doubt)? {
-            any = true;
-            let name = entry.map_err(doubt)?.file_name();
-            gather(root, &inside.join(name), built, keep)?
+        markers |= marker_bits(&path, bytes, is_dir, is_symlink);
+        if is_dir {
+            subdirs.push(fname);
+        } else if kind.is_file() || is_symlink {
+            files.push(fname);
         }
-        if !any && !built {
-            keep.push(inside.to_owned())
+    }
+
+    if marked && !dir_is_built {
+        return Ok(());
+    }
+    let built = parent_built || marked || dir_is_built || is_generated_name(name);
+    if !any && !built {
+        keep.push(inside.to_owned());
+        return Ok(());
+    }
+    for fname in files {
+        let bytes = fname.as_bytes();
+        if !is_litter(bytes) && (!built || is_personal(bytes)) {
+            keep.push(inside.join(fname));
         }
-    } else if (kind.is_file() || kind.is_symlink())
-        && !is_litter(&name)
-        && (!built || is_personal(&name))
-    {
-        keep.push(inside.to_owned())
+    }
+    for sub in subdirs {
+        let sub_bytes = sub.as_bytes();
+        let sub_is_built = is_built_by_markers(sub_bytes, markers);
+        gather_dir(root, &inside.join(&sub), sub_bytes, sub_is_built, built, keep)?;
     }
     Ok(())
 }
@@ -409,36 +546,77 @@ fn seconds(meta: &fs::Metadata) -> u64 {
     meta.mtime().max(0) as u64
 }
 #[derive(Default)]
-struct Walk {
-    last: u64,
-    count: u64,
+pub(super) struct Walk {
+    pub last: u64,
+    pub count: u64,
     /// Folders with a `.git` of their own.
-    nested: Vec<PathBuf>,
+    pub nested: Vec<PathBuf>,
 }
 /// Everything there is but what is generated, and Git's own.
+/// Uses `read_dir_bulk` and single-pass entry inspection so `.git`,
+/// `pyvenv.cfg`, `CACHEDIR.TAG`, and sibling build markers need no extra syscalls.
 fn walk(root: &Path) -> Kept<Walk> {
     let mut all = Walk::default();
-    let mut queue = vec![root.to_owned()];
-    while let Some(dir) = queue.pop() {
-        if dir != root && dir.join(".git").symlink_metadata().is_ok() {
-            all.nested.push(dir.clone())
+    let mut queue = vec![(root.to_owned(), 0u64)];
+    let mut subdirs: Vec<(OsString, u64)> = Vec::new();
+    while let Some((dir, dir_mtime)) = queue.pop() {
+        let is_root = dir == root;
+        let mut has_git = false;
+        let mut marked = false;
+        let mut markers = 0u16;
+        let mut local_count = 0u64;
+        let mut local_last = 0u64;
+        subdirs.clear();
+
+        found_core::sys::read_dir_bulk(&dir, found_core::sys::ScanMode::Search, |item| {
+            let name = item.name;
+            if name == b".git" {
+                has_git = true;
+                return true;
+            }
+            if name == b".DS_Store" {
+                return true;
+            }
+            if !is_root
+                && ((name == b"pyvenv.cfg"
+                    && !item.is_dir
+                    && (!item.is_symlink || dir.join("pyvenv.cfg").is_file()))
+                    || (name == b"CACHEDIR.TAG"
+                        && !item.is_dir
+                        && has_cachedir_signature(&dir.join("CACHEDIR.TAG"))))
+            {
+                marked = true;
+            }
+            markers |= marker_bits(&dir, name, item.is_dir, item.is_symlink);
+            let mtime = (item.modified.max(0) as u64) / 1000;
+            if item.is_dir {
+                subdirs.push((OsString::from_vec(name.to_vec()), mtime));
+            } else {
+                local_count += 1;
+                local_last = local_last.max(mtime);
+            }
+            true
+        })
+        .map_err(doubt)?;
+
+        if !is_root && marked {
+            continue;
         }
-        for entry in fs::read_dir(&dir).map_err(doubt)? {
-            let entry = entry.map_err(doubt)?;
-            let name = entry.file_name();
-            if name == ".git" || name == ".DS_Store" {
+        if !is_root {
+            all.last = all.last.max(dir_mtime);
+            if has_git {
+                all.nested.push(dir.clone());
+            }
+        }
+        all.count += local_count;
+        all.last = all.last.max(local_last);
+        for (sub_name, sub_mtime) in subdirs.drain(..) {
+            all.count += 1;
+            let bytes = sub_name.as_bytes();
+            if is_generated_name(bytes) || is_built_by_markers(bytes, markers) {
                 continue;
             }
-            let path = entry.path();
-            let meta = path.symlink_metadata().map_err(doubt)?;
-            all.count += 1;
-            if meta.is_dir() {
-                if is_generated(&path) {
-                    continue;
-                }
-                queue.push(path)
-            }
-            all.last = all.last.max(seconds(&meta))
+            queue.push((dir.join(sub_name), sub_mtime));
         }
     }
     Ok(all)
@@ -459,9 +637,15 @@ fn git_activity(git: &Path) -> u64 {
         .max()
         .unwrap_or(0)
 }
-/// When a repository was used last: seen in Found, by Git, or by whoever
-/// changed a file. Moving the folder counts as well.
-pub fn last_use(root: &Path, visits: &[(PathBuf, u64)], seen: u64) -> Kept<u64> {
+/// When a repository was used last, also returning the tree walk when performed.
+/// When `short_circuit_today` is true and non-walk signals are already within
+/// the last 24h, skips `walk(root)` since neither `is_due()` nor `"Today"` changes.
+pub(super) fn last_use_with_walk(
+    root: &Path,
+    visits: &[(PathBuf, u64)],
+    seen: u64,
+    short_circuit_today: bool,
+) -> Kept<(u64, Option<Walk>)> {
     let visited = visits.iter().filter(|(p, _)| p.starts_with(root));
     let visited = visited.map(|(_, at)| *at).max().unwrap_or(0);
     // The folders of pictures were all made a moment ago.
@@ -470,8 +654,34 @@ pub fn last_use(root: &Path, visits: &[(PathBuf, u64)], seen: u64) -> Kept<u64> 
     #[cfg(any(not(feature = "snapshots"), test))]
     let moved = root.symlink_metadata().map_err(doubt)?.ctime().max(0) as u64;
     let git = git_activity(&root.join(".git"));
+    let quick = visited.max(seen).max(moved).max(git);
+    if short_circuit_today && now().saturating_sub(quick) < 86400 {
+        return Ok((quick, None));
+    }
     let all = walk(root)?;
-    Ok(visited.max(seen).max(moved).max(git).max(all.last))
+    let last = quick.max(all.last);
+    Ok((last, Some(all)))
+}
+/// When a repository was used last: seen in Found, by Git, or by whoever
+/// changed a file. Moving the folder counts as well.
+#[cfg(test)]
+pub fn last_use(root: &Path, visits: &[(PathBuf, u64)], seen: u64) -> Kept<u64> {
+    last_use_with_walk(root, visits, seen, false).map(|(last, _)| last)
+}
+
+pub(super) type UsingSnapshot = Result<HashMap<PathBuf, Option<String>>, String>;
+
+enum UsingMode<'a> {
+    Live,
+    Snapshot(&'a UsingSnapshot),
+    /// Checks Found's own open tabs/busy state, leaving live `using::steadily()`
+    /// to run once right after `same(&root)` before removal.
+    SkipUsing,
+}
+
+struct Standing {
+    files: Vec<(u8, bool, PathBuf)>,
+    walk: Walk,
 }
 
 /// What makes a folder one that may never go, whatever is in it.
@@ -487,9 +697,18 @@ fn is_protected(root: &Path, world: &World) -> bool {
         })
         || world.places.iter().any(|p| p != root && inside(p))
 }
-/// Whether the folder is one that can go at all: a whole repository that
-/// nobody else needs, and that nobody is using.
-pub fn standing(root: &Path, id: &Path, world: &World) -> Kept<()> {
+/// Standing check without `using::steadily()`, used by `keep::take()` right
+/// before `same(&root)` + fresh live `free(&root, world)`.
+pub fn standing_without_using(root: &Path, id: &Path, world: &World) -> Kept<()> {
+    standing_inner(root, id, world, None, UsingMode::SkipUsing).map(drop)
+}
+fn standing_inner(
+    root: &Path,
+    id: &Path,
+    world: &World,
+    pre_walk: Option<Walk>,
+    using: UsingMode<'_>,
+) -> Kept<Standing> {
     if is_protected(root, world) {
         return Err(Skip::Protected);
     }
@@ -515,27 +734,40 @@ pub fn standing(root: &Path, id: &Path, world: &World) -> Kept<()> {
     if trees.first().is_none_or(|t| t.bare || t.root != root) {
         return Err(Skip::Odd);
     }
-    let modules = modules(root)?;
-    for nested in walk(root)?.nested {
-        let inside = nested.strip_prefix(root).unwrap_or(&nested);
+    let files = tracked(root)?;
+    let modules = modules_from(root, &files);
+    let walked = match pre_walk {
+        Some(w) => w,
+        None => walk(root)?,
+    };
+    for nested in &walked.nested {
+        let inside = nested.strip_prefix(root).unwrap_or(nested);
         let known = |all: &[PathBuf]| all.iter().any(|m| m == inside);
         if !known(&modules) && !is_module(root, inside)? {
             return Err(Skip::Nested(inside.to_owned()));
         }
     }
-    for other in world.others.iter().filter(|o| *o != root) {
-        // Not one inside: that was looked for above, and may be a submodule.
-        let file = other.join(".git/objects/info/alternates");
-        let lent = fs::read(file).unwrap_or_default();
-        let from = |l: &[u8]| {
-            let at = other.join(".git/objects").join(place(l));
-            at.canonicalize().is_ok_and(|p| p.starts_with(root))
-        };
-        if lent
-            .split(|&b| b == b'\n')
-            .any(|l| !l.is_empty() && from(l))
-        {
-            return Err(Skip::Lent(other.clone()));
+    if let Some(alts) = &world.alternates {
+        for (other, targets) in alts.iter().filter(|(o, _)| o != root) {
+            if targets.iter().any(|p| p.starts_with(root)) {
+                return Err(Skip::Lent(other.clone()));
+            }
+        }
+    } else {
+        for other in world.others.iter().filter(|o| *o != root) {
+            // Not one inside: that was looked for above, and may be a submodule.
+            let file = other.join(".git/objects/info/alternates");
+            let lent = fs::read(file).unwrap_or_default();
+            let from = |l: &[u8]| {
+                let at = other.join(".git/objects").join(place(l));
+                at.canonicalize().is_ok_and(|p| p.starts_with(root))
+            };
+            if lent
+                .split(|&b| b == b'\n')
+                .any(|l| !l.is_empty() && from(l))
+            {
+                return Err(Skip::Lent(other.clone()));
+            }
         }
     }
     for lock in [
@@ -549,7 +781,29 @@ pub fn standing(root: &Path, id: &Path, world: &World) -> Kept<()> {
             return Err(Skip::Locked);
         }
     }
-    free(root, world)
+    match using {
+        UsingMode::Live => free(root, world)?,
+        UsingMode::SkipUsing => (world.free)(root)?,
+        UsingMode::Snapshot(snap) => {
+            (world.free)(root)?;
+            match snap {
+                Ok(map) => match map.get(root) {
+                    Some(Some(name)) => return Err(Skip::Using(name.clone())),
+                    Some(None) => {}
+                    None => {
+                        if let Some(name) = using::steadily(root).map_err(Skip::Doubt)? {
+                            return Err(Skip::Using(name));
+                        }
+                    }
+                },
+                Err(e) => return Err(Skip::Doubt(e.clone())),
+            }
+        }
+    }
+    Ok(Standing {
+        files,
+        walk: walked,
+    })
 }
 /// Whether nobody is using it, right now.
 pub fn free(root: &Path, world: &World) -> Kept<()> {
@@ -577,12 +831,17 @@ fn tracked(root: &Path) -> Kept<Vec<(u8, bool, PathBuf)>> {
         .collect()
 }
 /// The submodules that are here, and not only mentioned.
-fn modules(root: &Path) -> Kept<Vec<PathBuf>> {
-    let all = tracked(root)?.into_iter().filter(|(_, module, _)| *module);
-    Ok(all
+fn modules_from(root: &Path, files: &[(u8, bool, PathBuf)]) -> Vec<PathBuf> {
+    files
+        .iter()
+        .filter(|(_, module, _)| *module)
         .map(|(.., path)| path)
         .filter(|p| root.join(p).join(".git").symlink_metadata().is_ok())
-        .collect())
+        .cloned()
+        .collect()
+}
+fn modules(root: &Path) -> Kept<Vec<PathBuf>> {
+    Ok(modules_from(root, &tracked(root)?))
 }
 /// Whether a folder with a `.git` is a submodule of a submodule.
 fn is_module(root: &Path, inside: &Path) -> Kept<bool> {
@@ -599,29 +858,29 @@ fn is_module(root: &Path, inside: &Path) -> Kept<bool> {
     Ok(false)
 }
 
-/// Branches, tags, remotes and where it is.
-fn names(root: &Path) -> Kept<Look> {
-    let refs = ask(
+/// Branches, tags, remotes and where it is, plus whether `refs/stash` exists.
+fn names(root: &Path) -> Kept<(Look, bool)> {
+    let raw_refs = ask(
         root,
         &["for-each-ref", "--format=%(refname)%09%(objectname)"],
     )
     .map_err(Skip::Doubt)?;
-    let refs = String::from_utf8(refs).map_err(doubt)?;
-    let fetched = |name: &str| {
-        ["refs/remotes/", "refs/prefetch/"]
-            .iter()
-            .any(|p| name.starts_with(p))
-            || name == "refs/stash"
-    };
-    let refs = refs
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .filter(|(name, _)| !fetched(name))
-        .map(|(name, sha)| Ref {
+    let raw_refs = String::from_utf8(raw_refs).map_err(doubt)?;
+    let mut has_stash = false;
+    let mut refs = Vec::new();
+    for (name, sha) in raw_refs.lines().filter_map(|l| l.split_once('\t')) {
+        if name == "refs/stash" {
+            has_stash = true;
+            continue;
+        }
+        if name.starts_with("refs/remotes/") || name.starts_with("refs/prefetch/") {
+            continue;
+        }
+        refs.push(Ref {
             name: name.into(),
             sha: sha.into(),
-        })
-        .collect();
+        });
+    }
     let one = |args: &[&str]| {
         ask(root, args)
             .ok()
@@ -635,13 +894,16 @@ fn names(root: &Path) -> Kept<Look> {
             remotes.push((name.to_owned(), url))
         }
     }
-    Ok(Look {
-        branch: one(&["symbolic-ref", "--short", "-q", "HEAD"]),
-        head: one(&["rev-parse", "--verify", "-q", "HEAD^{commit}"]),
-        remotes,
-        refs,
-        ..Default::default()
-    })
+    Ok((
+        Look {
+            branch: one(&["symbolic-ref", "--short", "-q", "HEAD"]),
+            head: one(&["rev-parse", "--verify", "-q", "HEAD^{commit}"]),
+            remotes,
+            refs,
+            ..Default::default()
+        },
+        has_stash,
+    ))
 }
 
 fn unfinished(git: &Path) -> Option<&'static str> {
@@ -661,7 +923,7 @@ fn unfinished(git: &Path) -> Option<&'static str> {
 }
 
 /// What the folder has that no commit has. Finds the files to keep too.
-fn whole(root: &Path) -> Kept<Look> {
+fn whole(root: &Path, pre_files: Option<&[(u8, bool, PathBuf)]>) -> Kept<Look> {
     let git = place(&ask(root, &["rev-parse", "--absolute-git-dir"]).map_err(Skip::Doubt)?);
     if let Some(what) = unfinished(&git) {
         return Err(Skip::Unfinished(what));
@@ -686,8 +948,15 @@ fn whole(root: &Path) -> Kept<Look> {
             _ => changed += 1,
         }
     }
-    let mut look = names(root)?;
-    let files = tracked(root)?;
+    let (mut look, has_stash) = names(root)?;
+    let owned_files;
+    let files = match pre_files {
+        Some(f) => f,
+        None => {
+            owned_files = tracked(root)?;
+            &owned_files
+        }
+    };
     let mut declared = HashSet::new();
     if files.iter().any(|(_, module, _)| *module) {
         let paths = ask(
@@ -719,7 +988,7 @@ fn whole(root: &Path) -> Kept<Look> {
             // GitHub knows its name but not where it comes from.
             return Err(within(Skip::NoRemote));
         }
-        let mut module = whole(&inner).map_err(within)?;
+        let mut module = whole(&inner, None).map_err(within)?;
         look.keep
             .extend(module.keep.drain(..).map(|p| path.join(p)));
         let git = ask(&inner, &["rev-parse", "--absolute-git-dir"]).map_err(Skip::Doubt)?;
@@ -739,7 +1008,7 @@ fn whole(root: &Path) -> Kept<Look> {
             return Err(Skip::Module(name.to_owned(), Box::new(Skip::Odd)));
         }
     }
-    for (tag, _, path) in &files {
+    for (tag, _, path) in files {
         // Git was told not to look at these, so it would not say so either.
         // Those that a sparse checkout leaves out are not here.
         let out = tag.eq_ignore_ascii_case(&b's');
@@ -760,13 +1029,15 @@ fn whole(root: &Path) -> Kept<Look> {
     {
         return Err(Skip::Filters);
     }
-    let stashes = ask(root, &["stash", "list", "--format=%H"]).map_err(Skip::Doubt)?;
-    let stashes = line(&stashes).lines().count();
-    if stashes > 0 {
-        return Err(Skip::Stashes(stashes));
+    if has_stash {
+        let stashes = ask(root, &["stash", "list", "--format=%H"]).map_err(Skip::Doubt)?;
+        let stashes = line(&stashes).lines().count();
+        if stashes > 0 {
+            return Err(Skip::Stashes(stashes));
+        }
     }
     for path in &ignored {
-        gather(root, path, false, &mut look.keep)?
+        gather(root, path, &mut look.keep)?
     }
     look.keep.sort();
     look.keep.dedup();
@@ -792,7 +1063,7 @@ fn stored_modules(dir: &Path) -> Vec<PathBuf> {
     all
 }
 /// A number for how everything is. Not for how long: the same another day.
-fn print(root: &Path, look: &Look) -> Kept<u64> {
+fn print(root: &Path, look: &Look, pre_walk: Option<&Walk>) -> Kept<u64> {
     let mut all = std::hash::DefaultHasher::new();
     let mut add = |look: &Look| {
         (&look.branch, &look.head, &look.remotes, &look.keep).hash(&mut all);
@@ -807,13 +1078,29 @@ fn print(root: &Path, look: &Look) -> Kept<u64> {
     };
     add(look);
     look.modules.iter().for_each(|(_, m)| add(m));
-    let files = walk(root)?;
+    let owned_walk;
+    let files = match pre_walk {
+        Some(w) => w,
+        None => {
+            owned_walk = walk(root)?;
+            &owned_walk
+        }
+    };
     (files.count, files.last).hash(&mut all);
     Ok(all.finish())
 }
 /// Everything about it that this Mac knows.
 pub fn local(root: &Path, mode: Mode) -> Kept<Look> {
-    let mut look = match (whole(root), mode) {
+    local_inner(root, mode, None, None, true)
+}
+fn local_inner(
+    root: &Path,
+    mode: Mode,
+    pre_files: Option<&[(u8, bool, PathBuf)]>,
+    pre_walk: Option<&Walk>,
+    need_print: bool,
+) -> Kept<Look> {
+    let mut look = match (whole(root, pre_files), mode) {
         (Ok(mut look), mode) => {
             if mode == Mode::Everything {
                 look.keep.clear()
@@ -824,17 +1111,18 @@ pub fn local(root: &Path, mode: Mode) -> Kept<Look> {
         // It may even be broken. That is one more reason to let it go.
         (Err(why), Mode::Everything) => Look {
             risk: Some(why),
-            ..names(root).unwrap_or_default()
+            ..names(root).map(|(l, _)| l).unwrap_or_default()
         },
     };
-    look.print = print(root, &look)?;
+    if need_print {
+        look.print = print(root, &look, pre_walk)?;
+    }
     Ok(look)
 }
 
-/// What a remote has this very moment.
-fn there(root: &Path, url: &str, world: &World) -> Result<HashSet<String>, String> {
-    let aside = Aside::repository(root)?;
-    let mut cmd = apart(&aside.0, root, world.extra);
+/// What a remote has this very moment, using a shared bare repo and trusted ssh.
+fn there(aside: &Path, url: &str, ssh: &str, world: &World) -> Result<HashSet<String>, String> {
+    let mut cmd = apart_with(aside, world.extra, ssh);
     let raw = run(cmd.args(["ls-remote", "--", url]), world.patience)?;
     let text = String::from_utf8_lossy(&raw);
     let shas = text.lines().filter_map(|l| l.split_once('\t'));
@@ -887,7 +1175,13 @@ fn present(root: &Path, shas: &HashSet<String>) -> Result<Vec<String>, String> {
 }
 /// The history GitHub has now, beside the one that is here. Only commits, and
 /// in a folder of its own, so that nothing changes in the repository.
-fn history(root: &Path, hubs: &[String], world: &World) -> Result<Aside, String> {
+fn history_into(
+    dir: &Path,
+    root: &Path,
+    hubs: &[String],
+    ssh: &str,
+    world: &World,
+) -> Result<(), String> {
     let own = |what: &str| -> Result<PathBuf, String> {
         let raw = ask(
             root,
@@ -905,8 +1199,6 @@ fn history(root: &Path, hubs: &[String], world: &World) -> Result<Aside, String>
         ))
     };
     let io = |e: std::io::Error| e.to_string();
-    let aside = Aside::repository(root)?;
-    let dir = &aside.0;
     fs::write(
         dir.join("objects/info/alternates"),
         quoted(&objects)? + "\n",
@@ -917,7 +1209,7 @@ fn history(root: &Path, hubs: &[String], world: &World) -> Result<Aside, String>
         fs::copy(shallow, dir.join("shallow")).map_err(io)?;
     }
     for (n, hub) in hubs.iter().enumerate() {
-        let mut cmd = apart(dir, root, world.extra);
+        let mut cmd = apart_with(dir, world.extra, ssh);
         cmd.args([
             "fetch",
             "--quiet",
@@ -933,7 +1225,7 @@ fn history(root: &Path, hubs: &[String], world: &World) -> Result<Aside, String>
         }
         run(&mut cmd, world.patience * 3)?;
     }
-    Ok(aside)
+    Ok(())
 }
 /// Whether GitHub has every commit, asked now. Says which remote to clone from.
 fn backed(root: &Path, look: &Look, world: &World) -> Kept<String> {
@@ -952,12 +1244,14 @@ fn backed(root: &Path, look: &Look, world: &World) -> Kept<String> {
         return Err(Skip::NotGitHub);
     }
     hubs.sort_by_key(|(name, _)| name != "origin");
+    let aside = Aside::repository(root).map_err(Skip::Unreachable)?;
+    let ssh = trusted_ssh(root);
     let mut has = HashSet::new();
     let mut trouble = None;
     let mut open = vec![];
     let mut first = None;
     for (name, url) in hubs {
-        match there(root, url, world) {
+        match there(&aside.0, url, &ssh, world) {
             Ok(shas) => {
                 has.extend(shas);
                 open.push(url.clone());
@@ -980,9 +1274,18 @@ fn backed(root: &Path, look: &Look, world: &World) -> Kept<String> {
     }
     // A tag with words of its own is more than the commit it is on, and so is
     // whatever is no commit at all. Only the same one will do.
-    let kinds = |sha: &str| ask(root, &["cat-file", "-t", sha]).map(|raw| line(&raw));
+    let mut cmd = quiet(root);
+    cmd.args(["cat-file", "--batch-check=%(objecttype)"]);
+    let input: String = rest.iter().map(|r| format!("{}\n", r.sha)).collect();
+    let raw = feed(&mut cmd, input.into_bytes(), LOCAL).map_err(Skip::Doubt)?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut kinds = text.lines();
     for r in &rest {
-        if kinds(&r.sha).map_err(Skip::Doubt)? != "commit" {
+        let kind = kinds.next().ok_or_else(|| doubt("cat-file"))?;
+        if kind.contains(' ') {
+            return Err(doubt(kind));
+        }
+        if kind != "commit" {
             return Err(match trouble {
                 Some(e) => Skip::Unreachable(e),
                 None => Skip::Unsaved(short(&r.name), 1),
@@ -995,7 +1298,7 @@ fn backed(root: &Path, look: &Look, world: &World) -> Kept<String> {
         return Ok(first);
     }
     // GitHub has commits that were never fetched. These may be among them.
-    let aside = history(root, &open, world).map_err(Skip::Unreachable)?;
+    history_into(&aside.0, root, &open, &ssh, world).map_err(Skip::Unreachable)?;
     for r in rest {
         let left = [
             "rev-list",
@@ -1020,10 +1323,37 @@ fn short(name: &str) -> String {
     let cut = cut.iter().find_map(|p| name.strip_prefix(p));
     cut.unwrap_or(name).to_owned()
 }
-/// Everything about it, also what GitHub knows.
+/// Everything about it, also what GitHub knows (including `print` for deletion).
 pub fn whole_look(root: &Path, id: &Path, mode: Mode, world: &World) -> Kept<Look> {
-    standing(root, id, world)?;
-    let mut look = local(root, mode)?;
+    whole_look_inner(root, id, mode, world, None, UsingMode::Live, true)
+}
+/// Read-only inspection for `judge()` / `review()`: reuses a prior `Walk` and
+/// optional batched `UsingSnapshot`, and skips computing `print()`.
+pub(super) fn judge_look(
+    root: &Path,
+    id: &Path,
+    mode: Mode,
+    world: &World,
+    pre_walk: Option<Walk>,
+    using: Option<&UsingSnapshot>,
+) -> Kept<Look> {
+    let mode_using = match using {
+        Some(snap) => UsingMode::Snapshot(snap),
+        None => UsingMode::Live,
+    };
+    whole_look_inner(root, id, mode, world, pre_walk, mode_using, false)
+}
+fn whole_look_inner(
+    root: &Path,
+    id: &Path,
+    mode: Mode,
+    world: &World,
+    pre_walk: Option<Walk>,
+    using: UsingMode<'_>,
+    need_print: bool,
+) -> Kept<Look> {
+    let st = standing_inner(root, id, world, pre_walk, using)?;
+    let mut look = local_inner(root, mode, Some(&st.files), Some(&st.walk), need_print)?;
     if look.risk.is_some() {
         return Ok(look);
     }

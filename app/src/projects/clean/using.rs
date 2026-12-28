@@ -4,12 +4,12 @@ use super::*;
 use std::os::unix::ffi::OsStrExt;
 
 /// They look at every file there is, and let go of it.
-const READERS: [&str; 5] = [
-    "mds",
-    "mds_stores",
-    "mdworker",
-    "mdworker_shared",
-    "mdbulkimport",
+const READERS: [&[u8]; 5] = [
+    b"mds",
+    b"mds_stores",
+    b"mdworker",
+    b"mdworker_shared",
+    b"mdbulkimport",
 ];
 
 const PIDLISTFDS: i32 = 1;
@@ -38,7 +38,36 @@ fn within(path: &[u8], root: &[u8]) -> bool {
     path.strip_prefix(root)
         .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
 }
-fn holds(pid: i32, root: &[u8]) -> bool {
+fn is_reader(name: &[u8]) -> bool {
+    READERS.contains(&name)
+}
+fn name_bytes(pid: i32, raw: &mut [u8; 256]) -> &[u8] {
+    // SAFETY: macOS writes at most as many bytes as it is told there are.
+    let got = unsafe { libc::proc_name(pid, raw.as_mut_ptr().cast(), raw.len() as u32) };
+    &raw[..got.max(0) as usize]
+}
+fn name_of(pid: i32) -> String {
+    let mut raw = [0u8; 256];
+    String::from_utf8_lossy(name_bytes(pid, &mut raw)).into_owned()
+}
+fn list_fds(pid: i32, fd_buf: &mut Vec<Fd>) -> usize {
+    // SAFETY: without a place to write to it only says how much there is.
+    let need = unsafe { libc::proc_pidinfo(pid, PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return 0;
+    }
+    let each = std::mem::size_of::<Fd>();
+    // Some more, for those that are opened meanwhile.
+    let count = need as usize / each + 32;
+    if fd_buf.len() < count {
+        fd_buf.resize(count, Fd { fd: 0, kind: 0 });
+    }
+    let size = (count * each) as i32;
+    // SAFETY: as above, and a `Fd` is as macOS writes it.
+    let got = unsafe { libc::proc_pidinfo(pid, PIDLISTFDS, 0, fd_buf.as_mut_ptr().cast(), size) };
+    (got.max(0) as usize / each).min(count)
+}
+fn holds(pid: i32, root: &[u8], fd_buf: &mut Vec<Fd>) -> bool {
     // Its own folder, and the one it takes for `/`.
     let mut raw = [0u8; 2 * (INFO + PATH)];
     let size = raw.len() as i32;
@@ -48,33 +77,25 @@ fn holds(pid: i32, root: &[u8]) -> bool {
     if got == size && within(path_at(&raw, INFO), root) {
         return true;
     }
-    // SAFETY: without a place to write to it only says how much there is.
-    let need = unsafe { libc::proc_pidinfo(pid, PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
-    if need <= 0 {
-        return false;
-    }
-    let each = std::mem::size_of::<Fd>();
-    // Some more, for those that are opened meanwhile.
-    let mut all = vec![Fd { fd: 0, kind: 0 }; need as usize / each + 32];
-    let size = (all.len() * each) as i32;
-    // SAFETY: as above, and a `Fd` is as macOS writes it.
-    let got = unsafe { libc::proc_pidinfo(pid, PIDLISTFDS, 0, all.as_mut_ptr().cast(), size) };
-    all.truncate(got.max(0) as usize / each);
-    all.iter().filter(|f| f.kind == FDTYPE_VNODE).any(|f| {
-        let mut raw = [0u8; FILE + INFO + PATH];
-        let size = raw.len() as i32;
-        // SAFETY: as above.
-        let got = unsafe {
-            libc::proc_pidfdinfo(pid, f.fd, FDVNODEPATHINFO, raw.as_mut_ptr().cast(), size)
-        };
-        got == size && within(path_at(&raw, FILE + INFO), root)
-    })
-}
-fn name_of(pid: i32) -> String {
-    let mut raw = [0u8; 256];
-    // SAFETY: as above.
-    let got = unsafe { libc::proc_name(pid, raw.as_mut_ptr().cast(), raw.len() as u32) };
-    String::from_utf8_lossy(&raw[..got.max(0) as usize]).into_owned()
+    let got = list_fds(pid, fd_buf);
+    let mut fd_raw = [0u8; FILE + INFO + PATH];
+    let fd_size = fd_raw.len() as i32;
+    fd_buf[..got]
+        .iter()
+        .filter(|f| f.kind == FDTYPE_VNODE)
+        .any(|f| {
+            // SAFETY: as above.
+            let n = unsafe {
+                libc::proc_pidfdinfo(
+                    pid,
+                    f.fd,
+                    FDVNODEPATHINFO,
+                    fd_raw.as_mut_ptr().cast(),
+                    fd_size,
+                )
+            };
+            n == fd_size && within(path_at(&fd_raw, FILE + INFO), root)
+        })
 }
 /// Whether a command mentions the folder or something in it.
 fn mentions(command: &str, root: &str) -> bool {
@@ -83,50 +104,215 @@ fn mentions(command: &str, root: &str) -> bool {
         next.is_none_or(|c| matches!(c, '/' | ' ' | '"' | '\'' | ':'))
     })
 }
-
-/// The name of a program that uses a folder. An error if that can't be told.
-pub fn program(root: &Path) -> Result<Option<String>, String> {
-    let me = std::process::id() as i32;
+fn program_from_command(command: &str, root: &str) -> String {
+    let program = command.split(" -").next().unwrap_or(command);
+    let program = program.split(root).next().unwrap_or(program).trim();
+    name(Path::new(if program.is_empty() {
+        command
+    } else {
+        program
+    }))
+}
+fn list_pids(me: i32) -> Result<Vec<i32>, String> {
     let mut pids = vec![0i32; 16384];
     let size = (pids.len() * 4) as i32;
-    // SAFETY: as above.
+    // SAFETY: macOS writes at most as many bytes as it is told there are.
     let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
     pids.truncate(got.max(0) as usize);
     if !pids.contains(&me) {
         return Err(tr("Found can’t see which apps are running."));
     }
+    Ok(pids)
+}
+fn ps_commands() -> Result<Vec<u8>, String> {
+    let mut ps = std::process::Command::new("/bin/ps");
+    ps.args(["-axww", "-o", "pid=,command="])
+        .env("LC_ALL", "en_US.UTF-8");
+    look::run(&mut ps, Duration::from_secs(10))
+}
+
+/// The name of a program that uses a folder. An error if that can't be told.
+pub fn program(root: &Path) -> Result<Option<String>, String> {
+    let me = std::process::id() as i32;
+    let pids = list_pids(me)?;
     let bytes = root.as_os_str().as_bytes();
-    let is_reader = |name: &str| READERS.contains(&name);
-    let mut found = pids
-        .into_iter()
-        .filter(|&pid| pid > 0 && pid != me && holds(pid, bytes))
-        .map(name_of);
-    if let Some(name) = found.find(|n| !is_reader(n)) {
-        return Ok(Some(name));
+    let mut fd_buf = Vec::new();
+    let mut name_buf = [0u8; 256];
+    for pid in pids {
+        if pid <= 0 || pid == me {
+            continue;
+        }
+        let pname = name_bytes(pid, &mut name_buf);
+        if is_reader(pname) {
+            continue;
+        }
+        if holds(pid, bytes, &mut fd_buf) {
+            return Ok(Some(String::from_utf8_lossy(pname).into_owned()));
+        }
     }
     // An editor may only have been told which folder to open.
     let Some(root) = root.to_str() else {
         return Err(tr("Found can’t see which apps are running."));
     };
-    let mut ps = std::process::Command::new("/bin/ps");
-    ps.args(["-axww", "-o", "pid=,command="])
-        .env("LC_ALL", "en_US.UTF-8");
-    let raw = look::run(&mut ps, Duration::from_secs(10))?;
+    let raw = ps_commands()?;
     let text = String::from_utf8_lossy(&raw);
     let line = text.lines().map(str::trim_start).find_map(|line| {
         let (pid, command) = line.split_once(' ')?;
         let other = pid.parse::<i32>().ok()? != me;
         (other && mentions(command, root)).then_some(command.trim_start())
     });
-    Ok(line.map(|command| {
-        let program = command.split(" -").next().unwrap_or(command);
-        let program = program.split(root).next().unwrap_or(program).trim();
-        name(Path::new(if program.is_empty() {
-            command
-        } else {
-            program
-        }))
-    }))
+    Ok(line.map(|command| program_from_command(command, root)))
+}
+
+/// Batched read-only snapshot across multiple roots: scans system PIDs/vnodes
+/// once and runs `/bin/ps` at most once for roots without an open vnode.
+/// Never use this for actual deletion — always call [`steadily`] live there.
+pub fn snapshot(roots: &[&Path]) -> Result<HashMap<PathBuf, Option<String>>, String> {
+    if roots.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let me = std::process::id() as i32;
+    let pids = list_pids(me)?;
+    let mut own_buf = [0u8; 256];
+    let own = name_bytes(me, &mut own_buf).to_vec();
+    let is_transient = |pname: &[u8]| pname.is_empty() || pname == b"git" || pname == own.as_slice();
+
+    let roots_bytes: Vec<&[u8]> = roots.iter().map(|r| r.as_os_str().as_bytes()).collect();
+    let mut found: Vec<Option<String>> = vec![None; roots.len()];
+    let mut transient = vec![false; roots.len()];
+    let mut remaining: Vec<usize> = (0..roots.len()).collect();
+
+    let mut fd_buf = Vec::new();
+    let mut name_buf = [0u8; 256];
+    let mut vnode_buf = [0u8; 2 * (INFO + PATH)];
+    let mut fd_raw = [0u8; FILE + INFO + PATH];
+    let vnode_size = vnode_buf.len() as i32;
+    let fd_size = fd_raw.len() as i32;
+
+    for pid in pids {
+        if pid <= 0 || pid == me {
+            continue;
+        }
+        if remaining.is_empty() {
+            break;
+        }
+        let pname = name_bytes(pid, &mut name_buf);
+        if is_reader(pname) {
+            continue;
+        }
+        let trans = is_transient(pname);
+        // SAFETY: macOS writes at most as many bytes as it is told there are.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                PIDVNODEPATHINFO,
+                0,
+                vnode_buf.as_mut_ptr().cast(),
+                vnode_size,
+            )
+        };
+        if got == vnode_size {
+            let path = path_at(&vnode_buf, INFO);
+            remaining.retain(|&idx| {
+                if within(path, roots_bytes[idx]) {
+                    if trans {
+                        transient[idx] = true;
+                        true
+                    } else {
+                        found[idx] = Some(String::from_utf8_lossy(pname).into_owned());
+                        false
+                    }
+                } else {
+                    true
+                }
+            });
+            if remaining.is_empty() {
+                break;
+            }
+        }
+        let fd_count = list_fds(pid, &mut fd_buf);
+        for f in fd_buf[..fd_count].iter().filter(|f| f.kind == FDTYPE_VNODE) {
+            // SAFETY: as above.
+            let n = unsafe {
+                libc::proc_pidfdinfo(
+                    pid,
+                    f.fd,
+                    FDVNODEPATHINFO,
+                    fd_raw.as_mut_ptr().cast(),
+                    fd_size,
+                )
+            };
+            if n == fd_size {
+                let path = path_at(&fd_raw, FILE + INFO);
+                remaining.retain(|&idx| {
+                    if within(path, roots_bytes[idx]) {
+                        if trans {
+                            transient[idx] = true;
+                            true
+                        } else {
+                            found[idx] = Some(String::from_utf8_lossy(pname).into_owned());
+                            false
+                        }
+                    } else {
+                        true
+                    }
+                });
+                if remaining.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+
+    if !remaining.is_empty() {
+        let mut root_strs = Vec::with_capacity(remaining.len());
+        for &idx in &remaining {
+            let Some(s) = roots[idx].to_str() else {
+                return Err(tr("Found can’t see which apps are running."));
+            };
+            root_strs.push((idx, s));
+        }
+        let raw = ps_commands()?;
+        let text = String::from_utf8_lossy(&raw);
+        for line in text.lines().map(str::trim_start) {
+            if root_strs.is_empty() {
+                break;
+            }
+            let Some((pid_str, command)) = line.split_once(' ') else {
+                continue;
+            };
+            if pid_str.parse::<i32>().ok().is_none_or(|p| p == me) {
+                continue;
+            }
+            let command = command.trim_start();
+            root_strs.retain(|&(idx, root_str)| {
+                if mentions(command, root_str) {
+                    let prog = program_from_command(command, root_str);
+                    if is_transient(prog.as_bytes()) {
+                        transient[idx] = true;
+                        true
+                    } else {
+                        found[idx] = Some(prog);
+                        false
+                    }
+                } else {
+                    true
+                }
+            });
+        }
+        // Retry any root that only matched a transient process (`git` or Found).
+        for (idx, _) in root_strs {
+            if transient[idx] {
+                found[idx] = steadily(roots[idx])?;
+            }
+        }
+    }
+
+    Ok(roots
+        .iter()
+        .zip(found)
+        .map(|(root, app)| (root.to_path_buf(), app))
+        .collect())
 }
 
 /// The same, but for what is over in a moment: Found asks Git about its

@@ -5,13 +5,13 @@ use super::*;
 use found_core::listing::Entry;
 use locale::trf;
 use serde::{Deserialize, Serialize};
-use std::{cell::Cell, sync::Mutex, time::Duration};
+use std::{cell::Cell, time::Duration};
 
 mod log;
 mod suggest;
 mod task;
 mod ui;
-use log::Log;
+use log::Output;
 use task::{News, Task};
 
 /// The sheet where the commands of a folder are written, and what they said.
@@ -76,7 +76,7 @@ struct Job {
     state: State,
     /// Someone asked it to stop.
     stopping: bool,
-    log: Arc<Mutex<Log>>,
+    output: Arc<Output>,
     address: Option<String>,
     task: Option<Task>,
 }
@@ -87,9 +87,23 @@ pub struct Runs {
     next: u64,
     /// Goes up when more than the output has changed.
     turn: u64,
+    /// Windows that have opened an output sheet, checked before notifying on streaming output.
+    viewers: Vec<WeakEntity<Browser>>,
 }
 impl Global for Runs {}
 impl Runs {
+    fn has_viewer(&self, entity: &Entity<Browser>) -> bool {
+        let id = entity.entity_id();
+        self.viewers.iter().any(|w| w.entity_id() == id)
+    }
+    fn someone_views(&self, root: &Path, kind: Kind, cx: &App) -> bool {
+        self.viewers.iter().any(|w| {
+            w.upgrade().is_some_and(|e| {
+                let app = e.read(cx);
+                app.panel == OUTPUT && app.runner.kind == Some(kind) && app.runner.root == root
+            })
+        })
+    }
     fn job(&self, root: &Path, kind: Kind) -> Option<&Job> {
         self.jobs.iter().find(|j| j.kind == kind && j.root == root)
     }
@@ -149,6 +163,10 @@ pub struct Sheet {
     scroll: UniformListScrollHandle,
     /// How much of the output was on show.
     lines: Cell<usize>,
+    /// The job id and output version last observed in the output sheet.
+    seen: Option<(u64, u64)>,
+    /// Updates the elapsed time once a second while the viewed job runs.
+    tick: Option<gpui::Task<()>>,
 }
 /// "8 s", "3 min 5 s".
 fn span(time: Duration) -> String {
@@ -161,8 +179,15 @@ fn span(time: Duration) -> String {
 }
 /// The folder with commands that `path` is, or is in.
 fn root_of<'a>(all: &'a HashMap<PathBuf, Commands>, path: &Path) -> Option<&'a Path> {
+    if all.is_empty() {
+        return None;
+    }
     let own = |dir: &Path| all.get_key_value(dir).map(|(dir, _)| dir.as_path());
     path.ancestors().find_map(own)
+}
+/// It can be run or built, but nobody has said how.
+pub(crate) fn looks_like_project(rows: &[Entry]) -> bool {
+    rows.iter().any(|e| !e.is_dir && suggest::marks(&e.name))
 }
 impl Settings {
     pub fn root_of(&self, path: &Path) -> Option<&Path> {
@@ -191,10 +216,6 @@ impl Browser {
     fn to_set_up(&self) -> PathBuf {
         let chosen = self.chosen_folder().map(Path::to_owned);
         chosen.unwrap_or_else(|| self.project())
-    }
-    /// It can be run or built, but nobody has said how.
-    fn looks_like_project(rows: &[Entry]) -> bool {
-        rows.iter().any(|e| !e.is_dir && suggest::marks(&e.name))
     }
     /// Whether there is anything to stop, or to show.
     pub fn has_runs(&self, going: bool) -> bool {
@@ -232,7 +253,7 @@ impl Browser {
                     "Run Again" => self.start_run(root, kind, w, cx),
                     "Copy Output" => {
                         let job = cx.global::<Runs>().job(&root, kind);
-                        let text = job.map(|j| j.log.lock().unwrap().text());
+                        let text = job.map(|j| j.output.log.lock().unwrap().text());
                         if let Some(text) = text {
                             self.copy_output(text, cx)
                         }
@@ -273,13 +294,13 @@ impl Browser {
         if command.is_empty() || cx.global::<Runs>().is_going(&root, kind) {
             return;
         }
-        let log = Arc::new(Mutex::new(Log::default()));
+        let output = Arc::new(Output::default());
         let (tx, news) = async_channel::bounded(2);
         #[cfg(feature = "snapshots")]
         if !snap::may_run(&command) {
             return;
         }
-        let task = match Task::start(&command, &root, log.clone(), tx) {
+        let task = match Task::start(&command, &root, output.clone(), tx) {
             Ok(task) => task,
             Err(e) => {
                 let title = trf("“%@” couldn’t be started.", &[&command]);
@@ -287,6 +308,8 @@ impl Browser {
                 return cx.notify();
             }
         };
+        let viewing_this =
+            self.panel == OUTPUT && self.runner.root == root && self.runner.kind == Some(kind);
         let runs = cx.global_mut::<Runs>();
         runs.jobs.retain(|j| j.kind != kind || j.root != root);
         runs.next += 1;
@@ -301,11 +324,17 @@ impl Browser {
             took: Duration::ZERO,
             state: State::Going,
             stopping: false,
-            log,
+            output,
             address: None,
             task: Some(task),
         });
-        self.runner.lines.set(0);
+        if viewing_this {
+            self.runner.lines.set(0);
+            self.runner.seen = Some((id, 0));
+            if self.runner.tick.is_none() {
+                self.tick(cx);
+            }
+        }
         cx.spawn(async move |this, cx| {
             let mut over = None;
             while over.is_none() {
@@ -314,13 +343,33 @@ impl Browser {
                     Ok(News::Over(code)) => over = Some(code),
                     Err(_) => over = Some(None),
                 }
+                while over.is_none() {
+                    match news.try_recv() {
+                        Ok(News::More) => {}
+                        Ok(News::Over(code)) => over = Some(code),
+                        Err(async_channel::TryRecvError::Closed) => over = Some(None),
+                        Err(async_channel::TryRecvError::Empty) => break,
+                    }
+                }
                 let told = cx.update(|cx| {
+                    let (needs_addr, viewed) = {
+                        let runs = cx.global::<Runs>();
+                        let job = runs.jobs.iter().find(|j| j.id == id)?;
+                        let needs_addr = job.address.is_none() && job.output.has_address();
+                        let viewed = runs.someone_views(&job.root, job.kind, cx);
+                        (needs_addr, viewed)
+                    };
+                    if !needs_addr && over.is_none() && !viewed {
+                        return None;
+                    }
                     let runs = cx.global_mut::<Runs>();
                     let job = runs.jobs.iter_mut().find(|j| j.id == id)?;
-                    let address = job.log.lock().unwrap().address.clone();
-                    if job.address != address {
-                        job.address = address;
-                        runs.turn += 1
+                    if needs_addr {
+                        let address = job.output.log.lock().unwrap().address.clone();
+                        if job.address != address {
+                            job.address = address;
+                            runs.turn += 1
+                        }
                     }
                     let code = over?;
                     job.task = None;
@@ -338,6 +387,9 @@ impl Browser {
                     this.update(cx, |app, cx| app.announce(text, symbol, cx))
                         .ok();
                 }
+                if over.is_some() {
+                    break;
+                }
                 // Hundreds of lines a second are drawn as fast as one can see.
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
@@ -348,6 +400,9 @@ impl Browser {
         cx.notify()
     }
     fn stop_run(&mut self, root: &Path, kind: Kind, cx: &mut Cx) {
+        if !cx.global::<Runs>().is_going(root, kind) {
+            return;
+        }
         let going = |j: &&mut Job| j.kind == kind && j.root == root && j.state == State::Going;
         let runs = cx.global_mut::<Runs>();
         let Some(job) = runs.jobs.iter_mut().find(going) else {
@@ -452,47 +507,98 @@ impl Browser {
         self.announce(said, "play", cx)
     }
     fn show_output(&mut self, root: PathBuf, kind: Option<Kind>, w: &mut Window, cx: &mut Cx) {
-        let runs = cx.global::<Runs>();
-        let kind = kind.or_else(|| runs.latest(&root).map(|j| j.kind));
-        if kind.is_none_or(|kind| runs.job(&root, kind).is_none()) {
-            return;
+        let (kind, job_id, version, going) = {
+            let runs = cx.global::<Runs>();
+            let Some(kind) = kind.or_else(|| runs.latest(&root).map(|j| j.kind)) else {
+                return;
+            };
+            let Some(job) = runs.job(&root, kind) else {
+                return;
+            };
+            (kind, job.id, job.output.version(), job.state == State::Going)
+        };
+        let me = cx.entity();
+        if !cx.global::<Runs>().has_viewer(&me) {
+            let runs = cx.global_mut::<Runs>();
+            runs.viewers.retain(|w| w.upgrade().is_some());
+            runs.viewers.push(me.downgrade());
         }
         self.runner = Sheet {
             root,
-            kind,
+            kind: Some(kind),
+            seen: Some((job_id, version)),
             ..Default::default()
         };
         self.panel = OUTPUT;
         w.focus(&self.focus, cx);
-        self.tick(cx);
+        if going {
+            self.tick(cx);
+        }
         cx.notify()
     }
     /// The time it takes goes on while someone looks at it.
-    fn tick(&self, cx: &mut Cx) {
-        cx.spawn(async move |this, cx| {
+    fn tick(&mut self, cx: &mut Cx) {
+        self.runner.tick = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let on = this.update(cx, |app, cx| {
-                    let on = app.panel == OUTPUT;
-                    if on {
+                    let going = app.panel == OUTPUT
+                        && app
+                            .runner
+                            .kind
+                            .is_some_and(|k| cx.global::<Runs>().is_going(&app.runner.root, k));
+                    if going {
                         cx.notify()
+                    } else {
+                        app.runner.tick = None;
                     }
-                    on
+                    going
                 });
                 if !on.unwrap_or(false) {
                     return;
                 }
             }
-        })
-        .detach()
+        }));
     }
     /// Whether this window shows anything that has changed.
     pub fn runs_changed(&mut self, cx: &mut Cx) {
-        let runs = cx.global::<Runs>();
-        if self.runs.turn != runs.turn {
-            self.runs = runs.known();
-            cx.notify()
-        } else if self.panel == OUTPUT {
+        let (changed, start_tick) = {
+            let runs = cx.global::<Runs>();
+            let mut changed = false;
+            if self.runs.turn != runs.turn {
+                self.runs = runs.known();
+                changed = true;
+            }
+            let mut start_tick = false;
+            if self.panel == OUTPUT {
+                let now = self
+                    .runner
+                    .kind
+                    .and_then(|k| runs.job(&self.runner.root, k))
+                    .map(|j| (j.id, j.output.version(), j.state == State::Going));
+                let seen = now.map(|(id, v, _)| (id, v));
+                if self.runner.seen.map(|(id, _)| id) != seen.map(|(id, _)| id) {
+                    self.runner.lines.set(0);
+                }
+                if self.runner.seen != seen {
+                    self.runner.seen = seen;
+                    changed = true;
+                }
+                let going = now.is_some_and(|(_, _, going)| going);
+                if !going {
+                    self.runner.tick = None;
+                } else if self.runner.tick.is_none() {
+                    start_tick = true;
+                }
+            } else {
+                self.runner.tick = None;
+            }
+            (changed, start_tick)
+        };
+        if start_tick {
+            self.tick(cx);
+        }
+        if changed {
             cx.notify()
         }
     }
@@ -554,6 +660,36 @@ mod tests {
         assert_eq!(of("/p/web/api/v1"), Some("/p/web/api"));
         assert_eq!(of("/p/website"), None);
         assert_eq!(of("/p"), None);
+        assert_eq!(root_of(&HashMap::new(), Path::new("/p/web/src")), None);
+    }
+    #[::core::prelude::v1::test]
+    fn pane_caches_looks_like_project_until_rows_change() {
+        let base = std::env::temp_dir().join(format!("found-pane-proj-{}", std::process::id()));
+        let dir_file = base.join("with-file");
+        let dir_folder = base.join("with-folder");
+        let dir_pkg = base.join("with-pkg");
+        std::fs::create_dir_all(&dir_file).unwrap();
+        std::fs::write(dir_file.join("Cargo.toml"), "").unwrap();
+        std::fs::create_dir_all(dir_folder.join("Cargo.toml")).unwrap();
+        std::fs::create_dir_all(&dir_pkg).unwrap();
+        std::fs::write(dir_pkg.join("package.json"), "{}").unwrap();
+
+        let order = settings::Options::default().order();
+        let mut pane = Pane::new(dir_file.clone());
+        assert!(!pane.looks_like_project());
+        pane.rows = Arc::new(listing::list(&dir_file, true, order).unwrap());
+        pane.renew();
+        assert!(pane.looks_like_project());
+        assert!(pane.looks_like_project());
+        // A folder named Cargo.toml is not a project marker file.
+        pane.rows = Arc::new(listing::list(&dir_folder, true, order).unwrap());
+        pane.renew();
+        assert!(!pane.looks_like_project());
+        // Even replacing the Arc without renew() invalidates via pointer key.
+        pane.rows = Arc::new(listing::list(&dir_pkg, true, order).unwrap());
+        assert!(pane.looks_like_project());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
     #[::core::prelude::v1::test]
     fn commands_are_saved_and_follow_their_folder() {

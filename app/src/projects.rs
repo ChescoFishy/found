@@ -8,7 +8,16 @@ pub mod changed;
 use super::*;
 use git::{Repo, Tree};
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, fs, sync::mpsc};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    fs,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -86,12 +95,48 @@ impl Preferences {
 pub struct Index {
     repos: Vec<Arc<Repo>>,
     by_root: HashMap<PathBuf, (usize, usize)>,
-    prefs: Preferences,
+    repo_roots: HashSet<PathBuf>,
+    pinned: HashSet<PathBuf>,
+    listed_count: usize,
+    prefs: Arc<Preferences>,
     scanning: bool,
     issue: Option<String>,
     busy: bool,
     clean: Arc<clean::Shown>,
     pub version: u64,
+}
+/// Directory-scoped Git decoration lookup so a folder view resolves `Index::at(dir)`
+/// once per frame instead of once per visible file row.
+pub struct DirGit<'a, 'd> {
+    index: &'a Index,
+    dir: &'d Path,
+    tree: Option<&'a Tree>,
+    decorations: bool,
+    dim_ignored: bool,
+}
+impl<'a, 'd> DirGit<'a, 'd> {
+    pub fn row_decoration(&self, e: &Entry) -> (bool, Option<&'a str>) {
+        if !self.decorations && !self.dim_ignored {
+            return (false, None);
+        }
+        let tree = if !e.is_dir && !e.is_symlink && e.path.parent() == Some(self.dir) {
+            self.tree
+        } else {
+            self.index.at(&e.path).map(|(_, t)| t)
+        };
+        let Some(tree) = tree else {
+            return (false, None);
+        };
+        // A checkout is a folder with changes to the one it is in.
+        let whole = e.path == tree.root && !tree.changes.is_empty();
+        let mark = tree.mark(&e.path).or(whole.then_some("●"));
+        let Some(mark) = mark else {
+            return (false, None);
+        };
+        let dim = self.dim_ignored && mark == "!";
+        let badge = (self.decorations && mark != "!").then_some(mark);
+        (dim, badge)
+    }
 }
 impl Index {
     fn sort(&mut self) {
@@ -112,13 +157,27 @@ impl Index {
     // for every visible file, so the cost should not grow with the library.
     fn reindex(&mut self) {
         self.by_root.clear();
+        self.repo_roots.clear();
+        self.pinned.clear();
+        self.pinned.extend(self.prefs.pins.iter().cloned());
+        self.listed_count = 0;
         for (ri, repo) in self.repos.iter().enumerate() {
+            self.repo_roots.insert(repo.root().to_owned());
+            if !self.prefs.excluded.contains(&repo.id) {
+                self.listed_count += 1;
+            }
             for (ti, tree) in repo.trees.iter().enumerate() {
                 if !tree.missing && !tree.bare {
                     self.by_root.insert(tree.root.clone(), (ri, ti));
                 }
             }
         }
+    }
+    pub fn has_root(&self, root: &Path) -> bool {
+        self.repo_roots.contains(root)
+    }
+    fn is_pinned(&self, id: &Path) -> bool {
+        self.pinned.contains(id)
     }
     fn at(&self, path: &Path) -> Option<(&Repo, &Tree)> {
         if self.by_root.is_empty() {
@@ -139,27 +198,24 @@ impl Index {
             None => (false, false),
         }
     }
-    pub fn row_decoration(&self, e: &Entry, dir: &Path) -> (bool, Option<&str>) {
-        if self.by_root.is_empty() || (!self.prefs.decorations && !self.prefs.dim_ignored) {
-            return (false, None);
-        }
-        let tree = if !e.is_dir && !e.is_symlink && e.path.parent() == Some(dir) {
-            self.at(dir)
+    pub fn for_dir<'a, 'd>(&'a self, dir: &'d Path) -> DirGit<'a, 'd> {
+        let decorations = self.prefs.decorations;
+        let dim_ignored = self.prefs.dim_ignored;
+        let tree = if self.by_root.is_empty() || (!decorations && !dim_ignored) {
+            None
         } else {
-            self.at(&e.path)
+            self.at(dir).map(|(_, t)| t)
         };
-        let Some((_, tree)) = tree else {
-            return (false, None);
-        };
-        // A checkout is a folder with changes to the one it is in.
-        let whole = e.path == tree.root && !tree.changes.is_empty();
-        let mark = tree.mark(&e.path).or(whole.then_some("●"));
-        let Some(mark) = mark else {
-            return (false, None);
-        };
-        let dim = self.prefs.dim_ignored && mark == "!";
-        let badge = (self.prefs.decorations && mark != "!").then_some(mark);
-        (dim, badge)
+        DirGit {
+            index: self,
+            dir,
+            tree,
+            decorations,
+            dim_ignored,
+        }
+    }
+    pub fn row_decoration(&self, e: &Entry, dir: &Path) -> (bool, Option<&str>) {
+        self.for_dir(dir).row_decoration(e)
     }
     pub fn info(&self, path: &Path) -> Option<String> {
         let (r, t) = self.at(path)?;
@@ -204,6 +260,8 @@ pub struct State {
     selection: Vec<PathBuf>,
     preview: Arc<Vec<SharedString>>,
     preview_list: Option<ListState>,
+    preview_leash: Option<archive::Leash>,
+    sheet_cache: RefCell<Option<ui::SheetCache>>,
     changes_scroll: UniformListScrollHandle,
     serial: u64,
     watched: changed::Watched,
@@ -216,23 +274,41 @@ pub struct Library {
     requests: mpsc::Sender<Request>,
     refreshed: Instant,
     scan_id: u64,
+    latest_scan_id: Arc<AtomicU64>,
+    busy: bool,
 }
 impl Global for Library {}
 enum Request {
     Scan(u64, Vec<PathBuf>, Vec<PathBuf>),
     Visit(PathBuf),
+    PassiveVisit(PathBuf),
 }
+const PASSIVE_COOLDOWN: Duration = Duration::from_secs(5);
 enum Event {
     Found(Arc<Repo>),
     Done(u64, HashSet<PathBuf>, HashSet<PathBuf>, Option<String>),
     Lost(PathBuf),
 }
 
-fn discover(roots: Vec<PathBuf>) -> (Vec<PathBuf>, bool) {
+fn scan_superseded(scan_id: u64, latest: &AtomicU64) -> bool {
+    let cur = latest.load(Ordering::Acquire);
+    cur != 0 && cur != scan_id
+}
+
+fn discover_cancellable(
+    roots: Vec<PathBuf>,
+    scan_id: Option<u64>,
+    latest: &AtomicU64,
+) -> (Vec<PathBuf>, bool) {
     let mut queue: VecDeque<_> = roots.into_iter().map(|p| (p, 0)).collect();
     let mut found = vec![];
     let mut budget = 20000;
     while let Some((dir, depth)) = queue.pop_front() {
+        if let Some(id) = scan_id
+            && scan_superseded(id, latest)
+        {
+            return (found, false);
+        }
         if dir.join(".git").exists() {
             found.push(dir);
             continue;
@@ -267,9 +343,32 @@ fn discover(roots: Vec<PathBuf>) -> (Vec<PathBuf>, bool) {
     (found, false)
 }
 
+#[cfg(test)]
+fn discover(roots: Vec<PathBuf>) -> (Vec<PathBuf>, bool) {
+    discover_cancellable(roots, None, &AtomicU64::new(0))
+}
+
+#[cfg(test)]
 fn worker(rx: mpsc::Receiver<Request>, tx: async_channel::Sender<Event>) {
+    worker_loop(rx, tx, Arc::new(AtomicU64::new(0)));
+}
+
+fn worker_loop(
+    rx: mpsc::Receiver<Request>,
+    tx: async_channel::Sender<Event>,
+    latest_scan_id: Arc<AtomicU64>,
+) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Visit,
+        Passive,
+        Scan,
+    }
+    let mut last_inspected: HashMap<PathBuf, Instant> = HashMap::new();
+    let mut known_roots: HashMap<PathBuf, PathBuf> = HashMap::new();
     while let Ok(first) = rx.recv() {
         let mut visits = HashSet::new();
+        let mut passive_visits = HashSet::new();
         let mut scan = None;
         for req in std::iter::once(first).chain(rx.try_iter()) {
             match req {
@@ -277,52 +376,89 @@ fn worker(rx: mpsc::Receiver<Request>, tx: async_channel::Sender<Event>) {
                 Request::Visit(path) => {
                     visits.insert(path);
                 }
+                Request::PassiveVisit(path) => {
+                    passive_visits.insert(path);
+                }
             }
         }
         let scanned = scan
             .as_ref()
-            .map(|(id, _, known)| (*id, known.iter().cloned().collect()));
+            .map(|(id, _, known)| (*id, known.iter().cloned().collect::<HashSet<_>>()));
+        let active_scan_id = scan.as_ref().map(|(id, _, _)| *id);
         let mut issue = None;
-        let mut roots = vec![];
+        let mut items: Vec<(PathBuf, Kind)> = vec![];
         for visit in visits {
             if let Some(root) = visit.ancestors().find(|p| p.join(".git").exists()) {
-                roots.push(root.to_owned());
+                items.push((root.to_owned(), Kind::Visit));
             } else {
                 let _ = tx.send_blocking(Event::Lost(visit));
             }
         }
-        if let Some((_, folders, known)) = scan {
-            let (new, limited) = discover(folders);
+        for visit in passive_visits {
+            if let Some(root) = visit.ancestors().find(|p| p.join(".git").exists()) {
+                let fresh = known_roots
+                    .get(root)
+                    .and_then(|id| last_inspected.get(id))
+                    .is_some_and(|at| at.elapsed() < PASSIVE_COOLDOWN);
+                if !fresh {
+                    items.push((root.to_owned(), Kind::Passive));
+                }
+            } else {
+                let _ = tx.send_blocking(Event::Lost(visit));
+            }
+        }
+        if let Some((scan_id, folders, known)) = scan
+            && !scan_superseded(scan_id, &latest_scan_id)
+        {
+            let (new, limited) = discover_cancellable(folders, Some(scan_id), &latest_scan_id);
             if limited {
                 issue = Some(tr("Scan limit reached. Add a more specific folder."))
             }
-            roots.extend(known.into_iter().filter(|p| p.join(".git").exists()));
-            roots.extend(new);
+            if !scan_superseded(scan_id, &latest_scan_id) {
+                items.extend(
+                    known
+                        .into_iter()
+                        .filter(|p| p.join(".git").exists())
+                        .map(|p| (p, Kind::Scan)),
+                );
+                items.extend(new.into_iter().map(|p| (p, Kind::Scan)));
+            }
         }
-        let mut queue = VecDeque::with_capacity(roots.len());
-        let mut dedup = HashSet::with_capacity(roots.len());
-        for root in roots {
-            if dedup.insert(root.clone()) {
-                queue.push_back(root);
+        // Prioritize explicit visits ahead of passive visits and scan entries.
+        let mut queue = VecDeque::with_capacity(items.len());
+        let mut dedup: HashMap<PathBuf, Kind> = HashMap::with_capacity(items.len());
+        for (root, kind) in items {
+            if !dedup.contains_key(&root) {
+                dedup.insert(root.clone(), kind);
+                queue.push_back((root, kind));
             }
         }
         struct Shared {
-            queue: VecDeque<PathBuf>,
+            queue: VecDeque<(PathBuf, Kind)>,
             checked: HashSet<PathBuf>,
             in_flight: HashSet<PathBuf>,
             seen: HashSet<PathBuf>,
             issue: Option<String>,
+            inspected: Vec<(PathBuf, Vec<PathBuf>, Instant)>,
         }
+        let last_inspected_ref = &last_inspected;
+        let latest_ref = &latest_scan_id;
         let run_one = |shared: &std::sync::Mutex<Shared>| {
             loop {
-                let root = {
+                let (root, kind) = {
                     let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                     loop {
-                        let Some(root) = s.queue.pop_front() else {
+                        let Some((root, kind)) = s.queue.pop_front() else {
                             return;
                         };
+                        if kind == Kind::Scan
+                            && let Some(scan_id) = active_scan_id
+                            && scan_superseded(scan_id, latest_ref)
+                        {
+                            continue;
+                        }
                         if s.checked.insert(root.clone()) {
-                            break root;
+                            break (root, kind);
                         }
                     }
                 };
@@ -334,6 +470,13 @@ fn worker(rx: mpsc::Receiver<Request>, tx: async_channel::Sender<Event>) {
                         continue;
                     }
                 };
+                if kind == Kind::Passive
+                    && last_inspected_ref
+                        .get(&id)
+                        .is_some_and(|at| at.elapsed() < PASSIVE_COOLDOWN)
+                {
+                    continue;
+                }
                 {
                     let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                     if s.seen.contains(&id) || !s.in_flight.insert(id.clone()) {
@@ -342,11 +485,15 @@ fn worker(rx: mpsc::Receiver<Request>, tx: async_channel::Sender<Event>) {
                 }
                 match git::inspect(&root, id.clone()) {
                     Ok(repo) => {
+                        let roots: Vec<PathBuf> =
+                            repo.trees.iter().map(|t| t.root.clone()).collect();
+                        let inspected_at = repo.inspected;
                         {
                             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                             s.in_flight.remove(&id);
-                            s.seen.insert(id);
-                            s.checked.extend(repo.trees.iter().map(|t| t.root.clone()));
+                            s.seen.insert(id.clone());
+                            s.checked.extend(roots.iter().cloned());
+                            s.inspected.push((id, roots, inspected_at));
                         }
                         let _ = tx.send_blocking(Event::Found(Arc::new(repo)));
                     }
@@ -365,6 +512,7 @@ fn worker(rx: mpsc::Receiver<Request>, tx: async_channel::Sender<Event>) {
             in_flight: HashSet::new(),
             seen: HashSet::new(),
             issue,
+            inspected: Vec::new(),
         });
         if workers <= 1 {
             run_one(&shared);
@@ -376,7 +524,15 @@ fn worker(rx: mpsc::Receiver<Request>, tx: async_channel::Sender<Event>) {
             });
         }
         let shared = shared.into_inner().unwrap_or_else(|e| e.into_inner());
-        if let Some((scan_id, scanned)) = scanned {
+        for (id, tree_roots, at) in shared.inspected {
+            last_inspected.insert(id.clone(), at);
+            for tree_root in tree_roots {
+                known_roots.insert(tree_root, id.clone());
+            }
+        }
+        if let Some((scan_id, scanned)) = scanned
+            && !scan_superseded(scan_id, &latest_scan_id)
+        {
             let _ = tx.send_blocking(Event::Done(scan_id, scanned, shared.seen, shared.issue));
         }
     }
@@ -395,12 +551,14 @@ pub fn init_empty(cx: &mut App) {
     prefs.discover = false;
     cx.set_global(Library {
         index: Arc::new(Index {
-            prefs,
+            prefs: Arc::new(prefs),
             ..Default::default()
         }),
         requests,
         refreshed: Instant::now(),
         scan_id: 0,
+        latest_scan_id: Arc::new(AtomicU64::new(0)),
+        busy: false,
     });
 }
 /// The projects of the made-up home, looked at as always.
@@ -415,59 +573,112 @@ pub fn init_git(cx: &mut App) {
 pub fn start(prefs: Preferences, cx: &mut App) {
     let (requests, rx) = mpsc::channel();
     let (tx, events) = async_channel::unbounded();
-    std::thread::spawn(move || worker(rx, tx));
+    let latest_scan_id = Arc::new(AtomicU64::new(0));
+    let worker_scan_id = latest_scan_id.clone();
+    std::thread::spawn(move || worker_loop(rx, tx, worker_scan_id));
     cx.set_global(Library {
         index: Arc::new(Index {
-            prefs,
+            prefs: Arc::new(prefs),
             ..Default::default()
         }),
         requests,
         refreshed: Instant::now(),
         scan_id: 0,
+        latest_scan_id,
+        busy: false,
     });
     refresh(cx);
     clean::start(cx);
     cx.spawn(async move |cx| {
-        while let Ok(event) = events.recv().await {
+        while let Ok(first) = events.recv().await {
+            let mut batch = vec![first];
+            while let Ok(ev) = events.try_recv() {
+                batch.push(ev);
+            }
+            if batch.iter().any(|e| matches!(e, Event::Found(_)))
+                && !batch.iter().any(|e| matches!(e, Event::Done(..)))
+            {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                while let Ok(ev) = events.try_recv() {
+                    batch.push(ev);
+                }
+            }
             cx.update(|cx| {
+                // Guard no-op Event::Lost storms before touching global_mut / Arc::make_mut.
+                let any_effect = {
+                    let lib = cx.global::<Library>();
+                    batch.iter().any(|ev| match ev {
+                        Event::Lost(path) => {
+                            lib.index.at(path).is_some() || lib.index.has_root(path)
+                        }
+                        Event::Found(_) | Event::Done(..) => true,
+                    })
+                };
+                if !any_effect {
+                    return;
+                }
                 let lib = cx.global_mut::<Library>();
                 let current_scan = lib.scan_id;
                 let requests = lib.requests.clone();
                 let index = Arc::make_mut(&mut lib.index);
-                match event {
-                    Event::Found(repo) => {
-                        index
-                            .repos
-                            .retain(|r| r.id != repo.id && r.root() != repo.root());
-                        index.repos.push(repo);
-                        index.sort();
-                    }
-                    Event::Lost(path) => {
-                        if let Some((repo, tree)) = index.at(&path) {
-                            let repo_id = repo.id.clone();
-                            let main_root = repo.root().to_owned();
-                            let is_main = tree.root == main_root;
-                            if is_main {
-                                index.repos.retain(|r| r.id != repo_id);
-                            } else {
-                                // A linked worktree disappeared: re-inspect the main checkout.
-                                let _ = requests.send(Request::Visit(main_root));
+                let mut need_sort = false;
+                let mut changed = false;
+                for event in batch {
+                    match event {
+                        Event::Found(repo) => {
+                            index
+                                .repos
+                                .retain(|r| r.id != repo.id && r.root() != repo.root());
+                            index.repos.push(repo);
+                            need_sort = true;
+                            changed = true;
+                        }
+                        Event::Lost(path) => {
+                            if let Some((repo_id, main_root, is_main)) = index
+                                .repos
+                                .iter()
+                                .flat_map(|r| r.trees.iter().map(move |t| (r, t)))
+                                .filter(|(_, t)| {
+                                    !t.missing && !t.bare && path.starts_with(&t.root)
+                                })
+                                .max_by_key(|(_, t)| t.root.as_os_str().len())
+                                .map(|(r, t)| {
+                                    (r.id.clone(), r.root().to_owned(), t.root == r.root())
+                                })
+                            {
+                                if is_main {
+                                    index.repos.retain(|r| r.id != repo_id);
+                                    changed = true;
+                                } else {
+                                    // A linked worktree disappeared: re-inspect the main checkout.
+                                    let _ = requests.send(Request::Visit(main_root));
+                                }
+                            } else if index.repos.iter().any(|r| r.root() == path) {
+                                index.repos.retain(|r| r.root() != path);
+                                changed = true;
                             }
-                        } else {
-                            index.repos.retain(|r| r.root() != path);
+                        }
+                        Event::Done(scan_id, scanned, seen, issue) => {
+                            if scan_id == current_scan {
+                                index.scanning = false;
+                                index.issue = issue;
+                            }
+                            // A visit queued after the scan was requested may have
+                            // discovered another checkout outside the scan folders.
+                            index
+                                .repos
+                                .retain(|r| !scanned.contains(r.root()) || seen.contains(&r.id));
+                            changed = true;
                         }
                     }
-                    Event::Done(scan_id, scanned, seen, issue) => {
-                        if scan_id == current_scan {
-                            index.scanning = false;
-                            index.issue = issue;
-                        }
-                        // A visit queued after the scan was requested may have
-                        // discovered another checkout outside the scan folders.
-                        index
-                            .repos
-                            .retain(|r| !scanned.contains(r.root()) || seen.contains(&r.id));
-                    }
+                }
+                if !changed {
+                    return;
+                }
+                if need_sort {
+                    index.sort();
                 }
                 index.reindex();
                 index.version = index.version.wrapping_add(1);
@@ -483,8 +694,9 @@ pub fn start(prefs: Preferences, cx: &mut App) {
                         })
                         .collect();
                     if known != index.prefs.remembered {
-                        index.prefs.remembered = known;
-                        index.prefs.save()
+                        let prefs = Arc::make_mut(&mut index.prefs);
+                        prefs.remembered = known;
+                        prefs.save()
                     }
                 }
             })
@@ -493,7 +705,8 @@ pub fn start(prefs: Preferences, cx: &mut App) {
     .detach()
 }
 pub fn is_busy(cx: &App) -> bool {
-    cx.try_global::<Library>().is_some_and(|lib| lib.index.busy)
+    cx.try_global::<Library>()
+        .is_some_and(|lib| lib.busy || lib.index.busy)
 }
 pub fn on_activation(cx: &mut App) {
     let lib = cx.global::<Library>();
@@ -505,6 +718,7 @@ pub fn refresh(cx: &mut App) {
     let lib = cx.global_mut::<Library>();
     lib.scan_id += 1;
     let scan_id = lib.scan_id;
+    lib.latest_scan_id.store(scan_id, Ordering::Release);
     let index = Arc::make_mut(&mut lib.index);
     lib.refreshed = Instant::now();
     index.scanning = true;
@@ -521,6 +735,19 @@ pub fn visit(path: &Path, cx: &App) {
         let _ = lib.requests.send(Request::Visit(path.to_owned()));
     }
 }
+/// Passive navigation visit: skips re-inspecting an already-known repo whose
+/// status was freshly inspected recently.
+pub fn visit_passive(path: &Path, cx: &App) {
+    let lib = cx.global::<Library>();
+    if let Some((repo, _)) = lib.index.at(path) {
+        if repo.inspected.elapsed() < PASSIVE_COOLDOWN {
+            return;
+        }
+        let _ = lib.requests.send(Request::PassiveVisit(path.to_owned()));
+    } else if lib.index.prefs.discover {
+        let _ = lib.requests.send(Request::PassiveVisit(path.to_owned()));
+    }
+}
 impl Browser {
     pub fn observe_projects(&mut self, cx: &mut Cx) {
         self.projects.index = cx.global::<Library>().index.clone();
@@ -533,7 +760,8 @@ impl Browser {
     fn configure(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Preferences)) {
         let lib = cx.global_mut::<Library>();
         let index = Arc::make_mut(&mut lib.index);
-        change(&mut index.prefs);
+        let prefs = Arc::make_mut(&mut index.prefs);
+        change(prefs);
         index.sort();
         index.reindex();
         index.version = index.version.wrapping_add(1);
@@ -543,6 +771,7 @@ impl Browser {
     }
     pub fn clear_git_preview(&mut self) {
         self.projects.serial += 1;
+        self.projects.preview_leash = None;
         if !self.projects.preview.is_empty() || self.projects.preview_list.is_some() {
             self.projects.preview = Arc::default();
             self.projects.preview_list = None;

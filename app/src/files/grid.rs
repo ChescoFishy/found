@@ -161,7 +161,14 @@ fn fit_two_lines(
     best
 }
 impl Browser {
-    pub(super) fn icon_cell(&mut self, i: usize, j: usize, w: &Window, cx: &mut Cx) -> Div {
+    pub(super) fn icon_cell(
+        &mut self,
+        i: usize,
+        j: usize,
+        dir_git: &projects::DirGit<'_, '_>,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> Div {
         let t = look();
         let p = &self.panes[i];
         let rows = p.rows.clone();
@@ -171,7 +178,7 @@ impl Browser {
         let chosen = p.selected.contains(&e.path);
         let shade = self.shade(i, chosen);
         let renaming = self.renaming(i, &e.path);
-        let (git_dim, git_mark) = self.projects.index.row_decoration(e, p.path());
+        let (git_dim, git_mark) = dir_git.row_decoration(e);
         let git_mark = git_mark.map(str::to_owned);
         let faint = e.is_hidden || self.cut.contains(&e.path) || git_dim;
         let soft = |alpha| Rgba {

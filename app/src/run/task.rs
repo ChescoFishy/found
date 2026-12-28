@@ -1,7 +1,7 @@
 //! A command that runs in the shell of the user, in a terminal of its own that
 //! nobody sees. That way it says things as they happen, and all of it ends
 //! when the terminal is closed, also if Found is gone.
-use super::log::{COLUMNS, Log};
+use super::log::{COLUMNS, Output};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -75,7 +75,7 @@ impl Task {
     pub fn start(
         command: &str,
         dir: &Path,
-        log: Arc<Mutex<Log>>,
+        output: Arc<Output>,
         news: async_channel::Sender<News>,
     ) -> io::Result<Self> {
         let (terminal, theirs) = terminal()?;
@@ -112,7 +112,7 @@ impl Task {
                 match from.read(&mut bytes) {
                     Ok(0) => break,
                     Ok(n) => {
-                        log.lock().unwrap().read(&bytes[..n]);
+                        output.read(&bytes[..n]);
                         // One that is still waiting to be heard says it all.
                         let _ = news.try_send(News::More);
                     }
@@ -137,7 +137,7 @@ impl Task {
                 *done = true;
                 child.wait()
             };
-            log.lock().unwrap().close();
+            output.close();
             let code = status.ok().filter(|s| s.signal().is_none());
             let _ = news.send_blocking(News::Over(code.and_then(|s| s.code())));
         });
@@ -174,19 +174,19 @@ mod tests {
     use std::time::{Duration, Instant};
     struct Going {
         task: Task,
-        log: Arc<Mutex<Log>>,
+        output: Arc<Output>,
         news: async_channel::Receiver<News>,
     }
     fn start(command: &str) -> Going {
-        let log = Arc::new(Mutex::new(Log::default()));
+        let output = Arc::new(Output::default());
         let (tx, news) = async_channel::bounded(2);
-        let task = Task::start(command, Path::new("/private/tmp"), log.clone(), tx).unwrap();
-        Going { task, log, news }
+        let task = Task::start(command, Path::new("/private/tmp"), output.clone(), tx).unwrap();
+        Going { task, output, news }
     }
     impl Going {
         fn until(&self, done: impl Fn(&str) -> bool) {
             let start = Instant::now();
-            while !done(&self.log.lock().unwrap().text()) {
+            while !done(&self.output.log.lock().unwrap().text()) {
                 assert!(start.elapsed() < Duration::from_secs(20), "too slow");
                 std::thread::sleep(Duration::from_millis(10))
             }
@@ -209,7 +209,7 @@ mod tests {
     fn it_runs_where_it_should_and_says_how_it_ended() {
         let one = start("pwd; test -t 1 && echo terminal; exit 3");
         assert_eq!(one.end(), Some(3));
-        let text = one.log.lock().unwrap().text();
+        let text = one.output.log.lock().unwrap().text();
         assert!(text.contains("/private/tmp\nterminal\n"), "{text}");
         assert_eq!(start("true").end(), Some(0));
         assert_eq!(start("no-such-command-anywhere").end(), Some(127));
@@ -225,7 +225,7 @@ mod tests {
     fn stopping_reaches_what_it_started() {
         let one = start("sh -c 'echo pid $$; sleep 300'; echo after");
         one.until(|text| text.contains("pid ") && text.ends_with('\n'));
-        let text = one.log.lock().unwrap().text();
+        let text = one.output.log.lock().unwrap().text();
         let pid = text.split("pid ").nth(1).unwrap().trim().parse().unwrap();
         assert!(lives(pid));
         one.task.signal(libc::SIGINT);

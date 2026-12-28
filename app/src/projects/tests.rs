@@ -223,18 +223,21 @@ fn project_settings_and_status_survive_refresh() {
     );
     prefs.pins.push(repo.id.clone());
     let mut index = Index {
-        prefs: serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap(),
+        prefs: Arc::new(serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap()),
         repos: vec![Arc::new(repo)],
         ..Default::default()
     };
     index.sort();
     index.reindex();
+    assert!(index.has_root(&root));
+    assert!(!index.has_root(&root.with_file_name("checkout-sibling")));
     assert_eq!(
         index.destinations().next(),
         Some(("Library  /  main".into(), root.clone()))
     );
     let env_entry = Entry::read(env.clone()).unwrap();
     assert_eq!(index.row_decoration(&env_entry, &root), (true, None));
+    assert_eq!(index.for_dir(&root).row_decoration(&env_entry), (true, None));
     let modified = root.join("hello world");
     fs::write(&modified, "edited").unwrap();
     let repo2 = inspect(&root);
@@ -242,10 +245,11 @@ fn project_settings_and_status_survive_refresh() {
     index.reindex();
     let mod_entry = Entry::read(modified).unwrap();
     assert_eq!(index.row_decoration(&mod_entry, &root), (false, Some("M")));
-    index.prefs.decorations = false;
+    assert_eq!(index.for_dir(&root).row_decoration(&mod_entry), (false, Some("M")));
+    Arc::make_mut(&mut index.prefs).decorations = false;
     assert_eq!(index.row_decoration(&mod_entry, &root), (false, None));
     assert_eq!(index.row_decoration(&env_entry, &root), (true, None));
-    index.prefs.dim_ignored = false;
+    Arc::make_mut(&mut index.prefs).dim_ignored = false;
     assert_eq!(index.row_decoration(&env_entry, &root), (false, None));
     assert_eq!(index.repo_state(&root), (true, false));
     assert_eq!(
@@ -254,7 +258,10 @@ fn project_settings_and_status_survive_refresh() {
     );
     assert!(index.at(&root).unwrap().1.changes.len() == 1);
     assert!(index.at(&root.with_file_name("checkout-sibling")).is_none());
-    index.prefs.excluded.insert(index.repos[0].id.clone());
+    Arc::make_mut(&mut index.prefs)
+        .excluded
+        .insert(index.repos[0].id.clone());
+    index.reindex();
     assert_eq!(index.destinations().count(), 0);
     assert!(index.at(&root).is_some());
 }
@@ -290,4 +297,54 @@ fn local_remote_supports_switch_commit_fetch_pull_and_non_forced_push() {
     assert_eq!(inspect(&copy).trees[0].behind, 1);
     run(&copy, &["pull", "--ff-only"]);
     assert_eq!(inspect(&copy).trees[0].head, inspect(&root).trees[0].head);
+}
+
+#[::core::prelude::v1::test]
+fn streaming_diff_truncates_on_utf8_boundary_and_respects_cancellation() {
+    let f = Fixture::new();
+    let root = f.init();
+    // Large multi-byte UTF-8 change exceeding the 256 KiB diff budget.
+    let big = "éñ日本語🦀 line of text\n".repeat(16_000);
+    fs::write(root.join("hello world"), &big).unwrap();
+    git::stage(&root, &["hello world".into()], true).unwrap();
+    // Also make an unstaged edit; staged already hits CAP so unstaged is skipped.
+    fs::write(root.join("hello world"), format!("{big}extra-unstaged-marker\n")).unwrap();
+    let repo = inspect(&root);
+    let change = &repo.trees[0].changes[0];
+    assert!(repo.trees[0].has_staged);
+    let out = git::diff(&root, change).unwrap();
+    assert!(out.ends_with(&tr("Preview truncated")));
+    assert!(!out.contains('\u{FFFD}'));
+    assert!(!out.contains("extra-unstaged-marker"));
+
+    // Cancellation stops before spawning git diff.
+    let leash = archive::Leash::default();
+    let stop = leash.stop();
+    drop(leash);
+    assert!(git::diff_with_stop(&root, change, &stop).is_err());
+}
+
+#[::core::prelude::v1::test]
+fn validate_and_multi_worktree_inspect_work_with_merged_rev_parse() {
+    let f = Fixture::new();
+    let root = f.init();
+    let id = git::common(&root).unwrap();
+    let sub = root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    git::validate(&root, &id).unwrap();
+    assert!(git::validate(&sub, &id).is_err());
+    assert!(git::validate(&root, &f.0).is_err());
+
+    let wt1 = f.0.join("wt1");
+    let wt2 = f.0.join("wt2");
+    git::add(&root, "b1", Some("HEAD"), &wt1).unwrap();
+    git::add(&root, "b2", Some("HEAD"), &wt2).unwrap();
+    fs::write(wt1.join("hello world"), "wt1\n").unwrap();
+    fs::write(wt2.join("new.txt"), "wt2\n").unwrap();
+    let repo = inspect(&root);
+    assert_eq!(repo.trees.len(), 3);
+    assert!(!repo.trees[0].short_root.is_empty());
+    assert_eq!(repo.trees[1].summary(), "● 1");
+    assert_eq!(repo.trees[2].summary(), "● 1");
+    assert!(!repo.trees[2].has_staged);
 }

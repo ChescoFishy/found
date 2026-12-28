@@ -44,7 +44,24 @@ impl Changed {
         }
     }
     pub fn keep(&self, rows: &mut Vec<Entry>) {
-        rows.retain(|e| self.says(&e.path).is_some())
+        let Some(dir) = rows.first().and_then(|e| e.path.parent()).map(Path::to_owned) else {
+            return;
+        };
+        let dir_tree = self.index.at(&dir).map(|(_, t)| t);
+        rows.retain(|e| {
+            if self.ways.contains(&e.path) {
+                return true;
+            }
+            let tree = if !e.is_dir && !e.is_symlink && e.path.parent() == Some(dir.as_path()) {
+                dir_tree
+            } else {
+                self.index.at(&e.path).map(|(_, t)| t)
+            };
+            let Some(tree) = tree else {
+                return false;
+            };
+            !matches!(tree.mark(&e.path), None | Some("!"))
+        });
     }
     pub fn among(self) -> Among {
         Arc::new(move |path| self.says(path))
@@ -56,8 +73,12 @@ pub struct Edit {
     change: git::Change,
 }
 impl Edit {
+    #[cfg(test)]
     pub fn read(&self) -> Option<String> {
-        git::diff(&self.root, &self.change).ok()
+        self.read_with_stop(&archive::Stop::default())
+    }
+    pub fn read_with_stop(&self, stop: &archive::Stop) -> Option<String> {
+        git::diff_with_stop(&self.root, &self.change, stop).ok()
     }
 }
 impl Index {
@@ -217,6 +238,13 @@ impl Browser {
     }
     /// Git answered again. What only shows changes may have others now.
     pub fn changes_came(&mut self, index: Arc<Index>, cx: &mut Cx) {
+        if Arc::ptr_eq(&self.projects.index, &index) {
+            cx.notify();
+            return;
+        }
+        if self.panel != "Projects" {
+            self.projects.sheet_cache.borrow_mut().take();
+        }
         let old = std::mem::replace(&mut self.projects.index, index);
         for i in 0..self.panes.len() {
             let p = &self.panes[i];
@@ -237,7 +265,7 @@ impl Browser {
         cx.notify()
     }
     /// A commit in a terminal changes nothing in the folder on show.
-    fn watch_git(&mut self, cx: &mut Cx) {
+    pub fn watch_git(&mut self, cx: &mut Cx) {
         /// Git writes several files, and some programs ask it all the time.
         const PAUSE: Duration = Duration::from_millis(700);
         let index = &self.projects.index;
@@ -668,6 +696,7 @@ mod tests {
             remote: None,
             language: "",
             last: None,
+            inspected: Instant::now(),
         };
         let mut index = Index {
             repos: vec![Arc::new(repo)],

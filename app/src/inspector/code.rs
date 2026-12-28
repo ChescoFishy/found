@@ -33,25 +33,174 @@ struct Family {
     long: &'static [&'static str],
     /// A single quote holds one letter, or names a lifetime.
     letters: bool,
-    /// What is reserved, with spaces between.
-    words: &'static str,
+    /// What is reserved, sorted for binary search.
+    words: &'static [&'static str],
 }
-const WORDS: &str = "\
-    abstract as async await break case catch class const continue def default defer del do \
-    elif else end enum except export extends extension extern false False final finally fn for \
-    foreach from func function global guard if impl implements import in include interface is \
-    lambda let loop match mod module move mut namespace new nil None not null or and override \
-    package pass private protocol pub public raise range ref require return self Self static \
-    struct super switch this throw trait true True try type undefined unsafe use using val var \
-    void where while with yield";
-const SHELL: &str =
-    "case do done elif else esac exit export fi for function if in local return set then while";
-const SQL: &str = "\
-    ALTER AND AS BY CREATE DEFAULT DELETE DROP FROM GROUP INDEX INSERT INTO JOIN KEY LIMIT NOT \
-    NULL ON OR ORDER PRIMARY REFERENCES SELECT SET TABLE UNIQUE UPDATE VALUES WHERE alter and \
-    as by create default delete drop from group index insert into join key limit not null on \
-    or order primary references select set table unique update values where";
-const DATA: &str = "true false null";
+const WORDS: &[&str] = &[
+    "False",
+    "None",
+    "Self",
+    "True",
+    "abstract",
+    "and",
+    "as",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "def",
+    "default",
+    "defer",
+    "del",
+    "do",
+    "elif",
+    "else",
+    "end",
+    "enum",
+    "except",
+    "export",
+    "extends",
+    "extension",
+    "extern",
+    "false",
+    "final",
+    "finally",
+    "fn",
+    "for",
+    "foreach",
+    "from",
+    "func",
+    "function",
+    "global",
+    "guard",
+    "if",
+    "impl",
+    "implements",
+    "import",
+    "in",
+    "include",
+    "interface",
+    "is",
+    "lambda",
+    "let",
+    "loop",
+    "match",
+    "mod",
+    "module",
+    "move",
+    "mut",
+    "namespace",
+    "new",
+    "nil",
+    "not",
+    "null",
+    "or",
+    "override",
+    "package",
+    "pass",
+    "private",
+    "protocol",
+    "pub",
+    "public",
+    "raise",
+    "range",
+    "ref",
+    "require",
+    "return",
+    "self",
+    "static",
+    "struct",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "trait",
+    "true",
+    "try",
+    "type",
+    "undefined",
+    "unsafe",
+    "use",
+    "using",
+    "val",
+    "var",
+    "void",
+    "where",
+    "while",
+    "with",
+    "yield",
+];
+const SHELL: &[&str] = &[
+    "case", "do", "done", "elif", "else", "esac", "exit", "export", "fi", "for", "function", "if",
+    "in", "local", "return", "set", "then", "while",
+];
+const SQL: &[&str] = &[
+    "ALTER",
+    "AND",
+    "AS",
+    "BY",
+    "CREATE",
+    "DEFAULT",
+    "DELETE",
+    "DROP",
+    "FROM",
+    "GROUP",
+    "INDEX",
+    "INSERT",
+    "INTO",
+    "JOIN",
+    "KEY",
+    "LIMIT",
+    "NOT",
+    "NULL",
+    "ON",
+    "OR",
+    "ORDER",
+    "PRIMARY",
+    "REFERENCES",
+    "SELECT",
+    "SET",
+    "TABLE",
+    "UNIQUE",
+    "UPDATE",
+    "VALUES",
+    "WHERE",
+    "alter",
+    "and",
+    "as",
+    "by",
+    "create",
+    "default",
+    "delete",
+    "drop",
+    "from",
+    "group",
+    "index",
+    "insert",
+    "into",
+    "join",
+    "key",
+    "limit",
+    "not",
+    "null",
+    "on",
+    "or",
+    "order",
+    "primary",
+    "references",
+    "select",
+    "set",
+    "table",
+    "unique",
+    "update",
+    "values",
+    "where",
+];
+const DATA: &[&str] = &["false", "null", "true"];
 
 const C: Family = Family {
     line: &["//"],
@@ -81,7 +230,7 @@ fn family(name: &str) -> Option<Family> {
         "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "go" | "dart" | "php" => SCRIPT,
         "css" | "scss" | "less" => Family {
             line: if end == "css" { &[] } else { &["//"] },
-            words: "",
+            words: &[],
             ..SCRIPT
         },
         "json" | "jsonc" | "json5" | "ipynb" | "geojson" | "webmanifest" => Family {
@@ -121,7 +270,7 @@ fn family(name: &str) -> Option<Family> {
             line: &[],
             block: Some(("<!--", "-->")),
             quotes: "\"",
-            words: "",
+            words: &[],
             ..HASH
         },
         _ => return None,
@@ -138,13 +287,14 @@ pub struct Painter {
 }
 impl Painter {
     pub fn new(name: &str) -> Self {
+        let family = family(name);
         Self {
-            family: family(name),
+            family,
             headings: [".md", ".markdown", ".mdx"]
                 .iter()
                 .any(|end| name.ends_with(end)),
             // README and LICENSE have no ending.
-            prose: family(name).is_none()
+            prose: family.is_none()
                 && (!name.trim_start_matches('.').contains('.')
                     || [".txt", ".text", ".rst", ".adoc", ".org"]
                         .iter()
@@ -152,6 +302,15 @@ impl Painter {
             fenced: false,
             open: None,
         }
+    }
+    /// Whether two painters have the same multiline state entering the next line.
+    pub fn same_state(&self, other: &Self) -> bool {
+        self.fenced == other.fenced && self.open == other.open
+    }
+    /// Copy multiline state after painting a shared context line once.
+    pub fn sync_state_from(&mut self, other: &Self) {
+        self.fenced = other.fenced;
+        self.open = other.open;
     }
     /// Words meant for people, where a line is a paragraph.
     pub fn is_prose(&self) -> bool {
@@ -238,7 +397,7 @@ impl Painter {
                 if !part(before)
                     && !matches!(before, '.' | '$' | '-' | '@')
                     && !rest[length..].starts_with('-')
-                    && f.words.split(' ').any(|w| w == word)
+                    && f.words.binary_search(&word).is_ok()
                 {
                     inks.push((at..at + length, Ink::Word))
                 }
@@ -320,6 +479,12 @@ mod tests {
             painted("a.md", "# One\n#no\n```\n# not\n```\n## Two"),
             ["Word:# One", "Word:## Two"]
         );
+    }
+    #[::core::prelude::v1::test]
+    fn keyword_tables_are_sorted() {
+        for table in [WORDS, SHELL, SQL, DATA] {
+            assert!(table.windows(2).all(|w| w[0] < w[1]));
+        }
     }
     #[::core::prelude::v1::test]
     fn anything_can_be_painted() {

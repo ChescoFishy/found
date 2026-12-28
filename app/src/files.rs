@@ -264,7 +264,14 @@ impl Browser {
         self.panel == "Rename" && self.active == i && self.edit.is_about(path)
     }
     /// A line of the list or of a column: what they share is the name.
-    fn line(&mut self, i: usize, n: usize, j: usize, cx: &mut Cx) -> Stateful<Div> {
+    fn line(
+        &mut self,
+        i: usize,
+        n: usize,
+        j: usize,
+        dir_git: &projects::DirGit<'_, '_>,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let t = look();
         let rows = self.panes[i].rows_at(n);
         let e = &rows[j];
@@ -292,7 +299,7 @@ impl Browser {
             Shade::Chosen if n < p.before.len() => Shade::Idle,
             shade => shade,
         };
-        let (git_dim, git_mark) = self.projects.index.row_decoration(e, p.path());
+        let (git_dim, git_mark) = dir_git.row_decoration(e);
         let git_mark = git_mark.map(str::to_owned);
         let faint = e.is_hidden || self.cut.contains(&e.path) || git_dim;
         let ink = match shade {
@@ -697,12 +704,17 @@ impl Browser {
                     n.div_ceil(cols),
                     cx.processor(move |app, range: std::ops::Range<usize>, w, cx| {
                         // The files can change between laying out and drawing.
-                        let n = app.panes.get(i).map_or(0, |p| p.rows.len());
+                        let Some((n, dir)) = app.panes.get(i).map(|p| (p.rows.len(), p.path().to_owned()))
+                        else {
+                            return range.map(|_| div().into_any_element()).collect::<Vec<_>>();
+                        };
+                        let git_index = app.projects.index.clone();
+                        let dir_git = git_index.for_dir(&dir);
                         range
                             .map(|r| {
                                 if mode != 0 {
                                     return if r < n {
-                                        app.line(i, 0, r, cx).into_any_element()
+                                        app.line(i, 0, r, &dir_git, cx).into_any_element()
                                     } else {
                                         div().into_any_element()
                                     };
@@ -716,7 +728,7 @@ impl Browser {
                                     .pb(px(g.gap))
                                     .children(
                                         (r * cols..((r + 1) * cols).min(n))
-                                            .map(|j| app.icon_cell(i, j, w, cx)),
+                                            .map(|j| app.icon_cell(i, j, &dir_git, w, cx)),
                                     )
                                     .into_any_element()
                             })
@@ -776,9 +788,16 @@ impl Browser {
             })
             .child(place)
     }
-    pub fn line_at(&mut self, i: usize, n: usize, j: usize, cx: &mut Cx) -> AnyElement {
+    pub fn line_at(
+        &mut self,
+        i: usize,
+        n: usize,
+        j: usize,
+        dir_git: &projects::DirGit<'_, '_>,
+        cx: &mut Cx,
+    ) -> AnyElement {
         if self.panes.get(i).is_some_and(|p| j < p.rows_at(n).len()) {
-            self.line(i, n, j, cx).into_any_element()
+            self.line(i, n, j, dir_git, cx).into_any_element()
         } else {
             div().into_any_element()
         }

@@ -1,7 +1,16 @@
 //! Git is the authority for membership, paths and branches. Never parse the
 //! human-readable output, or infer a worktree's branch from its folder name.
 use super::*;
-use std::{ffi::OsString, fs, os::unix::ffi::OsStringExt, process::Command};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    ffi::OsString,
+    fs,
+    io::Read,
+    os::unix::ffi::OsStringExt,
+    process::{Command, Stdio},
+    sync::Mutex,
+};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -49,43 +58,92 @@ pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     }
 }
 
+/// Discovered untrusted `filter.*` overrides for a checkout, computed once and
+/// reusable across multiple `git` invocations (`staged`/`unstaged` diff, or
+/// worktrees when `extensions.worktreeconfig` is disabled).
+#[derive(Clone, Default)]
+pub struct Careful {
+    overrides: Vec<(OsString, OsString)>,
+    pub worktree_config: bool,
+}
+impl Careful {
+    pub fn load(root: &Path, check_worktree_config: bool) -> Result<Self> {
+        let pattern = if check_worktree_config {
+            r"^(filter\.|extensions\.worktreeconfig$)"
+        } else {
+            r"^filter\."
+        };
+        let args = ["config", "-z", "--show-scope", "--get-regexp", pattern];
+        let raw = match output(command(root).args(args)) {
+            Ok(raw) => raw,
+            // There are none, which Git calls a failure without a word.
+            Err(e) if e.is_empty() => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut trusted = HashMap::new();
+        let mut named = std::collections::BTreeSet::new();
+        let mut worktree_config = false;
+        let fields: Vec<_> = raw.split(|&b| b == 0).collect();
+        for [scope, setting] in fields.as_chunks().0 {
+            let mut halves = setting.splitn(2, |&b| b == b'\n');
+            let key = halves.next().unwrap_or_default();
+            let val = halves.next().unwrap_or(b"true");
+            if check_worktree_config && key.eq_ignore_ascii_case(b"extensions.worktreeconfig") {
+                worktree_config = !(val.eq_ignore_ascii_case(b"false")
+                    || val.eq_ignore_ascii_case(b"no")
+                    || val.eq_ignore_ascii_case(b"off")
+                    || val == b"0");
+                continue;
+            }
+            if !key.starts_with(b"filter.") {
+                continue;
+            }
+            if matches!(*scope, b"system" | b"global") {
+                trusted.insert(key, val);
+            } else {
+                named.insert(key);
+            }
+        }
+        let overrides = named
+            .into_iter()
+            .map(|key| {
+                let required = key.ends_with(b".required");
+                let none: &[u8] = if required { b"false" } else { b"" };
+                let value = trusted.get(key).copied().unwrap_or(none);
+                (
+                    OsString::from_vec(key.to_vec()),
+                    OsString::from_vec(value.to_vec()),
+                )
+            })
+            .collect();
+        Ok(Self {
+            overrides,
+            worktree_config,
+        })
+    }
+
+    pub fn command(&self, root: &Path) -> Command {
+        let mut cmd = command(root);
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        if !self.overrides.is_empty() {
+            // Not with -c, where a name with "=" in it would be another one.
+            let count = std::env::var("GIT_CONFIG_COUNT").ok();
+            let first: usize = count.and_then(|n| n.parse().ok()).unwrap_or(0);
+            for (n, (key, value)) in (first..).zip(&self.overrides) {
+                cmd.env(format!("GIT_CONFIG_KEY_{n}"), key)
+                    .env(format!("GIT_CONFIG_VALUE_{n}"), value);
+            }
+            cmd.env("GIT_CONFIG_COUNT", (first + self.overrides.len()).to_string());
+        }
+        cmd
+    }
+}
+
 /// The same for what happens by itself, just by looking at a folder. A filter
 /// is a program that Git runs to compare a file, and its repository can come
 /// from anywhere: only those of the person or the Mac count.
 pub fn careful(root: &Path) -> Result<Command> {
-    let mut cmd = command(root);
-    cmd.env("GIT_NO_LAZY_FETCH", "1");
-    let args = ["config", "-z", "--show-scope", "--get-regexp", r"^filter\."];
-    let raw = match output(command(root).args(args)) {
-        Ok(raw) => raw,
-        // There are none, which Git calls a failure without a word.
-        Err(e) if e.is_empty() => return Ok(cmd),
-        Err(e) => return Err(e),
-    };
-    let mut trusted = HashMap::new();
-    let mut named = std::collections::BTreeSet::new();
-    let fields: Vec<_> = raw.split(|&b| b == 0).collect();
-    for [scope, setting] in fields.as_chunks().0 {
-        let mut halves = setting.splitn(2, |&b| b == b'\n');
-        let key = halves.next().unwrap_or_default();
-        if matches!(*scope, b"system" | b"global") {
-            trusted.insert(key, halves.next().unwrap_or(b"true"));
-        } else {
-            named.insert(key);
-        }
-    }
-    // Not with -c, where a name with "=" in it would be another one.
-    let count = std::env::var("GIT_CONFIG_COUNT").ok();
-    let first: usize = count.and_then(|n| n.parse().ok()).unwrap_or(0);
-    for (n, key) in (first..).zip(&named) {
-        let required = key.ends_with(b".required");
-        let none: &[u8] = if required { b"false" } else { b"" };
-        let value = trusted.get(key).copied().unwrap_or(none);
-        cmd.env(format!("GIT_CONFIG_KEY_{n}"), path(key))
-            .env(format!("GIT_CONFIG_VALUE_{n}"), path(value));
-    }
-    cmd.env("GIT_CONFIG_COUNT", (first + named.len()).to_string());
-    Ok(cmd)
+    Ok(Careful::load(root, false)?.command(root))
 }
 
 fn path(raw: &[u8]) -> PathBuf {
@@ -105,6 +163,7 @@ pub struct Tally {
 #[derive(Default, Debug)]
 pub struct Tree {
     pub root: PathBuf,
+    pub short_root: SharedString,
     pub branch: String,
     pub head: String,
     pub locked: bool,
@@ -114,14 +173,17 @@ pub struct Tree {
     pub ahead: usize,
     pub behind: usize,
     pub changes: Vec<Change>,
-    marks: HashMap<PathBuf, String>,
+    pub summary: SharedString,
+    pub has_staged: bool,
+    has_untracked: bool,
+    marks: HashMap<PathBuf, Cow<'static, str>>,
     /// By folder. The one of the whole tree has no name.
     tallies: HashMap<PathBuf, Tally>,
     pub error: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
-    pub code: String,
+    pub code: Cow<'static, str>,
     pub file: PathBuf,
     pub from: Option<PathBuf>,
 }
@@ -139,11 +201,14 @@ impl Tree {
         }
         let file = file.strip_prefix(&self.root).ok()?;
         if let Some(mark) = self.marks.get(file) {
-            return Some(mark);
+            return Some(mark.as_ref());
+        }
+        if !self.has_untracked {
+            return None;
         }
         let mut above = file.ancestors().skip(1);
         let mark = above.find_map(|folder| self.marks.get(folder))?;
-        (mark == "?").then_some(mark)
+        (mark.as_ref() == "?").then_some("?")
     }
     pub fn tally(&self, folder: &Path) -> Tally {
         let known = folder.strip_prefix(&self.root).ok();
@@ -152,16 +217,18 @@ impl Tree {
     }
     /// Folders that are there with changes in them.
     pub fn folders(&self) -> impl Iterator<Item = &Path> {
-        let folders = self.marks.iter().filter(|(_, mark)| *mark == "●");
+        let folders = self.marks.iter().filter(|(_, mark)| mark.as_ref() == "●");
         folders.map(|(folder, _)| folder.as_path())
     }
     /// What is said about a branch besides its changes.
     pub fn standing(&self) -> String {
-        let all = self.summary();
-        let rest = all.split("  ").filter(|part| !part.starts_with('●'));
+        let rest = self.summary.split("  ").filter(|part| !part.starts_with('●'));
         rest.collect::<Vec<_>>().join("  ")
     }
-    pub fn summary(&self) -> String {
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+    fn compute_summary(&self) -> String {
         if self.missing {
             return tr("Missing");
         }
@@ -185,6 +252,10 @@ impl Tree {
             parts.push(format!("↓{}", self.behind))
         }
         parts.join("  ")
+    }
+    pub(super) fn finish(&mut self) {
+        self.short_root = paths::short(&self.root).into();
+        self.summary = self.compute_summary().into();
     }
     pub fn available(&self) -> bool {
         !self.missing && !self.bare && self.error.is_none()
@@ -229,6 +300,68 @@ pub fn worktrees(data: &[u8]) -> Vec<Tree> {
     result
 }
 
+fn static_code(raw: &[u8]) -> Cow<'static, str> {
+    match raw {
+        b"??" => Cow::Borrowed("??"),
+        b"M." => Cow::Borrowed("M."),
+        b".M" => Cow::Borrowed(".M"),
+        b"MM" => Cow::Borrowed("MM"),
+        b"A." => Cow::Borrowed("A."),
+        b".A" => Cow::Borrowed(".A"),
+        b"AM" => Cow::Borrowed("AM"),
+        b"AD" => Cow::Borrowed("AD"),
+        b"D." => Cow::Borrowed("D."),
+        b".D" => Cow::Borrowed(".D"),
+        b"R." => Cow::Borrowed("R."),
+        b"RM" => Cow::Borrowed("RM"),
+        b"RD" => Cow::Borrowed("RD"),
+        b"C." => Cow::Borrowed("C."),
+        b"CM" => Cow::Borrowed("CM"),
+        b"CD" => Cow::Borrowed("CD"),
+        b"T." => Cow::Borrowed("T."),
+        b".T" => Cow::Borrowed(".T"),
+        b"MT" => Cow::Borrowed("MT"),
+        b"TM" => Cow::Borrowed("TM"),
+        b"UU" => Cow::Borrowed("UU"),
+        b"AA" => Cow::Borrowed("AA"),
+        b"DD" => Cow::Borrowed("DD"),
+        b"AU" => Cow::Borrowed("AU"),
+        b"UA" => Cow::Borrowed("UA"),
+        b"DU" => Cow::Borrowed("DU"),
+        b"UD" => Cow::Borrowed("UD"),
+        _ => Cow::Owned(text(raw)),
+    }
+}
+
+fn compact_mark(raw: &[u8]) -> Cow<'static, str> {
+    match raw {
+        b"??" => Cow::Borrowed("?"),
+        b"M." | b".M" => Cow::Borrowed("M"),
+        b"A." | b".A" => Cow::Borrowed("A"),
+        b"D." | b".D" => Cow::Borrowed("D"),
+        b"R." | b".R" => Cow::Borrowed("R"),
+        b"C." | b".C" => Cow::Borrowed("C"),
+        b"T." | b".T" => Cow::Borrowed("T"),
+        b"MM" => Cow::Borrowed("MM"),
+        b"AM" => Cow::Borrowed("AM"),
+        b"AD" => Cow::Borrowed("AD"),
+        b"RM" => Cow::Borrowed("RM"),
+        b"RD" => Cow::Borrowed("RD"),
+        b"CM" => Cow::Borrowed("CM"),
+        b"CD" => Cow::Borrowed("CD"),
+        b"MT" => Cow::Borrowed("MT"),
+        b"TM" => Cow::Borrowed("TM"),
+        b"UU" => Cow::Borrowed("UU"),
+        b"AA" => Cow::Borrowed("AA"),
+        b"DD" => Cow::Borrowed("DD"),
+        b"AU" => Cow::Borrowed("AU"),
+        b"UA" => Cow::Borrowed("UA"),
+        b"DU" => Cow::Borrowed("DU"),
+        b"UD" => Cow::Borrowed("UD"),
+        _ => Cow::Owned(text(raw).replace('.', "")),
+    }
+}
+
 pub(super) fn changes(tree: &mut Tree, raw: &[u8]) {
     let mut records = raw.split(|&b| b == 0);
     while let Some(line) = records.next() {
@@ -240,7 +373,7 @@ pub(super) fn changes(tree: &mut Tree, raw: &[u8]) {
             continue;
         }
         if let Some(raw) = line.strip_prefix(b"! ") {
-            tree.marks.insert(path(raw), "!".to_owned());
+            tree.marks.insert(path(raw), Cow::Borrowed("!"));
             continue;
         }
         let fields = match line.first() {
@@ -254,11 +387,18 @@ pub(super) fn changes(tree: &mut Tree, raw: &[u8]) {
             continue;
         };
         let file = path(name);
-        let code = if fields == 2 {
-            "??".into()
+        let code_bytes: &[u8] = if fields == 2 {
+            if name.ends_with(b"/") {
+                tree.has_untracked = true;
+            }
+            b"??"
         } else {
-            text(&line[2..4])
+            &line[2..4]
         };
+        let code = static_code(code_bytes);
+        if !matches!(code_bytes[0], b'.' | b'?') {
+            tree.has_staged = true;
+        }
         let from = (fields == 10).then(|| records.next().map(path)).flatten();
         for entry in std::iter::once(&file).chain(from.as_ref()) {
             for ancestor in entry
@@ -267,32 +407,37 @@ pub(super) fn changes(tree: &mut Tree, raw: &[u8]) {
                 .take_while(|p| p.parent().is_some())
             {
                 if !tree.marks.contains_key(ancestor) {
-                    tree.marks.insert(ancestor.into(), "●".into());
+                    tree.marks.insert(ancestor.into(), Cow::Borrowed("●"));
                 }
             }
         }
-        tree.marks.insert(
-            file.clone(),
-            if code == "??" {
-                "?".into()
-            } else {
-                code.replace('.', "")
-            },
-        );
+        tree.marks.insert(file.clone(), compact_mark(code_bytes));
         let change = Change { code, file, from };
-        let mut folders: Vec<&Path> = vec![];
-        for entry in std::iter::once(&change.file).chain(&change.from) {
-            folders.extend(entry.ancestors().skip(1))
-        }
-        folders.sort_unstable();
-        folders.dedup();
-        for folder in folders {
-            if !tree.tallies.contains_key(folder) {
-                tree.tallies.insert(folder.into(), Tally::default());
-            }
+        let gone = usize::from(change.is_gone());
+        let mut bump = |folder: &Path| {
             if let Some(tally) = tree.tallies.get_mut(folder) {
                 tally.all += 1;
-                tally.gone += usize::from(change.is_gone())
+                tally.gone += gone;
+            } else {
+                tree.tallies
+                    .insert(folder.to_path_buf(), Tally { all: 1, gone });
+            }
+        };
+        if let Some(from) = &change.from {
+            let mut folders: Vec<&Path> = change
+                .file
+                .ancestors()
+                .skip(1)
+                .chain(from.ancestors().skip(1))
+                .collect();
+            folders.sort_unstable();
+            folders.dedup();
+            for folder in folders {
+                bump(folder);
+            }
+        } else {
+            for folder in change.file.ancestors().skip(1) {
+                bump(folder);
             }
         }
         tree.changes.push(change);
@@ -306,6 +451,7 @@ pub struct Repo {
     pub remote: Option<String>,
     pub language: &'static str,
     pub last: Option<u64>,
+    pub inspected: Instant,
 }
 impl Repo {
     pub fn root(&self) -> &Path {
@@ -321,43 +467,96 @@ pub fn common(root: &Path) -> Result<PathBuf> {
         .map_err(|e| e.to_string())
 }
 
-pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
-    let mut trees = worktrees(&output(command(root).args([
+pub fn list_worktrees(root: &Path) -> Result<Vec<Tree>> {
+    Ok(worktrees(&output(command(root).args([
         "worktree",
         "list",
         "--porcelain",
         "-z",
-    ]))?);
+    ]))?))
+}
+
+pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
+    let mut trees = list_worktrees(root)?;
     if trees.is_empty() {
         return Err(tr("No worktrees found"));
     }
+    let root_careful = Careful::load(root, true);
+    let mut pending: VecDeque<&mut Tree> = VecDeque::new();
     for tree in &mut trees {
         if tree.bare {
+            tree.finish();
             continue;
         }
         tree.missing |= !tree.root.join(".git").exists();
         if tree.missing {
+            tree.finish();
             continue;
         }
+        pending.push_back(tree);
+    }
+    let inspect_tree = |tree: &mut Tree| {
         if tree.root != root && common(&tree.root).as_ref() != Ok(&id) {
             tree.error = Some(tr("Worktree registration changed"));
-            continue;
+            tree.finish();
+            return;
         }
-        let status = careful(&tree.root).and_then(|mut cmd| {
-            output(cmd.args([
-                "status",
-                "--porcelain=v2",
-                "--branch",
-                "-z",
-                "--untracked-files=normal",
-                "--ignored=matching",
-                "--ignore-submodules=dirty",
-            ]))
-        });
+        let status = match &root_careful {
+            Ok(careful) if !careful.worktree_config || tree.root == root => {
+                let mut cmd = careful.command(&tree.root);
+                output(cmd.args([
+                    "status",
+                    "--porcelain=v2",
+                    "--branch",
+                    "-z",
+                    "--untracked-files=normal",
+                    "--ignored=matching",
+                    "--ignore-submodules=dirty",
+                ]))
+            }
+            Ok(_) => Careful::load(&tree.root, false).and_then(|careful| {
+                let mut cmd = careful.command(&tree.root);
+                output(cmd.args([
+                    "status",
+                    "--porcelain=v2",
+                    "--branch",
+                    "-z",
+                    "--untracked-files=normal",
+                    "--ignored=matching",
+                    "--ignore-submodules=dirty",
+                ]))
+            }),
+            Err(e) => Err(e.clone()),
+        };
         match status {
             Ok(data) => changes(tree, &data),
             Err(e) => tree.error = Some(e),
         }
+        tree.finish();
+    };
+    let workers = pending.len().min(4);
+    if workers <= 1 {
+        while let Some(tree) = pending.pop_front() {
+            inspect_tree(tree);
+        }
+    } else {
+        let queue = Mutex::new(pending);
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    loop {
+                        let tree = queue
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pop_front();
+                        let Some(tree) = tree else {
+                            return;
+                        };
+                        inspect_tree(tree);
+                    }
+                });
+            }
+        });
     }
     let refs = output(command(root).args([
         "for-each-ref",
@@ -398,6 +597,7 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
         remote,
         language,
         last,
+        inspected: Instant::now(),
     })
 }
 
@@ -430,11 +630,27 @@ pub(super) fn web_url(raw: &str) -> Option<String> {
 }
 
 pub fn validate(root: &Path, id: &Path) -> Result<()> {
-    if !root.join(".git").exists() || common(root)? != id {
+    if !root.join(".git").exists() {
         return Err(tr("Worktree registration changed"));
     }
-    let raw = output(command(root).args(["rev-parse", "--show-toplevel"]))?;
-    if path(raw.strip_suffix(b"\n").unwrap_or(&raw)) != root {
+    let raw = output(command(root).args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        "--show-toplevel",
+    ]))?;
+    let body = raw.strip_suffix(b"\n").unwrap_or(&raw);
+    let root_bytes = root.as_os_str().as_encoded_bytes();
+    let Some(common_raw) = body
+        .strip_suffix(root_bytes)
+        .and_then(|prefix| prefix.strip_suffix(b"\n"))
+    else {
+        return Err(tr("Worktree registration changed"));
+    };
+    let actual_id = path(common_raw)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if actual_id != id {
         return Err(tr("Worktree registration changed"));
     }
     Ok(())
@@ -442,9 +658,8 @@ pub fn validate(root: &Path, id: &Path) -> Result<()> {
 
 // A terminal or another window may have switched branches while a
 // confirmation sheet was open. Do not apply its action to the new branch.
-pub fn check_branch(root: &Path, expected: &str) -> Result<()> {
-    let raw = output(command(root).args(["worktree", "list", "--porcelain", "-z"]))?;
-    if worktrees(&raw)
+pub fn check_branch_in(trees: &[Tree], root: &Path, expected: &str) -> Result<()> {
+    if trees
         .iter()
         .any(|t| t.root == root && t.branch == expected)
     {
@@ -456,14 +671,12 @@ pub fn check_branch(root: &Path, expected: &str) -> Result<()> {
     }
 }
 
-pub fn remove(root: &Path, id: &Path) -> Result<()> {
-    validate(root, id)?;
-    let trees = worktrees(&output(command(root).args([
-        "worktree",
-        "list",
-        "--porcelain",
-        "-z",
-    ]))?);
+#[allow(dead_code)]
+pub fn check_branch(root: &Path, expected: &str) -> Result<()> {
+    check_branch_in(&list_worktrees(root)?, root, expected)
+}
+
+pub fn remove_checked(root: &Path, id: &Path, trees: &[Tree]) -> Result<()> {
     if !trees
         .iter()
         .skip(1)
@@ -490,6 +703,13 @@ pub fn remove(root: &Path, id: &Path) -> Result<()> {
     }
     output(command(id).args(["worktree", "remove", "--"]).arg(root))?;
     Ok(())
+}
+
+#[allow(dead_code)]
+pub fn remove(root: &Path, id: &Path) -> Result<()> {
+    validate(root, id)?;
+    let trees = list_worktrees(root)?;
+    remove_checked(root, id, &trees)
 }
 
 pub fn add(root: &Path, branch: &str, base: Option<&str>, dest: &Path) -> Result<()> {
@@ -543,24 +763,146 @@ pub fn stage(root: &Path, files: &[PathBuf], stage: bool) -> Result<()> {
     Ok(())
 }
 
+fn truncate_utf8(bytes: &[u8]) -> &[u8] {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => bytes,
+        Err(e) if e.error_len().is_none() => &bytes[..e.valid_up_to()],
+        Err(_) => {
+            // Only strip an incomplete trailing UTF-8 sequence (at most 3 bytes)
+            // without discarding text after an earlier non-UTF-8 byte.
+            let mut end = bytes.len();
+            while end > 0 && (bytes[end - 1] & 0b1100_0000) == 0b1000_0000 {
+                end -= 1;
+            }
+            if end > 0 && bytes.len() - end < 4 {
+                let lead = bytes[end - 1];
+                let expected = if lead & 0b1110_0000 == 0b1100_0000 {
+                    2
+                } else if lead & 0b1111_0000 == 0b1110_0000 {
+                    3
+                } else if lead & 0b1111_1000 == 0b1111_0000 {
+                    4
+                } else {
+                    1
+                };
+                if bytes.len() - (end - 1) < expected {
+                    return &bytes[..end - 1];
+                }
+            }
+            bytes
+        }
+    }
+}
+
+fn stream_output(
+    cmd: &mut Command,
+    limit: usize,
+    stop: &archive::Stop,
+) -> Result<(Vec<u8>, bool)> {
+    if stop.is_asked() {
+        return Err(String::new());
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Git • {e}"))?;
+    let mut stdout = child.stdout.take().ok_or_else(|| "Git • no stdout".to_owned())?;
+    let mut buf = Vec::new();
+    let max_read = limit.saturating_add(1);
+    let mut chunk = [0u8; 8192];
+    loop {
+        if stop.is_asked() {
+            drop(stdout);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(String::new());
+        }
+        let want = (max_read - buf.len()).min(chunk.len());
+        if want == 0 {
+            drop(stdout);
+            let _ = child.kill();
+            let _ = child.wait();
+            buf.truncate(limit);
+            return Ok((buf, true));
+        }
+        match stdout.read(&mut chunk[..want]) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > limit {
+                    drop(stdout);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    buf.truncate(limit);
+                    return Ok((buf, true));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                drop(stdout);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Git • {e}"));
+            }
+        }
+    }
+    drop(stdout);
+    let mut err_buf = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(4096).read_to_end(&mut err_buf);
+    }
+    let status = child.wait().map_err(|e| format!("Git • {e}"))?;
+    if status.success() {
+        Ok((buf, false))
+    } else {
+        let msg = if err_buf.is_empty() { buf } else { err_buf };
+        Err(String::from_utf8_lossy(&msg)
+            .trim()
+            .chars()
+            .take(1600)
+            .collect())
+    }
+}
+
+#[allow(dead_code)]
 pub fn diff(root: &Path, change: &Change) -> Result<String> {
-    use std::io::Read;
-    const CAP: u64 = 256 * 1024;
+    diff_with_stop(root, change, &archive::Stop::default())
+}
+
+pub fn diff_with_stop(root: &Path, change: &Change, stop: &archive::Stop) -> Result<String> {
+    const CAP: usize = 256 * 1024;
+    if stop.is_asked() {
+        return Err(String::new());
+    }
     let mut data = vec![];
+    let mut truncated = false;
     if change.code == "??" {
         let file = root.join(&change.file);
         if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Ok(paths::short(&file));
         }
         fs::File::open(file)
-            .and_then(|f| f.take(CAP).read_to_end(&mut data))
+            .and_then(|f| f.take(CAP as u64 + 1).read_to_end(&mut data))
             .map_err(|e| e.to_string())?;
+        if data.len() > CAP {
+            truncated = true;
+            data.truncate(CAP);
+        }
         if data.contains(&0) {
             return Ok(tr("Binary file"));
         }
     } else {
+        let careful = Careful::load(root, false)?;
         for staged in [true, false] {
-            let mut cmd = careful(root)?;
+            if stop.is_asked() {
+                return Err(String::new());
+            }
+            if truncated || data.len() >= CAP {
+                break;
+            }
+            let mut cmd = careful.command(root);
             cmd.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
             // As a line about its commit. A diff of its files would be made by
             // another Git, with the settings of the submodule.
@@ -568,16 +910,28 @@ pub fn diff(root: &Path, change: &Change) -> Result<String> {
             if staged {
                 cmd.arg("--cached");
             }
-            let raw = output(cmd.arg("--").arg(&change.file).args(&change.from))?;
+            cmd.arg("--").arg(&change.file).args(&change.from);
+            let remaining = CAP.saturating_sub(data.len());
+            let (raw, hit_cap) = stream_output(&mut cmd, remaining, stop)?;
             if !raw.is_empty() {
                 data.extend_from_slice(tr(if staged { "Staged" } else { "Unstaged" }).as_bytes());
                 data.push(b'\n');
                 data.extend_from_slice(&raw);
+                if data.len() > CAP {
+                    data.truncate(CAP);
+                    truncated = true;
+                }
             }
+            truncated |= hit_cap;
         }
     }
-    let mut value = text(&data[..data.len().min(CAP as usize)]);
-    if data.len() >= CAP as usize {
+    let slice = if truncated {
+        truncate_utf8(&data[..data.len().min(CAP)])
+    } else {
+        &data
+    };
+    let mut value = text(slice);
+    if truncated {
         value.push_str(&format!("\n{}", tr("Preview truncated")))
     }
     Ok(value)
