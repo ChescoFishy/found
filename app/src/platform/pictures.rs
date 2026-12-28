@@ -196,15 +196,46 @@ fn fitted(image: &NSImage, side: f32) -> Option<Picture> {
     )
 }
 
-/// What is in the file of a picture, drawn as it is. Reads the disk.
-pub fn image(path: &Path, side: f32) -> Option<Picture> {
-    // NSImage puts the letters in a drawing where they don't belong.
-    let drawn = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-    if let Some(picture) = drawn.then(|| thumbnail(path, side)).flatten() {
-        return Some(picture);
+/// macOS puts the letters in a drawing where they don't belong. Only for a
+/// small one with letters, and with nothing in it that is somewhere else.
+fn lettered(path: &Path, side: f32, svg: &SvgRenderer) -> Option<Picture> {
+    if path.symlink_metadata().ok()?.len() > 64 << 10 {
+        return None;
     }
-    // A small file can hold a picture that takes gigabytes to draw.
-    if !drawn && !dimensions(path)?.iter().all(|side| (1..=4096).contains(side)) {
+    let text = std::fs::read_to_string(path).ok()?;
+    let elsewhere = ["<image", "<feImage", "<!ENTITY", "<use", ":image", "url(\"", "url('"];
+    if !text.contains("<text") || elsewhere.iter().any(|part| text.contains(part)) {
+        return None;
+    }
+    let drawing = svg.parse_svg(text.as_bytes()).ok()?;
+    let most = DevicePixels((side * SCALE).round() as i32);
+    let image = svg.render_parsed(&drawing, SvgSize::Size(size(most, most))).ok()?;
+    let pixels = image.size(0);
+    let points = |n: DevicePixels| i32::from(n) as f32 / SCALE;
+    let (width, height) = (points(pixels.width), points(pixels.height));
+    // One that is much higher than wide would not fit.
+    (width > 0. && height > 0. && height <= side + 1.).then_some(Picture {
+        image,
+        width,
+        height,
+        is_page: false,
+    })
+}
+
+/// What is in the file of a picture, drawn as it is. Reads the disk.
+pub fn image(path: &Path, side: f32, letters: &SvgRenderer) -> Option<Picture> {
+    let drawn = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if drawn {
+        return lettered(path, side, letters).or_else(|| thumbnail(path, side));
+    }
+    // A small file can hold a picture that takes gigabytes to draw. An icon is
+    // often several, and NSImage may take any of them.
+    let count = pictures_in(path);
+    let modest = |n| {
+        let size = dimensions_of(path, n);
+        size.is_some_and(|size| size.iter().all(|side| (1..=4096).contains(side)))
+    };
+    if !(1..=64).contains(&count) || !(0..count).all(modest) {
         return None;
     }
     autoreleasepool(|_| {
@@ -218,8 +249,9 @@ pub fn image(path: &Path, side: f32) -> Option<Picture> {
 #[cfg(test)]
 #[::core::prelude::v1::test]
 fn huge_pictures_are_no_icons() {
+    let svg = SvgRenderer::new(Arc::new(()));
     let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/AppIcon.icns");
-    assert!(image(&icon, 16.).is_some());
+    assert!(image(&icon, 16., &svg).is_some());
     // Only the header of a PNG, which says that it is 60000 wide and high.
     let file = std::env::temp_dir().join(format!("found huge {}.png", std::process::id()));
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
@@ -227,8 +259,45 @@ fn huge_pictures_are_no_icons() {
     png.extend(60000u32.to_be_bytes());
     png.extend([1, 0, 0, 0, 0, 0, 0, 0, 0]);
     std::fs::write(&file, png).unwrap();
-    assert!(image(&file, 16.).is_none());
-    std::fs::remove_file(file).unwrap();
+    assert!(image(&file, 16., &svg).is_none());
+    // The same in an icon of two, the first of which is as it should be, and
+    // with a name that says it is a drawing.
+    let png = std::fs::read(&file).unwrap();
+    let mut ico = vec![0, 0, 1, 0, 2, 0];
+    for (size, at) in [(40u32 + 8, 38u32), (png.len() as u32, 86)] {
+        ico.extend([1, 1, 0, 0, 1, 0, 32, 0]);
+        ico.extend(size.to_le_bytes());
+        ico.extend(at.to_le_bytes())
+    }
+    ico.extend(40u32.to_le_bytes());
+    ico.extend(1u32.to_le_bytes());
+    ico.extend(2u32.to_le_bytes());
+    ico.extend([1, 0, 32, 0]);
+    ico.extend([0; 24]);
+    ico.extend([9, 9, 9, 255, 0, 0, 0, 0]);
+    ico.extend(png);
+    let icon = file.with_extension("ico");
+    std::fs::write(&icon, ico).unwrap();
+    assert!(image(&icon, 16., &svg).is_none());
+    let named = file.with_extension("svg");
+    std::fs::rename(&file, &named).unwrap();
+    assert!(image(&named, 16., &svg).is_none());
+    // Letters are in the middle, and only drawings without files in them count.
+    let text = |more: &str| {
+        let text = "<text x=\"8\" y=\"8\" dy=\"0.35em\" text-anchor=\"middle\" font-size=\"9\">M</text>";
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\">{text}{more}</svg>")
+    };
+    std::fs::write(&named, text("")).unwrap();
+    let drawn = lettered(&named, 16., &svg).unwrap();
+    let bytes = drawn.image.as_bytes(0).unwrap();
+    let rows = bytes.chunks(bytes.len() / 32).enumerate();
+    let inked = rows.filter(|(_, row)| row.chunks(4).any(|p| p[3] > 100)).map(|(n, _)| n);
+    let inked: Vec<_> = inked.collect();
+    assert!((14..=18).contains(&((inked[0] + inked[inked.len() - 1]) / 2)));
+    std::fs::write(&named, text("<image href=\"/tmp/a.png\"/>")).unwrap();
+    assert!(lettered(&named, 16., &svg).is_none());
+    std::fs::remove_file(icon).unwrap();
+    std::fs::remove_file(named).unwrap();
 }
 
 /// What a theme may do with the icon of a folder.
@@ -387,6 +456,33 @@ fn quick_look(
 /// How many pixels a picture has, upright. Only the beginning of the file is
 /// read, and nothing is said about files that are no picture.
 pub fn dimensions(path: &Path) -> Option<[i64; 2]> {
+    dimensions_of(path, 0)
+}
+fn pictures_in(path: &Path) -> usize {
+    use core_foundation::{
+        base::{CFType, CFTypeRef, TCFType},
+        dictionary::CFDictionaryRef,
+        url::{CFURL, CFURLRef},
+    };
+    #[link(name = "ImageIO", kind = "framework")]
+    unsafe extern "C" {
+        fn CGImageSourceCreateWithURL(url: CFURLRef, options: CFDictionaryRef) -> CFTypeRef;
+        fn CGImageSourceGetCount(source: CFTypeRef) -> usize;
+    }
+    let Some(url) = CFURL::from_path(path, false) else {
+        return 0;
+    };
+    // SAFETY: it follows the create rule, so the source is owned here.
+    unsafe {
+        let source = CGImageSourceCreateWithURL(url.as_concrete_TypeRef(), std::ptr::null());
+        if source.is_null() {
+            return 0;
+        }
+        let source = CFType::wrap_under_create_rule(source);
+        CGImageSourceGetCount(source.as_CFTypeRef())
+    }
+}
+fn dimensions_of(path: &Path, index: usize) -> Option<[i64; 2]> {
     use core_foundation::{
         base::{CFType, CFTypeRef, TCFType},
         dictionary::{CFDictionary, CFDictionaryRef},
@@ -411,7 +507,7 @@ pub fn dimensions(path: &Path) -> Option<[i64; 2]> {
             return None;
         }
         let source = CFType::wrap_under_create_rule(source);
-        let facts = CGImageSourceCopyPropertiesAtIndex(source.as_CFTypeRef(), 0, std::ptr::null());
+        let facts = CGImageSourceCopyPropertiesAtIndex(source.as_CFTypeRef(), index, std::ptr::null());
         if facts.is_null() {
             return None;
         }

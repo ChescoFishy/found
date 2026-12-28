@@ -477,6 +477,8 @@ pub struct Repo {
     pub icon: Option<PathBuf>,
     pub trees: Vec<Tree>,
     pub branches: Vec<String>,
+    /// Another number once any branch, tag or checkout is somewhere else.
+    pub refs: u64,
     pub remote: Option<String>,
     pub language: &'static str,
     pub last: Option<u64>,
@@ -616,16 +618,24 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
     }
     let refs = output(passive(root).args([
         "for-each-ref",
-        "--format=%(refname:lstrip=2)%09%(committerdate:unix)",
+        "--format=%(refname)%09%(committerdate:unix)%09%(objectname)",
         "refs/heads",
+        "refs/remotes",
+        "refs/tags",
     ]))
     .unwrap_or_default();
+    let places: Vec<_> = trees.iter().map(|t| (&t.root, &t.head)).collect();
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&(&refs, places), &mut hasher);
+    let numbered = std::hash::Hasher::finish(&hasher);
     let mut branches = vec![];
     let mut last = None;
     for line in text(&refs).lines() {
-        if let Some((branch, when)) = line.split_once('\t') {
+        let mut parts = line.split('\t');
+        let branch = parts.next().and_then(|name| name.strip_prefix("refs/heads/"));
+        if let Some(branch) = branch {
             branches.push(branch.to_owned());
-            last = last.max(when.parse().ok());
+            last = last.max(parts.next().and_then(|when| when.parse().ok()));
         }
     }
     // A branch that was never pushed follows nothing, and Git then says nothing
@@ -670,6 +680,7 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
         icon,
         trees,
         branches,
+        refs: numbered,
         remote,
         language,
         last,

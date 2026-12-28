@@ -4,6 +4,7 @@ mod actions;
 pub mod clean;
 mod git;
 mod icon;
+pub mod map;
 mod ui;
 pub mod changed;
 use super::*;
@@ -49,6 +50,9 @@ pub struct Preferences {
     contents: bool,
     discover: bool,
     cleaning: clean::Rules,
+    /// What the map of a project shows, and whether its files are there instead.
+    map: map::View,
+    map_hidden: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -75,6 +79,8 @@ impl Default for Preferences {
             contents: false,
             discover: true,
             cleaning: Default::default(),
+            map: Default::default(),
+            map_hidden: false,
         }
     }
 }
@@ -298,6 +304,7 @@ pub struct State {
     changes_scroll: UniformListScrollHandle,
     serial: u64,
     watched: changed::Watched,
+    maps: [map::Map; 2],
     /// What is about to be cleaned, and whether someone picked it.
     asked: Vec<(PathBuf, Option<clean::News>)>,
     by_hand: bool,

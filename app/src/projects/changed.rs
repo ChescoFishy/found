@@ -701,6 +701,7 @@ mod tests {
         let repo = Repo {
             id: "/repo/.git".into(),
             icon: None,
+            refs: 0,
             trees: vec![tree],
             branches: vec![],
             remote: None,

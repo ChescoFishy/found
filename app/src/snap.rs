@@ -905,7 +905,8 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
             cursor.unwrap_or_default(),
             p.query,
             p.before.iter().map(|l| top(&l.scroll)).collect::<Vec<_>>(),
-        ))
+        ));
+        lines.extend(app.map_told(i))
     }
     lines.join("\n  ")
 }

@@ -259,7 +259,8 @@ impl Browser {
         let key = key(("image", whole(path)), size);
         let Some(known) = self.known(key) else {
             let path = path.to_owned();
-            let read = move || Some((platform::image(&path, size)?, Folder::Own));
+            let svg = cx.svg_renderer();
+            let read = move || Some((platform::image(&path, size, &svg)?, Folder::Own));
             self.read_icon(key, read, false, cx);
             return None;
         };

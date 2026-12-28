@@ -638,10 +638,16 @@ impl Browser {
             .filter(|_| self.panes[i].selected.len() == 1)
             .and_then(|path| self.projects.index.info(path))
             .map(|text| ("Git", text));
+        let map = self.shows_map(i);
         let facts: Vec<_> = git
             .iter()
             .chain(d.facts.iter())
-            .filter(|(label, _)| place == Place::Panel || matches!(*label, "Modified" | "Created"))
+            .filter(|(label, _)| match place {
+                // The map says the rest, and needs the room.
+                Place::Panel if map => *label == "Location",
+                Place::Panel => true,
+                Place::Column => matches!(*label, "Modified" | "Created"),
+            })
             .map(|(label, value)| {
                 let words = div()
                     .min_w_0()
@@ -686,7 +692,7 @@ impl Browser {
         let kinds: Vec<_> = d
             .kinds
             .iter()
-            .filter(|_| place == Place::Panel)
+            .filter(|_| place == Place::Panel && !map)
             .map(|(kind, n)| {
                 let n = div().child(n.to_string());
                 line(kind.clone(), n.into_any_element())
@@ -727,6 +733,15 @@ impl Browser {
     }
     /// The middle: what changed in a file, or what is in it.
     fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
+        if let Some(switch) = self.map_switch(i, cx) {
+            let shown = if self.shows_map(i) {
+                self.map_view(i, cx)
+            } else {
+                self.contents_now(i, place, width, cx)
+            };
+            let room = col().flex_1().min_h_0().w_full().gap(px(8.));
+            return room.child(switch).child(shown.flex_1().min_h_0());
+        }
         let Some(switch) = self.diff_switch(i, cx) else {
             return self.contents_now(i, place, width, cx);
         };

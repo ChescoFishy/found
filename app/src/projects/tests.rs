@@ -328,8 +328,11 @@ fn local_remote_supports_switch_commit_fetch_pull_and_non_forced_push() {
     run(&root, &["commit", "--allow-empty", "-m", "never pushed"]);
     // Without anything from the remote there is nothing to compare it with.
     assert_eq!(inspect(&root).trees[0].ahead, 0);
+    let before = inspect(&root).refs;
+    assert_eq!(inspect(&root).refs, before);
     run(&root, &["fetch"]);
     assert_eq!(inspect(&root).trees[0].ahead, 1);
+    assert_ne!(inspect(&root).refs, before);
     assert!(git::check_branch(&root, "main").is_err());
     git::check_branch(&root, "extra").unwrap();
     run(&root, &["switch", "--", "main"]);

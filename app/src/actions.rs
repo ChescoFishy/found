@@ -26,6 +26,10 @@ impl Browser {
         self.put_text(text, cx);
         self.announce(tr("Path copied"), "link", cx)
     }
+    pub fn copy_commit(&mut self, id: String, cx: &mut Cx) {
+        self.put_text(id, cx);
+        self.announce(tr("Commit ID copied"), "doc.on.doc", cx)
+    }
     /// For what is not the plain path: says what it is.
     fn copy_told(&mut self, lines: Vec<String>, cx: &mut Cx) {
         let said = match &lines[..] {

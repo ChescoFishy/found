@@ -135,13 +135,17 @@ pub enum Grab {
     Zoom(Bounds<Pixels>),
     /// One of the sliders in steps.
     Level(Slider, Bounds<Pixels>),
+    /// The map of a project: whose, where it was taken, and what was there.
+    Map(usize, Point<Pixels>, (f32, f32)),
     /// The thumb of a scroll bar and how far from its top it was grabbed.
     Scroll(UniformListScrollHandle, f32),
 }
 
 const SIDEBAR: std::ops::RangeInclusive<f32> = 150.0..=340.;
 pub const INSPECTOR: f32 = 264.;
-const INFO: std::ops::RangeInclusive<f32> = 220.0..=520.;
+const INFO: std::ops::RangeInclusive<f32> = 220.0..=900.;
+/// How wide the details are to begin with where they are maps.
+pub const MAP: f32 = 460.;
 const INFO_ROOM: f32 = 290. + *INFO.start();
 
 impl Browser {
@@ -157,7 +161,12 @@ impl Browser {
     fn full_info_width(&self, w: &Window) -> f32 {
         let room = f32::from(w.viewport_size().width) - self.side_width() - 320.;
         let most = room.clamp(*INFO.start(), *INFO.end());
-        self.settings.info_width.clamp(*INFO.start(), most).round()
+        let wide = if self.pane().find.projects {
+            self.settings.map_width
+        } else {
+            self.settings.info_width
+        };
+        wide.clamp(*INFO.start(), most).round()
     }
     fn info_width(&self, w: &Window) -> f32 {
         (self.full_info_width(w) * self.info_open).round()
@@ -216,7 +225,12 @@ impl Browser {
             }
             Grab::Info => {
                 let right = f32::from(w.viewport_size().width);
-                self.settings.info_width = (right - x).clamp(*INFO.start(), *INFO.end())
+                let wide = (right - x).clamp(*INFO.start(), *INFO.end());
+                if self.pane().find.projects {
+                    self.settings.map_width = wide
+                } else {
+                    self.settings.info_width = wide
+                }
             }
             Grab::Split => {
                 let [a, b] = self.pane_widths(w);
@@ -251,6 +265,7 @@ impl Browser {
                 self.set_level(slider, theme::level_at(part), false, cx)
             }
             Grab::IconSize(_) | Grab::Zoom(_) | Grab::Level(..) => {}
+            Grab::Map(i, from, at) => self.drag_map(i, from, at, e.position),
             Grab::Scroll(list, from) => files::scroll_to(&list, e.position.y, from),
         }
         cx.notify()
@@ -425,12 +440,14 @@ impl Render for Browser {
             p.fit(width)
         }
         if inspecting {
-            self.inspect(self.active, inspector::Place::Panel, cx)
+            self.inspect(self.active, inspector::Place::Panel, cx);
+            self.chart(self.active, cx)
         }
         self.compare(cx);
         for i in 0..self.panes.len() {
             if self.shows_sheet(i) {
-                self.inspect(i, inspector::Place::Column, cx)
+                self.inspect(i, inspector::Place::Column, cx);
+                self.chart(i, cx)
             } else if !(inspecting && i == self.active) {
                 self.clear_inspector(i, cx)
             }

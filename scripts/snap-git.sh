@@ -28,6 +28,32 @@ cat >"$HOME/Projects/lantern/assets/icon.svg" <<'END'
 </svg>
 END
 begin lantern
+# A history to look at: versions, a branch that is gone, some only on GitHub,
+# one that was never pushed and a worktree.
+day=1
+grow() {
+    for n in $(seq "$2"); do
+        day=$((day + 1))
+        export GIT_AUTHOR_DATE="2026-08-04T10:00:00 +$(printf %02d $((day % 12)))00"
+        export GIT_COMMITTER_DATE="@$((1785900000 + day * 40000)) +0000"
+        printf '%s, step %s\n' "$1" "$n" >>"$3"
+        save "$1, step $n"
+    done
+}
+grow "Glass" 4 CHANGES.md && git tag v0.1.0
+git switch -q -c old/wick && grow "Wick" 3 wick.md
+git switch -q main && grow "Handle" 2 CHANGES.md
+git merge -q --no-ff -m "Merge the wick" old/wick && git branch -q -d old/wick
+git switch -q -c feature/dimmer && grow "Dimmer" 5 dimmer.md
+git switch -q main && grow "Oil" 6 CHANGES.md && git tag -a v0.2.0 -m "Oil"
+git switch -q -c feature/solar && grow "Solar" 3 solar.md
+git switch -q feature/dimmer && git merge -q -m "Merge main" main && grow "Dimmer again" 2 dimmer.md
+git switch -q main && grow "Flame" 2 CHANGES.md
+git push -q origin main feature/dimmer feature/solar && git branch -q -D feature/solar
+git worktree add -q -b fix/flicker "$HOME/Worktrees/lantern/fix-flicker" v0.2.0
+(cd "$HOME/Worktrees/lantern/fix-flicker" && grow "Flicker" 2 flicker.md && printf 'Less\n' >>flicker.md)
+day=60 && grow "Paint" 3 CHANGES.md
+export GIT_AUTHOR_DATE="2026-08-03T10:00:00" GIT_COMMITTER_DATE="2026-08-03T10:00:00"
 mkdir -p node_modules/vite && truncate -s 48000000 node_modules/vite/bundle.js
 printf 'KEY=1\n' >.env
 begin tide-api

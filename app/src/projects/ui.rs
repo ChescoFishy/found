@@ -112,7 +112,7 @@ pub(super) fn activity(last: Option<u64>) -> String {
 
 /// The folder of a worktree is what it is called. Some tools name the folder
 /// after the project, and the one around it is what tells them apart.
-fn worktree_name(repo: &Repo, root: &Path) -> String {
+pub(super) fn worktree_name(repo: &Repo, root: &Path) -> String {
     let own = name(root);
     match root.parent().map(name) {
         Some(around) if own == name(repo.root()) && !around.is_empty() => around,
@@ -120,13 +120,13 @@ fn worktree_name(repo: &Repo, root: &Path) -> String {
     }
 }
 /// Large numbers in the room of small ones.
-fn brief(n: usize) -> String {
+pub(super) fn brief(n: usize) -> String {
     match n {
         0..10_000 => n.to_string(),
         _ => format!("{}k", n / 1000),
     }
 }
-fn counted(n: usize, one: &str, many: &str) -> String {
+pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         tr(one)
     } else {
@@ -134,7 +134,7 @@ fn counted(n: usize, one: &str, many: &str) -> String {
     }
 }
 /// What Git has to say about a checkout, a line for each.
-fn told(tree: &Tree) -> Vec<String> {
+pub(super) fn told(tree: &Tree) -> Vec<String> {
     let mut all = vec![];
     if !tree.changes.is_empty() {
         all.push(counted(
@@ -182,7 +182,7 @@ impl ProjectRow {
                 .is_some_and(|e| e.path == self.main)
     }
 }
-const WORKTREES: &str = "square.stack.3d.up";
+pub(super) const WORKTREES: &str = "square.stack.3d.up";
 
 impl Index {
     // Read real directory entries off the UI thread so all file commands

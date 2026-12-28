@@ -230,6 +230,19 @@ task "projects stay open on the way back and a worktree is found alone" Document
     run:Projects wait:350 click:318,250 wait:350 click:330,278 key:cmd-down wait:400 \
     'expect:* "Worktrees/orbit/docs"' key:cmd-[ wait:400 'expect:of 7' key:cmd-f type:gravity wait:400 \
     'expect:of 1'
+map=(--git --size 1240x760 wait:2500 run:Projects wait:400 select:lantern "run:Get Info" wait:900)
+task "the map of a project tells about what is clicked" Documents "${map[@]}" \
+    'expect:map Both of 10 nodes 9 edges' click:890,340 wait:600 'expect:picked 6 +5 -0' \
+    click:890,302 wait:600 'expect:picked 1 +1 -0' click:890,302 'expect:picked 0'
+task "the map shows what is here, there or both" Documents "${map[@]}" \
+    click:825,201 wait:300 'expect:map Local of 8 nodes' click:874,201 wait:300 'expect:map Global of 8 nodes' \
+    click:922,201 wait:300 'expect:map Both of 10 nodes' click:1207,201 wait:300 'expect:of 9 nodes' \
+    click:1184,201 wait:300 'expect:map Both'
+task "the map is moved and zoomed" Documents "${map[@]}" \
+    'expect:at 0,0 zoom 0.90' drag:1150,600,1060,555 'expect:at 100,50' 'expect:picked 0' \
+    wheel:1000,500,-90 'expect:at 100,150' click:1207,686 'expect:zoom 1.1' click:1163,686 'expect:zoom 0.'
+task "the contents of a project instead of its map" Documents "${map[@]}" \
+    click:871,162 wait:300 'expect:!map Both' click:816,162 wait:300 'expect:map Both'
 task "projects can go back while filtering" Documents --git wait:1500 \
     run:Projects type:feature wait:400 key:cmd-[ wait:350 'expect:* "Documents" of 10' 'expect:panel ""'
 task "projects move with their section and independently" Documents --git wait:1500 \

@@ -1235,3 +1235,37 @@
 "%@ s" = "%@ s";
 "%1$@ min %2$@ s" = "%1$@ min %2$@ s";
 "%1$@ h %2$@ min" = "%1$@ h %2$@ min";
+
+/* The map of a project */
+"Map" = "Mapa";
+"Local" = "Local";
+"Global" = "Global";
+"Both" = "Ambos";
+"The branches and worktrees on this Mac" = "Las ramas y los árboles de trabajo de esta Mac";
+"What the remote had at the last fetch" = "Lo que tenía el remoto en la última descarga";
+"The whole project, with what is only here" = "El proyecto entero, con lo que solo está aquí";
+"Hide Worktrees" = "Ocultar árboles de trabajo";
+"Show Worktrees" = "Mostrar árboles de trabajo";
+"Hide Versions" = "Ocultar versiones";
+"Show Versions" = "Mostrar versiones";
+"Show This Checkout" = "Ir a esta copia";
+"Show the Whole Map" = "Ver el mapa entero";
+"Reading history…" = "Leyendo el historial…";
+"No commits yet" = "Todavía no hay confirmaciones";
+"1 commit" = "1 confirmación";
+"%d commits" = "%d confirmaciones";
+"First commit" = "Primera confirmación";
+"Older commits" = "Confirmaciones anteriores";
+"Not pushed yet" = "Todavía sin enviar";
+"Only on the remote" = "Solo en el remoto";
+"Only on this Mac" = "Solo en esta Mac";
+"Here and on the remote" = "Aquí y en el remoto";
+"Main folder" = "Carpeta principal";
+"Worktree" = "Árbol de trabajo";
+"Tag" = "Etiqueta";
+"Last commit of the branch" = "Última confirmación de la rama";
+"Checked out here" = "Es la que hay en esta carpeta";
+"Published from this commit" = "Publicada desde esta confirmación";
+"Where branches part or meet" = "Donde se separan o se juntan ramas";
+"Click to copy its ID" = "Haz clic para copiar su ID";
+"Commit ID copied" = "ID de la confirmación copiado";

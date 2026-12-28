@@ -259,6 +259,8 @@ pub struct Settings {
     pub side_resized: bool,
     /// How wide the details beside the files are.
     pub info_width: f32,
+    /// The same in the list of projects, whose details are maps.
+    pub map_width: f32,
     /// User-customized command shortcuts (command name -> GPUI keystroke or "" for unbound).
     pub shortcuts: HashMap<String, String>,
     /// The last commands that were run from the palette, which offers them first.
@@ -308,6 +310,7 @@ impl Default for Settings {
             side_width: DEFAULT_SIDEBAR,
             side_resized: false,
             info_width: view::INSPECTOR,
+            map_width: view::MAP,
             shortcuts: Default::default(),
             lately: Vec::new(),
             no_updates: false,
