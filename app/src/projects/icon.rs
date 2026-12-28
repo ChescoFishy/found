@@ -127,7 +127,13 @@ pub fn find(root: &Path) -> Option<PathBuf> {
             }
         }
     }
-    let android = || Some(root.join(ANDROID)).filter(|p| p.is_file());
+    let android = || {
+        let icon = Some(root.join(ANDROID));
+        icon.filter(|p| {
+            let known = p.symlink_metadata();
+            known.is_ok_and(|m| m.is_file() && (1..=LARGEST).contains(&m.len()))
+        })
+    };
     best.map(|(.., path)| path).or_else(android)
 }
 

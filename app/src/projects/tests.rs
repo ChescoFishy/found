@@ -51,6 +51,26 @@ fn lines_are_counted_since_the_last_commit() {
     assert_eq!((tree.changes.len(), tree.added, tree.removed), (2, 3, 1));
 }
 #[::core::prelude::v1::test]
+fn a_look_gets_nothing_from_a_remote() {
+    let f = Fixture::new();
+    let root = f.init();
+    let told = f.0.join("ran");
+    let program = format!("touch '{}'; git-upload-pack", told.display());
+    run(&root, &["remote", "add", "origin", f.0.join("none").to_str().unwrap()]);
+    run(&root, &["config", "remote.origin.promisor", "true"]);
+    run(&root, &["config", "remote.origin.uploadpack", &program]);
+    run(&root, &["config", "extensions.partialClone", "origin"]);
+    let remotes = root.join(".git/refs/remotes/origin");
+    fs::create_dir_all(&remotes).unwrap();
+    fs::write(remotes.join("gone"), format!("{}\n", "1".repeat(40))).unwrap();
+    // This is what would have run it.
+    let mut asks = command(&root);
+    let _ = output(asks.args(["rev-list", "--count", "HEAD", "--not", "--remotes"]));
+    assert!(fs::remove_file(&told).is_ok());
+    inspect(&root);
+    assert!(!told.exists());
+}
+#[::core::prelude::v1::test]
 fn an_added_folder_is_a_project_or_has_some() {
     let f = Fixture::new();
     let root = f.init();

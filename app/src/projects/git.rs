@@ -40,6 +40,14 @@ pub fn command(root: &Path) -> Command {
     cmd
 }
 
+/// For what is only looked at. In a partial clone Git would get what is missing
+/// from the remote, with a program that the repository itself can name.
+pub fn passive(root: &Path) -> Command {
+    let mut cmd = command(root);
+    cmd.env("GIT_NO_LAZY_FETCH", "1");
+    cmd
+}
+
 pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd.output().map_err(|e| format!("Git • {e}"))?;
     if out.status.success() {
@@ -123,8 +131,7 @@ impl Careful {
     }
 
     pub fn command(&self, root: &Path) -> Command {
-        let mut cmd = command(root);
-        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        let mut cmd = passive(root);
         if !self.overrides.is_empty() {
             // Not with -c, where a name with "=" in it would be another one.
             let count = std::env::var("GIT_CONFIG_COUNT").ok();
@@ -487,14 +494,14 @@ impl Repo {
 
 pub fn common(root: &Path) -> Result<PathBuf> {
     let raw =
-        output(command(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]))?;
+        output(passive(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]))?;
     path(raw.strip_suffix(b"\n").unwrap_or(&raw))
         .canonicalize()
         .map_err(|e| e.to_string())
 }
 
 pub fn list_worktrees(root: &Path) -> Result<Vec<Tree>> {
-    Ok(worktrees(&output(command(root).args([
+    Ok(worktrees(&output(passive(root).args([
         "worktree",
         "list",
         "--porcelain",
@@ -607,7 +614,7 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
             }
         });
     }
-    let refs = output(command(root).args([
+    let refs = output(passive(root).args([
         "for-each-ref",
         "--format=%(refname:lstrip=2)%09%(committerdate:unix)",
         "refs/heads",
@@ -625,11 +632,11 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
     // about its commits. Without any remote there is nowhere to push them.
     let alone = |t: &Tree| t.available() && !t.follows && !t.head.bytes().all(|b| b == b'0');
     if trees.iter().any(alone)
-        && output(command(root).args(["for-each-ref", "--count=1", "refs/remotes"]))
+        && output(passive(root).args(["for-each-ref", "--count=1", "refs/remotes"]))
             .is_ok_and(|refs| !refs.is_empty())
     {
         for tree in trees.iter_mut().filter(|t| alone(t)) {
-            let mut cmd = command(root);
+            let mut cmd = passive(root);
             cmd.args(["rev-list", "--count", &tree.head, "--not", "--remotes"]);
             let count = output(&mut cmd).ok();
             if let Some(n) = count.and_then(|raw| text(&raw).trim().parse().ok()) {
@@ -640,7 +647,7 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
     }
     let main = trees.iter().find(|t| t.available());
     let icon = main.and_then(|t| icon::find(&t.root));
-    let remote = output(command(root).args(["remote", "get-url", "origin"]))
+    let remote = output(passive(root).args(["remote", "get-url", "origin"]))
         .ok()
         .and_then(|r| web_url(text(&r).trim()));
     let language = [

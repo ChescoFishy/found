@@ -203,12 +203,32 @@ pub fn image(path: &Path, side: f32) -> Option<Picture> {
     if let Some(picture) = drawn.then(|| thumbnail(path, side)).flatten() {
         return Some(picture);
     }
+    // A small file can hold a picture that takes gigabytes to draw.
+    if !drawn && !dimensions(path)?.iter().all(|side| (1..=4096).contains(side)) {
+        return None;
+    }
     autoreleasepool(|_| {
         let file = NSString::from_str(path.to_str()?);
         let image = NSImage::initWithContentsOfFile(NSImage::alloc(), &file)?;
         let picture = fitted(&image, side)?;
         (!picture.is_empty()).then_some(picture)
     })
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn huge_pictures_are_no_icons() {
+    let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/AppIcon.icns");
+    assert!(image(&icon, 16.).is_some());
+    // Only the header of a PNG, which says that it is 60000 wide and high.
+    let file = std::env::temp_dir().join(format!("found huge {}.png", std::process::id()));
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(60000u32.to_be_bytes());
+    png.extend(60000u32.to_be_bytes());
+    png.extend([1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    std::fs::write(&file, png).unwrap();
+    assert!(image(&file, 16.).is_none());
+    std::fs::remove_file(file).unwrap();
 }
 
 /// What a theme may do with the icon of a folder.
