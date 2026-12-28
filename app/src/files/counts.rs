@@ -10,7 +10,7 @@ pub struct Count {
     hidden: listing::Hidden,
     items: Option<usize>,
 }
-fn count(path: &Path, hidden: listing::Hidden) -> Option<usize> {
+pub fn count(path: &Path, hidden: listing::Hidden) -> Option<usize> {
     // Looking into some folders makes macOS ask, and others are far away. A
     // number is not worth either.
     if archive::is_within(path) {

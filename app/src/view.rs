@@ -127,7 +127,7 @@ pub enum Grab {
     Info,
     /// The line between two panes.
     Split,
-    /// The right edge of a column: its place in the list, where it was
+    /// The left edge of a column: its place in the list, where it was
     /// grabbed, and how wide it was then.
     Column(usize, f32, f32),
     Marquee(Box<files::Marquee>),
@@ -243,10 +243,7 @@ impl Browser {
                 }
             }
             Grab::Column(n, from, width) => {
-                let p = self.current();
-                let c = &mut p.opts.columns[n];
-                // The edge is on its left, and the names give or take the rest.
-                c.width = (width + from - x).clamp(settings::narrowest(c.field), 600.)
+                self.current().resize_column(n, width + from - x)
             }
             Grab::Marquee(mut m) => {
                 self.sweep(&mut m, e.position);
@@ -274,8 +271,9 @@ impl Browser {
         match self.grab.take() {
             Some(Grab::Sidebar | Grab::Info | Grab::Zoom(_) | Grab::Level(..)) => self.save(cx),
             Some(Grab::Column(..)) => {
-                let columns = self.pane().opts.columns;
-                self.change_view(cx, |o| o.columns = columns)
+                self.current().held = false;
+                let columns = self.pane().list_columns().to_vec();
+                self.change_columns(cx, |all| all.copy_from_slice(&columns))
             }
             Some(Grab::Split) => {
                 self.settings.split = self.split;

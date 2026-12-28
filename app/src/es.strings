@@ -1269,3 +1269,12 @@
 "Where branches part or meet" = "Donde se separan o se juntan ramas";
 "Click to copy its ID" = "Haz clic para copiar su ID";
 "Commit ID copied" = "ID de la confirmación copiado";
+
+/* The columns and the order of the list of projects */
+"Project Order" = "Orden de los proyectos";
+"Most changes first" = "Con más cambios primero";
+"Fewest changes first" = "Con menos cambios primero";
+"Filter Projects" = "Filtrar proyectos";
+"With Changes" = "Con cambios";
+"To Push" = "Por enviar";
+"To Pull" = "Por recibir";

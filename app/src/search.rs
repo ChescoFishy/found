@@ -86,11 +86,11 @@ impl Pane {
     }
     /// The words by which the results are ordered, if they are.
     fn best_by(&self) -> Option<Vec<String>> {
-        (!self.find.sorted && !self.find.projects && !self.find.words.is_empty())
-            .then(|| self.find.words.clone())
+        self.shows_best_first().then(|| self.find.words.clone())
     }
+    /// Projects have an order of their own.
     pub fn shows_best_first(&self) -> bool {
-        self.searching() && !self.find.sorted && (self.find.projects || !self.find.words.is_empty())
+        !self.find.sorted && !self.find.projects && !self.find.words.is_empty()
     }
 }
 fn arrange(
@@ -397,7 +397,7 @@ impl Browser {
         self.refresh_search(self.active, cx)
     }
     /// Search for something else, wherever the text is now.
-    fn retype(&mut self, text: String, w: &mut Window, cx: &mut Cx) {
+    pub fn retype(&mut self, text: String, w: &mut Window, cx: &mut Cx) {
         if self.panel == "Find" {
             self.input.update(cx, |input, cx| input.set(text, 0, w, cx))
         } else {
@@ -472,6 +472,7 @@ impl Browser {
         let best = p.best_by();
         p.opts = self.settings.get(p.path());
         p.opts.mode = 1;
+        p.project_list.clone_from(&self.settings.project_list);
         p.columns = 1;
         // Nobody would guess that a change is missing because it is hidden.
         p.hidden = if p.find.hidden || p.find.changed {
@@ -489,7 +490,11 @@ impl Browser {
             .find
             .changed
             .then(|| self.projects.index.changed().among());
-        let sorted = p.find.sorted;
+        let order = p.project_list.sort.map(|by| projects::order::Order {
+            by,
+            items: p.counts_items().then_some(hidden),
+        });
+        let measured = p.sizes != settings::FolderSizes::Off;
         // Projects are all at hand, and one that is opened should be so at once.
         let pause = if projects.is_some() { 0 } else { 45 };
         let delay = cx.background_executor().timer(Duration::from_millis(pause));
@@ -524,8 +529,14 @@ impl Browser {
             let (tx, rx) = async_channel::bounded(1);
             let _worker = cx.background_executor().spawn(async move {
                 if let Some(projects) = projects {
-                    let order = sorted.then(|| options.order());
-                    let rows = projects.entries(&query, &open, order, &stopped);
+                    let mut rows = projects.entries(&query, &open, order, &stopped);
+                    if measured {
+                        for e in &mut rows {
+                            let known = found_core::size::cached_info(&e.path);
+                            e.size = known.map(|known| known.bytes);
+                            e.size_estimated = known.is_some_and(|known| known.estimated)
+                        }
+                    }
                     let index = load::index(&rows);
                     let _ = tx
                         .send(Snapshot {

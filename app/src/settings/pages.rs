@@ -17,7 +17,8 @@ pub const PAGES: [(&str, &str); 8] = [
 
 fn sort_direction_words(field: usize) -> [(&'static str, bool); 2] {
     match field {
-        0 | 4 => [("A to Z", true), ("Z to A", false)],
+        0 | 4 | LOCATION | BRANCH => [("A to Z", true), ("Z to A", false)],
+        CHANGES => [("Most changes first", false), ("Fewest changes first", true)],
         3 => [("Largest first", false), ("Smallest first", true)],
         6 => [("Most first", false), ("Fewest first", true)],
         _ => [("Newest first", false), ("Oldest first", true)],
@@ -45,20 +46,29 @@ fn as_high_as_needed() -> impl IntoElement {
 }
 
 /// Which columns the list has, two next to each other.
-fn column_rows(form: Form, o: Options, cx: &mut Cx) -> Form {
-    let ids = ["", "modified", "created", "size", "kind", "opened", "opens"];
+fn column_rows(form: Form, columns: &[Column], cx: &mut Cx) -> Form {
+    let ids = [
+        "", "modified", "created", "size", "kind", "opened", "opens", "location", "branch",
+        "changes",
+    ];
     let check = |field: usize, cx: &mut Cx| {
-        let on = o.columns.iter().any(|c| c.field == field && c.on);
-        let change = move |app: &mut Browser, _: &mut Window, cx: &mut Cx| {
-            app.change_view(cx, |o| o.toggle(field))
+        let Some(column) = columns.iter().find(|c| c.field == field) else {
+            return gpui::Empty.into_any_element();
         };
-        checkbox(ids[field], tr(FIELDS[field]), on, cx, change).into_any_element()
+        let change = move |app: &mut Browser, _: &mut Window, cx: &mut Cx| {
+            app.change_columns(cx, |all| toggle(all, field))
+        };
+        checkbox(ids[field], tr(title(field)), column.on, cx, change).into_any_element()
     };
-    [(1, 2), (5, 6), (3, 4)]
-        .into_iter()
-        .fold(form, |form, (left, right)| {
-            form.pair(check(left, cx), check(right, cx))
-        })
+    let own = columns.iter().any(|c| c.field == BRANCH);
+    let pairs: &[(usize, usize)] = if own {
+        &[(BRANCH, CHANGES), (LOCATION, 3), (1, 2), (5, 6), (4, 0)]
+    } else {
+        &[(1, 2), (5, 6), (3, 4)]
+    };
+    pairs.iter().fold(form, |form, &(left, right)| {
+        form.pair(check(left, cx), check(right, cx))
+    })
 }
 
 impl Browser {
@@ -409,7 +419,7 @@ impl Browser {
                 app.change_view(cx, |o| o.first = !o.first)
             })
             .section(tr("List Columns"));
-        column_rows(form, o, cx).note(tr("For all folders without their own settings."))
+        column_rows(form, &o.columns, cx).note(tr("For all folders without their own settings."))
     }
     fn files_page(&self, cx: &mut Cx) -> Form {
         let s = &self.settings;
@@ -705,31 +715,7 @@ impl Browser {
                     .child(div().w(px(20.)).flex_shrink_0().children(reset_size)),
             )
         } else {
-            let reset_zoom = ((self.settings.zoom - 1.0).abs() > 0.005).then(|| {
-                reset_button(
-                    "reset-view-zoom",
-                    trf("Reset to %@", &[&"100%"]),
-                    cx,
-                    |app, _, cx| app.set_zoom(1.0, true, cx),
-                )
-            });
-            (
-                tr("Zoom:"),
-                row()
-                    .gap(px(6.))
-                    .child(self.zoom_slider("view-zoom", self.settings.zoom, 130., cx))
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .flex_shrink_0()
-                            .text_right()
-                            .whitespace_nowrap()
-                            .text_size(px(11.))
-                            .text_color(theme::look().soft)
-                            .child(format!("{}%", (self.settings.zoom * 100.).round() as u32)),
-                    )
-                    .child(div().w(px(20.)).flex_shrink_0().children(reset_zoom)),
-            )
+            (tr("Zoom:"), self.zoom_control(cx))
         };
         let shown = |o: &Options| {
             let on = o.columns.iter().filter(|c| c.on).map(|c| c.field);
@@ -753,12 +739,85 @@ impl Browser {
             .row(slider_label, slider_control)
             .section(tr("List Columns"))
             .with_reset(reset_columns);
-        column_rows(form, o, cx)
+        column_rows(form, &o.columns, cx)
+    }
+    fn zoom_control(&self, cx: &mut Cx) -> Div {
+        let reset_zoom = ((self.settings.zoom - 1.0).abs() > 0.005).then(|| {
+            reset_button(
+                "reset-view-zoom",
+                trf("Reset to %@", &[&"100%"]),
+                cx,
+                |app, _, cx| app.set_zoom(1.0, true, cx),
+            )
+        });
+        row()
+            .gap(px(6.))
+            .child(self.zoom_slider("view-zoom", self.settings.zoom, 130., cx))
+            .child(
+                div()
+                    .w(px(40.))
+                    .flex_shrink_0()
+                    .text_right()
+                    .whitespace_nowrap()
+                    .text_size(px(11.))
+                    .text_color(theme::look().soft)
+                    .child(format!("{}%", (self.settings.zoom * 100.).round() as u32)),
+            )
+            .child(div().w(px(20.)).flex_shrink_0().children(reset_zoom))
+    }
+    /// The same for the list of projects, which is always a list and has more
+    /// to sort by.
+    fn projects_form(&self, cx: &mut Cx) -> Form {
+        let list = &self.settings.project_list;
+        let sorts = |app: &Browser| {
+            let now = app.settings.project_list.sort.map(|(by, _)| by);
+            let own = choice(tr(PROJECT_ORDER), now.is_none(), |app, _, cx| {
+                app.sort_projects(None, cx)
+            });
+            let rest = context::SORT_PROJECTS.iter().filter_map(|name| {
+                let n = titled(name)?;
+                Some(choice(tr(name), now == Some(n), move |app, _, cx| {
+                    app.sort_projects(Some((n, begins_low(n))), cx)
+                }))
+            });
+            std::iter::once(own).chain(rest).collect()
+        };
+        let usual = ProjectList::beside(&Options::default().columns);
+        let reset_columns = (list.columns != usual.columns).then(|| {
+            reset_button("reset-columns", tr("Reset to default"), cx, move |app, _, cx| {
+                app.change_columns(cx, |all| all.copy_from_slice(&usual.columns))
+            })
+        });
+        let form = Form::compact()
+            .row(tr("Sort by:"), row().child(menu_button("sort", sorts, self, cx)))
+            .when_some(list.sort, |form, (by, _)| {
+                let directions = move |app: &Browser| {
+                    let up = app.settings.project_list.sort.is_some_and(|(_, up)| up);
+                    let set = move |value| {
+                        move |app: &mut Browser, _: &mut Window, cx: &mut Cx| {
+                            app.sort_projects(Some((by, value)), cx)
+                        }
+                    };
+                    let words = sort_direction_words(by).into_iter();
+                    words.map(|(title, value)| choice(tr(title), up == value, set(value))).collect()
+                };
+                let button = menu_button("direction", directions, self, cx);
+                form.row(tr("Order:"), row().child(button))
+            })
+            .gap()
+            .row(tr("Zoom:"), self.zoom_control(cx))
+            .section(tr("List Columns"))
+            .with_reset(reset_columns);
+        column_rows(form, &list.columns, cx)
     }
     /// How one folder is shown. What is changed here holds for this folder,
     /// also when changing the view elsewhere means all folders.
     pub fn view_options(&self, w: &Window, cx: &mut Cx) -> Stateful<Div> {
-        let t = theme::look();
+        if self.lists_projects() {
+            let form = self.projects_form(cx);
+            let own = tr("Has its own settings");
+            return self.options_card(tr("Projects"), own, w).child(form);
+        }
         let folder = self.pane().base();
         let s = &self.settings;
         let inside = s.applies_inside(folder);
@@ -800,6 +859,28 @@ impl Browser {
             .px(px(6.))
             .text_size(px(12.))
         };
+        self.options_card(paths::shown(folder), source.words(), w)
+            .child(form)
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .gap(px(8.))
+                    .child(wide(
+                        "Use for All Folders",
+                        "Use as Default",
+                        o != s.base,
+                        cx,
+                    ))
+                    .child(wide(
+                        "Reset This Folder",
+                        "Use Global",
+                        source != Source::Global,
+                        cx,
+                    )),
+            )
+    }
+    fn options_card(&self, title: String, about: String, w: &Window) -> Stateful<Div> {
+        let t = theme::look();
         // It leaves the toolbar alone. In a low window it scrolls, so its
         // title stays in reach.
         let taken = self.view_options_offset(w)
@@ -829,33 +910,15 @@ impl Browser {
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(paths::shown(folder)),
+                            .child(title),
                     )
                     .child(
                         div()
                             .truncate()
                             .text_size(px(11.))
                             .text_color(t.soft)
-                            .child(source.words()),
+                            .child(about),
                     ),
-            )
-            .child(form)
-            .child(
-                row()
-                    .flex_shrink_0()
-                    .gap(px(8.))
-                    .child(wide(
-                        "Use for All Folders",
-                        "Use as Default",
-                        o != s.base,
-                        cx,
-                    ))
-                    .child(wide(
-                        "Reset This Folder",
-                        "Use Global",
-                        source != Source::Global,
-                        cx,
-                    )),
             )
     }
     /// The system's own dialog, for folders that are not on show.

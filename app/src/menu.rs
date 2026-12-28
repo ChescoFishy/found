@@ -50,6 +50,11 @@ const SORT: &[Line] = &[
     Item("Most Opened", ""),
     Item("Size", ""),
     Rule,
+    Item("Branch", ""),
+    Item("Changes", ""),
+    Item("Location", ""),
+    Item(settings::PROJECT_ORDER, ""),
+    Rule,
     Item("Folders First", ""),
 ];
 const TABS: &[Line] = &[
@@ -899,6 +904,8 @@ impl Browser {
                 n == 1
             }
             "Open Remote" => has_remote,
+            "Folders First" => !p.find.projects,
+            "Branch" | "Changes" | "Location" | settings::PROJECT_ORDER => p.find.projects,
             projects::changed::ONLY => in_repo && !searching,
             "New Worktree…" | "Switch Branch…" | "Git Changes" | "Git History"
             | "Copy Relative Path" | "Commit Staged…" | "Fetch…" | "Pull…" | "Push…" => in_repo,
@@ -983,6 +990,11 @@ impl Browser {
     }
     fn is_on_with(&self, cmd: &str, tagged_mask: Option<u8>) -> bool {
         let o = self.pane().opts;
+        let sorted = if self.lists_projects() {
+            self.settings.project_list.sort
+        } else {
+            Some(o.sort)
+        };
         match cmd {
             "Two Panes" => self.panes.len() == 2,
             "Compare Panes" => self.compare.on,
@@ -992,12 +1004,15 @@ impl Browser {
                 o.hidden || self.settings.always_hidden == settings::AlwaysHidden::All
             }
             "Show Folder Sizes" => self.settings.sizes,
-            "Folders First" => o.first,
+            "Folders First" => o.first && !self.lists_projects(),
+            settings::PROJECT_ORDER => {
+                self.lists_projects() && self.settings.project_list.sort.is_none()
+            }
             "Always Show Tab Bar" => self.settings.always_show_tabs(),
             "Show Path Bar" => !self.settings.touches.no_bar,
             _ => {
                 settings::MODES.get(o.mode) == Some(&cmd)
-                    || settings::FIELDS.get(o.sort.0) == Some(&cmd)
+                    || sorted.is_some_and(|(by, _)| settings::title(by) == cmd)
                     || theme::index(cmd) == Some(self.settings.worn())
                     || theme::Appearance::named(cmd) == Some(self.settings.appearance)
                     || match tagged_mask {
@@ -1186,6 +1201,13 @@ impl Browser {
             }
             "Zoom" | "New Window" | "Close" => self.enabled_with(cmd, in_repo, has_remote),
             "Back" if self.panel == "Find" && self.pane().find.projects => true,
+            // The list of projects opens with the keyboard in its search.
+            _ if self.panel == "Find"
+                && self.pane().find.projects
+                && (settings::titled(cmd).is_some() || cmd == settings::PROJECT_ORDER) =>
+            {
+                true
+            }
             // From the search field the results are still at hand.
             "Enclosing Folder" | "Open Selection" => {
                 self.panel == "Find" && self.enabled_with(cmd, in_repo, has_remote)

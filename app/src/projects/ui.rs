@@ -71,7 +71,31 @@ pub(super) fn toggle(
             cx.notify()
         }))
 }
+/// What Git says about a checkout, as something to look for. The first is also
+/// how one looks for files that changed.
+const STATES: [(&str, &str); 4] = [
+    ("With Changes", "git:changed"),
+    ("To Push", "git:push"),
+    ("To Pull", "git:pull"),
+    ("Clean", "git:clean"),
+];
+/// Whether a checkout is as a word says, if that is one of these.
+fn is_so(t: &Tree, word: &str) -> Option<bool> {
+    let state = word.strip_prefix("git:")?;
+    Some(match state {
+        "push" => t.ahead > 0,
+        "pull" => t.behind > 0,
+        "clean" => told(t).is_empty(),
+        _ if state == "changed" || state == tr("changed") => !t.changes.is_empty(),
+        _ => return None,
+    })
+}
 fn matches_filter_words(p: &Preferences, r: &Repo, t: &Tree, words: &[&str]) -> bool {
+    let states = words.iter().filter_map(|word| is_so(t, word));
+    if !states.fold(true, |all, so| all && so) {
+        return false;
+    }
+    let words: Vec<_> = words.iter().filter(|word| is_so(t, word).is_none()).collect();
     if words.is_empty() {
         return true;
     }
@@ -92,7 +116,7 @@ fn matches_filter_words(p: &Preferences, r: &Repo, t: &Tree, words: &[&str]) -> 
         r.root().display()
     )
     .to_lowercase();
-    words.iter().all(|word| combined.contains(word))
+    words.iter().all(|word| combined.contains(**word))
 }
 pub(super) fn activity(last: Option<u64>) -> String {
     let Some(last) = last else {
@@ -193,7 +217,7 @@ impl Index {
         &self,
         query: &str,
         open: &HashSet<PathBuf>,
-        order: Option<listing::Order>,
+        order: Option<order::Order>,
         stop: &archive::Stop,
     ) -> Vec<Entry> {
         let query = query.to_lowercase();
@@ -218,7 +242,7 @@ impl Index {
             }
         }
         if let Some(order) = order {
-            listing::sort(&mut rows, order);
+            order::sort(self, &mut rows, order);
         }
         let mut all = Vec::with_capacity(rows.len());
         for row in rows {
@@ -313,6 +337,7 @@ impl Browser {
                 )
                 .children(sums),
         )
+        .child(self.states_button(i, cx))
         .when(p.room() >= 520., |d| {
             d.child(button(tr("Add Project…"), "Add Project", cx).h(px(21.)))
                 .child(button(tr("Clone Repository…"), "Clone Repository", cx).h(px(21.)))
@@ -329,6 +354,42 @@ impl Browser {
                 cx,
             ))
         })
+    }
+    /// Only the projects with something to do. It writes a word into the search,
+    /// where one sees it and can take it out again.
+    fn states_button(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
+        let on = move |app: &Self, state: &str| {
+            let mut words = app.panes[i].query.split_whitespace();
+            words.any(|word| word.eq_ignore_ascii_case(state))
+        };
+        let filled = STATES.iter().any(|(_, state)| on(self, state));
+        let t = look();
+        tool(
+            format!("project-states-{i}"),
+            "line.3.horizontal.decrease.circle",
+            tr("Filter Projects"),
+            move |app, w, cx| {
+                app.activate(i, cx);
+                let mut m = Choices::default();
+                for (title, state) in STATES {
+                    let now = on(app, state);
+                    m.line(tr(title), true, Some(now), None, move |app, w, cx| {
+                        let query = app.pane().query.clone();
+                        let is_state = |word: &&str| {
+                            STATES.iter().any(|(_, s)| word.eq_ignore_ascii_case(s))
+                        };
+                        let mut words: Vec<_> =
+                            query.split_whitespace().filter(|w| !is_state(w)).collect();
+                        // The same again takes it away.
+                        words.extend((!now).then_some(state));
+                        app.retype(words.join(" "), w, cx)
+                    });
+                }
+                m.open(w, cx)
+            },
+            cx,
+        )
+        .when(filled, |d| d.bg(t.pressed))
     }
     /// All projects together.
     fn project_sums(&self) -> Vec<Div> {

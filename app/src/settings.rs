@@ -18,7 +18,30 @@ pub const FIELDS: [&str; 7] = [
     "Recently Opened",
     "Most Opened",
 ];
+/// Columns that only some lists have: where a result is, and what Git says
+/// about a project.
 pub const LOCATION: usize = FIELDS.len();
+pub const BRANCH: usize = LOCATION + 1;
+pub const CHANGES: usize = BRANCH + 1;
+/// What a column is called, which is also the command that sorts by it.
+pub fn title(field: usize) -> &'static str {
+    match field {
+        LOCATION => "Location",
+        BRANCH => "Branch",
+        CHANGES => "Changes",
+        field => FIELDS[field],
+    }
+}
+pub fn titled(cmd: &str) -> Option<usize> {
+    (0..=CHANGES).find(|&field| title(field) == cmd)
+}
+/// Whether the first click on a title begins with the lowest. Newest and
+/// largest first: that is what one looks for.
+pub fn begins_low(field: usize) -> bool {
+    matches!(field, 0 | 4 | LOCATION | BRANCH)
+}
+/// The command that lets projects have the order of the sidebar again.
+pub const PROJECT_ORDER: &str = "Project Order";
 /// The sizes the keys and the pinch stop at.
 const STEPS: [f32; 7] = [40., 56., 72., 96., 128., 160., 200.];
 pub const DEFAULT_SIDEBAR: f32 = 210.;
@@ -56,6 +79,36 @@ pub fn narrowest(field: usize) -> f32 {
     } else {
         60.
     }
+}
+/// Show a column or hide it.
+pub fn toggle(columns: &mut [Column], field: usize) {
+    for c in columns {
+        if c.field == field {
+            c.on = !c.on;
+            // Someone wants it, so it does not wait for room to spare.
+            if c.on && c.width == 0. {
+                c.width = usual_width(field)
+            }
+        }
+    }
+}
+/// Move a column to where another one is.
+pub fn move_column(columns: &mut [Column], field: usize, to: usize) {
+    // Split panes can have different columns, and in different orders.
+    let Some(from) = columns.iter().position(|c| c.field == field) else {
+        return;
+    };
+    let part = &mut columns[from.min(to)..=from.max(to)];
+    if from < to {
+        part.rotate_left(1)
+    } else {
+        part.rotate_right(1)
+    }
+}
+/// Nothing for those whose width follows the room there is.
+pub fn usual_width(field: usize) -> f32 {
+    let usual = DEFAULT_COLUMNS.iter().find(|c| c.field == field);
+    usual.map_or(0., |c| c.width)
 }
 const COLUMN_COUNT: usize = FIELDS.len() - 1;
 const DEFAULT_COLUMNS: [Column; COLUMN_COUNT] = [
@@ -145,13 +198,6 @@ impl Default for Options {
     }
 }
 impl Options {
-    pub fn toggle(&mut self, field: usize) {
-        for c in &mut self.columns {
-            if c.field == field {
-                c.on = !c.on
-            }
-        }
-    }
     /// What decides the order of the rows.
     pub fn by(self) -> ((usize, bool), bool) {
         (self.sort, self.first)
@@ -170,6 +216,58 @@ impl Options {
             ascending: self.sort.1,
             folders_first: self.first,
         }
+    }
+}
+/// How the list of projects is shown. It is no folder, so it shares nothing
+/// with them. In settings of its own an older version just doesn't see it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectList {
+    /// All of them, in the order they have. One without a width has as much as
+    /// the pane can spare, until someone drags its edge.
+    pub columns: Vec<Column>,
+    /// Without it projects have the order of the sidebar.
+    pub sort: Option<(usize, bool)>,
+}
+impl ProjectList {
+    /// To begin with, what folders show comes after what only projects have.
+    pub fn beside(folders: &[Column]) -> Self {
+        let own = [BRANCH, CHANGES, LOCATION].map(|field| (field, true));
+        let all = own.into_iter().chain(folders.iter().map(|c| (c.field, c.on)));
+        Self {
+            columns: all
+                .map(|(field, on)| Column {
+                    field,
+                    width: 0.,
+                    on,
+                })
+                .collect(),
+            sort: None,
+        }
+    }
+    /// What another version or a hand wrote can lack columns, or have some
+    /// that nobody knows.
+    fn normalize(&mut self, folders: &[Column]) {
+        let first = self.columns.is_empty();
+        let mut seen = [false; CHANGES + 1];
+        self.columns.retain_mut(|c| {
+            if c.width > 0. {
+                c.width = c.width.clamp(narrowest(c.field), 600.)
+            } else {
+                c.width = 0.
+            }
+            let known = seen.get_mut(c.field).filter(|_| c.field > 0);
+            known.is_some_and(|seen| !std::mem::replace(seen, true))
+        });
+        for c in Self::beside(folders).columns {
+            if !seen[c.field] {
+                self.columns.push(Column {
+                    on: c.on && first,
+                    ..c
+                })
+            }
+        }
+        self.sort = self.sort.filter(|s| s.0 <= CHANGES);
     }
 }
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -234,6 +332,7 @@ pub struct Settings {
     pub last: Option<PathBuf>,
     pub base: Options,
     folders: HashMap<PathBuf, Patch>,
+    pub project_list: ProjectList,
     /// What the projects in these folders are run and built with.
     pub commands: HashMap<PathBuf, run::Commands>,
     /// To find the folders in here again when another app moves them.
@@ -294,6 +393,7 @@ impl Default for Settings {
             last: None,
             base: Default::default(),
             folders: Default::default(),
+            project_list: Default::default(),
             commands: Default::default(),
             known: Default::default(),
             everywhere: false,
@@ -624,6 +724,7 @@ impl Settings {
             patch.size = patch.size.map(|s| s.clamp(40., 200.));
             patch.columns = patch.columns.and_then(columns);
         }
+        self.project_list.normalize(&self.base.columns);
     }
     /// Written in the background, in the order it was asked for.
     pub fn store(&self) {
@@ -788,7 +889,11 @@ impl Browser {
                 next.mode = 1
             }
             let turned = before.mode != next.mode;
-            let reordered = before.by() != next.by();
+            let reordered = if p.find.projects {
+                p.project_list.sort != self.settings.project_list.sort
+            } else {
+                before.by() != next.by()
+            };
             let next_hidden = if p.find.hidden || p.find.changed || p.only_changes() {
                 listing::Hidden::All
             } else {
@@ -816,8 +921,35 @@ impl Browser {
             // What needs no reading shows at once.
             let p = &mut self.panes[i];
             p.opts = next;
+            p.project_list.clone_from(&self.settings.project_list);
         }
         cx.notify();
+    }
+    /// Whether what is changed about the view is about the list of projects.
+    pub fn lists_projects(&self) -> bool {
+        self.page.is_none() && self.pane().find.projects
+    }
+    /// Which view the view options are about.
+    pub fn view_on_offer(&self) -> usize {
+        if self.lists_projects() {
+            1
+        } else {
+            self.settings.get(self.pane().base()).mode
+        }
+    }
+    /// Change the columns of the list in front: of its folder, or of projects.
+    pub fn change_columns(&mut self, cx: &mut Cx, change: impl FnOnce(&mut [Column])) {
+        if self.lists_projects() {
+            change(&mut self.settings.project_list.columns);
+            self.save(cx)
+        } else {
+            self.change_view(cx, |o| change(&mut o.columns))
+        }
+    }
+    /// Without anything to sort by, projects are as in the sidebar.
+    pub fn sort_projects(&mut self, by: Option<(usize, bool)>, cx: &mut Cx) {
+        self.settings.project_list.sort = by;
+        self.save(cx)
     }
     /// Change how the folder on show looks, or all of them, as chosen.
     pub fn change_view(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Options)) {
@@ -956,6 +1088,18 @@ impl Browser {
     }
     /// The commands that change settings. Anything else does nothing.
     pub fn option(&mut self, cmd: &str, cx: &mut Cx) {
+        if self.lists_projects() {
+            let by = match titled(cmd) {
+                Some(n) => Some(match self.settings.project_list.sort {
+                    Some((now, up)) if now == n => (n, !up),
+                    _ => (n, begins_low(n)),
+                }),
+                None => None,
+            };
+            if by.is_some() || cmd == PROJECT_ORDER {
+                return self.sort_projects(by, cx);
+            }
+        }
         let path = self.pane().base().to_owned();
         if matches!(
             cmd,
@@ -1064,12 +1208,11 @@ impl Browser {
                     if let Some(n) = MODES.iter().position(|s| *s == cmd) {
                         Box::new(move |o| o.mode = n)
                     } else if let Some(n) = FIELDS.iter().position(|s| *s == cmd) {
-                        // Newest and largest first: that is what one looks for.
                         Box::new(move |o| {
                             let up = if o.sort.0 == n {
                                 !o.sort.1
                             } else {
-                                n == 0 || n == 4
+                                begins_low(n)
                             };
                             o.sort = (n, up)
                         })
@@ -1341,6 +1484,52 @@ mod tests {
                 .iter()
                 .any(|c| c.field == 6 && !c.on)
         );
+    }
+    #[::core::prelude::v1::test]
+    fn the_list_of_projects_has_columns_of_its_own() {
+        // From before there were any: as folders show theirs, after its own.
+        let mut s: Settings = serde_json::from_str(
+            r#"{"base":{"columns":[{"field":3,"width":99,"on":true},{"field":1,"width":180,"on":false}]}}"#,
+        )
+        .unwrap();
+        s.normalize();
+        let shown = |s: &Settings| -> Vec<usize> {
+            let on = s.project_list.columns.iter().filter(|c| c.on);
+            on.map(|c| c.field).collect()
+        };
+        assert_eq!(shown(&s), [BRANCH, CHANGES, LOCATION, 3, 4]);
+        assert_eq!(s.project_list.columns.len(), CHANGES);
+        // From then on neither changes the other.
+        let folders = s.base;
+        toggle(&mut s.project_list.columns, BRANCH);
+        toggle(&mut s.project_list.columns, 1);
+        move_column(&mut s.project_list.columns, LOCATION, 0);
+        s.project_list.sort = Some((CHANGES, false));
+        toggle(&mut s.base.columns, 4);
+        let mut read: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        read.normalize();
+        assert_eq!(shown(&read), [LOCATION, CHANGES, 3, 1, 4]);
+        assert_eq!(read.project_list, s.project_list);
+        toggle(&mut s.base.columns, 4);
+        assert_eq!(s.base, folders);
+    }
+    #[::core::prelude::v1::test]
+    fn columns_nobody_knows_do_not_break_the_list_of_projects() {
+        let mut s: Settings = serde_json::from_str(
+            r#"{"project_list":{"sort":[42,true],"columns":[
+                {"field":9,"width":5000,"on":true},{"field":77,"width":80,"on":true},
+                {"field":0,"width":80,"on":true},{"field":3,"width":-4,"on":true},
+                {"field":9,"width":90,"on":false}]}}"#,
+        )
+        .unwrap();
+        s.normalize();
+        let list = &s.project_list;
+        assert_eq!(list.sort, None);
+        let on: Vec<_> = list.columns.iter().filter(|c| c.on).collect();
+        assert_eq!(on.iter().map(|c| (c.field, c.width)).collect::<Vec<_>>(), [(9, 600.), (3, 0.)]);
+        let mut all: Vec<_> = list.columns.iter().map(|c| c.field).collect();
+        all.sort();
+        assert_eq!(all, (1..=CHANGES).collect::<Vec<_>>());
     }
     #[::core::prelude::v1::test]
     fn custom_shortcuts_persist_and_reset_cleanly() {
