@@ -6,7 +6,7 @@ use objc2_app_kit::{
     NSControlStateValueMixed, NSControlStateValueOn, NSEvent, NSImage, NSMenu, NSMenuItem,
     NSSharingServicePicker,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSSize};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSSize, NSURL};
 use std::cell::{Cell, RefCell};
 
 pub enum Mark {
@@ -218,16 +218,34 @@ pub fn apps_for(path: &Path) -> Vec<PathBuf> {
             return vec![];
         };
         let space = NSWorkspace::sharedWorkspace();
-        let local =
-            |url: Retained<objc2_foundation::NSURL>| Some(PathBuf::from(url.path()?.to_string()));
-        let first = space.URLForApplicationToOpenURL(&url).and_then(local);
-        let mut rest: Vec<_> = space
-            .URLsForApplicationsToOpenURL(&url)
-            .iter()
-            .filter_map(local)
-            .filter(|p| Some(p) != first.as_ref())
-            .collect();
-        rest.sort_by_key(|p| name(p).to_lowercase());
-        first.into_iter().chain(rest).take(20).collect()
+        in_order(
+            space.URLForApplicationToOpenURL(&url),
+            space.URLsForApplicationsToOpenURL(&url),
+        )
     })
+}
+/// The same for a file that is not on the disk, by the ending of its name.
+pub fn apps_for_type(extension: &str) -> Vec<PathBuf> {
+    use objc2_uniform_type_identifiers::UTType;
+    objc2::rc::autoreleasepool(|_| {
+        let Some(kind) = UTType::typeWithFilenameExtension(&NSString::from_str(extension)) else {
+            return vec![];
+        };
+        let space = NSWorkspace::sharedWorkspace();
+        in_order(
+            space.URLForApplicationToOpenContentType(&kind),
+            space.URLsForApplicationsToOpenContentType(&kind),
+        )
+    })
+}
+fn in_order(first: Option<Retained<NSURL>>, all: Retained<NSArray<NSURL>>) -> Vec<PathBuf> {
+    let local = |url: Retained<NSURL>| Some(PathBuf::from(url.path()?.to_string()));
+    let first = first.and_then(local);
+    let mut rest: Vec<_> = all
+        .iter()
+        .filter_map(local)
+        .filter(|p| Some(p) != first.as_ref())
+        .collect();
+    rest.sort_by_key(|p| name(p).to_lowercase());
+    first.into_iter().chain(rest).take(20).collect()
 }

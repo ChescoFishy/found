@@ -110,7 +110,7 @@ impl Pane {
     /// The folder whose contents belong in the next column.
     fn next(&self) -> Option<PathBuf> {
         self.sole()
-            .filter(|e| e.is_folder())
+            .filter(|e| archive::leads_in(e))
             .map(|e| e.path.clone())
     }
     /// How wide the column about a chosen file is: what the others leave, and
@@ -119,7 +119,7 @@ impl Pane {
     fn sheet(&self, column: f32) -> Option<f32> {
         let room = self.room();
         let most = room - column;
-        if most < SHEET[0] || !self.sole().is_some_and(|e| !e.is_folder()) {
+        if most < SHEET[0] || !self.sole().is_some_and(|e| !archive::leads_in(e)) {
             return None;
         }
         let left = room - column * (self.before.len() + 1) as f32;
@@ -142,7 +142,7 @@ impl Browser {
     }
     pub fn follow_in(&mut self, i: usize, cx: &mut Cx) {
         let p = &mut self.panes[i];
-        if p.sole().is_some_and(|e| !e.is_folder()) {
+        if p.sole().is_some_and(|e| !archive::leads_in(e)) {
             // Behind the last of the columns, where the file is told about.
             p.across.scroll_to_item(p.before.len() + 1)
         }
@@ -151,20 +151,31 @@ impl Browser {
             p.after = None;
             p.after_watch = None
         }
+        p.after_leash = None;
         let Some(path) = next else { return };
+        let leash = archive::Leash::default();
+        let stop = leash.stop();
+        p.after_leash = Some(leash);
         let o = p.opts;
         let hidden = p.hidden;
         let ticket = p.ticket;
         let folder = path.clone();
+        let clock = cx.background_executor().clone();
         let task = cx.background_executor().spawn(async move {
-            let watch = platform::watch::Watch::new(&folder, []).ok();
-            let rows = listing::list_with_hidden(&folder, hidden, o.order());
+            let packed = archive::around(&folder);
+            let watched = packed.as_ref().unwrap_or(&folder);
+            let watch = platform::watch::Watch::new(watched, []).ok();
+            if packed.as_ref() == Some(&folder) {
+                // Going down a list with the arrows passes many of them.
+                clock.timer(std::time::Duration::from_millis(120)).await
+            }
+            let rows = archive::peek(&folder, hidden, o.order(), &stop);
             let empty = rows.as_ref().is_ok_and(Vec::is_empty);
             let unseen = empty.then(|| files::notice::unseen(&folder, hidden));
-            (rows, unseen.unwrap_or_default(), watch)
+            (rows, unseen.unwrap_or_default(), watch, watched.clone())
         });
         cx.spawn(async move |this, cx| {
-            let (rows, unseen, watch) = task.await;
+            let (rows, unseen, watch, watched) = task.await;
             let watch = this.update(cx, |app, cx| {
                 let p = app.panes.iter_mut().find(|p| p.ticket == ticket)?;
                 if p.next().as_ref() != Some(&path) {
@@ -172,7 +183,7 @@ impl Browser {
                 }
                 let scroll = p.after.take().map(|l| l.scroll).unwrap_or_default();
                 p.after = Some(Level {
-                    error: rows.as_ref().err().map(found_core::job::error_code),
+                    error: rows.as_ref().err().map(archive::error_code),
                     rows: Arc::new(rows.unwrap_or_default()),
                     path: path.clone(),
                     chosen: PathBuf::new(),
@@ -201,7 +212,7 @@ impl Browser {
                 (p.path() == path || p.level(&path).is_some()).then_some(())
             });
             if let Ok(Some(())) = entered {
-                load::follow(this, path, moved, ticket, cx).await
+                load::follow(this, watched, moved, ticket, cx).await
             }
         })
         .detach()

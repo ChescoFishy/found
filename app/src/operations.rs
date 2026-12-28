@@ -28,6 +28,8 @@ pub enum Work {
     Rename(Pairs),
     Create(PathBuf, bool),
     Compress(Vec<PathBuf>),
+    /// Unpack these archives into a folder.
+    Extract(Vec<PathBuf>, PathBuf),
     Tags(Vec<PathBuf>, usize),
     Restore(TagList),
     Guarded(Box<Work>, Vec<Option<Identity>>),
@@ -77,6 +79,10 @@ impl Work {
             Self::Delete(paths, _) => trf("Deleting %@", &[&count(paths.len())]),
             Self::Guarded(work, _) => work.title(),
             Self::Compress(paths) => trf("Compressing %@", &[&count(paths.len())]),
+            Self::Extract(paths, into) => trf(
+                "Extracting %1$@ to “%2$@”",
+                &[&count(paths.len()), &paths::shown(into)],
+            ),
             Self::Trash(paths) => trf("Moving %@ to the Trash", &[&count(paths.len())]),
             _ => String::new(),
         }
@@ -96,6 +102,9 @@ impl Work {
             | Self::Tags(paths, _) => paths.iter().map(PathBuf::as_path).collect(),
             Self::Restore(tags) => tags.iter().map(|(p, _)| p.as_path()).collect(),
             Self::Guarded(work, _) => work.paths(),
+            Self::Extract(paths, into) => {
+                paths.iter().chain([into]).map(PathBuf::as_path).collect()
+            }
             Self::Create(path, _) => vec![path],
             Self::Empty | Self::Layout(_) | Self::Views(_) => vec![],
         }
@@ -110,6 +119,7 @@ impl Work {
             | Self::ConfirmDelete(paths)
             | Self::Delete(paths, _)
             | Self::Compress(paths)
+            | Self::Extract(paths, _)
             | Self::Tags(paths, _) => paths.len(),
             Self::Restore(tags) => tags.len(),
             Self::Guarded(work, _) => work.len(),
@@ -148,6 +158,10 @@ impl Work {
             ),
             Self::Create(..) => tr("Nothing could be created here."),
             Self::Compress(_) => tr("The archive couldn’t be made."),
+            Self::Extract(..) => say(
+                tr("“%@” couldn’t be extracted."),
+                tr("%d items couldn’t be extracted."),
+            ),
             _ => say(
                 tr("“%@” couldn’t be processed."),
                 tr("%d items couldn’t be processed."),
@@ -169,6 +183,7 @@ impl Work {
             Self::Create(_, true) => "New Folder",
             Self::Create(..) => "New File",
             Self::Compress(_) => "Compress",
+            Self::Extract(..) => "Extract",
             Self::Tags(..) | Self::Restore(_) => "Tags",
             Self::Guarded(work, _) => return work.name(),
             Self::Layout(kept) => kept.name(),
@@ -205,6 +220,14 @@ pub fn listed<'a>(items: impl ExactSizeIterator<Item = &'a Path>) -> String {
         0 => names,
         more => trf("%1$@ and %2$d more", &[&names, &more]),
     }
+}
+/// The words for files that could not be taken out of an archive to open them.
+pub fn unopened(errors: &[(PathBuf, String)]) -> (String, String) {
+    let title = match errors {
+        [(path, _)] => trf("“%@” couldn’t be opened.", &[&name(path)]),
+        _ => trf("%d items couldn’t be opened.", &[&errors.len()]),
+    };
+    (title, reasons(errors))
 }
 /// Every reason once, with the items it is about.
 pub fn reasons(errors: &[(PathBuf, String)]) -> String {
@@ -273,7 +296,7 @@ impl Outcome {
     }
     /// Follow a job of the engine to its end and take over what it did.
     /// Return the moves which can be followed but never reversed.
-    fn follow(&mut self, job: Job, tx: &async_channel::Sender<Arc<State>>) -> Pairs {
+    pub fn follow(&mut self, job: Job, tx: &async_channel::Sender<Arc<State>>) -> Pairs {
         let state = &job.0;
         let _ = tx.try_send(state.clone());
         let (notifier, rx) = notifier();
@@ -302,7 +325,10 @@ impl Outcome {
         permanent
     }
 }
-fn explain(code: i32) -> String {
+pub fn explain(code: i32) -> String {
+    if let Some(why) = archive::Trouble::from_code(code) {
+        return why.words();
+    }
     match code {
         job::ERROR_INTO_ITSELF => tr("A folder can’t be placed inside itself."),
         job::ERROR_REPLACES_SOURCE => tr("This would replace the folder that contains the item."),
@@ -357,10 +383,12 @@ fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
         .filter_map(|(a, b)| Some((a, b, identity(b)?)))
         .collect();
     let &(from, to, _) = taken.first()?;
-    let real = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let real = |p: &Path| {
+        archive::is_folder(p).unwrap_or_else(|| p.symlink_metadata().is_ok_and(|m| m.is_dir()))
+    };
     let merge = taken.iter().any(|(a, b, _)| real(a) && real(b));
     let sides = if taken.len() == 1 {
-        let [old, new] = [to, from].map(|p| Entry::read(p.into()));
+        let [old, new] = [to, from].map(|p| archive::entry(p));
         let [old_facts, new_facts] = compared(old.as_ref(), new.as_ref());
         [
             ("Already here", to, old_facts),
@@ -368,7 +396,7 @@ fn conflict(action: Action, items: &Pairs) -> Option<Box<Question>> {
         ]
         .map(|(title, path, facts)| Side {
             title: tr(title),
-            icon: platform::icon(path, 48.),
+            icon: archive::icon(path, 48.),
             facts,
         })
         .into()
@@ -514,7 +542,7 @@ fn sure(title: String, yes: &'static str, paths: Vec<PathBuf>) -> Box<Question> 
     })
 }
 
-fn transfer(
+pub fn transfer(
     action: Action,
     items: Pairs,
     policy: Option<Conflict>,
@@ -530,6 +558,11 @@ fn transfer(
         };
     }
     let policy = policy.unwrap_or(Conflict::KeepBoth);
+    let (inside, items): (Pairs, Pairs) =
+        items.into_iter().partition(|(a, _)| archive::is_within(a));
+    if !inside.is_empty() {
+        return archive::unpack_some(inside, items, policy, approved, tx);
+    }
     let (first, again) = if policy == Conflict::Replace {
         repeated(items)
     } else {
@@ -715,6 +748,7 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
             Ok(path) => out = Outcome::created(path),
             Err(e) => out.fail(&paths[0], e),
         },
+        Work::Extract(files, into) => out = archive::unpack_all(files, &into, tx),
         Work::Tags(paths, id) => {
             let mut before = vec![];
             for path in paths {

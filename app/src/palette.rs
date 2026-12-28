@@ -208,6 +208,9 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("Downloads", "arrow.down.circle"),
     ("Applications", "square.grid.2x2"),
     ("Go to Copied Path", "doc.on.clipboard"),
+    ("Open in Default App", "arrow.up.forward.app"),
+    ("Extract Here", "tray.and.arrow.down"),
+    ("Extract To", "square.and.arrow.down"),
     ("Minimize", "minus"),
     ("Zoom", "arrow.up.left.and.arrow.down.right"),
     ("Show Next Tab", "arrow.right.square"),
@@ -269,6 +272,11 @@ const NAMES: &[(&str, &[&str], &[&str])] = &[
     ),
     ("Quick Look", &["Preview"], &["Previsualizar"]),
     ("Compress", &["Zip", "Archive"], &["Archivar"]),
+    (
+        "Extract Here",
+        &["Unzip", "Unpack"],
+        &["Descomprimir", "Desempaquetar"],
+    ),
     ("Duplicate", &["Clone"], &["Clonar"]),
     (
         "New Folder",
@@ -449,7 +457,7 @@ fn rank(text: &str, source: &Source) -> Vec<Row> {
             .collect();
         for m in fuzzy::rank(typed, &titles, &scores, MOST) {
             let e = entries[m.index];
-            let target = if e.is_folder() {
+            let target = if archive::leads_in(e) {
                 Target::Folder(e.path.clone())
             } else {
                 Target::File(e.path.clone())
@@ -547,8 +555,8 @@ fn sorted(typed: &str, mut found: Vec<Match>) -> Vec<Row> {
 fn path_rows(typed: &str, root: &Path) -> Vec<Row> {
     let found = paths::complete(typed, root);
     let own = paths::candidates(typed, Some(root)).into_iter();
-    let own = own.filter_map(Entry::read).next().map(|e| {
-        let folder = e.is_folder();
+    let own = own.filter_map(|p| archive::entry(&p)).next().map(|e| {
+        let folder = archive::leads_in(&e);
         let place = paths::Place::from(e.path);
         (folder, place)
     });
@@ -833,6 +841,10 @@ impl Browser {
                     return self.follow(cx);
                 }
                 self.show_file(path, false, false, cx)
+            }
+            Target::File(path) if archive::is_inside(&path) => {
+                let open = |_: &mut Self, files, _: &mut Cx| platform::open(files);
+                self.take_out(vec![path], u64::MAX, cx, open)
             }
             Target::File(path) => cx
                 .background_executor()

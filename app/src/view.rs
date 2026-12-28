@@ -431,7 +431,7 @@ impl Render for Browser {
             w.set_window_title(&name(&self.titled));
             w.set_document_path(Some(&self.titled))
         }
-        self.sync_preview();
+        self.sync_preview(cx);
         let side = self.side_width();
         let split = side + widths[0];
         let info = self.info_width(w);

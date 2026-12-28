@@ -266,7 +266,7 @@ impl Browser {
             }
             "Open in Other Pane" => {
                 let p = self.pane();
-                let folder = p.chosen().find(|e| e.is_folder());
+                let folder = p.chosen().find(|e| archive::leads_in(e));
                 if let Some(path) = folder.map(|e| e.path.clone()) {
                     self.show_beside(path, w, cx)
                 }

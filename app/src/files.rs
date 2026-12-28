@@ -208,6 +208,9 @@ impl Browser {
     }
     /// The colors of its Finder tags. They are read once per version of a file.
     fn tags_of(&mut self, e: &Entry, cx: &mut Cx) -> Vec<usize> {
+        if archive::is_inside(&e.path) {
+            return vec![];
+        }
         let stamp = e.changed;
         if let Some((time, colors)) = self.tags.get(&e.path)
             && *time == stamp
@@ -296,6 +299,8 @@ impl Browser {
         };
         let open = p.expanded.contains(&e.path);
         let folder = e.is_folder();
+        // An archive opens in its place too, and is still a file.
+        let opens = archive::leads_in(e);
         let nested = list && p.query.is_empty();
         let fields = if list { p.fields.clone() } else { vec![] };
         // Keep the disclosure, icon and a readable name inside their column
@@ -449,7 +454,7 @@ impl Browser {
                 )
             })
             .when(nested, |d| {
-                let chevron = if !folder {
+                let chevron = if !opens {
                     div().w(px(14.)).flex_shrink_0().into_any_element()
                 } else {
                     symbol_in(
@@ -530,7 +535,7 @@ impl Browser {
             cell
         };
         let [middle, pressed] = [path.clone(), path.clone()];
-        cell.when(folder, |d| {
+        cell.when(archive::leads_in(e), |d| {
             d.on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |app, _, _, cx| {

@@ -170,7 +170,7 @@ impl Browser {
             .rows
             .iter()
             .filter(|e| p.selected.contains(&e.path))
-            .map(|e| (e.path.clone(), e.is_folder()))
+            .map(|e| (e.path.clone(), archive::leads_in(e)))
             .collect();
         let ticket = p.ticket;
         if let [(path, true)] = &chosen[..] {
@@ -181,8 +181,17 @@ impl Browser {
             };
         }
         let task = cx.background_executor().spawn(async move {
-            let (mut folders, mut files) = (vec![], vec![]);
+            let (mut folders, mut files, mut packed) = (vec![], vec![], vec![]);
             for (path, folder) in chosen {
+                if !folder && archive::is_within(&path) {
+                    // A link in there can stand for a folder.
+                    let to = archive::original(&path);
+                    match to.filter(|to| archive::is_folder(to) == Some(true)) {
+                        Some(to) => folders.push(to),
+                        None => packed.push(path),
+                    }
+                    continue;
+                }
                 match platform::original(&path) {
                     _ if folder => folders.push(path),
                     Some(to) if to.is_dir() && platform::extension(&name(&to)).is_empty() => {
@@ -195,11 +204,14 @@ impl Browser {
                 settings::record_access(&files);
                 platform::open(files)
             }
-            folders
+            (folders, packed)
         });
         cx.spawn(async move |this, cx| {
-            let folders = task.await;
+            let (folders, packed) = task.await;
             this.update(cx, |app, cx| {
+                if !packed.is_empty() {
+                    app.take_out(packed, u64::MAX, cx, |_, files, _| platform::open(files))
+                }
                 // Somewhere else in the meantime: then only tabs, no jumping.
                 let mut stay = tab || app.pane().ticket != ticket;
                 for path in folders {
@@ -216,6 +228,22 @@ impl Browser {
             .ok();
         })
         .detach()
+    }
+    /// Open files in the app macOS has for them, also those that would open here.
+    fn open_outside(&mut self, cx: &mut Cx) {
+        let mut files = self.pane().paths();
+        if files.is_empty() {
+            files.extend(archive::outermost(self.pane().path()))
+        }
+        if files.iter().any(|p| archive::is_inside(p)) {
+            return self.take_out(files, u64::MAX, cx, |_, files, _| platform::open(files));
+        }
+        cx.background_executor()
+            .spawn(async move {
+                settings::record_access(&files);
+                platform::open(files)
+            })
+            .detach()
     }
     pub fn file_action(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
         let p = self.pane();
@@ -310,7 +338,10 @@ impl Browser {
                 };
                 return self.paste(into, beside, cmd == "Move Item Here", cx);
             }
-            "Quick Look" => return self.preview(),
+            "Quick Look" => return self.preview(cx),
+            "Open in Default App" => return self.open_outside(cx),
+            "Extract Here" => return self.extract_here(cx),
+            "Extract To" => return self.extract_to(w, cx),
             "Move to Trash" if some => Work::Trash(operations::outermost(p.paths())),
             "Compress" if some && p.is_together() => Work::Compress(p.paths()),
             "Duplicate" if some => Work::Transfer(
@@ -326,9 +357,10 @@ impl Browser {
         self.perform(work, then, cx);
     }
     /// Show the selection in Quick Look, or close it if it is open.
-    pub fn preview(&mut self) {
-        if platform::previewing() {
+    pub fn preview(&mut self, cx: &mut Cx) {
+        if platform::previewing() || self.leaving.looked_at {
             self.previewed.clear();
+            self.stop_looking();
             return platform::end_preview();
         }
         self.previewed = self.preview_target();
@@ -336,7 +368,7 @@ impl Browser {
             return;
         }
         settings::record_access(&self.previewed);
-        platform::preview(self.previewed.clone())
+        self.look_at(self.previewed.clone(), cx)
     }
     /// A click pressed deeper opens Quick Look, once for each press. If it is
     /// open already it follows what the click has just selected.
@@ -355,7 +387,10 @@ impl Browser {
     /// All that is chosen, beginning with the one the keyboard is on.
     fn preview_target(&self) -> Vec<PathBuf> {
         let p = self.pane();
-        let mut files: Vec<_> = p.picked.drag.paths();
+        // A folder in an archive has nothing Quick Look could be given.
+        let files = p.picked.drag.files.iter();
+        let files = files.filter(|(p, folder)| !folder || !archive::is_inside(p));
+        let mut files: Vec<_> = files.map(|(p, _)| p.clone()).collect();
         files.truncate(200);
         let at = p.cursor.and_then(|j| p.rows.get(j)).map(|e| &e.path);
         if let Some(i) = files.iter().position(|f| Some(f) == at) {
@@ -364,7 +399,7 @@ impl Browser {
         files
     }
     /// While Quick Look is open it follows the selection.
-    pub fn sync_preview(&mut self) {
+    pub fn sync_preview(&mut self, cx: &mut Cx) {
         if self.previewed.is_empty() {
             return;
         }
@@ -372,9 +407,9 @@ impl Browser {
         if now.is_empty() || now == self.previewed {
             return;
         }
-        if platform::previewing() {
+        if platform::previewing() || self.leaving.looked_at {
             self.previewed = now.clone();
-            platform::preview(now)
+            self.look_at(now, cx)
         } else {
             self.previewed.clear()
         }

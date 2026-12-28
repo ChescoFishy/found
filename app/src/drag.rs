@@ -263,10 +263,14 @@ fn same_disk_hint(files: &[&Path], into: &Path, cx: &App) -> bool {
 /// Whether anything would happen. A folder can't go into itself, and what is
 /// here already stays, unless a copy of it is wanted.
 fn fits<'a>(mut files: impl Iterator<Item = &'a Path>, into: &Path, copy: bool) -> bool {
+    if archive::covers(into) {
+        return false;
+    }
+    let bin = into.ends_with(".Trash");
     let mut some = false;
     files.all(|p| {
         some |= copy || p.parent() != Some(into);
-        !into.starts_with(p)
+        !into.starts_with(p) && !(bin && archive::is_inside(p))
     }) && some
 }
 
@@ -308,7 +312,7 @@ fn target_drop_op(
     if !fits(files.iter().copied(), into, copy_key) {
         return DropOp::None;
     }
-    if copy_key || !same_disk {
+    if copy_key || !same_disk || files.iter().any(|p| archive::is_inside(p)) {
         DropOp::Copy
     } else {
         DropOp::Move

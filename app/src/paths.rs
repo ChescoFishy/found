@@ -131,8 +131,14 @@ const WAYS: usize = 12;
 /// begin with it, and only if there are none, those with its letters in order.
 fn fitting(dir: &Path, typed: &str) -> Vec<(i32, Place)> {
     let order = settings::Options::default().order();
-    let inside = listing::list(dir, typed.starts_with('.'), order).unwrap_or_default();
-    let folders = inside.into_iter().filter(|e| e.is_dir && !e.is_package);
+    let hidden = if typed.starts_with('.') {
+        listing::Hidden::All
+    } else {
+        listing::Hidden::None
+    };
+    let inside = archive::peek(dir, hidden, order, &Default::default()).unwrap_or_default();
+    let place = |e: &Entry| e.is_dir && !e.is_package || archive::enters(e);
+    let folders = inside.into_iter().filter(place);
     let folders: Vec<_> = folders.map(|e| (name(&e.path), e.path)).collect();
     let typed = found_core::name::fold(typed);
     let begins = |name: &str| found_core::name::fold(name).starts_with(&typed);
@@ -169,7 +175,7 @@ pub fn complete(text: &str, base: &Path) -> Completion {
     } else {
         (path.parent().unwrap_or(base), name(&path))
     };
-    let known = above.ancestors().find(|p| p.is_dir());
+    let known = above.ancestors().find(|p| archive::is_place(p));
     let known = known.unwrap_or(Path::new("/")).to_owned();
     let rest = above.strip_prefix(&known).unwrap_or(Path::new(""));
     let mut ways = vec![(0, known.clone())];
@@ -179,7 +185,7 @@ pub fn complete(text: &str, base: &Path) -> Completion {
             .iter()
             .flat_map(|(before, dir)| {
                 let exact = dir.join(&*step);
-                if exact.is_dir() {
+                if archive::is_place(&exact) {
                     return vec![(before + 200, exact)];
                 }
                 let fits = fitting(dir, &step).into_iter();
@@ -202,7 +208,10 @@ pub fn complete(text: &str, base: &Path) -> Completion {
         found.sort_by_key(|(score, _)| std::cmp::Reverse(*score))
     }
     let places: Vec<_> = found.into_iter().map(|(_, place)| place).take(60).collect();
-    let exact = path.symlink_metadata().is_ok();
+    let exact = path.symlink_metadata().is_ok() || archive::is_place(&path) || {
+        let packed = known != Path::new("/") && archive::is_within(&path);
+        packed && archive::is_place(&known) && archive::entry(&path).is_some()
+    };
     let gone = (!exact && places.is_empty()).then(|| {
         let left = path.strip_prefix(&known).ok();
         let first = left.and_then(|rest| rest.components().next());

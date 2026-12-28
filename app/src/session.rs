@@ -8,7 +8,9 @@ use view::*;
 pub struct Shelf(pub Vec<(PathBuf, bool)>);
 impl Global for Shelf {}
 /// Put files on the shelf, each only once, preserving whether each is a directory.
-pub fn keep(files: Vec<(PathBuf, bool)>, cx: &mut App) {
+pub fn keep(mut files: Vec<(PathBuf, bool)>, cx: &mut App) {
+    // What is only in an archive is nowhere for other apps to take it from.
+    files.retain(|(p, _)| !archive::is_inside(p));
     cx.global_mut::<Shelf>().add(files);
 }
 /// Put paths from an external drop on the shelf, resolving directory flags off
@@ -924,7 +926,7 @@ impl Browser {
                 let files = p
                     .rows
                     .iter()
-                    .filter(|e| p.selected.contains(&e.path) && e.is_folder())
+                    .filter(|e| p.selected.contains(&e.path) && archive::leads_in(e))
                     .map(|e| e.path.clone())
                     .collect::<Vec<_>>();
                 for path in files {

@@ -110,6 +110,7 @@ const BAR: &[(&str, &[Line])] = &[
             Rule,
             Item("Open", "cmd-o"),
             Item("Open in New Tab", "ctrl-cmd-o"),
+            Item("Open in Default App", ""),
             Item("Close", "cmd-w"),
             Item("Reopen Closed Tab", "shift-cmd-t"),
             Rule,
@@ -117,6 +118,8 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Rename", ""),
             Item("Duplicate", "cmd-u"),
             Item("Compress", ""),
+            Item("Extract Here", ""),
+            Item("Extract To…", ""),
             Item("Quick Look", "cmd-y"),
             Sub("Tags", TAGS),
             Rule,
@@ -778,6 +781,9 @@ impl Browser {
         let n = p.selected.len();
         let searching = !p.query.is_empty();
         let icons = p.opts.mode == 0 && !searching;
+        if self.is_sealed(cmd) {
+            return false;
+        }
         match cmd {
             "Back" => p.history.can(false),
             "Forward" => p.history.can(true),
@@ -823,13 +829,16 @@ impl Browser {
                 self.panes.len() == 2
             }
             "Select Differences" => self.has_differences(),
-            "Open in Other Pane" => n == 1 && p.has_folder(),
+            "Open in Other Pane" => n == 1 && p.leads_on(),
+            "Open in Default App" => n > 0 || archive::covers(p.path()),
+            "Extract Here" | "Extract To…" => self.can_extract(),
             "Duplicate" => n > 0 && !searching,
             // The archive needs one folder to be in.
             "Compress" => n > 0 && p.is_together(),
             // What it shows may be gone by now, and it still has to close.
             "Quick Look" => n > 0 || !self.previewed.is_empty(),
-            "Open in New Tab" | "Add to Sidebar" => n > 0 && p.has_folder(),
+            "Open in New Tab" => n > 0 && p.leads_on(),
+            "Add to Sidebar" => n > 0 && p.has_folder(),
             "Copy to Other Pane" | "Move to Other Pane" | "Send to Other Pane" => {
                 n > 0 && self.panes.len() == 2
             }
@@ -931,6 +940,9 @@ impl Browser {
             return;
         }
         if !self.allows(cmd, w, cx) {
+            if self.page.is_none() && self.panel.is_empty() {
+                self.refuse(cmd, cx);
+            }
             return;
         }
         if self.typing_in(w, cx).is_some()

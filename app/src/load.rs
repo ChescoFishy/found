@@ -11,15 +11,16 @@ fn tree(
     o: Options,
     hidden: listing::Hidden,
     expanded: &HashSet<PathBuf>,
+    stop: &archive::Stop,
 ) -> std::io::Result<Vec<Entry>> {
-    let rows = listing::list_with_hidden(root, hidden, o.order())?;
+    let rows = archive::list(root, hidden, o.order(), stop)?;
     if expanded.is_empty() {
         return Ok(rows);
     }
     let mut flat = Vec::with_capacity(rows.len());
     for r in rows {
-        let inside = (r.is_folder() && expanded.contains(&r.path))
-            .then(|| tree(&r.path, o, hidden, expanded).unwrap_or_default());
+        let inside = (expanded.contains(&r.path) && archive::leads_in(&r))
+            .then(|| tree(&r.path, o, hidden, expanded, stop).unwrap_or_default());
         flat.push(r);
         flat.extend(inside.into_iter().flatten())
     }
@@ -33,7 +34,7 @@ fn apply_sizes(
     open: &HashSet<PathBuf>,
 ) -> Option<(Arc<Vec<Entry>>, Index)> {
     let rows = if !open.is_empty() && o.order().by == SortBy::Size {
-        tree(root, o, hidden, open).ok()?
+        tree(root, o, hidden, open, &Default::default()).ok()?
     } else {
         let mut rows = base.to_vec();
         for e in &mut rows {
@@ -61,6 +62,9 @@ pub fn index(rows: &[Entry]) -> Index {
 }
 /// After a folder moved away: where it is now, or the nearest that is left.
 fn nearest(path: &Path) -> PathBuf {
+    if let Some(place) = archive::nearest(path) {
+        return place;
+    }
     path.ancestors()
         .find(|p| p.is_dir())
         .unwrap_or(Path::new("/"))
@@ -192,6 +196,7 @@ impl Pane {
         self.watch = None;
         self.after_watch = None;
         self.here_watch = None;
+        self.leash = None;
         // The next reading watches the earlier columns together.
         for level in &mut self.before {
             level.watch = None;
@@ -206,6 +211,8 @@ struct Reading {
     /// The folders of the columns before this one.
     above: Vec<(PathBuf, Arc<Vec<Entry>>)>,
     watch: Option<(Watch, platform::Cancellation)>,
+    /// The folder, or the archive it is in.
+    watched: PathBuf,
     /// Folders whose size is still to be added up.
     dirs: Vec<PathBuf>,
     /// Why there may be no rows at all.
@@ -270,15 +277,22 @@ impl Browser {
         let expanded = p.expanded.clone();
         let above: Vec<_> = p.before.iter().map(|l| l.path.clone()).collect();
         let (root, open) = (path.clone(), expanded.clone());
+        // The list of a large archive takes a while, and maybe nobody waits.
+        let leash = archive::Leash::default();
+        let stop = leash.stop();
+        p.leash = Some(leash);
         let task = cx.background_executor().spawn(async move {
+            // What is in an archive changes when the archive does.
+            let packed = archive::around(&path);
+            let watched = packed.clone().unwrap_or_else(|| path.clone());
             let around = expanded.iter().chain(&above).cloned();
-            let watch = Watch::new(&path, around).ok();
-            let rows = tree(&path, o, hidden, &expanded);
+            let watch = Watch::new(&watched, around).ok();
+            let rows = tree(&path, o, hidden, &expanded, &stop);
             // The columns that led here may have changed too.
             let above = above
                 .into_iter()
                 .map(|dir| {
-                    let rows = listing::list_with_hidden(&dir, hidden, o.order());
+                    let rows = archive::list(&dir, hidden, o.order(), &stop);
                     (dir, rows.map(Arc::new).unwrap_or_default())
                 })
                 .collect();
@@ -286,7 +300,8 @@ impl Browser {
             let show_sizes = sizes != FolderSizes::Off;
             let dirs = list
                 .iter()
-                .filter(|e| show_sizes && e.is_dir && !e.is_symlink)
+                // Those in an archive have theirs already.
+                .filter(|e| show_sizes && e.is_dir && !e.is_symlink && e.size.is_none())
                 .map(|e| e.path.clone())
                 .collect();
             let empty = rows.is_ok() && list.is_empty();
@@ -299,8 +314,10 @@ impl Browser {
                 },
                 index: index(list),
                 // A folder that can't be read is not watched either: each
-                // failed try could look like a change.
-                watch: watch.filter(|_| rows.is_ok()),
+                // failed try could look like a change. An archive only changes
+                // when someone writes it, perhaps to finish it.
+                watch: watch.filter(|_| rows.is_ok() || packed.is_some()),
+                watched,
                 rows: rows.map(Arc::new),
                 dirs,
             }
@@ -311,6 +328,7 @@ impl Browser {
                 index,
                 above,
                 watch,
+                watched,
                 dirs,
                 unseen,
             } = task.await;
@@ -340,7 +358,7 @@ impl Browser {
                         level.rows = rows
                     }
                 }
-                p.error = rows.as_ref().err().map(found_core::job::error_code);
+                p.error = rows.as_ref().err().map(archive::error_code);
                 p.show(rows.unwrap_or_default(), &index, cx);
                 let watch = watch.map(|(watch, stop)| {
                     p.watch = Some(stop);
@@ -414,7 +432,7 @@ impl Browser {
                 let this = this.clone();
                 cx.spawn(async move |cx| {
                     if let Ok(moved) = watch.wait().recv().await {
-                        follow(this, root, moved, ticket, cx).await
+                        follow(this, watched, moved, ticket, cx).await
                     }
                 })
                 .detach();
@@ -426,7 +444,7 @@ impl Browser {
     /// Open or close a folder in the list. Closing also closes those inside.
     pub fn expand(&mut self, i: usize, j: usize, cx: &mut Cx) {
         let p = &mut self.panes[i];
-        if let Some(e) = p.rows.get(j).filter(|e| e.is_folder())
+        if let Some(e) = p.rows.get(j).filter(|e| archive::leads_in(e))
             && p.query.is_empty()
         {
             if !p.expanded.insert(e.path.clone()) {
@@ -437,9 +455,10 @@ impl Browser {
     }
     pub fn free_space(&self, cx: &mut Cx) {
         let path = self.pane().path().to_owned();
-        let task = cx
-            .background_executor()
-            .spawn(async move { platform::free_space(&path) });
+        let task = cx.background_executor().spawn(async move {
+            // An archive is on a disk like any file.
+            platform::free_space(&archive::around(&path).unwrap_or(path))
+        });
         cx.spawn(async move |this, cx| {
             let free = task.await;
             this.update(cx, |app, cx| {

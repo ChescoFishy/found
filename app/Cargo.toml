@@ -33,6 +33,11 @@ url = "2"
 unicode-segmentation = "1"
 image = { version = "0.25", default-features = false }
 smallvec = "1"
+# What archives are packed with, all in Rust and none in C. Found reads the
+# lists of zip and tar itself, to be able to say where that stops.
+flate2 = "1"
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"] }
 
 [features]
 # Pictures of the app without a window; see scripts/snap.sh. Never in a release.

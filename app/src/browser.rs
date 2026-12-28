@@ -40,6 +40,8 @@ pub struct Picked {
     pub bytes: u64,
     /// The number of items of each sort that `bytes` leaves out or includes.
     pub folders: usize,
+    /// The same with archives, which open like one.
+    ways: usize,
     /// How many of them `bytes` leaves out, which are folders nobody measured.
     pub unmeasured: usize,
     /// At least one selected folder size is a lower-bound estimate.
@@ -74,6 +76,8 @@ pub struct Pane {
     pub opts: settings::Options,
     pub hidden: listing::Hidden,
     pub watch: Option<platform::Cancellation>,
+    /// Let go of when nobody waits for what is being read.
+    pub leash: Option<archive::Leash>,
     pub expanded: HashSet<PathBuf>,
     pub sizes: settings::FolderSizes,
     pub width: f32,
@@ -87,6 +91,7 @@ pub struct Pane {
     pub before: Vec<columns::Level>,
     pub after: Option<columns::Level>,
     pub after_watch: Option<platform::Cancellation>,
+    pub after_leash: Option<archive::Leash>,
     /// Of the one with the keyboard, if it was entered from another.
     pub here_watch: Option<platform::Cancellation>,
     pub across: ScrollHandle,
@@ -147,6 +152,14 @@ impl Pane {
         let mut rows = self.rows.iter();
         rows.any(|e| e.is_folder() && self.selected.contains(&e.path))
     }
+    /// The same for all that opens in here.
+    pub fn leads_on(&self) -> bool {
+        if self.picked.stamp == self.stamp() {
+            return self.picked.ways > 0;
+        }
+        let mut rows = self.rows.iter();
+        rows.any(|e| archive::leads_in(e) && self.selected.contains(&e.path))
+    }
     /// Whether all that is selected is in one folder. Results of a search and
     /// what is open in a list need not be.
     pub fn is_together(&self) -> bool {
@@ -172,6 +185,7 @@ impl Pane {
         let mut files = Vec::with_capacity(self.selected.len());
         for e in self.chosen() {
             p.folders += usize::from(e.is_folder());
+            p.ways += usize::from(archive::leads_in(e));
             // A folder's own size without what is in it would only mislead.
             match e.size.filter(|_| !e.is_dir || show_sizes) {
                 Some(size) => p.bytes += size,
@@ -486,6 +500,8 @@ impl Browser {
         if !cmd.is_empty() {
             if self.enabled(cmd) {
                 self.run(cmd, w, cx)
+            } else {
+                self.refuse(cmd, cx);
             }
             return;
         }

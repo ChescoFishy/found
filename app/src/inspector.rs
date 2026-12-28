@@ -10,9 +10,11 @@ use theme::look;
 use view::*;
 
 mod code;
+mod table;
 mod text;
+use table::Table;
 use text::Text;
-pub use text::{Start, start};
+pub use text::{Start, is_away, start};
 
 /// Holding an arrow key passes over files; only where it rests is read.
 const REST: std::time::Duration = std::time::Duration::from_millis(45);
@@ -36,6 +38,9 @@ pub struct Details {
     entries: Vec<Entry>,
     picture: Option<Picture>,
     text: Option<Arc<Text>>,
+    table: Option<Arc<Table>>,
+    /// The table of a database someone chose.
+    picked: Option<(PathBuf, String)>,
     /// The line of it to begin with, until it was drawn.
     aim: Cell<Option<usize>>,
     /// What a chosen folder has in it.
@@ -61,10 +66,13 @@ pub enum Place {
 #[derive(Default)]
 struct Read {
     text: Option<Text>,
+    table: Option<Table>,
     inside: Vec<Entry>,
     note: String,
     /// Reading it now would fetch it from elsewhere.
     away: bool,
+    /// Where a picture of it can be made from, if that is not where it is.
+    file: Option<PathBuf>,
     tags: Vec<String>,
     facts: Vec<(&'static str, String)>,
 }
@@ -74,30 +82,80 @@ fn read(
     hidden: listing::Hidden,
     order: Order,
     wanted: &[Needle],
+    picked: Option<&str>,
+    stop: &archive::Stop,
 ) -> Read {
-    let mut out = Read {
-        tags: platform::tags::read(path).unwrap_or_default(),
-        ..Default::default()
+    let mut out = Read::default();
+    let packed = archive::is_within(path);
+    if !packed {
+        out.tags = platform::tags::read(path).unwrap_or_default()
+    }
+    // Where something was looked for, the lines with it say more.
+    let table = || {
+        let plain = wanted.is_empty();
+        plain.then(|| table::read(path, picked, stop)).flatten()
     };
-    if folder {
-        if let Ok(inside) = listing::list_with_hidden(path, hidden, order) {
-            let folders = inside.iter().filter(|e| e.is_folder()).count();
-            let sorts = sorts(folders, inside.len() - folders);
-            out.facts.push(("Contents", sorts));
-            out.inside = inside
+    if folder || archive::is_file(path) {
+        match archive::peek(path, hidden, order, stop) {
+            Ok(inside) => {
+                let folders = inside.iter().filter(|e| e.is_folder()).count();
+                let sorts = sorts(folders, inside.len() - folders);
+                out.facts.push(("Contents", sorts));
+                out.inside = inside;
+                let facts = archive::facts(path, stop).unwrap_or_default();
+                if facts.cut {
+                    out.note = tr("Incomplete")
+                }
+                if facts.left > 0 {
+                    out.facts.push(("Left Out", locale::count(facts.left)))
+                }
+            }
+            Err(e) if !folder => {
+                let code = archive::error_code(&e);
+                out.away = code == archive::Trouble::Away.code();
+                out.note = operations::explain(code)
+            }
+            Err(_) => {}
+        }
+    } else if packed {
+        out.table = table();
+        if out.table.is_none() {
+            match text::read_packed(path, wanted, stop) {
+                Ok(text) => out.text = text,
+                Err(e) => out.note = operations::explain(archive::error_code(&e)),
+            }
+        }
+        if out.table.is_none() && out.text.is_none() && is_small_picture(path) {
+            let files = vec![path.to_owned()];
+            out.file = archive::bring_out(files, PICTURE, stop).0.pop();
+            if let Some([wide, high]) = out.file.as_deref().and_then(platform::dimensions) {
+                out.note = format!("{wide} × {high}")
+            }
         }
     } else {
         out.away = text::is_away(path);
         if out.away {
             out.note = tr("In iCloud")
         } else {
-            out.text = text::read(path, wanted);
-            if out.text.is_none()
+            out.table = table();
+            if out.table.is_none() {
+                out.text = text::read(path, wanted)
+            }
+            if out.table.is_none()
+                && out.text.is_none()
                 && let Some([wide, high]) = platform::dimensions(path)
             {
                 out.note = format!("{wide} × {high}")
             }
         }
+    }
+    if packed {
+        let facts = archive::facts(path, stop).unwrap_or_default();
+        out.facts
+            .extend(facts.original.map(|original| ("Original", original)));
+        out.facts
+            .extend(facts.mode.map(|mode| ("Permissions", letters(mode))));
+        return out;
     }
     if let Ok(original) = path.read_link() {
         out.facts.push(("Original", original.display().to_string()))
@@ -109,6 +167,17 @@ fn read(
             .push(("Permissions", format!("{owner} · {}", letters(m.mode()))))
     }
     out
+}
+/// How large a picture in an archive may be to be taken out only to show it.
+const PICTURE: u64 = 24 << 20;
+fn is_small_picture(path: &Path) -> bool {
+    const KINDS: [&str; 13] = [
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "tif", "tiff", "bmp", "ico", "icns",
+        "svg",
+    ];
+    let name = name(path);
+    let end = platform::extension(&name);
+    KINDS.iter().any(|kind| end.eq_ignore_ascii_case(kind))
 }
 /// 0o755 is "rwxr-xr-x".
 fn letters(mode: u32) -> String {
@@ -190,14 +259,16 @@ impl Browser {
             entries: chosen.iter().take(3).map(|e| (*e).clone()).collect(),
             ..Default::default()
         };
+        // What is in an archive was added up with its list.
+        let apart = |e: &&&Entry| e.is_dir && !archive::is_inside(&e.path);
         let files: u64 = chosen
             .iter()
-            .filter(|e| !e.is_dir)
+            .filter(|e| !apart(e))
             .filter_map(|e| e.size)
             .sum();
         let dirs: Vec<_> = chosen
             .iter()
-            .filter(|e| e.is_dir && !e.is_symlink)
+            .filter(|e| apart(e) && !e.is_symlink)
             .map(|e| e.path.clone())
             .collect();
         let date = |ms| platform::date(ms, dates).to_string();
@@ -209,7 +280,11 @@ impl Browser {
             [] => {
                 if let Some(path) = &here {
                     d.title = name(path);
-                    d.kind = tr("Folder");
+                    d.kind = tr(if archive::is_file(path) {
+                        "Archive"
+                    } else {
+                        "Folder"
+                    });
                     let folders = p.rows.iter().filter(|e| e.is_folder()).count();
                     let within = path.parent().map(paths::short).unwrap_or_default();
                     d.facts = vec![("Location", within)];
@@ -231,6 +306,11 @@ impl Browser {
                     ("Created", date(e.created)),
                     ("Last Opened", date(e.accessed)),
                 ];
+                if archive::is_inside(&e.path) {
+                    // It has never been anywhere else.
+                    d.facts
+                        .retain(|(fact, _)| !matches!(*fact, "Created" | "Last Opened"))
+                }
                 if e.opens > 0 {
                     d.facts.push(("Times Opened", e.opens.to_string()));
                 }
@@ -270,10 +350,12 @@ impl Browser {
         // Another version of the same: keep what is shown until it is replaced.
         if old.path == d.path && old.entries.len() == d.entries.len() {
             (d.picture, d.text) = (old.picture.take(), old.text.take());
+            d.table = old.table;
             (d.tags, d.inside) = (old.tags, old.inside);
             (d.note, d.scroll) = (old.note, old.scroll);
             d.settled = old.settled
         }
+        d.picked = old.picked;
         if let Some(gone) = old.picture {
             cx.defer(move |cx| cx.drop_image(gone.image, None))
         }
@@ -290,14 +372,25 @@ impl Browser {
             self.details[i] = d;
             return;
         };
+        let picked = d.picked.as_ref().filter(|(of, _)| *of == path);
+        let picked = picked.map(|(_, table)| table.clone());
+        let leash = archive::Leash::default();
         d.reading = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REST).await;
+            // It goes with this task, and the reading in an archive with it.
+            let stop = leash.stop();
             let from = path.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { read(&from, folder, hidden, order, &wanted) })
+                .spawn(async move {
+                    let picked = picked.as_deref();
+                    read(&from, folder, hidden, order, &wanted, picked, &stop)
+                })
                 .await;
-            let done = folder || found.away || found.text.is_some();
+            let told = found.text.is_some() || found.table.is_some() || !found.inside.is_empty();
+            let packed = archive::is_inside(&path) && found.file.is_none();
+            let done = folder || found.away || told || packed;
+            let path = found.file.unwrap_or(path);
             this.update(cx, |app, cx| {
                 let Some(d) = app.about(i, subject, place) else {
                     return;
@@ -308,6 +401,10 @@ impl Browser {
                     d.picture = None
                 } else {
                     d.text = None
+                }
+                d.table = found.table.map(Arc::new);
+                if d.table.is_some() {
+                    d.picture = None
                 }
                 d.inside = Arc::new(found.inside);
                 d.note = found.note;
@@ -563,6 +660,9 @@ impl Browser {
     fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
         let d = &self.details[i];
         let room = col().flex_1().min_h_0().w_full();
+        if let Some(table) = &d.table {
+            return room.child(self.table_view(i, table, place, width, cx));
+        }
         if let Some(text) = &d.text {
             return room.child(self.text_view(i, text, place, width, cx));
         }

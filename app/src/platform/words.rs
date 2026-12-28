@@ -47,6 +47,10 @@ fn formatters() -> [Retained<NSDateFormatter>; STYLES] {
 }
 /// `style`: 0 relative, 1 short, 2 long, 3 sortable, 4 the day alone.
 pub fn date(ms: i64, style: usize) -> SharedString {
+    // Not every archive says when something in it was changed.
+    if ms == i64::MIN {
+        return "–".into();
+    }
     let minute = ms.div_euclid(60_000);
     let day = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

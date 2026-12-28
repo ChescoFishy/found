@@ -13,6 +13,10 @@ pub struct Count {
 fn count(path: &Path, hidden: listing::Hidden) -> Option<usize> {
     // Looking into some folders makes macOS ask, and others are far away. A
     // number is not worth either.
+    if archive::is_within(path) {
+        // Its list was read already, or this folder would not be on show.
+        return archive::count(path, hidden);
+    }
     let near = platform::is_allowed(path)
         && found_core::sys::is_local_volume(path)
         && !found_core::sys::is_cloud_storage(path);

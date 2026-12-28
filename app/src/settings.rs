@@ -245,6 +245,8 @@ pub struct Settings {
     pub zoom: f32,
     pub dates: usize,
     pub hide_extensions: bool,
+    /// Opening an archive leaves it to the app for it, which unpacks it.
+    pub unpack_archives: bool,
     pub always_hidden: AlwaysHidden,
     pub sizes: bool,
     pub estimate_sizes: bool,
@@ -295,6 +297,7 @@ impl Default for Settings {
             zoom: 1.0,
             dates: 0,
             hide_extensions: false,
+            unpack_archives: false,
             always_hidden: AlwaysHidden::Off,
             sizes: false,
             estimate_sizes: false,
@@ -737,6 +740,7 @@ impl Browser {
     pub fn sync(&mut self, cx: &mut Cx) {
         let prev_epoch = self.settings.access_epoch;
         self.settings = cx.global::<Settings>().clone();
+        archive::set_entering(!self.settings.unpack_archives);
         let access_cleared = prev_epoch != self.settings.access_epoch;
         if self.page.is_some() {
             // No files are on show there, so there are none to read again.

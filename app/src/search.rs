@@ -244,8 +244,30 @@ async fn search(
     options: settings::Options,
     best: Option<Vec<String>>,
     hidden: listing::Hidden,
+    stop: archive::Stop,
     tx: async_channel::Sender<Snapshot>,
 ) {
+    if archive::around(&root).is_some() {
+        let mut all = vec![];
+        let send = |all: &[Entry], done| {
+            let mut rows = all.to_vec();
+            arrange(&mut rows, options, &root, &best);
+            let index = load::index(&rows);
+            let rows = Arc::new(rows);
+            tx.send_blocking(Snapshot { rows, index, done }).is_ok()
+        };
+        let mut last = std::time::Instant::now();
+        let _ = archive::search(&root, &text, hidden, &stop, |more| {
+            all.extend(more);
+            let wait = last.elapsed() < Duration::from_millis(80);
+            wait || {
+                last = std::time::Instant::now();
+                send(&all, false)
+            }
+        });
+        send(&all, true);
+        return;
+    }
     let engine = Search::start_with_hidden(&root, &text, hidden);
     let (notify, updates) = operations::notifier();
     engine.set_notifier(notify);
@@ -394,13 +416,19 @@ impl Browser {
         p.sizes = self.settings.folder_sizes();
         let options = p.opts;
         let hidden = p.hidden;
+        let leash = archive::Leash::default();
+        let stopped = leash.stop();
+        p.leash = Some(leash);
         let delay = cx.background_executor().timer(Duration::from_millis(45));
         p.search_task = Some(cx.spawn(async move |this, cx| {
             delay.await;
             let folder = root.clone();
             let watch = cx
                 .background_executor()
-                .spawn(async move { Watch::new(&folder, []).ok() })
+                .spawn(async move {
+                    let watched = archive::around(&folder).unwrap_or(folder);
+                    Watch::new(&watched, []).ok()
+                })
                 .await;
             if let Some((watch, stop)) = watch {
                 let known = this.update(cx, |app, _| {
@@ -420,7 +448,7 @@ impl Browser {
             let (tx, rx) = async_channel::bounded(1);
             let _worker = cx
                 .background_executor()
-                .spawn(search(root, query, options, best, hidden, tx));
+                .spawn(search(root, query, options, best, hidden, stopped, tx));
             while let Ok(Snapshot { rows, index, done }) = rx.recv().await {
                 let current = this.update(cx, |app, cx| {
                     let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) else {
@@ -1007,6 +1035,16 @@ async fn attend(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
         let state = this.update(cx, |app, cx| {
             let i = app.panes.iter().position(|p| p.ticket == ticket)?;
             let p = &mut app.panes[i];
+            if let Some(file) = archive::outermost(&p.search_root()) {
+                // Its list is another now, and quickly gone through.
+                if let Some(to) = moved.filter(|to| !load::in_trash(to)) {
+                    let rest = p.path().strip_prefix(&file).unwrap_or(Path::new(""));
+                    p.history.path = to.components().chain(rest.components()).collect();
+                    app.persist(cx)
+                }
+                app.refresh_search(i, cx);
+                return None;
+            }
             if let Some(path) = moved.filter(|path| !p.find.home && !load::in_trash(path)) {
                 p.history.path = path;
                 app.persist(cx);
