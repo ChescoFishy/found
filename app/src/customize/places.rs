@@ -571,7 +571,7 @@ impl Browser {
         })
         .detach()
     }
-    fn sidebar_header(&self, s: &Section, first: bool, cx: &mut Cx) -> Stateful<Div> {
+    fn sidebar_header(&self, s: &Section, first: bool, open: f32, cx: &mut Cx) -> Stateful<Div> {
         let id = s.id;
         let t = look();
         let side = &t.theme.side;
@@ -607,12 +607,8 @@ impl Browser {
                 div().flex_1().min_w_0().truncate().child(title)
             })
             .when(!naming, |d| {
-                let arrow = if s.collapsed {
-                    "chevron.right"
-                } else {
-                    "chevron.down"
-                };
-                d.child(symbol(arrow, 9., t.side_soft).when(!s.collapsed, |d| {
+                let arrow = div().child(theme::disclosure(open, t.side_soft));
+                d.child(arrow.when(open == 1., |d| {
                     d.invisible().group_hover("section", |s| s.visible())
                 }))
             });
@@ -663,32 +659,28 @@ impl Browser {
             if s.id == MOST_USED && places.is_empty() {
                 continue;
             }
-            list = list.child(self.sidebar_header(s, first, cx));
+            let open = theme::unfolding(("fold", s.id), !s.collapsed, w);
+            list = list.child(self.sidebar_header(s, first, open, cx));
             first = false;
-            let open = theme::opening(("fold", s.id), !s.collapsed, w);
             if open == 0. {
                 continue;
             }
-            let height = row_height * places.len() as f32 + if s.id == MOST_USED { 0. } else { 5. };
-            let mut group = col()
-                .id(("places", s.id))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .h(px(height * open))
-                .opacity(open)
-                .children(places.iter().map(|p| {
-                    self.sidebar_row(s.id, p, row_height, w, cx)
-                        .rounded(sidebar_corner())
-                        .highlight(
-                            rgba(0),
-                            if p.path == self.pane().base() {
-                                rgba(0)
-                            } else {
-                                t.hover
-                            },
-                            false,
-                        )
-                }));
+            let mut rows = Vec::with_capacity(places.len() + 1);
+            for p in &places {
+                let row = self
+                    .sidebar_row(s.id, p, row_height, w, cx)
+                    .rounded(sidebar_corner())
+                    .highlight(
+                        rgba(0),
+                        if p.path == self.pane().base() {
+                            rgba(0)
+                        } else {
+                            t.hover
+                        },
+                        false,
+                    );
+                rows.push((row_height, row.into_any_element()))
+            }
             if s.id != MOST_USED {
                 // Behind the last one there has to be a place to drop too.
                 let id = s.id;
@@ -709,9 +701,9 @@ impl Browser {
                             app.layout_edit(cx, |l| l.drop_at(&drag.0, &Selection::header(id)))
                         }
                     }));
-                group = group.child(self.pins(end, id, cx))
+                rows.push((5., self.pins(end, id, cx).into_any_element()))
             }
-            list = list.child(group);
+            list = list.child(theme::drawer(("places", s.id), open, rows));
         }
         col()
             .id("places")

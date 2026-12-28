@@ -165,7 +165,10 @@ impl<T: Interpolate> Tween<T> {
         value
     }
     fn draw(&mut self, target: T, ms: u64, w: &Window) -> T {
-        let value = self.sample(target, Instant::now(), ms, look().theme.curve);
+        self.draw_along(target, ms, look().theme.curve, w)
+    }
+    fn draw_along(&mut self, target: T, ms: u64, curve: [f32; 4], w: &Window) -> T {
+        let value = self.sample(target, Instant::now(), ms, curve);
         if value != target {
             w.request_animation_frame();
         }
@@ -179,17 +182,83 @@ pub fn opening(id: impl Into<ElementId>, open: bool, w: &mut Window) -> f32 {
     distance(id, f32::from(open), w)
 }
 pub fn distance(id: impl Into<ElementId>, target: f32, w: &mut Window) -> f32 {
-    let ms = if MOTION.get() == Motion::Full {
-        look().theme.standard
-    } else {
-        0
-    };
+    let theme = look().theme;
+    travel(id, target, theme.standard, theme.curve, w)
+}
+fn travel(id: impl Into<ElementId>, target: f32, ms: u64, curve: [f32; 4], w: &mut Window) -> f32 {
+    let ms = if moves() { ms } else { 0 };
     w.with_global_id(id.into(), |id, w| {
         w.with_element_state(id, |old: Option<Tween<f32>>, w| {
             let mut tween = old.unwrap_or_else(|| Tween::new(target, Instant::now()));
-            (tween.draw(target, ms, w), tween)
+            (tween.draw_along(target, ms, curve, w), tween)
         })
     })
+}
+
+/// Rows are to be followed with the eye. On the curve of a theme most of the
+/// way is over within two frames, so these set off more gently.
+const FOLD: [f32; 4] = [0.4, 0.1, 0.2, 1.];
+/// How far a group of rows is open, for `drawer` and `disclosure`.
+pub fn unfolding(id: impl Into<ElementId>, open: bool, w: &mut Window) -> f32 {
+    let ms = look().theme.standard * 4 / 3;
+    travel(id, f32::from(open), ms, FOLD, w)
+}
+/// How much is left to see of a row that slides under the heading. It is gone
+/// before the edge cuts through its name.
+fn emerged(top: f32, height: f32, hidden: f32) -> f32 {
+    (1. + (top - hidden) / (height * 0.6).max(1.)).clamp(0., 1.)
+}
+/// Rows, each with its height, that come out from under their heading and go
+/// back there, one after the other. What is below moves along with them.
+pub fn drawer(id: impl Into<ElementId>, open: f32, rows: Vec<(f32, AnyElement)>) -> Stateful<Div> {
+    let height: f32 = rows.iter().map(|(h, _)| h).sum();
+    let hidden = height * (1. - open);
+    let mut top = 0.;
+    let rows = rows.into_iter().map(|(h, row)| {
+        let part = emerged(top, h, hidden);
+        top += h;
+        div().flex_shrink_0().h(px(h)).opacity(part).child(row)
+    });
+    let rows: Vec<_> = rows.collect();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .overflow_hidden()
+        .h(px(height - hidden))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .relative()
+                .top(px(-hidden))
+                .h(px(height))
+                .children(rows),
+        )
+}
+/// The arrow of a group: to the right when closed, down when open, and it
+/// turns with the rows in between.
+pub fn disclosure(open: f32, color: Rgba) -> Canvas<()> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, w, _| {
+            let (sin, cos) = (open * std::f32::consts::FRAC_PI_2).sin_cos();
+            let middle = bounds.center();
+            let to = |x: f32, y: f32| middle + point(px(x * cos - y * sin), px(x * sin + y * cos));
+            let mut p = PathBuilder::stroke(px(1.3));
+            if let PathStyle::Stroke(line) = &mut p.style {
+                line.line_cap = LineCap::Round;
+                line.line_join = LineJoin::Round;
+            }
+            p.move_to(to(-1.7, -3.4));
+            p.line_to(to(1.7, 0.));
+            p.line_to(to(-1.7, 3.4));
+            if let Ok(path) = p.build() {
+                w.paint_path(path, color)
+            }
+        },
+    )
+    .size(px(10.))
+    .flex_shrink_0()
 }
 
 /// Keep hover local to the control so identically named buttons in different
@@ -280,6 +349,16 @@ fn reversing_continues_from_the_visible_position_and_stops() {
         assert_eq!(slide.sample(1., at(310), 0, theme.curve), 1.);
         assert_eq!(slide.sample(1., at(311), 200, theme.curve), 1.);
     }
+}
+#[::core::prelude::v1::test]
+fn rows_leave_from_the_top_and_stay_whole_when_open() {
+    let part = |n: usize, open: f32| emerged(n as f32 * 28., 28., 3. * 28. * (1. - open));
+    for n in 0..3 {
+        assert_eq!(part(n, 1.), 1.);
+        assert_eq!(part(n, 0.), 0.);
+    }
+    let half: Vec<_> = (0..3).map(|n| part(n, 0.5)).collect();
+    assert!(half[0] == 0. && half[1] > 0. && half[1] < 1. && half[2] == 1.);
 }
 #[::core::prelude::v1::test]
 fn transparent_highlights_keep_their_color() {
