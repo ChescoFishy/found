@@ -13,6 +13,7 @@ The [README](../README.md) is the short version of this page.
 ## Looking at files
 
 - Code and text to read beside the list, in the details (⌘I) or as the last column, with light coloring from the theme
+- Tables in the same place: the first 500 rows of a `.csv` or `.tsv`, of a `.json` with a list of flat objects, and of a SQLite database, with a menu to choose the table. Databases are only read, and nothing is ever written next to them. What an app has not yet moved from the `-wal` file into the database is not shown
 - Item counts or folder sizes in the list (View menu)
 - View, order, icon size and list columns for all folders in Settings (⌘,) or for one folder and those inside it (⌘J)
 - Icons that resize with a pinch, ⌘+ and ⌘−, or the slider
@@ -30,6 +31,17 @@ The [README](../README.md) is the short version of this page.
 - Copy the path of a file (⌥⌘C), or only its name, or the path from your home, the project or the other pane
 - New file (⌥⌘N), open in Terminal (⌥⌘T). Duplicate is ⌘U, not ⌘D as in Finder; any shortcut can be changed in Settings > Shortcuts
 - Gather files with ⇧⌘S or drop them on the Shelf toolbar icon. Its badge counts each folder once. Drag one item, or the handle in front to drag the whole shelf. Choose Copy, Move, or Ask Every Time in Settings > Files > Shelf. Hold Option while dragging to copy
+
+## Archives
+
+- A `.zip`, `.tar`, `.tar.gz`, `.tar.bz2` or `.tar.xz` opens like a folder with a double-click or ⌘↓, in every view, with tabs, the path, Back and Forward. So do their short names, such as `.tgz`, and `.jar`, `.war`, `.whl`, `.apk` and the like
+- Read code and text inside with ⌘I or in the last column, search with ⌘F, and press Space for Quick Look. Opening a file takes out just that one, to a private place that is emptied later, so changes to it are not kept
+- Take things out with ⌘C and ⌘V, F5 to the other pane, or by dragging them to a folder in Found. Extract Here and Extract To… (File menu, or a right click) take out what is chosen or everything. They show progress, ask about names that are taken and can be undone
+- Archives can only be read. What would change one is not offered, and the status bar says so
+- Names that lead out of the archive are left out and named afterward, and nothing that is there is written over. Files that need a password are listed but can't be opened
+- Open in Default App hands an archive to the app macOS has for it. To unpack on opening, as Finder does, turn off Settings > Files > Open archives like folders
+
+Dragging from an archive to another app does not work yet. Take the file out first.
 
 ## The window
 

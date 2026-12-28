@@ -146,6 +146,9 @@ task "copy out of an archive" $packed/orbit-0.4.0 select:notes.txt,src key:cmd-c
     wait:300 'expect:of 6' go:Documents/Travel wait:200 key:cmd-z wait:600 'expect:"Documents/Travel" of 0'
 task "from an archive to the other pane" $packed/orbit-0.4.0 key:shift-cmd-2 go:Documents/Travel wait:300 \
     key:tab select:README.md key:f5 wait:700 'expect:"Documents/Travel" of 1'
+task "dragged out of an archive, and nothing into it" Documents/Travel key:shift-cmd-2 go:$packed/orbit-0.4.0 \
+    wait:300 drag:800,218,300,400 wait:700 'expect:"Documents/Travel" of 1' drag:300,134,800,560 wait:500 \
+    'expect:"Documents/Travel" of 1' 'expect:"Public/orbit-0.4.0.zip/orbit-0.4.0" of 13'
 task "extract here and undo" Public select:orbit-0.4.0.zip "menu:Extract Here" wait:700 \
     'expect:of 9' 'expect:cursor "orbit-0.4.0"' key:cmd-z wait:600 'expect:of 8'
 task "extract a part beside the archive" $packed/orbit-0.4.0 select:docs "menu:Extract Here" wait:700 \

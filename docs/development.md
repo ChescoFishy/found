@@ -41,7 +41,14 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 | `intro/scenes.rs`, `intro/art.rs` | The four comparisons, and what they are drawn with |
 | `intro/look.rs`, `intro/portrait.rs` | The choice of a theme with its paint, and the window that shows it |
 | `intro/setup.rs` | The other setup pages |
+| `archive.rs` | Places in an archive as paths, such as `a.zip/src/main.rs`, and which archives are open |
+| `archive/tree.rs`, `zip.rs`, `tar.rs` | What an archive says is in it. Everything it says is checked and counted here, as anyone could have written it |
+| `archive/extract.rs`, `search.rs` | Taking things out, through a folder of its own that is moved into place by the engine, and finding them |
+| `inside.rs` | What the app does with places in an archive: extract, open, Quick Look, and what it refuses |
+| `inspector/table.rs`, `table/sqlite.rs` | Tables beside the list. SQLite is the one that comes with macOS |
 | `update.rs`, `update/sheet.rs` | The steps of an update, and what they look like |
+
+Found reads the lists in archives itself, so that it can check them. Unpacking is done by `flate2`, `bzip2` and `lzma-rust2`, all in Rust, and only the app needs them: the engine in `core/` still has no dependencies.
 
 With Reduce Motion on, or Animate changes off, each scene of the introduction shows its last picture.
 
