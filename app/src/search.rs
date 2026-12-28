@@ -353,6 +353,14 @@ impl Browser {
     }
     pub fn browse_projects(&mut self, w: &mut Window, cx: &mut Cx) {
         self.dismiss(w, cx);
+        let p = self.current();
+        if !p.find.projects {
+            // They are a place of their own to go back and forward to.
+            let seen = p.seen();
+            p.fold();
+            p.history.here = Some(seen);
+            p.history.visit_projects()
+        }
         self.search_in(String::new(), true, cx);
         self.run("Find", w, cx);
     }
@@ -410,6 +418,9 @@ impl Browser {
         let p = self.current();
         if !p.searching() {
             return;
+        }
+        if p.find.projects && p.history.can(false) {
+            return self.step_by(false, 1, cx);
         }
         p.query.clear();
         p.expanded.clear();

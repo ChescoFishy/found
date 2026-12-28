@@ -8,19 +8,13 @@ impl Browser {
         let accent = t.accent;
         let table = t.theme.chrome.table;
         let titles = std::iter::once((0, 0.)).chain(p.fields.iter().copied());
-        let compact = p.room() < COMPACT;
         let cells: Vec<_> = titles
             .map(|(field, width)| {
                 let sorted = p.sorted_by().is_some_and(|(by, _)| by == field);
                 let up = p.sorted_by().is_some_and(|(_, up)| up);
-                let ends = !table && (field == 3 || field == 6 || compact && field != 0);
-                let title = tr(match field {
-                    1 if compact => "Modified",
-                    field => settings::title(field),
-                });
+                let ends = !table && (field == 3 || field == 6);
+                let title = tr(settings::title(field));
                 let at = p.list_columns().iter().position(|c| c.field == field);
-                // The narrow list of a folder has one of its own making.
-                let at = at.filter(|_| !compact || p.find.projects);
                 row()
                     .id(("header", field))
                     .role(Role::ColumnHeader)
@@ -110,26 +104,14 @@ impl Browser {
                     })
             })
             .collect();
-        row()
-            .id("headers")
-            .h(px(30.))
+        let titles = row()
+            .relative()
+            .h_full()
             .flex_shrink_0()
+            .map(|d| if p.is_wide() { d.w(px(p.whole)) } else { d.w_full() })
             .pl(px(28.))
             .pr(px(14.))
-            .border_b_1()
-            .border_color(t.divider)
-            .text_size(px(theme::heading_size(t.theme.detail_size - 1.)))
-            .font_family(t.theme.family)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.ink)
-            .when(table, |d| {
-                d.h(px(28.))
-                    .pt(px(1.))
-                    .pl(px(49.))
-                    .pr(px(11.))
-                    .bg(t.toolbar_base())
-                    .text_size(px(theme::heading_size(11.)))
-            })
+            .when(table, |d| d.pt(px(1.)).pl(px(49.)).pr(px(11.)))
             .children(cells)
             .when(table, |d| {
                 d.child(
@@ -140,7 +122,27 @@ impl Browser {
                         .h(px(16.))
                         .bg(t.divider),
                 )
+            });
+        row()
+            .id("headers")
+            .h(px(30.))
+            .flex_shrink_0()
+            // The same as the list below, so that one takes the other along.
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&p.sideways)
+            .border_b_1()
+            .border_color(t.divider)
+            .text_size(px(theme::heading_size(t.theme.detail_size - 1.)))
+            .font_family(t.theme.family)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.ink)
+            .when(table, |d| {
+                d.h(px(28.))
+                    .bg(t.toolbar_base())
+                    .text_size(px(theme::heading_size(11.)))
             })
+            .child(titles)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |app, _, w, cx| {

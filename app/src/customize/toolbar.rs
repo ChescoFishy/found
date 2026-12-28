@@ -1057,8 +1057,15 @@ impl Browser {
         let mut m = Choices::default();
         let along = self.pane().history.along(forward).take(15);
         let along: Vec<_> = along.map(|p| p.as_path()).collect();
-        for (n, (name, inside)) in paths::told_apart(&along).into_iter().enumerate() {
-            m.add(paths::titled(name, inside), move |app, _, cx| {
+        let projects = self.pane().history.projects_along(forward);
+        let titles = paths::told_apart(&along).into_iter().zip(projects);
+        for (n, ((name, inside), projects)) in titles.enumerate() {
+            let title = if projects {
+                tr("Projects")
+            } else {
+                paths::titled(name, inside)
+            };
+            m.add(title, move |app, _, cx| {
                 app.step_by(forward, n + 1, cx)
             });
         }

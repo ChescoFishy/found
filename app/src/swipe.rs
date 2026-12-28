@@ -75,15 +75,19 @@ impl Swipe {
     }
 }
 impl Pane {
-    /// Whether a swipe back or forward has somewhere to go. Columns that can
-    /// still scroll that way do so first.
+    /// Whether a swipe back or forward has somewhere to go. What can still
+    /// scroll that way does so first.
     fn leads(&self) -> [bool; 2] {
-        let mut ends = [true; 2];
-        if self.opts.mode == 2 && self.shows_columns() {
-            let x = f32::from(self.across.offset().x);
-            let most = f32::from(self.across.max_offset().x);
-            ends = [x > -1., x < 1. - most]
-        }
+        let ends = match self.opts.mode {
+            1 if !self.rows.is_empty() => Some(&self.sideways),
+            2 if self.shows_columns() => Some(&self.across),
+            _ => None,
+        };
+        let ends = ends.map_or([true; 2], |scroll| {
+            let x = f32::from(scroll.offset().x);
+            let most = f32::from(scroll.max_offset().x);
+            [x > -1., x < 1. - most]
+        });
         [false, true].map(|way| ends[usize::from(way)] && self.history.can(way))
     }
 }

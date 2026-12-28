@@ -1,4 +1,4 @@
-//! The bar at the side of a list, which gpui leaves to each app.
+//! The bars at the sides of a list, which gpui leaves to each app.
 use super::*;
 
 impl Browser {
@@ -12,11 +12,85 @@ impl Browser {
     ) -> Div {
         // Or gpui scrolls it up and down when the fingers go to the side.
         list.style().restrict_scroll_to_axis = Some(true);
-        let t = look();
+        div()
+            .group("scrolled")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(list)
+            .children(self.bar(id, scroll, cx))
+    }
+    /// The files as a list, with columns that can go on to the side.
+    pub(super) fn scrolled_both(&self, i: usize, mut list: UniformList, cx: &mut Cx) -> Div {
+        list.style().restrict_scroll_to_axis = Some(true);
+        let p = &self.panes[i];
+        let inside = div()
+            .relative()
+            .h_full()
+            .flex_shrink_0()
+            .map(|d| if p.is_wide() { d.w(px(p.whole)) } else { d.w_full() })
+            .children(self.empty_stripes(p.rows.len()))
+            .child(list);
+        div()
+            .group("scrolled")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                row()
+                    .id(("sideways", i))
+                    .size_full()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&p.sideways)
+                    .child(inside),
+            )
+            .children(self.bar(("files-bar", i), &p.scroll, cx))
+            .children(self.bar_below(i, cx))
+    }
+    fn bar_below(&self, i: usize, cx: &mut Cx) -> Option<Stateful<Div>> {
+        let p = &self.panes[i];
+        if !p.is_wide() {
+            return None;
+        }
+        let (left, length) = p.thumb_below()?;
+        let held = matches!(&self.grab, Some(Grab::Sideways(n, _)) if *n == i);
+        Some(
+            div()
+                .id(("files-bar-below", i))
+                .absolute()
+                .bottom_0()
+                .left(px(left))
+                .w(px(length))
+                .h(px(12.))
+                .child(
+                    mark(held)
+                        .bottom(px(2.))
+                        .h(px(if held { 9. } else { 7. }))
+                        .w_full(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let edge = app.panes[i].sideways.bounds().left();
+                        let from = f32::from(e.position.x - edge) - left;
+                        app.grab = Some(Grab::Sideways(i, from));
+                        cx.notify()
+                    }),
+                ),
+        )
+    }
+    fn bar(
+        &self,
+        id: impl Into<ElementId>,
+        scroll: &UniformListScrollHandle,
+        cx: &mut Cx,
+    ) -> Option<Stateful<Div>> {
         let same = |other: &UniformListScrollHandle| std::rc::Rc::ptr_eq(&other.0, &scroll.0);
         let held = matches!(&self.grab, Some(Grab::Scroll(other, _)) if same(other));
         let handle = scroll.clone();
-        let thumb = thumb(scroll).map(|(top, length)| {
+        thumb(scroll).map(|(top, length)| {
             div()
                 .id(id)
                 .absolute()
@@ -25,16 +99,10 @@ impl Browser {
                 .h(px(length))
                 .w(px(12.))
                 .child(
-                    div()
-                        .absolute()
+                    mark(held)
                         .right(px(2.))
                         .w(px(if held { 9. } else { 7. }))
-                        .h_full()
-                        .rounded_full()
-                        .bg(if held { t.ink } else { t.faint })
-                        .when(!held, |d| {
-                            d.invisible().group_hover("scrolled", |s| s.visible())
-                        }),
+                        .h_full(),
                 )
                 .on_mouse_down(
                     MouseButton::Left,
@@ -46,14 +114,38 @@ impl Browser {
                         cx.notify()
                     }),
                 )
-        });
-        div()
-            .group("scrolled")
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .child(list)
-            .children(thumb)
+        })
+    }
+}
+/// What shows of a bar.
+fn mark(held: bool) -> Div {
+    let t = look();
+    div()
+        .absolute()
+        .rounded_full()
+        .bg(if held { t.ink } else { t.faint })
+        .when(!held, |d| {
+            d.invisible().group_hover("scrolled", |s| s.visible())
+        })
+}
+impl Pane {
+    /// The same as `thumb`, for the list as wide as all of its columns.
+    fn thumb_below(&self) -> Option<(f32, f32)> {
+        let shown = f32::from(self.sideways.bounds().size.width);
+        thumb_metrics(shown, self.whole, f32::from(self.sideways.offset().x))
+    }
+    /// The bar below was dragged from `from` in it to `x` in the window.
+    pub fn scroll_sideways(&self, x: Pixels, from: f32) {
+        let Some((_, length)) = self.thumb_below() else {
+            return;
+        };
+        let bounds = self.sideways.bounds();
+        let room = f32::from(bounds.size.width) - length - 4.;
+        if room > 0. {
+            let part = (f32::from(x - bounds.left()) - from - 2.) / room;
+            let x = -self.sideways.max_offset().x * part.clamp(0., 1.);
+            self.sideways.set_offset(point(x, px(0.)))
+        }
     }
 }
 /// Where the thumb of a list is and how long, or nothing if all of it shows.
@@ -63,13 +155,13 @@ fn thumb(scroll: &UniformListScrollHandle) -> Option<(f32, f32)> {
     let all = f32::from(state.last_item_size?.contents.height);
     thumb_metrics(shown, all, f32::from(state.base_handle.offset().y))
 }
-fn thumb_metrics(shown: f32, all: f32, offset_y: f32) -> Option<(f32, f32)> {
+fn thumb_metrics(shown: f32, all: f32, offset: f32) -> Option<(f32, f32)> {
     if all <= shown + 1. || shown <= 40. {
         return None;
     }
     let max_len = (shown - 6.).max(28.);
     let length = (shown * shown / all).clamp(28., max_len);
-    let part = (-offset_y / (all - shown)).clamp(0., 1.);
+    let part = (-offset / (all - shown)).clamp(0., 1.);
     Some((part * (shown - length - 4.) + 2., length))
 }
 pub fn scroll_to(scroll: &UniformListScrollHandle, y: Pixels, from: f32) {

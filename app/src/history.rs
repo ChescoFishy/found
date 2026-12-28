@@ -26,7 +26,14 @@ impl From<Stop> for PathBuf {
         stop.path
     }
 }
+impl Stop {
+    /// The list of projects, and not the folder it was opened over.
+    fn is_projects(&self) -> bool {
+        self.seen.as_ref().is_some_and(|s| s.projects)
+    }
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(from = "Saved")]
 pub struct History {
     pub path: PathBuf,
     back: Vec<Stop>,
@@ -34,6 +41,27 @@ pub struct History {
     /// How `path` looks, for a moment when no pane shows it.
     #[serde(skip)]
     pub here: Option<Arc<Seen>>,
+}
+#[derive(Deserialize)]
+struct Saved {
+    path: PathBuf,
+    #[serde(default)]
+    back: Vec<Stop>,
+    #[serde(default)]
+    forward: Vec<Stop>,
+}
+impl From<Saved> for History {
+    fn from(Saved { path, mut back, mut forward }: Saved) -> Self {
+        // The list of projects is saved as the folder below it, which is the
+        // stop beside it already. Going from one to the other would do nothing.
+        for stops in [&mut back, &mut forward] {
+            stops.dedup_by(|a, b| a.path == b.path);
+            if stops.last().is_some_and(|s| s.path == path) {
+                stops.pop();
+            }
+        }
+        Self { path, back, forward, here: None }
+    }
 }
 impl History {
     pub fn can(&self, forward: bool) -> bool {
@@ -43,6 +71,11 @@ impl History {
     pub fn along(&self, forward: bool) -> impl Iterator<Item = &PathBuf> {
         let stops = if forward { &self.forward } else { &self.back };
         stops.iter().rev().map(|s| &s.path)
+    }
+    /// Which of those are the list of projects.
+    pub fn projects_along(&self, forward: bool) -> impl Iterator<Item = bool> {
+        let stops = if forward { &self.forward } else { &self.back };
+        stops.iter().rev().map(Stop::is_projects)
     }
     pub fn at(path: PathBuf) -> Self {
         Self {
@@ -57,13 +90,21 @@ impl History {
         }
     }
     pub fn visit(&mut self, to: PathBuf) {
-        if to != self.path {
-            let stop = self.leave(to);
-            self.back.push(stop);
-            self.forward.clear();
-            if self.back.len() > MOST {
-                self.back.remove(0);
-            }
+        // Projects are listed over a folder, which can be the one to go to.
+        if to != self.path || self.here.as_ref().is_some_and(|s| s.projects) {
+            self.move_on(to)
+        }
+    }
+    /// The list of projects comes in over the folder on show.
+    pub fn visit_projects(&mut self) {
+        self.move_on(self.path.clone())
+    }
+    fn move_on(&mut self, to: PathBuf) {
+        let stop = self.leave(to);
+        self.back.push(stop);
+        self.forward.clear();
+        if self.back.len() > MOST {
+            self.back.remove(0);
         }
     }
     /// Whether the folder on show moved. How it looked is about old paths.
@@ -77,6 +118,13 @@ impl History {
         }
         for stops in [&mut self.back, &mut self.forward] {
             stops.retain_mut(|stop| {
+                if stop.is_projects() {
+                    // They are listed whatever happens to the folder below.
+                    if let Some(to) = moves.folder(&stop.path) {
+                        (stop.path, stop.seen) = (to, Some(Seen::projects()));
+                    }
+                    return true;
+                }
                 let path = shown(&stop.path, &stop.seen);
                 if let Some(to) = moves.place(path) {
                     (stop.path, stop.seen) = (to, None);
@@ -118,6 +166,7 @@ pub struct Seen {
     selected: HashSet<PathBuf>,
     cursor: Option<PathBuf>,
     top: Pixels,
+    side: Pixels,
     expanded: HashSet<PathBuf>,
     /// The columns before the last: folder, what leads on, how far down.
     columns: Vec<(PathBuf, PathBuf, Pixels)>,
@@ -144,6 +193,11 @@ fn scrolled_to(top: Pixels) -> UniformListScrollHandle {
     handle.set_offset(point(px(0.), top));
     scroll
 }
+impl Seen {
+    fn projects() -> Arc<Self> {
+        Arc::new(Self { projects: true, ..Default::default() })
+    }
+}
 impl Pane {
     pub fn seen(&self) -> Arc<Seen> {
         // Left again before it was back.
@@ -163,6 +217,7 @@ impl Pane {
             },
             cursor,
             top: top(&self.scroll),
+            side: self.sideways.offset().x,
             expanded: self.expanded.clone(),
             columns: self
                 .before
@@ -203,6 +258,7 @@ impl Pane {
         } else if mode == 1 && seen.mode == 1 {
             self.expanded = seen.expanded.clone()
         }
+        self.sideways.set_offset(point(seen.side, px(0.)));
         let revision = self.selected.revision;
         self.back = Some(Return { seen, revision })
     }
@@ -281,6 +337,41 @@ mod tests {
         assert_eq!(h.path, Path::new("/a"));
         assert_eq!(h.along(false).next().unwrap(), Path::new("/b/child"));
         assert_eq!(h.along(true).next().unwrap(), Path::new("/C"));
+    }
+    #[::core::prelude::v1::test]
+    fn projects_are_a_stop_like_any_folder() {
+        let mut h = at("/a");
+        h.visit_projects();
+        h.here = Some(Seen::projects());
+        // Even to open the folder they were listed over.
+        h.visit("/a".into());
+        assert_eq!(h.projects_along(false).collect::<Vec<_>>(), [true, false]);
+        assert!(h.step(false) && h.here.as_ref().unwrap().projects);
+        assert!(h.step(false) && h.here.is_none() && !h.can(false));
+        assert!(h.step(true) && h.here.as_ref().unwrap().projects);
+        // Nothing is left of the folder below, and they are still there.
+        h.step(false);
+        let gone = load::Moves::new(&vec![], vec!["/a".into()]);
+        assert!(h.follow(&gone));
+        assert!(h.step(true) && h.here.as_ref().unwrap().projects);
+        assert_eq!(h.path, Path::new("/"));
+    }
+    #[::core::prelude::v1::test]
+    fn projects_leave_no_empty_step_when_saved() {
+        let mut h = at("/a");
+        h.visit_projects();
+        h.here = Some(Seen::projects());
+        let again = |h: &History| -> History {
+            serde_json::from_str(&serde_json::to_string(h).unwrap()).unwrap()
+        };
+        assert!(!again(&h).can(false));
+        h.visit("/b".into());
+        let saved = again(&h);
+        assert_eq!(saved.along(false).collect::<Vec<_>>(), [Path::new("/a")]);
+        h.step(false);
+        h.step(false);
+        let saved = again(&h);
+        assert_eq!(saved.along(true).collect::<Vec<_>>(), [Path::new("/b")]);
     }
     #[::core::prelude::v1::test]
     fn it_is_saved_as_before() {
