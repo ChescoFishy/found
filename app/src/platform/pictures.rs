@@ -196,6 +196,21 @@ fn fitted(image: &NSImage, side: f32) -> Option<Picture> {
     )
 }
 
+/// What is in the file of a picture, drawn as it is. Reads the disk.
+pub fn image(path: &Path, side: f32) -> Option<Picture> {
+    // NSImage puts the letters in a drawing where they don't belong.
+    let drawn = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if let Some(picture) = drawn.then(|| thumbnail(path, side)).flatten() {
+        return Some(picture);
+    }
+    autoreleasepool(|_| {
+        let file = NSString::from_str(path.to_str()?);
+        let image = NSImage::initWithContentsOfFile(NSImage::alloc(), &file)?;
+        let picture = fitted(&image, side)?;
+        (!picture.is_empty()).then_some(picture)
+    })
+}
+
 /// What a theme may do with the icon of a folder.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Folder {

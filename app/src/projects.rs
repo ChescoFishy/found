@@ -3,6 +3,7 @@
 mod actions;
 pub mod clean;
 mod git;
+mod icon;
 mod ui;
 pub mod changed;
 use super::*;

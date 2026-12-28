@@ -412,6 +412,7 @@ impl Browser {
             return;
         }
         p.query.clear();
+        p.expanded.clear();
         p.stop();
         p.scroll = Default::default();
         let before = std::mem::take(&mut p.find).before;
@@ -446,6 +447,7 @@ impl Browser {
         p.find.texts.clear();
         p.find.changed = false;
         let projects = p.find.projects.then(|| self.projects.index.clone());
+        let open = p.expanded.clone();
         p.find.unasked = !p.find.projects && engine::Query::parse(&query, 0).is_empty();
         if p.find.projects {
             p.find.words = query.split_whitespace().map(fold).collect();
@@ -488,7 +490,9 @@ impl Browser {
             .changed
             .then(|| self.projects.index.changed().among());
         let sorted = p.find.sorted;
-        let delay = cx.background_executor().timer(Duration::from_millis(45));
+        // Projects are all at hand, and one that is opened should be so at once.
+        let pause = if projects.is_some() { 0 } else { 45 };
+        let delay = cx.background_executor().timer(Duration::from_millis(pause));
         p.search_task = Some(cx.spawn(async move |this, cx| {
             delay.await;
             // Project results follow the shared index, independent of the folder underneath.
@@ -520,10 +524,8 @@ impl Browser {
             let (tx, rx) = async_channel::bounded(1);
             let _worker = cx.background_executor().spawn(async move {
                 if let Some(projects) = projects {
-                    let mut rows = projects.entries(&query, &stopped);
-                    if sorted {
-                        listing::sort(&mut rows, options.order());
-                    }
+                    let order = sorted.then(|| options.order());
+                    let rows = projects.entries(&query, &open, order, &stopped);
                     let index = load::index(&rows);
                     let _ = tx
                         .send(Snapshot {
@@ -595,7 +597,8 @@ impl Browser {
     /// Another order needs no other search, nor another reading of the folder.
     pub fn resort(&mut self, i: usize, options: settings::Options, cx: &mut Cx) {
         let p = &self.panes[i];
-        if p.loading {
+        // Worktrees stay with their project in every order.
+        if p.loading || p.find.projects {
             return if !p.searching() {
                 self.load(i, cx)
             } else {
@@ -847,12 +850,18 @@ impl Browser {
     }
     /// The name of a result with what was looked for standing out, or nothing
     /// if this pane shows no results.
-    pub fn found_title(&self, i: usize, e: &Entry, chosen: bool) -> Option<StyledText> {
+    pub fn found_title(
+        &self,
+        i: usize,
+        e: &Entry,
+        nested: bool,
+        chosen: bool,
+    ) -> Option<StyledText> {
         let words = &self.panes[i].find.words;
         let text = if self.panes[i].find.projects {
             self.projects
                 .index
-                .project_title(&e.path, self.panes[i].room() < 340.)?
+                .project_title(&e.path, nested, self.panes[i].room() < 340.)?
         } else if words.is_empty() {
             return None;
         } else {

@@ -252,6 +252,20 @@ impl Browser {
         }
         framed(shown, previewed, side)
     }
+    /// A picture that is itself an icon, without paper around it. Nothing until
+    /// it is read, or if it can't be.
+    pub fn image_at(&mut self, path: &Path, side: f32, cx: &mut Cx) -> Option<Div> {
+        let size = drawn(side);
+        let key = key(("image", whole(path)), size);
+        let Some(known) = self.known(key) else {
+            let path = path.to_owned();
+            let read = move || Some((platform::image(&path, size)?, Folder::Own));
+            self.read_icon(key, read, false, cx);
+            return None;
+        };
+        let picture = known.picture.clone()?;
+        Some(framed(Some(picture), false, side).items_center())
+    }
     /// The icon of everything with this ending, or of folders for "/".
     fn shared(&mut self, kind: &str, size: f32, cx: &mut Cx) -> Option<Picture> {
         let key = key(("type", LowerExt(kind)), size);

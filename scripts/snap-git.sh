@@ -21,6 +21,12 @@ begin() {
     git remote add origin "$hub/$1.git"
     git fetch -q && git branch -q -u origin/main
 }
+mkdir -p "$HOME/Projects/lantern/assets"
+cat >"$HOME/Projects/lantern/assets/icon.svg" <<'END'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<rect width="64" height="64" rx="14" fill="#2f6f5e"/><circle cx="32" cy="32" r="14" fill="#f3e9c6"/>
+</svg>
+END
 begin lantern
 mkdir -p node_modules/vite && truncate -s 48000000 node_modules/vite/bundle.js
 printf 'KEY=1\n' >.env
@@ -51,3 +57,10 @@ mkdir -p src/trails && printf 'pub fn fade() {}\n' >src/trails/fade.rs
 printf 'pub struct Trail;\n' >src/trails/mod.rs
 git rm -q --cached notes.txt && rm notes.txt
 printf 'KEY=1\n' >.env
+# Worktrees elsewhere: one with work in it, one that was never pushed.
+git worktree add -q -b fix/gravity "$HOME/Worktrees/orbit/fix-gravity" main
+git worktree add -q -b docs "$HOME/Worktrees/orbit/docs" main
+cd "$HOME/Worktrees/orbit/fix-gravity"
+printf 'Falling is only slow.\n' >>README.md
+cd ../docs
+printf 'How to look at it.\n' >docs/look.md && save "How to look"

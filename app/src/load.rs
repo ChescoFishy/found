@@ -491,6 +491,17 @@ impl Browser {
     /// Open or close a folder in the list. Closing also closes those inside.
     pub fn expand(&mut self, i: usize, j: usize, cx: &mut Cx) {
         let p = &mut self.panes[i];
+        if p.find.projects {
+            let Some(e) = p.rows.get(j) else { return };
+            let row = self.projects.index.project_row(&e.path);
+            if row.is_some_and(|row| row.worktrees > 0) {
+                if !p.expanded.remove(&e.path) {
+                    p.expanded.insert(e.path.clone());
+                }
+                self.refresh_search(i, cx)
+            }
+            return;
+        }
         if let Some(e) = p.rows.get(j).filter(|e| archive::leads_in(e))
             && !p.searching()
         {

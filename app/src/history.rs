@@ -183,6 +183,9 @@ impl Pane {
             self.query = seen.query.clone();
             self.find = search::Find::again(seen.find, seen.under.clone());
             self.find.projects = seen.projects;
+            if seen.projects {
+                self.expanded = seen.expanded.clone()
+            }
             self.selected.clear();
         } else if mode == 2 && !seen.columns.is_empty() {
             let columns = seen.columns.iter().cloned();

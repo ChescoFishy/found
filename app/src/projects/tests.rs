@@ -38,6 +38,19 @@ pub(super) fn inspect(root: &Path) -> Repo {
 }
 
 #[::core::prelude::v1::test]
+fn lines_are_counted_since_the_last_commit() {
+    assert_eq!(git::lines(b"3\t1\ta.rs\0-\t-\tb.png\020\t0\tc d.rs\0"), (23, 1));
+    let f = Fixture::new();
+    let root = f.init();
+    fs::write(root.join("hello world"), "one\ntwo\n").unwrap();
+    git::stage(&root, &["hello world".into()], true).unwrap();
+    fs::write(root.join("hello world"), "one\ntwo\nthree\n").unwrap();
+    fs::write(root.join("new"), "not known to Git\n").unwrap();
+    let repo = inspect(&root);
+    let tree = &repo.trees[0];
+    assert_eq!((tree.changes.len(), tree.added, tree.removed), (2, 3, 1));
+}
+#[::core::prelude::v1::test]
 fn an_added_folder_is_a_project_or_has_some() {
     let f = Fixture::new();
     let root = f.init();
@@ -292,6 +305,11 @@ fn local_remote_supports_switch_commit_fetch_pull_and_non_forced_push() {
     run(&root, &["branch", "extra"]);
     run(&root, &["switch", "--", "extra"]);
     assert_eq!(inspect(&root).trees[0].branch, "extra");
+    run(&root, &["commit", "--allow-empty", "-m", "never pushed"]);
+    // Without anything from the remote there is nothing to compare it with.
+    assert_eq!(inspect(&root).trees[0].ahead, 0);
+    run(&root, &["fetch"]);
+    assert_eq!(inspect(&root).trees[0].ahead, 1);
     assert!(git::check_branch(&root, "main").is_err());
     git::check_branch(&root, "extra").unwrap();
     run(&root, &["switch", "--", "main"]);
@@ -413,8 +431,22 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
     );
     index.reindex();
     let stop = archive::Stop::default();
-    assert_eq!(index.entries("", &stop).len(), 2);
-    let entries = index.entries("LIBRARY tools feature", &stop);
+    let list = |index: &Index, query: &str, open: &[&PathBuf]| {
+        let open = open.iter().map(|p| p.to_path_buf()).collect();
+        index.entries(query, &open, None, &stop)
+    };
+    // A project is one row, with its worktrees below it once it is open.
+    let paths = |rows: &[Entry]| rows.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+    assert_eq!(paths(&list(&index, "", &[])), [root.clone()]);
+    let rows = list(&index, "", &[&root]);
+    assert_eq!(paths(&rows), [root.clone(), linked.clone()]);
+    let main = index.project_row(&root).unwrap();
+    assert!(!main.linked && main.worktrees == 1);
+    let row = index.project_row(&linked).unwrap();
+    assert!(row.linked && row.nested(&rows[..1], &index) && !row.nested(&[], &index));
+    let title = |nested| index.project_title(&linked, nested, false).unwrap();
+    assert_eq!([title(true), title(false)], ["linked tree", "Library  /  linked tree"]);
+    let entries = list(&index, "LIBRARY tools feature", &[]);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].path, linked);
     assert_eq!(entries[0].name, "linked tree");
@@ -422,5 +454,5 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
     Arc::make_mut(&mut index.prefs)
         .excluded
         .insert(repo.id.clone());
-    assert!(index.entries("", &stop).is_empty());
+    assert!(list(&index, "", &[]).is_empty());
 }

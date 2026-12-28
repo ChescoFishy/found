@@ -31,7 +31,7 @@ const BRANCH: usize = settings::LOCATION + 1;
 const CHANGES: usize = BRANCH + 1;
 
 /// Digits of one width, so that dates and sizes line up under each other.
-fn even_digits() -> FontFeatures {
+pub fn even_digits() -> FontFeatures {
     static EVEN: std::sync::LazyLock<FontFeatures> =
         std::sync::LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
     EVEN.clone()
@@ -81,12 +81,14 @@ impl Pane {
         let searching = self.searching();
         let mut left = room - 60. - 140.;
         if self.find.projects && room >= 340. {
-            let branch = (room * 0.24).clamp(110., 220.);
+            let branch = (room * 0.22).clamp(110., 200.);
             self.fields.push((BRANCH, branch));
             left -= branch;
             if left >= 115. {
-                self.fields.push((CHANGES, 104.));
-                left -= 104.;
+                // The lines that changed need more room than how many files.
+                let changes = if left >= 330. { 172. } else { 104. };
+                self.fields.push((CHANGES, changes));
+                left -= changes;
             }
         }
         // Hide Location before it would crowd out the name in a split pane.
@@ -321,7 +323,12 @@ impl Browser {
             _ => t.ink,
         };
         let cursor = self.is_cursor(i, n, j, chosen);
-        let depth = if list && !p.searching() {
+        let project = p.find.projects.then(|| self.projects.index.project_row(&e.path));
+        let project = project.flatten();
+        let index = &self.projects.index;
+        let depth = if project.as_ref().is_some_and(|row| row.nested(&rows[..j], index)) {
+            1
+        } else if list && !p.searching() {
             e.path
                 .strip_prefix(p.path())
                 .map_or(0, |path| path.components().count().saturating_sub(1))
@@ -331,8 +338,11 @@ impl Browser {
         let open = p.expanded.contains(&e.path);
         let folder = e.is_folder();
         // An archive opens in its place too, and is still a file.
-        let opens = archive::leads_in(e);
-        let nested = list && !p.searching();
+        let opens = match &project {
+            Some(row) => row.worktrees > 0,
+            None => archive::leads_in(e),
+        };
+        let nested = list && (!p.searching() || p.find.projects);
         let fields: smallvec::SmallVec<[(usize, f32); 8]> = if list {
             p.fields.iter().copied().collect()
         } else {
@@ -368,7 +378,10 @@ impl Browser {
         } else {
             t.soft
         };
-        let icon = self.picture(e, icon_size, cx);
+        let icon = match &project {
+            Some(row) => self.project_picture(row, e, icon_size, soft, cx),
+            None => self.picture(e, icon_size, cx),
+        };
         let surface = theme::over(t.list, t.window);
         let dots = self
             .dots(
@@ -377,6 +390,10 @@ impl Browser {
                 cx,
             )
             .map(|(d, _)| d);
+        let count = project.as_ref().and_then(|row| {
+            // Next to the title, as it is about what is inside.
+            self.worktree_count(i, j, row, open, soft, cx)
+        });
         let field = if renaming {
             div()
                 .flex_1()
@@ -390,17 +407,21 @@ impl Browser {
                 .gap(px(6.))
                 .child(
                     div()
-                        .flex_1()
+                        .map(|d| if count.is_some() { d.flex_initial() } else { d.flex_1() })
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_middle()
                         .child(
-                            self.found_title(i, e, shade == Shade::Chosen)
+                            self.found_title(i, e, depth > 0, shade == Shade::Chosen)
                                 .unwrap_or_else(|| self.title(i, e, shade)),
                         ),
                 )
-                .when(self.panes[i].find.projects && name_room > 310., |d| {
+                .children(count.map(|count| {
+                    let count = count.text_size(px(detail_size));
+                    row().flex_1().flex_shrink_0().child(count)
+                }))
+                .when(project.as_ref().is_some_and(|row| !row.linked) && name_room > 310., |d| {
                     d.children(self.projects.index.project_detail(&e.path).map(|detail| {
                         div()
                             .text_size(px(detail_size))
@@ -440,8 +461,7 @@ impl Browser {
             .child(field);
         let details = fields.into_iter().map(|(field, width)| {
             let text: SharedString = match field {
-                BRANCH => self.projects.index.project_branch(&e.path),
-                CHANGES => self.projects.index.project_status(&e.path),
+                BRANCH | CHANGES => "".into(),
                 1 if compact => platform::date(e.modified, 4),
                 1 => platform::date(e.modified, self.settings.dates),
                 2 => platform::date(e.created, self.settings.dates),
@@ -458,6 +478,14 @@ impl Browser {
                 _ => location(e, self.panes[i].path()).into(),
             };
             let ends = field == 3 || field == 6 || compact;
+            let content = match field {
+                BRANCH => self.branch_cell(&e.path, ends, soft),
+                CHANGES => {
+                    let chosen = (shade == Shade::Chosen).then_some(soft);
+                    self.changes_cell(&e.path, width, ends, chosen)
+                }
+                _ => text.into_any_element(),
+            };
             div()
                 .w(px(width))
                 .flex_shrink_0()
@@ -470,7 +498,7 @@ impl Browser {
                 .text_color(soft)
                 .font_features(even_digits())
                 .when(ends, |d| d.text_right())
-                .child(text)
+                .child(content)
         });
         let shape = |color: Rgba| theme::plate(mark, t.theme.list.gap, color, None, [false; 2]);
         let hover = t.hover;

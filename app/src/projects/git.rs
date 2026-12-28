@@ -170,8 +170,13 @@ pub struct Tree {
     pub missing: bool,
     pub bare: bool,
     pub detached: bool,
+    /// Commits that are only here, whether or not the branch follows another.
     pub ahead: usize,
     pub behind: usize,
+    follows: bool,
+    /// Lines in files Git knows, since the last commit.
+    pub added: usize,
+    pub removed: usize,
     pub changes: Vec<Change>,
     pub summary: SharedString,
     pub has_staged: bool,
@@ -369,6 +374,7 @@ pub(super) fn changes(tree: &mut Tree, raw: &[u8]) {
             if let Some((ahead, behind)) = text(ab).split_once(" -") {
                 tree.ahead = ahead.parse().unwrap_or_default();
                 tree.behind = behind.parse().unwrap_or_default();
+                tree.follows = true;
             }
             continue;
         }
@@ -444,8 +450,24 @@ pub(super) fn changes(tree: &mut Tree, raw: &[u8]) {
     }
 }
 
+/// Lines that came and went, from `git diff --numstat -z`. Those of a binary
+/// file are not counted.
+pub(super) fn lines(raw: &[u8]) -> (usize, usize) {
+    let mut sum = (0, 0);
+    for record in raw.split(|&b| b == 0) {
+        let mut parts = record.splitn(3, |&b| b == b'\t');
+        let mut number = || text(parts.next().unwrap_or_default()).parse::<usize>();
+        if let (Ok(added), Ok(removed)) = (number(), number()) {
+            sum.0 += added;
+            sum.1 += removed;
+        }
+    }
+    sum
+}
+
 pub struct Repo {
     pub id: PathBuf,
+    pub icon: Option<PathBuf>,
     pub trees: Vec<Tree>,
     pub branches: Vec<String>,
     pub remote: Option<String>,
@@ -456,6 +478,10 @@ pub struct Repo {
 impl Repo {
     pub fn root(&self) -> &Path {
         &self.trees[0].root
+    }
+    /// The folders one can go to. The first stands for the project.
+    pub fn checkouts(&self) -> impl Iterator<Item = &Tree> {
+        self.trees.iter().filter(|t| t.available())
     }
 }
 
@@ -495,6 +521,18 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
         }
         pending.push_back(tree);
     }
+    let count_lines = |tree: &mut Tree, careful: &Careful| {
+        if tree.changes.iter().all(|c| c.code == "??") {
+            return;
+        }
+        let mut cmd = careful.command(&tree.root);
+        cmd.args(["diff", "HEAD", "--numstat", "-z", "--no-renames"]);
+        cmd.args(["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"]);
+        // There is no last commit in a new repository.
+        if let Ok(raw) = output(&mut cmd) {
+            (tree.added, tree.removed) = lines(&raw)
+        }
+    };
     let inspect_tree = |tree: &mut Tree| {
         if tree.root != root && common(&tree.root).as_ref() != Ok(&id) {
             tree.error = Some(tr("Worktree registration changed"));
@@ -531,6 +569,17 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
         match status {
             Ok(data) => changes(tree, &data),
             Err(e) => tree.error = Some(e),
+        }
+        match &root_careful {
+            Ok(careful) if !careful.worktree_config || tree.root == root => {
+                count_lines(tree, careful)
+            }
+            Ok(_) => {
+                if let Ok(careful) = Careful::load(&tree.root, false) {
+                    count_lines(tree, &careful)
+                }
+            }
+            Err(_) => {}
         }
         tree.finish();
     };
@@ -572,6 +621,25 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
             last = last.max(when.parse().ok());
         }
     }
+    // A branch that was never pushed follows nothing, and Git then says nothing
+    // about its commits. Without any remote there is nowhere to push them.
+    let alone = |t: &Tree| t.available() && !t.follows && !t.head.bytes().all(|b| b == b'0');
+    if trees.iter().any(alone)
+        && output(command(root).args(["for-each-ref", "--count=1", "refs/remotes"]))
+            .is_ok_and(|refs| !refs.is_empty())
+    {
+        for tree in trees.iter_mut().filter(|t| alone(t)) {
+            let mut cmd = command(root);
+            cmd.args(["rev-list", "--count", &tree.head, "--not", "--remotes"]);
+            let count = output(&mut cmd).ok();
+            if let Some(n) = count.and_then(|raw| text(&raw).trim().parse().ok()) {
+                tree.ahead = n;
+                tree.finish()
+            }
+        }
+    }
+    let main = trees.iter().find(|t| t.available());
+    let icon = main.and_then(|t| icon::find(&t.root));
     let remote = output(command(root).args(["remote", "get-url", "origin"]))
         .ok()
         .and_then(|r| web_url(text(&r).trim()));
@@ -592,6 +660,7 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
     .map_or("", |(_, lang)| lang);
     Ok(Repo {
         id,
+        icon,
         trees,
         branches,
         remote,

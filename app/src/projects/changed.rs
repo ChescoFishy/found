@@ -700,6 +700,7 @@ mod tests {
         git::changes(&mut tree, &raw);
         let repo = Repo {
             id: "/repo/.git".into(),
+            icon: None,
             trees: vec![tree],
             branches: vec![],
             remote: None,

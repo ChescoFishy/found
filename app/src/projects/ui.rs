@@ -110,48 +110,160 @@ pub(super) fn activity(last: Option<u64>) -> String {
     }
 }
 
+/// The folder of a worktree is what it is called. Some tools name the folder
+/// after the project, and the one around it is what tells them apart.
+fn worktree_name(repo: &Repo, root: &Path) -> String {
+    let own = name(root);
+    match root.parent().map(name) {
+        Some(around) if own == name(repo.root()) && !around.is_empty() => around,
+        _ => own,
+    }
+}
+/// Large numbers in the room of small ones.
+fn brief(n: usize) -> String {
+    match n {
+        0..10_000 => n.to_string(),
+        _ => format!("{}k", n / 1000),
+    }
+}
+fn counted(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        tr(one)
+    } else {
+        trf(many, &[&n])
+    }
+}
+/// What Git has to say about a checkout, a line for each.
+fn told(tree: &Tree) -> Vec<String> {
+    let mut all = vec![];
+    if !tree.changes.is_empty() {
+        all.push(counted(
+            tree.changes.len(),
+            "1 uncommitted change",
+            "%d uncommitted changes",
+        ));
+        if tree.added + tree.removed > 0 {
+            all.push(trf("+%@ −%@ lines", &[&tree.added, &tree.removed]))
+        }
+    }
+    if tree.ahead > 0 {
+        all.push(counted(
+            tree.ahead,
+            "1 commit to push",
+            "%d commits to push",
+        ))
+    }
+    if tree.behind > 0 {
+        all.push(counted(
+            tree.behind,
+            "1 commit to pull",
+            "%d commits to pull",
+        ))
+    }
+    all
+}
+pub struct ProjectRow {
+    /// The folder that stands for the project.
+    pub main: PathBuf,
+    pub linked: bool,
+    pub icon: Option<PathBuf>,
+    /// Besides the main one.
+    pub worktrees: usize,
+}
+impl ProjectRow {
+    /// Whether it is shown below its project, given the rows before it.
+    pub fn nested(&self, before: &[Entry], index: &Index) -> bool {
+        let is_main = |e: &&Entry| index.project_row(&e.path).is_none_or(|row| !row.linked);
+        self.linked
+            && before
+                .iter()
+                .rev()
+                .find(is_main)
+                .is_some_and(|e| e.path == self.main)
+    }
+}
+const WORKTREES: &str = "square.stack.3d.up";
+
 impl Index {
     // Read real directory entries off the UI thread so all file commands
     // operate on the checkout path, even when a project has a display alias.
-    pub fn entries(&self, query: &str, stop: &archive::Stop) -> Vec<Entry> {
+    /// A row for each project, and below those that are open their worktrees.
+    /// What is looked for can also be a worktree, which then stands alone.
+    pub fn entries(
+        &self,
+        query: &str,
+        open: &HashSet<PathBuf>,
+        order: Option<listing::Order>,
+        stop: &archive::Stop,
+    ) -> Vec<Entry> {
         let query = query.to_lowercase();
         let words: Vec<_> = query.split_whitespace().collect();
         let mut rows = Vec::new();
+        let mut inside: HashMap<PathBuf, Vec<Entry>> = HashMap::new();
         for repo in self.listed() {
-            for tree in &repo.trees {
-                if stop.is_asked() {
-                    return rows;
+            let mut trees = repo.checkouts();
+            let Some(main) = trees.next() else { continue };
+            if stop.is_asked() {
+                return rows;
+            }
+            let fits = |tree: &Tree| matches_filter_words(&self.prefs, repo, tree, &words);
+            let read = |tree: &Tree| Entry::read(tree.root.clone());
+            if fits(main) {
+                rows.extend(read(main));
+                if open.contains(&main.root) {
+                    inside.insert(main.root.clone(), trees.filter_map(read).collect());
                 }
-                if tree.available()
-                    && matches_filter_words(&self.prefs, repo, tree, &words)
-                    && let Some(entry) = Entry::read(tree.root.clone())
-                {
-                    rows.push(entry);
-                }
+            } else {
+                rows.extend(trees.filter(|t| fits(t)).filter_map(read))
             }
         }
-        rows
+        if let Some(order) = order {
+            listing::sort(&mut rows, order);
+        }
+        let mut all = Vec::with_capacity(rows.len());
+        for row in rows {
+            let trees = inside.remove(&row.path);
+            all.push(row);
+            all.extend(trees.into_iter().flatten())
+        }
+        all
     }
-    pub fn project_title(&self, path: &Path, include_branch: bool) -> Option<String> {
+    /// What the row of a checkout is about.
+    pub fn project_row(&self, path: &Path) -> Option<ProjectRow> {
         let (repo, tree) = self.at(path)?;
-        let title = self.prefs.title(repo);
+        let main = repo.checkouts().next()?;
+        let linked = tree.root != main.root;
+        Some(ProjectRow {
+            main: main.root.clone(),
+            linked,
+            icon: repo.icon.clone().filter(|_| !linked),
+            worktrees: if linked {
+                0
+            } else {
+                repo.checkouts().count() - 1
+            },
+        })
+    }
+    /// The project alone, a worktree under its project, or one by itself.
+    pub fn project_title(&self, path: &Path, nested: bool, include_branch: bool) -> Option<String> {
+        let (repo, tree) = self.at(path)?;
+        let mut title = self.prefs.title(repo);
+        if repo
+            .checkouts()
+            .next()
+            .is_some_and(|main| main.root != tree.root)
+        {
+            let own = worktree_name(repo, &tree.root);
+            title = if nested {
+                own
+            } else {
+                format!("{title}  /  {own}")
+            }
+        }
         Some(if include_branch {
             format!("{title}  /  {}", tree.branch)
         } else {
             title
-        })
-    }
-    pub fn project_branch(&self, path: &Path) -> SharedString {
-        self.at(path)
-            .map_or_default(|(_, tree)| tree.branch.clone().into())
-    }
-    pub fn project_status(&self, path: &Path) -> SharedString {
-        self.at(path).map_or_default(|(_, tree)| {
-            if tree.summary.is_empty() {
-                tr("Clean").into()
-            } else {
-                tree.summary.clone()
-            }
         })
     }
     pub fn project_detail(&self, path: &Path) -> Option<String> {
@@ -181,13 +293,25 @@ impl Browser {
         } else {
             trf("%d projects", &[&index.listed_count])
         };
+        let quiet = index.scanning || index.issue.is_some() || !p.query.is_empty();
+        let sums = if quiet { vec![] } else { self.project_sums() };
         bar.child(
-            div()
+            row()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                // What does not fit whole is left out.
+                .h(px(20.))
+                .flex_wrap()
+                .gap_x(px(14.))
+                .overflow_hidden()
                 .text_color(t.soft)
-                .child(status),
+                .child(
+                    row()
+                        .h(px(20.))
+                        .max_w_full()
+                        .child(div().truncate().child(status)),
+                )
+                .children(sums),
         )
         .when(p.room() >= 520., |d| {
             d.child(button(tr("Add Project…"), "Add Project", cx).h(px(21.)))
@@ -205,6 +329,220 @@ impl Browser {
                 cx,
             ))
         })
+    }
+    /// All projects together.
+    fn project_sums(&self) -> Vec<Div> {
+        let t = look();
+        let (mut worktrees, mut branches, mut changes, mut ahead) = (0, 0, 0, 0);
+        for repo in self.projects.index.listed() {
+            branches += repo.branches.len();
+            worktrees += repo.checkouts().count().saturating_sub(1);
+            for tree in repo.checkouts() {
+                changes += tree.changes.len();
+                ahead += tree.ahead
+            }
+        }
+        let sum = |sign: AnyElement, text: String| {
+            row()
+                .h(px(20.))
+                .gap(px(4.))
+                .flex_shrink_0()
+                .child(sign)
+                .child(text)
+        };
+        let sign = |icon: &str| symbol(icon, 11., t.soft).into_any_element();
+        let dot = div()
+            .size(px(6.))
+            .rounded_full()
+            .bg(t.accent_text)
+            .into_any_element();
+        let up = div()
+            .text_color(t.accent_text)
+            .child("↑")
+            .into_any_element();
+        let mut all = vec![];
+        if worktrees > 0 {
+            let text = counted(worktrees, "1 worktree", "%d worktrees");
+            all.push(sum(sign(WORKTREES), text))
+        }
+        if branches > 0 {
+            let text = counted(branches, "1 branch", "%d branches");
+            all.push(sum(sign("arrow.triangle.branch"), text))
+        }
+        if changes > 0 {
+            all.push(sum(dot, trf("%d uncommitted", &[&changes])))
+        }
+        if ahead > 0 {
+            all.push(sum(up, trf("%d to push", &[&ahead])))
+        }
+        all
+    }
+    /// The picture of a project, or the sign of a worktree. Folders without
+    /// an icon of their own look as they always do.
+    pub fn project_picture(
+        &mut self,
+        row: &ProjectRow,
+        e: &Entry,
+        side: f32,
+        ink: Rgba,
+        cx: &mut Cx,
+    ) -> Div {
+        if row.linked {
+            return symbol(WORKTREES, side * 0.66, ink).size(px(side));
+        }
+        let icon = row
+            .icon
+            .as_ref()
+            .and_then(|icon| self.image_at(icon, side, cx));
+        icon.unwrap_or_else(|| self.picture(e, side, cx))
+    }
+    /// How many worktrees a project has, which also shows them.
+    pub fn worktree_count(
+        &self,
+        i: usize,
+        j: usize,
+        row_of: &ProjectRow,
+        open: bool,
+        ink: Rgba,
+        cx: &mut Cx,
+    ) -> Option<Stateful<Div>> {
+        let t = look();
+        let (repo, _) = self.projects.index.at(&row_of.main)?;
+        let n = row_of.worktrees;
+        if n == 0 {
+            return None;
+        }
+        // Closed, it still says that something in them is not finished.
+        let mut news = false;
+        let mut lines = vec![counted(n, "1 worktree", "%d worktrees")];
+        for tree in repo.checkouts().skip(1) {
+            let all = told(tree);
+            news |= !all.is_empty();
+            let name = worktree_name(repo, &tree.root);
+            let state = if all.is_empty() {
+                tr("Clean")
+            } else {
+                all.join(", ")
+            };
+            lines.push(format!("{name}  •  {state}"))
+        }
+        let ink = if news && !open && ink == t.soft {
+            t.accent_text
+        } else {
+            ink
+        };
+        let hover = t.hover;
+        Some(
+            row()
+                .id("worktrees")
+                .role(Role::Button)
+                .aria_label(lines[0].clone())
+                .aria_expanded(open)
+                .flex_shrink_0()
+                .h(px(18.))
+                .px(px(5.))
+                .gap(px(3.))
+                .rounded(theme::round(5.))
+                .text_color(ink)
+                .font_features(files::even_digits())
+                .hover(move |s| s.bg(hover))
+                .child(symbol(WORKTREES, 11., ink))
+                .child(n.to_string())
+                .tooltip(tip(lines.join("\n")))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, _, cx| {
+                        cx.stop_propagation();
+                        app.expand(i, j, cx)
+                    }),
+                ),
+        )
+    }
+    /// The branch of a checkout and, for a project, how many there are.
+    pub fn branch_cell(&self, path: &Path, ends: bool, ink: Rgba) -> AnyElement {
+        let Some((repo, tree)) = self.projects.index.at(path) else {
+            return div().into_any_element();
+        };
+        let main = repo.checkouts().next().is_some_and(|m| m.root == tree.root);
+        let n = repo.branches.len();
+        row()
+            .gap(px(6.))
+            .when(!ends, |d| d.pr(px(10.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(tree.branch.clone()),
+            )
+            .when(main && n > 0, |d| {
+                d.child(
+                    row()
+                        .id("branches")
+                        .flex_shrink_0()
+                        .gap(px(3.))
+                        .child(symbol("arrow.triangle.branch", 10., ink))
+                        .child(n.to_string())
+                        .tooltip(tip(counted(n, "1 branch", "%d branches"))),
+                )
+            })
+            .into_any_element()
+    }
+    /// Files that are not committed, the lines in them, and commits that are
+    /// only here or only there.
+    pub fn changes_cell(
+        &self,
+        path: &Path,
+        width: f32,
+        ends: bool,
+        chosen: Option<Rgba>,
+    ) -> AnyElement {
+        let t = look();
+        let Some((_, tree)) = self.projects.index.at(path) else {
+            return div().into_any_element();
+        };
+        let lines = told(tree);
+        if lines.is_empty() {
+            return div().child(tr("Clean")).into_any_element();
+        }
+        let part = |text: String, color: Rgba| {
+            div()
+                .flex_shrink_0()
+                .text_color(chosen.unwrap_or(color))
+                .child(text)
+        };
+        let files = tree.changes.len();
+        row()
+            .id("changes")
+            .when(ends, |d| d.justify_end())
+            .gap(px(6.))
+            .when(files > 0, |d| {
+                let dot = div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(chosen.unwrap_or(t.accent_text));
+                d.child(
+                    row()
+                        .flex_shrink_0()
+                        .gap(px(4.))
+                        .child(dot)
+                        .child(part(brief(files), t.ink)),
+                )
+            })
+            .when(width >= 150. && tree.added > 0, |d| {
+                d.child(part(format!("+{}", brief(tree.added)), t.accent_text))
+            })
+            .when(width >= 150. && tree.removed > 0, |d| {
+                d.child(part(format!("−{}", brief(tree.removed)), t.danger))
+            })
+            .when(tree.ahead > 0, |d| {
+                d.child(part(format!("↑{}", brief(tree.ahead)), t.ink))
+            })
+            .when(tree.behind > 0, |d| {
+                d.child(part(format!("↓{}", brief(tree.behind)), t.ink))
+            })
+            .tooltip(tip(lines.join("\n")))
+            .into_any_element()
     }
     pub fn add_project_choices(&self, m: &mut Choices) {
         m.commands(

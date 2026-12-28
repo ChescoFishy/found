@@ -591,7 +591,12 @@ impl Browser {
                     return self.expand(self.active, j, cx);
                 }
                 // From inside a folder that is open, out to the folder.
-                let above = e.path.parent();
+                let project = p.find.projects.then(|| self.projects.index.project_row(&e.path));
+                let project = project.flatten().filter(|row| row.linked);
+                let above = match &project {
+                    Some(row) => Some(row.main.as_path()),
+                    None => e.path.parent(),
+                };
                 match p.rows.iter().position(|r| Some(r.path.as_path()) == above) {
                     Some(i) if key == "left" => i,
                     _ => return,
