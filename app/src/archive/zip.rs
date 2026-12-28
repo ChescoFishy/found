@@ -2,7 +2,7 @@
 //! says is believed; the copy in front of each file is just stepped over.
 use super::{
     Stop, Trouble,
-    tree::{Data, Item, Kind, NO_DATE, Tree},
+    tree::{Data, Item, Kind, NO_DATE, PATH, Tree},
 };
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
@@ -15,8 +15,6 @@ pub struct Place {
     method: u16,
 }
 const END: usize = 22;
-/// A link says where it leads in its contents. A path is not longer than this.
-const PATH: u64 = 4096;
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
@@ -101,7 +99,8 @@ pub fn read(
     for id in links {
         stop.check()?;
         let node = &tree.nodes[id as usize];
-        let (Data::Zip(place), true) = (&node.data, node.size <= PATH) else {
+        // A link says where it leads in its contents.
+        let (Data::Zip(place), true) = (&node.data, node.size <= PATH as u64) else {
             continue;
         };
         let to = open(file, *place, node.size).and_then(|mut from| {
@@ -109,16 +108,12 @@ pub fn read(
             from.read_to_end(&mut to)?;
             Ok(to)
         });
-        let node = &mut tree.nodes[id as usize];
         match to {
-            Ok(to) => {
-                node.kind = Kind::Link(words(&to, true).into());
-                node.data = Data::None
-            }
+            Ok(to) => tree.link(id, words(&to, true))?,
             Err(e) if e.raw_os_error().is_some() => return Err(e),
-            Err(_) => node.data = Data::Bad(Trouble::Broken),
+            Err(_) => tree.nodes[id as usize].data = Data::Bad(Trouble::Broken),
         }
-        node.size = 0
+        tree.nodes[id as usize].size = 0
     }
     Ok(())
 }

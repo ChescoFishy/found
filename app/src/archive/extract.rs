@@ -84,11 +84,11 @@ struct Taking<'a> {
     state: &'a State,
     stop: &'a Stop,
     files: Vec<Want>,
-    /// With how many folders they are in, which is how far up they may lead.
+    /// With how many of the folders taken out they are in.
     links: Vec<(Want, usize)>,
     folders: Vec<(PathBuf, u32)>,
     /// What macOS noted about where the archive came from.
-    mark: Option<Vec<u8>>,
+    mark: io::Result<Option<Vec<u8>>>,
 }
 /// What some nodes take on the disk.
 fn room(archive: &Archive, wants: &[Want]) -> u64 {
@@ -108,8 +108,9 @@ pub fn fits(needed: u64, free: Option<u64>) -> bool {
     free.is_none_or(|free| needed.saturating_add(SPARE) <= free)
 }
 /// Where a link in an archive may lead: down from where it is, or first up and
-/// then down, but never above what is taken out with it. Going up again after
-/// going down could pass through another link and end anywhere.
+/// then down, but never out of what is taken out with it. The outermost folder
+/// is as far as it goes: next to that is what was there before. Going up again
+/// after going down could pass through another link and end anywhere.
 pub fn stays(to: &str, depth: usize) -> bool {
     if to.is_empty() || to.starts_with('/') || to.contains('\0') {
         return false;
@@ -123,7 +124,7 @@ pub fn stays(to: &str, depth: usize) -> bool {
             _ => down = true,
         }
     }
-    up <= depth
+    up < depth
 }
 /// Nothing that is there is ever opened, and no link is followed.
 fn create(to: &Path) -> io::Result<(File, PathBuf)> {
@@ -207,7 +208,9 @@ impl<'a> Taking<'a> {
     /// Says whether what is there now is what the archive has, apart from the
     /// files that are known to have failed.
     fn take(&mut self, wants: Vec<Want>) -> bool {
-        let file = match self.archive.reopen() {
+        let mark = self.mark.as_ref().map(drop);
+        let mark = mark.map_err(|e| io::Error::from_raw_os_error(error_code(e)));
+        let file = match mark.and_then(|()| self.archive.reopen()) {
             Ok(file) => file,
             Err(e) => {
                 wants.iter().for_each(|w| self.fail(&w.from, &e));
@@ -252,18 +255,21 @@ impl<'a> Taking<'a> {
         // From the inside out: writing into a folder changes its date.
         for (path, id) in std::mem::take(&mut self.folders).iter().rev() {
             let node = self.archive.node(*id);
-            if let Ok(folder) = File::open(path) {
-                self.finish(&folder, node, 0o755, 0o700)
+            let done = File::open(path).and_then(|f| self.finish(&f, node, 0o755, 0o700));
+            if let Err(e) = done {
+                self.fail(path, &e);
+                return false;
             }
         }
         true
     }
     /// The date and the permissions, without those that make a program run as
-    /// someone else or let others write.
-    fn finish(&self, file: &File, node: &Node, usual: u32, least: u32) {
-        if let Some(mark) = &self.mark {
+    /// someone else or let others write. Fails only if macOS would not know any
+    /// more that it was downloaded.
+    fn finish(&self, file: &File, node: &Node, usual: u32, least: u32) -> io::Result<()> {
+        if let Ok(Some(mark)) = &self.mark {
             // SAFETY: an open file, a name that ends in a zero and a live buffer.
-            unsafe {
+            let done = unsafe {
                 libc::fsetxattr(
                     file.as_raw_fd(),
                     QUARANTINE.as_ptr(),
@@ -271,7 +277,12 @@ impl<'a> Taking<'a> {
                     mark.len(),
                     0,
                     0,
-                );
+                )
+            };
+            let e = io::Error::last_os_error();
+            // Some disks have no room for marks, whoever writes them.
+            if done != 0 && e.raw_os_error() != Some(libc::ENOTSUP) {
+                return Err(e);
             }
         }
         let mode = if node.mode & 0o777 == 0 {
@@ -287,6 +298,7 @@ impl<'a> Taking<'a> {
                 let _ = file.set_modified(date);
             }
         }
+        Ok(())
     }
     fn begin(&self, want: &Want) {
         *self.state.current.lock().unwrap() = want.from.clone();
@@ -335,7 +347,11 @@ impl<'a> Taking<'a> {
             }
             return Ok(None);
         }
-        self.finish(&file, node, 0o644, 0o400);
+        if let Err(e) = self.finish(&file, node, 0o644, 0o400) {
+            let _ = fs::remove_file(&path);
+            self.fail(&want.from, &e);
+            return Ok(None);
+        }
         Ok(Some(path))
     }
     fn zip(&self, mut file: File, files: &[Want]) -> io::Result<()> {
@@ -394,9 +410,10 @@ impl<'a> Taking<'a> {
 const QUARANTINE: &std::ffi::CStr = c"com.apple.quarantine";
 /// Where the archive was downloaded from makes macOS ask before running what
 /// is in it. Taking it out must not lose that.
-fn quarantine(path: &Path) -> Option<Vec<u8>> {
-    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut mark = vec![0u8; 1024];
+fn quarantine(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // Far more than there ever is in one.
+    let mut mark = vec![0u8; 64 << 10];
     // SAFETY: two strings that end in a zero and as much room as is said.
     let n = unsafe {
         libc::getxattr(
@@ -408,8 +425,15 @@ fn quarantine(path: &Path) -> Option<Vec<u8>> {
             0,
         )
     };
-    mark.truncate(usize::try_from(n).ok()?);
-    Some(mark)
+    if let Ok(n) = usize::try_from(n) {
+        mark.truncate(n);
+        return Ok(Some(mark));
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ENOATTR | libc::ENOTSUP) => Ok(None),
+        _ => Err(e),
+    }
 }
 
 /// Do something in a job, which shows a card and can be stopped, and wait.
@@ -527,11 +551,9 @@ pub fn unpack_some(
         let find = |(from, to): (PathBuf, PathBuf)| {
             let spot = find(&from, stop).and_then(|spot| {
                 let mut spot = spot.ok_or_else(gone)?;
-                // Alone, a link that leads up to something else is of no use.
-                // What it stands for is.
-                if let Kind::Link(link) = &spot.archive.node(spot.node).kind
-                    && !stays(link, 0)
-                {
+                // Alone, a link leads to nothing, or to something of yours with
+                // that name. What it stands for is what was meant.
+                if let Kind::Link(_) = &spot.archive.node(spot.node).kind {
                     spot.node = spot.archive.behind(spot.node).ok_or(Trouble::Outside)?
                 }
                 Ok(spot)
@@ -615,33 +637,17 @@ pub fn unpack_all(
             out.errors.push((file.clone(), Trouble::Broken.words()))
         }
         let tops: Vec<_> = archive.tops().collect();
-        let want = |id: u32, at: &Path| {
-            let name = &*archive.node(id).name;
-            Want {
-                node: id,
-                from: file.join(name),
-                to: at.join(name),
-            }
-        };
-        if let [one] = tops[..] {
-            let want = want(one, &own);
-            let name = &*archive.node(one).name;
-            places.push((want.to.clone(), into.join(name), want.from.clone()));
-            loads.push((archive.clone(), vec![want]))
+        // The top itself is a folder as good as any other in there.
+        let (node, name, from) = if let [one] = tops[..] {
+            let name = archive.node(one).name.to_string();
+            (one, name.clone(), file.join(name))
         } else {
             let name = crate::name(&file);
-            let name = stem(&name).replace('/', ":");
-            let at = own.join(&name);
-            if let Err(e) =
-                private(&at).and_then(|()| fs::set_permissions(&at, Permissions::from_mode(0o755)))
-            {
-                out.fail_with(file, &e);
-                continue;
-            }
-            let wants = tops.iter().map(|id| want(*id, &at)).collect();
-            places.push((at, into.join(name), file.clone()));
-            loads.push((archive.clone(), wants))
-        }
+            (0, stem(&name).replace('/', ":"), file)
+        };
+        let to = own.join(&name);
+        places.push((to.clone(), into.join(name), from.clone()));
+        loads.push((archive.clone(), vec![Want { node, from, to }]))
     }
     deliver(loads, places, Conflict::KeepBoth, None, out, tx)
 }

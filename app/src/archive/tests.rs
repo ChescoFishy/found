@@ -350,6 +350,8 @@ fn links_never_lead_out_or_are_written_through() {
     let all = [
         link("all/etc", "/etc"),
         link("all/up", "../../secret"),
+        // Next to the folder it is in, which is where yours are.
+        link("all/beside", "../secret"),
         link("all/deep/ok", "../fine.txt"),
         link("all/round", "deep/../../../secret"),
         // A link, and then a file that would go through it.
@@ -365,7 +367,8 @@ fn links_never_lead_out_or_are_written_through() {
     assert_eq!(
         failed,
         [
-            ("etc".into(), &*outside),
+            ("beside".into(), &*outside),
+            ("etc".into(), &outside),
             ("round".into(), &outside),
             ("up".into(), &outside)
         ]
@@ -401,7 +404,8 @@ fn links_never_lead_out_or_are_written_through() {
     );
     assert_eq!(f.read("out/hard"), "real");
 
-    assert!(inner::stays("a/b", 0) && inner::stays("../a", 1) && inner::stays("./a", 0));
+    assert!(inner::stays("a/b", 1) && inner::stays("../a", 2) && inner::stays("./a", 1));
+    assert!(!inner::stays("../a", 1) && !inner::stays("a", 0));
     assert!(!inner::stays("..", 0) && !inner::stays("a/..", 5) && !inner::stays("/a", 5));
     assert!(!inner::stays("", 1));
 }
@@ -417,6 +421,20 @@ fn a_link_alone_gives_what_it_stands_for() {
     assert!(out.errors.is_empty());
     assert_eq!(f.read("out/tool"), "tool");
     assert!(!f.out().join("tool").is_symlink());
+    // Also when it would lead to something next to it, which may be yours.
+    let link = Zipped {
+        mode: 0o120777,
+        ..file("latest", "secret")
+    };
+    fs::write(f.out().join("secret"), "mine").unwrap();
+    let archive = f.write("b.zip", &zip(&[link.clone(), file("secret", "theirs")]));
+    let out = copy(vec![(archive.join("latest"), f.out().join("latest"))], None);
+    assert!(out.errors.is_empty());
+    assert_eq!(f.read("out/latest"), "theirs");
+    // With nothing in the archive to stand for, there is nothing to take out.
+    let archive = f.write("c.zip", &zip(&[link]));
+    let out = unpack(&archive, &f.out());
+    assert_eq!((out.errors.len(), out.made.len()), (1, 0));
 }
 #[::core::prelude::v1::test]
 fn of_two_with_one_name_the_later_counts() {
@@ -647,6 +665,23 @@ fn small_archives_that_become_huge_are_stopped() {
     let full = (0..).find_map(|n| tree.add(&format!("{long}{n}"), item()).err());
     assert_eq!(full, Some(Trouble::TooMany));
     assert!(tree.nodes.len() < 3000);
+    // Nor where links lead, even if each is only the same as another.
+    let mut tree = Tree::new();
+    let link = |len: usize| tree::Item {
+        kind: Kind::Link("x".repeat(len).into()),
+        ..item()
+    };
+    assert_eq!(tree.add("long", link(tree::PATH + 1)), Ok(None));
+    assert_eq!((tree.nodes.len(), tree.left), (1, 1));
+    // Once more under the same name takes the place of the first, but counts.
+    let same = (0..200_000).find_map(|_| tree.add("a", link(tree::PATH)).err());
+    assert_eq!(same, Some(Trouble::TooMany));
+    let mut tree = Tree::new();
+    let full = (0..).find_map(|n| tree.add(&format!("{n}"), link(tree::PATH)).err());
+    assert_eq!(full, Some(Trouble::TooMany));
+    assert!(tree.nodes.len() < 100_000);
+    let full = tree.link(1, "x".into());
+    assert_eq!(full, Err(Trouble::TooMany));
     // Nor can folders in folders.
     let mut tree = Tree::new();
     assert_eq!(tree.add(&"a/".repeat(5000), item()), Ok(None));
@@ -788,6 +823,17 @@ fn what_a_download_is_marked_with_goes_along() {
     // It runs, but not as someone else, and not everyone can change it.
     let mode = tool.metadata().unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o755);
+    // A folder made for loose files can pass for an app, so it has the mark too.
+    let archive = f.write(
+        "Foo.app.zip",
+        &zip(&[file("Contents/a", "a"), file("b", "b")]),
+    );
+    xattr(&["-w", "com.apple.quarantine", mark], &archive);
+    assert!(unpack(&archive, &f.out()).errors.is_empty());
+    for path in ["Foo.app", "Foo.app/Contents", "Foo.app/Contents/a"] {
+        let path = f.out().join(path);
+        assert_eq!(xattr(&["-p", "com.apple.quarantine"], &path).trim(), mark);
+    }
 }
 #[::core::prelude::v1::test]
 fn archives_in_archives_open_too_and_files_for_others_are_private() {

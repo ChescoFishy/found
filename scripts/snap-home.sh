@@ -157,3 +157,42 @@ cp -cpR "$home/Projects/orbit" "$home/Downloads/orbit-main"
     touch -r "$home/Projects/orbit/config.json" config.json
     touch -t 202610101200 CHANGELOG.md . ..
 )
+# Archives to go into and tables to read, in a folder nothing else looks at.
+(
+    cd "$home/Public"
+    # Without the notes macOS adds about each file.
+    export COPYFILE_DISABLE=1
+    mkdir made
+    cp -cpR "$home/Projects/orbit" made/orbit-0.4.0
+    rm made/orbit-0.4.0/{telemetry.csv,orbit-0.4.1.dmg,preview.jpg}
+    find made -exec touch -t 202611021200 {} +
+    (cd made && zip -qrX ../orbit-0.4.0.zip orbit-0.4.0)
+    tar -czf orbit-0.4.0.tar.gz -C made orbit-0.4.0
+    tar -cJf docs.tar.xz -C made/orbit-0.4.0 docs README.md
+    (cd made/orbit-0.4.0 && zip -qX -P orbit ../../secret.zip README.md config.json)
+    head -c 1800 orbit-0.4.0.tar.gz >"half a download.tar.gz"
+    rm -r made
+    {
+        echo 'name,kind,mass (kg),radius (km),moons,found by,first seen'
+        echo 'Mercury,planet,3.30e23,2439.7,0,,'
+        echo 'Venus,planet,4.87e24,6051.8,0,,'
+        echo 'Earth,planet,5.97e24,6371.0,1,,'
+        echo 'Mars,planet,6.42e23,3389.5,2,,'
+        echo 'Jupiter,planet,1.90e27,69911,95,,'
+        echo 'Saturn,planet,5.68e26,58232,146,,'
+        echo 'Uranus,planet,8.68e25,25362,28,"Herschel, William",1781-03-13'
+        echo 'Neptune,planet,1.02e26,24622,16,"Galle, Johann",1846-09-23'
+        echo 'Pluto,dwarf planet,1.30e22,1188.3,5,"Tombaugh, Clyde",1930-02-18'
+        echo 'Ceres,dwarf planet,9.38e20,469.7,0,"Piazzi, Giuseppe",1801-01-01'
+    } >bodies.csv
+    printf '[\n  {"id": 1, "name": "Voyager 1", "speed": 16.9, "alive": true},\n  {"id": 2, "name": "Pioneer 10", "speed": 11.9, "alive": false},\n  {"id": 3, "name": "New Horizons", "speed": 13.6, "alive": true}\n]\n' >probes.json
+    /usr/bin/sqlite3 orbit.sqlite >/dev/null <<'SQL'
+create table bodies (id integer primary key, name text not null, mass real, note text, picture blob);
+insert into bodies values (1,'Sun',1.989e30,null,x'00010203'),(2,'Earth',5.97e24,'home',null),(3,'Moon',7.35e22,'',null);
+create table runs (id integer primary key, started text, steps integer, seconds real);
+with recursive n(i) as (select 1 union all select i+1 from n where i<800)
+insert into runs select i, date('2026-01-01', i||' hours'), i*1000, i*0.37 from n;
+create view long_runs as select * from runs where seconds > 100;
+SQL
+    touch -t 202611031200 ./* .
+)

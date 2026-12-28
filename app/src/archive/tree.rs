@@ -10,8 +10,10 @@ use std::{
 /// More than this no archive has that someone wants to look through, and each
 /// takes about a hundred bytes while the archive is on show.
 pub const MOST: usize = 500_000;
-/// The same for all their names together.
+/// The same for all their names together, and where their links lead.
 const LETTERS: usize = 96 << 20;
+/// Where a link leads is a path, and no Mac follows a longer one.
+pub const PATH: usize = 1024;
 /// Folders inside folders. Paths on a Mac end long before.
 const DEEP: usize = 200;
 /// How many of those left out are kept by name.
@@ -105,8 +107,24 @@ impl Tree {
     pub fn leave_out(&mut self, name: &str, why: Trouble) {
         self.left += 1;
         if self.left_out.len() < TOLD {
-            self.left_out.push((name.to_owned(), why))
+            let name = name.chars().take(PATH).collect();
+            self.left_out.push((name, why))
         }
+    }
+    /// Notes how much more there is to remember, if there is room for it.
+    fn hold(&mut self, letters: usize) -> Result<(), Trouble> {
+        self.letters += letters;
+        if self.nodes.len() > MOST || self.letters > LETTERS {
+            return Err(Trouble::TooMany);
+        }
+        Ok(())
+    }
+    /// Turn an item into a link, for when it says so only in its bytes.
+    pub fn link(&mut self, id: u32, to: String) -> Result<(), Trouble> {
+        self.hold(to.len())?;
+        let node = &mut self.nodes[id as usize];
+        (node.kind, node.data) = (Kind::Link(to.into()), Data::None);
+        Ok(())
     }
     fn child(&self, up: u32, name: &str) -> Option<u32> {
         let key = (up, self.hasher.hash_one(name));
@@ -118,10 +136,7 @@ impl Tree {
         steps.iter().try_fold(0, |up, step| self.child(up, step))
     }
     fn put(&mut self, up: u32, name: &str, item: Item) -> Result<u32, Trouble> {
-        self.letters += name.len();
-        if self.nodes.len() > MOST || self.letters > LETTERS {
-            return Err(Trouble::TooMany);
-        }
+        self.hold(name.len())?;
         let id = self.nodes.len() as u32;
         self.known.insert((up, self.hasher.hash_one(name)), id);
         self.nodes[up as usize].inside.push(id);
@@ -151,6 +166,14 @@ impl Tree {
         let Some((last, above)) = steps.split_last() else {
             return Ok(None);
         };
+        // A few bytes can say "the same as that one" about a long one.
+        if let Kind::Link(to) = &item.kind {
+            if to.len() > PATH {
+                self.leave_out(name, Trouble::Unsupported);
+                return Ok(None);
+            }
+            self.hold(to.len())?
+        }
         let folder = || Item {
             kind: Kind::Folder,
             size: 0,
