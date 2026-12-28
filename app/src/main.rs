@@ -28,6 +28,8 @@ mod session;
 mod settings;
 #[cfg(feature = "snapshots")]
 mod snap;
+#[cfg(test)]
+mod svg_art;
 mod swipe;
 mod theme;
 mod update;

@@ -93,7 +93,7 @@ const PROMPT: Theme = Theme {
         tools: ToolStyle::Bare,
         heads: HeadStyle::Caps,
         corner: 0.,
-        folder: Some(prompt),
+        folder: Some("prompt"),
         sidebar_width: 182.,
         ..EDITOR.chrome
     },
@@ -136,27 +136,6 @@ const PROMPT: Theme = Theme {
     travel: 0.,
     ..EDITOR
 };
-
-/// A dark screen with a cursor on it. The cursor is as green as a chosen row,
-/// where it looks like a hole in the folder.
-fn prompt(dark: bool, small: bool) -> String {
-    let (body, cursor) = if dark {
-        (0x68706B, 0x7DE2AA)
-    } else {
-        (0x333A36, 0x4BD992)
-    };
-    // Whole points at the size of a row.
-    let block = if small {
-        "M18.75 43.75H43.75V75H18.75Z"
-    } else {
-        "M18 46H36V74H18Z"
-    };
-    let body =
-        format!(r##"<path fill="#{body:06x}" d="M6.25 87.5V12.5H37.5L50 25H93.75V87.5Z"/>"##);
-    // Light enough in the dark; by day it needs an edge on a chosen row.
-    let body = if dark { body } else { edged(0xFAFBFA, &body) };
-    format!(r##"{body}<path fill="#{cursor:06x}" d="{block}"/>"##)
-}
 
 const RELAY: Theme = Theme {
     name: "Relay",
@@ -221,7 +200,7 @@ const RELAY: Theme = Theme {
         tools: ToolStyle::Bare,
         heads: HeadStyle::Plain,
         corner: 4.,
-        folder: Some(relay),
+        folder: Some("relay"),
         sidebar_width: 186.,
         ..EDITOR.chrome
     },
@@ -264,20 +243,6 @@ const RELAY: Theme = Theme {
     travel: 8.,
     ..EDITOR
 };
-
-/// Echo the underline along the raised tab, even at list size.
-fn relay(dark: bool, _: bool) -> String {
-    let (back, front, tab) = if dark {
-        (0x607FA4, 0xA3BEDD, 0xFF91AC)
-    } else {
-        (0x354661, 0x506D8E, 0xB6264E)
-    };
-    format!(
-        r##"<path fill="#{tab:06x}" d="M5 33V18Q5 12 11 12H37L50 25V33Z"/>
-    <path fill="#{back:06x}" d="M5 25H89Q95 25 95 31V78H5Z"/>
-    <path fill="#{front:06x}" d="M5 36H95V81Q95 87 89 87H11Q5 87 5 81Z"/>"##
-    )
-}
 
 const SOLDER: Theme = Theme {
     name: "Solder",
@@ -342,7 +307,7 @@ const SOLDER: Theme = Theme {
         tools: ToolStyle::Outline,
         heads: HeadStyle::Plain,
         corner: 3.,
-        folder: Some(solder),
+        folder: Some("solder"),
         sidebar_width: 190.,
         ..EDITOR.chrome
     },
@@ -391,20 +356,6 @@ const SOLDER: Theme = Theme {
     travel: 5.,
     ..EDITOR
 };
-
-/// One clipped corner, like a circuit board.
-fn solder(dark: bool, small: bool) -> String {
-    let (ink, fill) = if dark {
-        (0xCADA86, 0x3A4427)
-    } else {
-        (0x52631D, 0xE2EAB6)
-    };
-    let width = if small { 7 } else { 3 };
-    format!(
-        r##"<path stroke="#{ink:06x}" stroke-width="{width}" fill="#{fill:06x}" d="M8 72V14H38L50 26H92V86H22Z"/>
-    <path fill="#{ink:06x}" d="M8 35V14H38L50 26H92V35Z"/>"##
-    )
-}
 
 const BIT: Theme = Theme {
     name: "Bit",
@@ -469,7 +420,7 @@ const BIT: Theme = Theme {
         tools: ToolStyle::Bare,
         heads: HeadStyle::Caps,
         corner: 0.,
-        folder: Some(bit),
+        folder: Some("bit"),
         sidebar_width: 176.,
         ..EDITOR.chrome
     },
@@ -515,16 +466,3 @@ const BIT: Theme = Theme {
     travel: 0.,
     ..EDITOR
 };
-
-/// The steps are one point each in a 16-point row icon.
-fn bit(dark: bool, _: bool) -> String {
-    let (back, front) = if dark {
-        (0xBEA7DE, 0xF1E6FF)
-    } else {
-        (0x261C3B, 0x49356A)
-    };
-    format!(
-        r##"<g transform="scale(6.25)"><path fill="#{back:06x}" d="M1 13V3H2V2H6V3H7V4H14V5H15V13Z"/>
-    <path fill="#{front:06x}" d="M1 6H15V13H14V14H2V13H1Z"/></g>"##
-    )
-}

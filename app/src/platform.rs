@@ -55,6 +55,7 @@ mod services;
 pub mod tags;
 pub mod timing;
 mod trackpad;
+pub mod vector;
 pub mod watch;
 mod words;
 pub use kinds::*;

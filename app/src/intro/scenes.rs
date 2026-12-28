@@ -155,8 +155,8 @@ impl Folders {
     pub fn show(&self) -> AnyElement {
         let place = div().size(px(self.side)).flex_shrink_0();
         match (theme::folder(&theme::look(), self.side), &self.native) {
-            (Some(art), _) => place.child(img(art).size_full()),
-            (None, Some(p)) => place.child(img(p.image.clone()).size_full()),
+            (Some(art), _) => place.child(platform::paint(art).size_full()),
+            (None, Some(p)) => place.child(platform::paint(p.image.clone()).size_full()),
             (None, None) => place,
         }
         .into_any_element()

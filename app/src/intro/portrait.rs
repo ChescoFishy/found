@@ -249,8 +249,8 @@ fn files(t: &Look, native: Option<&platform::Picture>) -> Div {
             let on = i == 1;
             let ink = if on { t.chosen } else { t.ink };
             let picture = match (dir, theme::folder(t, side), native) {
-                (true, Some(art), _) => img(art).size(px(side)).into_any_element(),
-                (true, None, Some(p)) => img(p.image.clone()).size(px(side)).into_any_element(),
+                (true, Some(art), _) => platform::paint(art).size(px(side)).into_any_element(),
+                (true, None, Some(p)) => platform::paint(p.image.clone()).size(px(side)).into_any_element(),
                 (true, None, None) => div().into_any_element(),
                 _ => page(side * 0.68, false).into_any_element(),
             };

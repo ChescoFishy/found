@@ -191,9 +191,9 @@ pub struct Chrome {
     /// How round tabs, tool groups and the search field are, in the styles that
     /// are not all round.
     pub corner: f32,
-    /// The theme's own folder for dark or not, and small or not: what goes into
-    /// an SVG of 100 by 100. Without it macOS's folders stay.
-    pub folder: Option<fn(bool, bool) -> String>,
+    /// Key of the theme's own compiled folder drawing (defined in `svg_art.rs`
+    /// and compiled at build time). Without it macOS's folders stay.
+    pub folder: Option<&'static str>,
     pub sidebar_width: f32,
     pub glass_tools: bool,
     pub large_places: bool,

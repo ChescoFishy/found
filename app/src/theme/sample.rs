@@ -233,9 +233,9 @@ fn files(t: &Look, height: f32, native: Option<&platform::Picture>) -> impl Iter
                 })
                 .when(chosen, |d| d.child(behind(t.chosen_fill(), Some(t.mark))))
                 .child(match (is_folder, folder(t, 11.), native) {
-                    (true, Some(art), _) => div().relative().child(img(art).size(px(11.))),
+                    (true, Some(art), _) => div().relative().child(platform::paint(art).size(px(11.))),
                     (true, None, Some(p)) => {
-                        div().relative().child(img(p.image.clone()).size(px(11.)))
+                        div().relative().child(platform::paint(p.image.clone()).size(px(11.)))
                     }
                     (true, None, None) => div().relative().size(px(11.)),
                     _ => div()

@@ -224,7 +224,7 @@ impl Browser {
                 .relative()
                 .size(px(side))
                 .flex_shrink_0()
-                .child(img(art).size_full())
+                .child(platform::paint(art).size_full())
                 .when(folder == Folder::Locked, |d| d.child(lock(side)));
         }
         if shown.is_none() {
@@ -270,7 +270,7 @@ impl Browser {
             Some(art) => div()
                 .size(px(side))
                 .flex_shrink_0()
-                .child(img(art).size_full()),
+                .child(platform::paint(art).size_full()),
             None => framed(shown, false, side),
         }
     }
@@ -286,7 +286,7 @@ fn framed(shown: Option<Picture>, previewed: bool, side: f32) -> Div {
         .items_end();
     let Some(p) = shown else { return place };
     let scale = side / p.width.max(p.height);
-    let image = img(p.image.clone())
+    let image = platform::paint(p.image.clone())
         .w(px(p.width * scale))
         .h(px(p.height * scale))
         .flex_shrink_0();

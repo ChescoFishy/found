@@ -1,13 +1,13 @@
 [package]
 name = "found-gpui"
-version = "0.3.0"
+version = "0.3.5"
 edition = "2024"
 [dependencies]
 core-graphics = "0.24"
 core-foundation = "0.10"
 raw-window-handle = "0.6"
-gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 found-core = { path = "../core" }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
@@ -34,6 +34,9 @@ unicode-segmentation = "1"
 image = { version = "0.25", default-features = false }
 smallvec = "1"
 
+[build-dependencies]
+usvg = { version = "0.49", default-features = false }
+
 [features]
 # Pictures of the app without a window; see scripts/snap.sh. Never in a release.
 snapshots = ["gpui/test-support", "gpui_platform/test-support", "image/png"]
@@ -55,8 +58,14 @@ opt-level = 1
 opt-level = 2
 
 [profile.release]
-opt-level = 2
-codegen-units = 64
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+# Keep the file engine at full speed; it is ~80 KB and does all listing/search/sizing.
+[profile.release.package.found-core]
+opt-level = 3
 
 [lints.clippy]
 # Colors are written 0xRRGGBB_AA.

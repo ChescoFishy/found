@@ -298,22 +298,15 @@ impl Emblem {
     }
 }
 
-fn drawing(svg: &str) -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Svg, svg.as_bytes().to_vec()))
-}
 /// A file standing still, `wide` points across.
-pub fn page(wide: f32, chosen: bool) -> Img {
-    static PAGES: LazyLock<[Arc<Image>; 2]> = LazyLock::new(|| {
-        [("e9eaf0", "b4b5c2", "ffffff"), ("ff8f5c", "f0371f", "ffc4a6")].map(|(top, end, fold)| {
-            drawing(&format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="264" height="344" viewBox="0 0 330 430">
-                <linearGradient id="g" x2="0" y2="1"><stop stop-color="#{top}"/><stop offset="1" stop-color="#{end}"/></linearGradient>
-                <path fill="url(#g)" d="M34 0H204L330 126V396A34 34 0 0 1 296 430H34A34 34 0 0 1 0 396V34A34 34 0 0 1 34 0Z"/>
-                <path fill="#{fold}" d="M204 0L330 126H238A34 34 0 0 1 204 92Z"/></svg>"##
-            ))
-        })
+pub fn page(wide: f32, chosen: bool) -> Canvas<()> {
+    static PAGES: LazyLock<[Arc<RenderImage>; 2]> = LazyLock::new(|| {
+        [
+            platform::vector::named("intro_page_0", 264, 344),
+            platform::vector::named("intro_page_1", 264, 344),
+        ]
     });
-    img(PAGES[usize::from(chosen)].clone())
+    platform::paint(PAGES[usize::from(chosen)].clone())
         .w(px(wide))
         .h(px(wide * 430. / 330.))
         .flex_shrink_0()
@@ -325,13 +318,9 @@ pub fn page_at(x: f32, y: f32, wide: f32, chosen: bool) -> Div {
 }
 /// The arrow of the mouse, by its tip.
 pub fn pointer(x: f32, y: f32) -> Div {
-    static ARROW: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        drawing(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="88" height="120" viewBox="0 0 22 30">
-            <path fill="#111" stroke="#fff" stroke-width="1.8" stroke-linejoin="round" d="M2 2V22.5L6.8 18L10 26L13.6 24.5L10.4 16.8H17Z"/></svg>"##,
-        )
-    });
-    at(x - 1.5, y - 1.5, 17., 23.).child(img(ARROW.clone()).size_full())
+    static ARROW: LazyLock<Arc<RenderImage>> =
+        LazyLock::new(|| platform::vector::named("intro_arrow", 88, 120));
+    at(x - 1.5, y - 1.5, 17., 23.).child(platform::paint(ARROW.clone()).size_full())
 }
 const KEY: f32 = 46.;
 /// The keys of a shortcut next to each other, around `x`. All go down together.

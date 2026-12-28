@@ -46,12 +46,27 @@ impl Picture {
             is_page: false,
         }
     }
-    pub fn show(&self) -> Img {
-        img(self.image.clone())
+    pub fn show(&self) -> Canvas<()> {
+        paint(self.image.clone())
             .w(px(self.width))
             .h(px(self.height))
             .flex_shrink_0()
     }
+}
+
+/// Draw ready pixels directly through `Window::paint_image` without pulling in
+/// gpui's `img()` loader (which links every image format decoder and `resvg`).
+pub fn paint(image: Arc<RenderImage>) -> Canvas<()> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, w, _| {
+            if image.frame_count() == 0 {
+                return;
+            }
+            let new_bounds = ObjectFit::Contain.get_bounds(bounds, image.size(0));
+            let _ = w.paint_image(bounds, new_bounds, Corners::default(), image, 0, false);
+        },
+    )
 }
 
 /// White or clear, as far as anybody can tell, but for two dots at the edge.

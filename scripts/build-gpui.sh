@@ -6,7 +6,7 @@ if [[ "${1:-}" == --debug ]]; then profile=dev; shift; fi
 if [[ $profile == release ]]; then
     # The compiler writes the paths of the sources into the app, and those have
     # the name of whoever builds it.
-    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=found --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$HOME=home"
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=found --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$HOME=home -C link-arg=-Wl,-dead_strip_dylibs"
 fi
 (cd app && cargo build --locked --profile "$profile")
 # Elsewhere for the disk image, so an app that is open keeps its files.

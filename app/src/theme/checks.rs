@@ -157,7 +157,10 @@ fn new_themes_are_as_they_were_painted() {
             ] {
                 assert_eq!(rgba(painted), seen, "{} {} {what}", theme.name, t.dark);
             }
-            let folder = theme.chrome.folder.map(|f| f(t.dark, false));
+            let folder = theme
+                .chrome
+                .folder
+                .and_then(|k| crate::svg_art::folder_shape(k, t.dark, false));
             let colors = [
                 c.window,
                 c.sidebar,
@@ -201,9 +204,10 @@ fn folders_are_whole_and_inside_their_square() {
     for (id, theme) in all().enumerate() {
         for t in shown(id).filter(|t| !t.contrast) {
             for small in [false, true] {
-                let Some(shape) = folders::shape(&t, small) else {
+                let Some(key) = folders::key(&t) else {
                     continue;
                 };
+                let shape = crate::svg_art::folder_shape(key, t.dark, small).unwrap();
                 let svg = format!(
                     r#"<svg xmlns="http://www.w3.org/2000/svg" width="{SIDE}" height="{SIDE}" viewBox="-{ROOM} -{ROOM} {SIDE} {SIDE}">{shape}</svg>"#
                 );
@@ -225,6 +229,32 @@ fn folders_are_whole_and_inside_their_square() {
                 }
                 let part = filled as f32 / (100 * scale * 100 * scale) as f32;
                 assert!((0.08..0.9).contains(&part), "{what} covers {part}");
+                // Also verify the build-time compiled vector matches resvg on the 100x100 square.
+                let ref_svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50" viewBox="0 0 100 100">{shape}</svg>"#
+                );
+                let ref_parsed = renderer.parse_svg(ref_svg.as_bytes()).unwrap();
+                let ref_pic = renderer.render_parsed(&ref_parsed, 1.).unwrap();
+                let px = ref_pic.size(0).width.0 as u32;
+                let actual = platform::vector::folder(key, t.dark, small, px).unwrap();
+                let eb = ref_pic.as_bytes(0).unwrap();
+                let ab = actual.as_bytes(0).unwrap();
+                assert_eq!(eb.len(), ab.len(), "{what}: size mismatch");
+                let mut sum_err = 0.0_f64;
+                for (ep, ap) in eb.as_chunks::<4>().0.iter().zip(ab.as_chunks::<4>().0) {
+                    let ea = f64::from(ep[3]) / 255.;
+                    let aa = f64::from(ap[3]) / 255.;
+                    let diff = (f64::from(ep[0]) * ea - f64::from(ap[0]) * aa).abs()
+                        + (f64::from(ep[1]) * ea - f64::from(ap[1]) * aa).abs()
+                        + (f64::from(ep[2]) * ea - f64::from(ap[2]) * aa).abs()
+                        + (f64::from(ep[3]) - f64::from(ap[3])).abs();
+                    sum_err += diff / (4. * 255.);
+                }
+                let mean_err = sum_err / (eb.len() / 4) as f64;
+                assert!(
+                    mean_err < 0.012,
+                    "{what}: compiled vector differs from resvg by {mean_err:.4}"
+                );
             }
         }
     }
@@ -235,7 +265,8 @@ fn folders_are_seen_on_every_row() {
     for (_, theme) in new_ones() {
         for (dark, c) in [false, true].into_iter().zip(&theme.colors) {
             for small in [false, true] {
-                let shape = theme.chrome.folder.unwrap()(dark, small);
+                let key = theme.chrome.folder.unwrap();
+                let shape = crate::svg_art::folder_shape(key, dark, small).unwrap();
                 for under in [c.list, c.selection, c.selection_idle] {
                     let best = drawn_with(&shape)
                         .into_iter()

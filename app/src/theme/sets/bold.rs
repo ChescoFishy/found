@@ -83,7 +83,7 @@ pub(super) static THEMES: &[Theme] = &[
         margin: 14.,
         chrome: Chrome {
             tabs: TabStyle::Underline,
-            folder: Some(bound),
+            folder: Some("bound"),
             corner: 2.,
             sidebar_width: 204.,
             ..FLAT.chrome
@@ -194,7 +194,7 @@ pub(super) static THEMES: &[Theme] = &[
         detail_size: 11.5,
         chrome: Chrome {
             tabs: TabStyle::Underline,
-            folder: Some(dipped),
+            folder: Some("dipped"),
             corner: 3.,
             sidebar_width: 200.,
             ..FLAT.chrome
@@ -300,7 +300,7 @@ pub(super) static THEMES: &[Theme] = &[
         chrome: Chrome {
             tabs: TabStyle::Underline,
             heads: HeadStyle::Caps,
-            folder: Some(poster),
+            folder: Some("poster"),
             corner: 0.,
             sidebar_width: 184.,
             ..FLAT.chrome
@@ -409,7 +409,7 @@ pub(super) static THEMES: &[Theme] = &[
         chrome: Chrome {
             tabs: TabStyle::Flat,
             heads: HeadStyle::Caps,
-            folder: Some(flap),
+            folder: Some("flap"),
             corner: 0.,
             sidebar_width: 156.,
             ..FLAT.chrome
@@ -453,47 +453,3 @@ pub(super) static THEMES: &[Theme] = &[
         ..FLAT
     },
 ];
-
-/// The back with its tab, and a front in another color.
-fn plain(back: u32, front: u32) -> String {
-    format!(
-        r##"<path fill="#{back:06x}" d="M5 86V15H40L49 26H95V86Z"/><path fill="#{front:06x}" d="M5 36H95V86H5Z"/>"##
-    )
-}
-fn dipped(dark: bool, _: bool) -> String {
-    if dark {
-        // Light enough for the blue of a chosen row, without an edge.
-        plain(0x7382FF, 0xA3AEFF)
-    } else {
-        edged(0xFFFFFF, &plain(0x1B2FD0, 0x1B2FD0))
-    }
-}
-/// One red square in the corner; it is only dirt at the size of a row.
-fn poster(dark: bool, small: bool) -> String {
-    let body = if dark { 0xF4F4F4 } else { 0x111111 };
-    let square = if small {
-        ""
-    } else {
-        r##"<path fill="#d8001d" d="M16 52H42V78H16Z"/>"##
-    };
-    format!(r##"<path fill="#{body:06x}" d="M6 86V14H44V26H94V86Z"/>{square}"##)
-}
-/// Split in the middle, as a flap on a departure board.
-fn flap(dark: bool, _: bool) -> String {
-    let [ink, page] = if dark {
-        [0xFFE14A, 0x0E0E0D]
-    } else {
-        [0x111111, 0xFFF28C]
-    };
-    edged(
-        page,
-        &format!(r##"<path fill="#{ink:06x}" d="M5 87V13H46V25H95V87Z"/><path d="M5 56H95"/>"##),
-    )
-}
-fn bound(dark: bool, _: bool) -> String {
-    if dark {
-        edged(0x2B0A17, &plain(0xB0647F, 0xF6D9E2))
-    } else {
-        edged(0xF5EEF1, &plain(0xA24A6B, 0x5A0F2C))
-    }
-}

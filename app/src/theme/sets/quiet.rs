@@ -85,7 +85,7 @@ pub(super) static THEMES: &[Theme] = &[
             tabs: TabStyle::Underline,
             heads: HeadStyle::Plain,
             corner: 4.,
-            folder: Some(air),
+            folder: Some("air"),
             sidebar_width: 206.,
             ..QUIET.chrome
         },
@@ -199,7 +199,7 @@ pub(super) static THEMES: &[Theme] = &[
             tabs: TabStyle::Underline,
             heads: HeadStyle::Plain,
             corner: 8.,
-            folder: Some(reed),
+            folder: Some("reed"),
             sidebar_width: 210.,
             ..QUIET.chrome
         },
@@ -313,7 +313,7 @@ pub(super) static THEMES: &[Theme] = &[
             tabs: TabStyle::Underline,
             heads: HeadStyle::Plain,
             corner: 0.,
-            folder: Some(flint),
+            folder: Some("flint"),
             sidebar_width: 192.,
             ..QUIET.chrome
         },
@@ -364,38 +364,3 @@ pub(super) static THEMES: &[Theme] = &[
         ..QUIET
     },
 ];
-
-/// At 20 points the one-point stroke sits on whole pixels, even at 1×.
-fn air(dark: bool, small: bool) -> String {
-    let ink = if dark { "DDE0E2" } else { "37393B" };
-    let width = if small { 5 } else { 3 };
-    format!(
-        r##"<path fill="none" stroke="#{ink}" stroke-width="{width}" stroke-linejoin="round" d="M7.5 75V25Q7.5 17.5 15 17.5H37.5L47.5 27.5H85Q92.5 27.5 92.5 35V75Q92.5 82.5 85 82.5H15Q7.5 82.5 7.5 75Z"/>"##
-    )
-}
-
-/// The curved lip dips below the tab so the two greens still meet at 16 points.
-fn reed(dark: bool, _: bool) -> String {
-    let [back, front] = if dark {
-        ["64AA90", "A5E1C3"]
-    } else {
-        ["56977E", "20694F"]
-    };
-    format!(
-        r##"<path fill="#{back}" d="M5 67V27Q5 13 19 13H33C46 13 44 25 57 25H81Q95 25 95 39V67Z"/>
-    <path fill="#{front}" d="M5 40H30C54 40 62 25 81 25Q95 25 95 39V73Q95 87 81 87H19Q5 87 5 73Z"/>"##
-    )
-}
-
-/// One slanting cut, as where a flake came off.
-fn flint(dark: bool, _: bool) -> String {
-    let (ink, page) = if dark {
-        (0xCFCDC3, 0x252524)
-    } else {
-        (0x5B5A53, 0xF0EFEB)
-    };
-    edged(
-        page,
-        &format!(r##"<path fill="#{ink:06x}" d="M6 86V14H38L49 25H78L94 41V86Z"/>"##),
-    )
-}
