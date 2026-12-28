@@ -2,6 +2,7 @@
 //! run off the UI thread, including when several windows visit the same repo.
 mod actions;
 pub mod clean;
+pub mod find;
 mod git;
 mod icon;
 pub mod map;
@@ -338,6 +339,15 @@ fn scan_superseded(scan_id: u64, latest: &AtomicU64) -> bool {
     cur != 0 && cur != scan_id
 }
 
+/// Hidden, made by a build or an app: no folder with projects in it.
+fn is_no_place(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(
+            name,
+            "node_modules" | "vendor" | "target" | "build" | "dist" | "DerivedData"
+        )
+        || name.ends_with(".app")
+}
 fn discover_cancellable(
     roots: Vec<PathBuf>,
     scan_id: Option<u64>,
@@ -369,13 +379,7 @@ fn discover_cancellable(
             budget -= 1;
             let file = entry.file_name();
             let name = file.to_string_lossy();
-            if name.starts_with('.')
-                || matches!(
-                    &*name,
-                    "node_modules" | "vendor" | "target" | "build" | "dist" | "DerivedData"
-                )
-                || name.ends_with(".app")
-            {
+            if is_no_place(&name) {
                 continue;
             }
             if entry.file_type().is_ok_and(|t| t.is_dir()) {

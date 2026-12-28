@@ -227,6 +227,7 @@ const BAR: &[(&str, &[Line])] = &[
         &[
             Item("Projects…", "shift-cmd-p"),
             Item("Refresh Projects", ""),
+            Item("Find Projects…", ""),
             Item("Add Project…", ""),
             Item("Add Scan Folder…", ""),
             Item("Clone Repository…", ""),

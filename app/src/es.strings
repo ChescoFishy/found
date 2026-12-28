@@ -371,7 +371,7 @@
 "General" = "General";
 "Views" = "Vistas";
 "Files" = "Archivos";
-"New windows open:" = "Las ventanas nuevas abren:";
+"New windows open:" = "Abrir ventanas en:";
 "New tabs open:" = "Las pestañas nuevas abren:";
 "Last used folder" = "La última carpeta usada";
 "Current folder" = "La carpeta que estás viendo";
@@ -551,7 +551,6 @@
 
 /* Introduction */
 "Welcome to Found" = "Te damos la bienvenida a Found";
-"It does what Finder does, plus the things you kept wishing it did." = "Hace lo que hace Finder, y también lo que siempre quisiste que hiciera.";
 "See What’s Different" = "Ver qué cambia";
 "Skip to Setup" = "Ir a los ajustes";
 "Continue" = "Continuar";
@@ -626,11 +625,10 @@
 "Try Again" = "Reintentar";
 "Open Full Disk Access…" = "Abrir acceso total al disco…";
 "Turn on Found in Full Disk Access, then quit and reopen Found if asked." = "Activa Found en Acceso total al disco. Si se te pide, sal y vuelve a abrir Found.";
-"This lets Found read protected files across your Mac, including Mail and Messages." = "Permite a Found leer archivos protegidos de tu Mac, incluidos los de Mail y Mensajes.";
 "Open Full Disk Access below." = "Abre Acceso total al disco con el botón.";
 "Turn on Found. If it’s missing, drag the Found icon into the app list first." = "Activa Found. Si no aparece, arrastra su icono a la lista de apps.";
 "If asked, unlock with Touch ID or your password and choose Quit & Reopen." = "Si se te pide, usa Touch ID o tu contraseña y elige Salir y volver a abrir.";
-"Optional. You can still use Found without it." = "Es opcional. Puedes usar Found sin este permiso.";
+"Optional, and Found works without it. macOS gives access to everything at once, Mail and Messages included." = "Es opcional: Found funciona sin él. macOS da acceso a todo a la vez, también a Mail y Mensajes.";
 "Full Disk Access" = "Acceso total al disco";
 "Replay Introduction…" = "Volver a ver la presentación…";
 "Drag Found into the Full Disk Access list." = "Arrastra Found a la lista de Acceso total al disco.";
@@ -1043,7 +1041,6 @@
 "Discover repositories while browsing" = "Descubrir repositorios al navegar";
 "Show Projects in sidebar" = "Mostrar proyectos en la barra lateral";
 "Show Git status next to filenames" = "Mostrar el estado de Git junto a los nombres";
-"Add a folder containing repositories, or clone a project." = "Agrega una carpeta con repositorios o clona un proyecto.";
 "No matching projects" = "No se encontraron proyectos";
 "Create" = "Crear";
 "Destination" = "Destino";
@@ -1278,3 +1275,38 @@
 "With Changes" = "Con cambios";
 "To Push" = "Por enviar";
 "To Pull" = "Por recibir";
+
+"Everything Finder does, for people whose folders are Git repositories." = "Todo lo que hace Finder, para quienes tienen repositorios de Git en sus carpetas.";
+"Two panes" = "Dos paneles";
+"Cut and paste" = "Cortar y pegar";
+"History map" = "Mapa del historial";
+"Look" = "Aspecto";
+"Palette" = "Paleta";
+"Access" = "Acceso";
+"Find projects" = "Buscar proyectos";
+"Worktrees stay with their project" = "Cada árbol de trabajo, con su proyecto";
+"Every worktree is one more folder, somewhere in the list." = "Cada árbol de trabajo es otra carpeta más, en algún lugar de la lista.";
+"One row per project. Its worktrees are under it, with what changed in each and what is not pushed yet." = "Una fila por proyecto. Debajo están sus árboles de trabajo, con lo que cambió en cada uno y lo que falta subir.";
+"See the history of a project" = "Mira la historia de un proyecto";
+"Get Info shows the size and two dates." = "Obtener información muestra el tamaño y dos fechas.";
+"⌘I on a project draws its branches and versions. Click any of them to see the commits." = "⌘I en un proyecto dibuja sus ramas y versiones. Haz clic en cualquiera para ver las confirmaciones.";
+"Return to the page asked for" = "Volver a la página pedida";
+"Keep the session" = "Conservar la sesión";
+"The next step looks for your projects. With this, Found can look in Documents, Desktop and everywhere else without macOS asking for each folder." = "El próximo paso busca tus proyectos. Con este permiso, Found puede mirar en Documentos, Escritorio y el resto sin que macOS pregunte por cada carpeta.";
+"Find your projects" = "Encuentra tus proyectos";
+"Find Projects" = "Buscar proyectos";
+"Find Projects…" = "Buscar proyectos…";
+"Scan for Projects" = "Buscar proyectos";
+"Scan Again" = "Buscar de nuevo";
+"Find the projects in your home folder, add one, or clone it." = "Busca los proyectos de tu carpeta de inicio, agrega uno o clónalo.";
+"Found looks for Git repositories in your whole home folder. Nothing is changed and nothing leaves your Mac." = "Found busca repositorios de Git en toda tu carpeta de inicio. No cambia nada y nada sale de tu Mac.";
+"There are none in your home folder yet. Clone or add one from Projects whenever you like." = "Todavía no hay ninguno en tu carpeta de inicio. Puedes clonar o agregar uno desde Proyectos cuando quieras.";
+"Uncheck what you don’t want in Projects. It stays on your disk, and you can show it again later." = "Desmarca lo que no quieras ver en Proyectos. Sigue en tu disco y puedes volver a mostrarlo después.";
+"Full Disk Access is off, so macOS will ask about Desktop, Documents and Downloads. Allow them to find what is inside." = "El acceso total al disco está desactivado, así que macOS preguntará por Escritorio, Documentos y Descargas. Permítelos para encontrar lo que hay dentro.";
+"Turn On Full Disk Access" = "Activar el acceso total al disco";
+"Uncheck All" = "Desmarcar todos";
+"Check All" = "Marcar todos";
+"No Git repositories found" = "No se encontraron repositorios de Git";
+"Your projects will be listed here" = "Aquí aparecerán tus proyectos";
+"All of them go into Projects" = "Todos van a Proyectos";
+"%d of %d go into Projects" = "%d de %d van a Proyectos";

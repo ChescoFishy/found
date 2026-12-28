@@ -203,7 +203,7 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
   --scale N                  pixels per point (default 2)
   --folder PATH              what the window shows (default: home)
   --view icons|list|columns  how it shows it (default list)
-  --page NAME                a Settings page: General, Themes, Sidebar, … or Welcome[:STEP]
+  --page NAME                a Settings page: General, Themes, Sidebar, … or Welcome[:STEP|:find]
   --settings JSON            merged over the default settings, as in settings.json
   --sheet N                  one picture with all shots, N next to each other
   --time N                   also say how long opening takes, and a frame out of N more
@@ -220,7 +220,7 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
       save:FILE  as another app would
       show:WHAT, for what cannot be reached with a click: progress, done,
       update, loading, ready, failed, card, trouble, many, routines, cleanup-asks,
-      cleanup-cleaned
+      cleanup-cleaned, projects-found (all kept but lantern), welcome-SECONDS (the introduction, at that moment of its step)
       menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
       pick:TITLE  from the context menu a right click opened
       window:N  goes on in another window, window:new in a new one
@@ -304,7 +304,8 @@ fn parse() -> Result<Shot, String> {
     }
     if shot.size.width == px(0.) {
         shot.size = match shot.page {
-            Some(page) if page.starts_with(intro::PAGE) => size(px(880.), px(580.)),
+            Some(page) if page.ends_with(":find") => intro::ALONE.map(px),
+            Some(page) if page.starts_with(intro::PAGE) => intro::SIZE.map(px),
             Some(_) => size(px(620.), px(520.)),
             None => size(px(1080.), px(660.)),
         }
@@ -481,6 +482,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
         menu::install(cx);
         routines::start(cx);
     });
+    let alone = shot.page.is_some_and(|p| p.ends_with(":find"));
     let (page, step) = match shot.page.map(|p| p.split_once(':').unwrap_or((p, ""))) {
         Some((page, step)) => (Some(page), step.parse::<usize>().ok()),
         None => (None, None),
@@ -498,6 +500,9 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
                 let mut app = Browser::with_page(tabs, page, w, cx);
                 if let Some(step) = step {
                     app.intro_to(step, cx)
+                }
+                if alone {
+                    app.intro_alone(cx)
                 }
                 app
             });
@@ -883,6 +888,9 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         app.info_open > 0.,
     )];
     lines.extend(routines::offered(cx));
+    if app.page == Some(intro::PAGE) {
+        lines.push(app.intro.told())
+    }
     let text = cx.read_from_clipboard().and_then(|c| c.text());
     if let Some(text) = text.filter(|_| app.clip.files == 0) {
         lines.push(format!("clipboard {text:?}"))
@@ -943,6 +951,18 @@ fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
             let more = (0..20).map(|n| inside(&n.to_string())).collect();
             app.report(&operations::Work::Trash(more), errors, true)
         }
+        "projects-found" => {
+            let mut search = projects::find::Search::default();
+            projects::find::look_through(&home(), &[], |news| {
+                if let projects::find::News::Found(one) = news {
+                    search.found.push(one)
+                }
+                true
+            });
+            search.toggle(&inside("../lantern/.git").canonicalize().expect("--git"));
+            projects::find::keep(search, cx)
+        }
+        _ if let Some(at) = what.strip_prefix("welcome-") => app.intro.held = at.parse().ok(),
         _ if let Some(what) = what.strip_prefix("cleanup-") => projects::clean::pretend(what, cx),
         _ => {
             update::pretend(what, cx);

@@ -521,3 +521,101 @@ fn changes_are_in_words_where_these_fit() {
     assert!(!fit(&["12 files", "+1234", "−567", "↑2", "↓1"], 172.));
     assert!(!fit(&["1 file"], 40.));
 }
+
+fn come_across(home: &Path, others: &[PathBuf]) -> Vec<find::Candidate> {
+    let mut all = vec![];
+    find::look_through(home, others, |news| {
+        if let find::News::Found(one) = news {
+            all.push(one)
+        }
+        true
+    });
+    all
+}
+#[::core::prelude::v1::test]
+fn a_search_of_the_home_reads_what_git_would_say() {
+    let f = Fixture::new();
+    let root = f.init();
+    let deep = f.0.join("Documents/a/b/c/d/e/f/deep");
+    for skipped in ["Library/x", "node_modules/y", ".cache/z", "Tool.app/w"] {
+        fs::create_dir_all(f.0.join(skipped).join(".git")).unwrap();
+        fs::write(f.0.join(skipped).join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+    fs::create_dir_all(&deep).unwrap();
+    run(&deep, &["init", "-b", "topic/one"]);
+    // Only the top of the home has a Library that is none of ours.
+    fs::create_dir_all(f.0.join("Documents/Library")).unwrap();
+    run(&f.0.join("Documents/Library"), &["init", "-b", "main"]);
+    let work = f.0.join("Aside/work");
+    fs::create_dir_all(f.0.join("Aside")).unwrap();
+    git::add(&root, "side", Some("HEAD"), &work).unwrap();
+    let mut all = come_across(&f.0, &[root.clone(), f.0.join("not there")]);
+    all.sort_by(|a, b| a.root.cmp(&b.root));
+    let found: Vec<_> = all
+        .iter()
+        .map(|c| (c.root.clone(), c.branch.as_deref().unwrap(), c.worktrees))
+        .collect();
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(found[0], (f.0.join("Documents/Library"), "main", 0));
+    assert_eq!(found[1], (deep, "topic/one", 0));
+    // Once, for the project, whichever of its folders came first.
+    assert_eq!((&found[2].0, found[2].2), (&root, 1));
+    for one in &all {
+        assert_eq!(one.id, git::common(&one.root).unwrap());
+    }
+    let from_work = find::candidate(&work).unwrap();
+    assert_eq!((from_work.root, from_work.branch.as_deref()), (root.clone(), Some("side")));
+    fs::remove_dir_all(&work).unwrap();
+    assert_eq!(find::candidate(&root).unwrap().worktrees, 0);
+}
+#[::core::prelude::v1::test]
+fn a_search_ends_when_told_and_believes_no_strange_file() {
+    let f = Fixture::new();
+    f.init();
+    let mut told = 0;
+    find::look_through(&f.0, &[], |_| {
+        told += 1;
+        false
+    });
+    assert_eq!(told, 1);
+    let strange = f.0.join("strange");
+    fs::create_dir(&strange).unwrap();
+    for text in ["", "gitdir: ../nowhere", "gitdir: /", &"x".repeat(9000)] {
+        fs::write(strange.join(".git"), text).unwrap();
+        assert_eq!(find::candidate(&strange), None, "{}", text.len());
+    }
+    assert_eq!(come_across(&f.0, &[]).len(), 1);
+}
+#[::core::prelude::v1::test]
+fn everything_found_is_chosen_until_taken_out() {
+    let one = |n: &str| find::Candidate {
+        id: n.into(),
+        root: n.into(),
+        branch: None,
+        worktrees: 0,
+    };
+    let mut search = find::Search::default();
+    search.found = vec![one("a"), one("b"), one("c")];
+    assert_eq!(search.chosen(), 3);
+    search.toggle(Path::new("b"));
+    assert_eq!(search.chosen(), 2);
+    search.toggle_all();
+    assert_eq!(search.chosen(), 3);
+    search.toggle_all();
+    assert_eq!(search.chosen(), 0);
+}
+/// How long the real home takes: cargo test the_real_home -- --ignored --nocapture
+#[::core::prelude::v1::test]
+#[ignore]
+fn the_real_home_is_quick() {
+    let start = Instant::now();
+    let (mut folders, mut found) = (0, 0);
+    find::look_through(&home(), &[home().join(".t3/projects")], |news| {
+        match news {
+            find::News::Looking(_) => folders += 1,
+            find::News::Found(_) => found += 1,
+        }
+        true
+    });
+    println!("{found} projects in {folders} folders, {:?}", start.elapsed());
+}

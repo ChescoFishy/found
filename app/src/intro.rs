@@ -1,7 +1,8 @@
 //! What someone sees when they open Found for the first time: where it differs
-//! from Finder, each thing shown and not only said, and then the few settings
-//! worth choosing right away. It stands on a dark ground of its own; only the
-//! small windows in it wear the theme.
+//! from Finder, each thing shown and not only said, then the few settings worth
+//! choosing right away, and the projects there are. The steps are commits down
+//! the side, what Found does for projects on a branch of its own. It stands on
+//! a dark ground; only the small windows in it wear the theme.
 use super::*;
 use std::time::Duration;
 use view::{col, row, symbol};
@@ -9,32 +10,49 @@ use view::{col, row, symbol};
 mod art;
 mod look;
 mod portrait;
+mod rail;
 mod scenes;
+mod seek;
 mod setup;
 use art::*;
 use portrait::portrait;
+use rail::ROOT;
 use setup::words;
 
 pub const PAGE: &str = "Welcome";
-const WIDTH: f32 = 880.;
-const HEIGHT: f32 = 580.;
+const WIDTH: f32 = 1060.;
+const HEIGHT: f32 = 620.;
+/// How wide the side with the steps is.
+const RAIL: f32 = 214.;
+pub const SIZE: Size<f32> = Size {
+    width: WIDTH,
+    height: HEIGHT,
+};
+/// Of the window that only looks for projects.
+pub const ALONE: Size<f32> = Size {
+    width: WIDTH - RAIL,
+    height: HEIGHT,
+};
 /// The room to the right of the words.
 const STAGE: Bounds<f32> = Bounds {
-    origin: Point { x: 386., y: 72. },
+    origin: Point { x: 566., y: 86. },
     size: Size {
         width: 450.,
         height: 410.,
     },
 };
 /// Where the words begin and how wide they may run.
-const MARGIN: f32 = 56.;
-const COLUMN: f32 = 282.;
+const MARGIN: f32 = RAIL + 42.;
+const COLUMN: f32 = 280.;
 
 const HELLO: usize = 0;
-const THEME: usize = 5;
-const FOLDERS: usize = 6;
-const ACCESS: usize = 7;
-const STEPS: usize = 8;
+/// From here to the theme it is about projects, before it about files.
+const TREES: usize = 5;
+const THEME: usize = 7;
+const FOLDERS: usize = 8;
+const ACCESS: usize = 9;
+const PROJECTS: usize = 10;
+const STEPS: usize = 11;
 /// When the welcome is complete, in seconds.
 const OPENED: f32 = 4.2;
 /// How long the folder takes to close behind everything.
@@ -53,6 +71,15 @@ pub struct Intro {
     access: Option<bool>,
     studio: look::Studio,
     watch: Option<Task<()>>,
+    /// The projects of the last step, and the one the keys are at.
+    pub search: projects::find::Search,
+    cursor: usize,
+    scroll: ScrollHandle,
+    /// Only that step, for someone who has long been welcomed.
+    alone: bool,
+    /// A moment of the step to stand still at, for a picture of it.
+    #[cfg(feature = "snapshots")]
+    pub held: Option<f32>,
 }
 impl Default for Intro {
     fn default() -> Self {
@@ -66,12 +93,22 @@ impl Default for Intro {
             access: None,
             studio: Default::default(),
             watch: None,
+            search: Default::default(),
+            cursor: 0,
+            scroll: Default::default(),
+            alone: false,
+            #[cfg(feature = "snapshots")]
+            held: None,
         }
     }
 }
 impl Intro {
     /// Seconds into this step. Without motion everything has already happened.
     fn time(&self) -> f32 {
+        #[cfg(feature = "snapshots")]
+        if let Some(t) = self.held {
+            return t;
+        }
         if theme::moves() {
             self.since.elapsed().as_secs_f32()
         } else {
@@ -95,6 +132,19 @@ impl Intro {
                 .unwrap_or_else(Instant::now)
         }
     }
+    #[cfg(feature = "snapshots")]
+    pub fn told(&self) -> String {
+        let s = &self.search;
+        let names = s.found.iter().map(|one| name(&one.root));
+        format!(
+            "welcome {} found {} chosen {} done {} {}",
+            self.step,
+            s.found.len(),
+            s.chosen(),
+            s.done,
+            names.collect::<Vec<_>>().join(" ")
+        )
+    }
     /// When nothing moves anymore, so that no more frames are asked for.
     fn length(&self) -> f32 {
         match self.step {
@@ -108,6 +158,13 @@ impl Intro {
 /// Open it, or bring it to the front. `waiting` are the windows to open once it
 /// is over, none of them meaning the folder that is chosen in it.
 pub fn open(waiting: Option<Vec<Tabs>>, cx: &mut App) {
+    open_as(waiting, false, cx)
+}
+/// Only the search for projects.
+pub fn find(cx: &mut App) {
+    open_as(None, true, cx)
+}
+fn open_as(waiting: Option<Vec<Tabs>>, alone: bool, cx: &mut App) {
     let known = cx.global::<session::Windows>().intro;
     if known.is_some_and(|known| known.update(cx, |_, w, _| w.activate_window()).is_ok()) {
         return;
@@ -119,10 +176,15 @@ pub fn open(waiting: Option<Vec<Tabs>>, cx: &mut App) {
     if first {
         cx.global_mut::<session::Windows>().waiting = waiting;
     }
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    let (title, room) = if alone {
+        ("Find Projects", ALONE)
+    } else {
+        ("Welcome to Found", SIZE)
+    };
+    let bounds = Bounds::centered(None, room.map(px), cx);
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
-            title: Some(tr("Welcome to Found").into()),
+            title: Some(tr(title).into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(14.), px(14.))),
         }),
@@ -137,6 +199,9 @@ pub fn open(waiting: Option<Vec<Tabs>>, cx: &mut App) {
             // macOS restarts Found once it was let in. Go on from there.
             if let Some(step) = app.settings.welcome.filter(|s| first && *s > 0) {
                 app.intro_to(step.min(STEPS - 1), cx)
+            }
+            if alone {
+                app.intro_alone(cx)
             }
             app
         })
@@ -186,7 +251,7 @@ impl Browser {
             _ => now,
         };
         i.watch = None;
-        if step == ACCESS {
+        if step >= ACCESS {
             self.watch_access(cx);
             if self.settings.welcome.is_some() {
                 self.settings.welcome = Some(step);
@@ -195,14 +260,32 @@ impl Browser {
         }
         cx.notify()
     }
+    /// Straight to the projects, and at it.
+    pub(crate) fn intro_alone(&mut self, cx: &mut Cx) {
+        self.intro.alone = true;
+        self.intro_to(PROJECTS, cx);
+        self.look_for_projects(cx)
+    }
     fn intro_next(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.intro.step + 1 < STEPS {
             return self.intro_to(self.intro.step + 1, cx);
         }
+        let search = &self.intro.search;
+        if self.intro.closing.is_some() || search.on {
+            return;
+        }
+        if !search.done {
+            return self.look_for_projects(cx);
+        }
+        self.intro_over(w, cx)
+    }
+    /// What was found and chosen is kept, and the window goes.
+    fn intro_over(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.intro.closing.is_some() {
             return;
         }
-        if !theme::moves() {
+        projects::find::keep(std::mem::take(&mut self.intro.search), cx);
+        if !theme::moves() || self.intro.alone {
             return w.remove_window();
         }
         self.intro.closing = Some(Instant::now());
@@ -217,6 +300,9 @@ impl Browser {
         cx.notify()
     }
     fn intro_back(&mut self, cx: &mut Cx) {
+        if self.intro.alone {
+            return;
+        }
         self.intro_to(self.intro.step.saturating_sub(1), cx)
     }
     pub(super) fn intro_key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Cx) {
@@ -224,6 +310,13 @@ impl Browser {
             return;
         }
         match k.key.as_str() {
+            "escape" if self.intro.alone => w.remove_window(),
+            key @ ("up" | "down" | "space")
+                if self.intro.step == PROJECTS && !self.intro.search.found.is_empty() =>
+            {
+                self.project_key(key, cx)
+            }
+            "right" if self.intro.step == PROJECTS => {}
             "enter" | "right" | "space" => self.intro_next(w, cx),
             "left" => self.intro_back(cx),
             "up" if self.intro.step == THEME => self.choose_next(-1, cx),
@@ -247,6 +340,7 @@ impl Browser {
             THEME => self.theme_step(t, w, cx).into_any_element(),
             FOLDERS => self.folders_step(t, cx).into_any_element(),
             ACCESS => self.access_step(t, cx).into_any_element(),
+            PROJECTS => self.projects_step(cx).into_any_element(),
             _ => self.difference(step, t, cx).into_any_element(),
         };
         let from = if self.intro.from > step { -18. } else { 18. };
@@ -260,21 +354,37 @@ impl Browser {
                 280,
             )
         };
+        let i = &self.intro;
+        let alone = i.alone;
+        // It comes in from the side as the folder gets there.
+        let part = glide(span(i.since_moved(), 0., 0.6));
+        let rail = match (i.from == HELLO, step == HELLO) {
+            _ if alone => 0.,
+            (true, true) => 0.,
+            (true, false) => part,
+            (false, true) => 1. - part,
+            (false, false) => 1. - glide(span(closing.unwrap_or(0.), 0.05, 0.5)),
+        };
+        let steps = (rail > 0.).then(|| self.rail(rail, w, cx));
         div()
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(ground())
-            .text_color(chalk(0.94))
+            .bg(rgb(SLATE))
+            .text_color(rgb(PAPER))
             .font_family(".SystemUIFont")
-            .child(emblem.show())
+            .children(steps)
+            .when(!alone, |d| d.child(emblem.show()))
             .child(
                 div()
                     .absolute()
-                    .inset_0()
+                    .top_0()
+                    .left(px(if alone { -RAIL } else { 0. }))
+                    .w(px(WIDTH))
+                    .h_full()
                     .opacity(there)
                     .child(content)
-                    .child(self.footer(t, w, cx)),
+                    .child(self.footer(t, cx)),
             )
             .child(
                 view::moves_window(div().id("intro-top"), cx)
@@ -295,15 +405,15 @@ impl Browser {
             // It makes room for the words once it is done.
             point(
                 WIDTH / 2.,
-                lerp(286., 216., glide(span(t, FILE_RISES + 0.1, 3.5))),
+                lerp(306., 226., glide(span(t, FILE_RISES + 0.1, 3.5))),
             ),
             0.33,
         );
         // The file goes down into the folder and throws paint coming up.
         let ducks = i.studio.ducks();
         let small = Emblem {
-            center: point(MARGIN + 26., 116.),
-            scale: 0.092 * (1. + 0.1 * ducks),
+            center: ROOT,
+            scale: 0.066 * (1. + 0.1 * ducks),
             out: 1. - 0.8 * ducks,
             ..Emblem::opening(OPENED, point(0., 0.), 1.)
         };
@@ -360,21 +470,21 @@ impl Browser {
                     })),
             )
             .child(
-                line(338., 3.1)
-                    .text_size(px(34.))
-                    .font_weight(FontWeight::BOLD)
+                line(352., 3.1)
+                    .text_size(px(32.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(tr("Welcome to Found")),
             )
             .child(
-                line(388., 3.25)
+                line(400., 3.25)
                     .text_size(px(15.))
                     .text_color(chalk(0.72))
                     .child(tr(
-                        "It does what Finder does, plus the things you kept wishing it did.",
+                        "Everything Finder does, for people whose folders are Git repositories.",
                     )),
             )
             .child(
-                line(446., 3.45).child(
+                line(460., 3.45).child(
                     row()
                         .gap(px(12.))
                         .child(
@@ -398,63 +508,51 @@ impl Browser {
             scenes::LENGTHS[step - 1] - 0.3,
             scenes::LENGTHS[step - 1],
         ));
-        let side = |mark: AnyElement, who: &'static str, text: &str, lit: f32| {
+        // What Finder does is taken out and what Found does put in.
+        let line = |sign: &'static str, color: u32, text: &str, lit: f32| {
             row()
                 .items_start()
-                .gap(px(12.))
-                .opacity(lerp(0.5, 1., lit.max(ended)))
-                .child(
-                    div()
-                        .w(px(16.))
-                        .h(px(20.))
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .child(mark),
-                )
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(3.))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(chalk(0.72))
-                                .child(who),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .line_height(px(20.))
-                                .child(tr(text)),
-                        ),
-                )
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(10.))
+                .bg(Rgba {
+                    a: 0.11,
+                    ..rgb(color)
+                })
+                .opacity(lerp(0.45, 1., lit.max(ended)))
+                .child(div().flex_shrink_0().text_color(rgb(color)).child(sign))
+                .child(div().flex_1().min_w_0().child(tr(text)))
         };
-        let dot = div()
-            .size(px(8.))
-            .rounded_full()
-            .bg(rgb(0x9A9BAA))
-            .into_any_element();
+        let file = |sign: &'static str, name: &'static str| {
+            row()
+                .gap(px(10.))
+                .text_color(chalk(0.6))
+                .child(sign)
+                .child(name)
+        };
+        let diff = col()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(EDGE))
+            .bg(rgb(DEEP))
+            .overflow_hidden()
+            .pb(px(8.))
+            .font_family(theme::MONO)
+            .text_size(px(12.))
+            .line_height(px(19.))
+            .child(
+                col()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .child(file("---", "Finder"))
+                    .child(file("+++", "Found")),
+            )
+            .child(line("-", ROSE, words.finder, 1. - turn))
+            .child(line("+", MINT, words.found, turn));
         let scene = self.scene(step, t, cx);
         div()
             .size_full()
-            .child(
-                column(tr(words.title)).child(
-                    col()
-                        .pt(px(8.))
-                        .gap(px(20.))
-                        .child(side(dot, "Finder", words.finder, 1. - turn))
-                        .child(side(
-                            page(12., true).into_any_element(),
-                            "Found",
-                            words.found,
-                            turn,
-                        )),
-                ),
-            )
+            .child(column(tr(words.title)).child(diff))
             .child(
                 stage()
                     .id("scene")
@@ -468,83 +566,82 @@ impl Browser {
                     .child(scene),
             )
     }
-    fn footer(&self, t: f32, w: &mut Window, cx: &mut Cx) -> Div {
-        let step = self.intro.step;
-        let place = at(0., HEIGHT - 66., WIDTH, 32.);
+    fn footer(&self, t: f32, cx: &mut Cx) -> Div {
+        let (step, alone) = (self.intro.step, self.intro.alone);
+        let place = at(0., HEIGHT - 60., WIDTH, 32.);
         if step == HELLO {
             return place.invisible();
         }
-        let part = if self.intro.from == HELLO {
+        let part = if self.intro.from == HELLO && !alone {
             land(span(t, 0.2, 0.5))
         } else {
             1.
         };
-        let dots: Vec<_> = (1..STEPS)
-            .map(|n| {
-                let on = theme::distance(("dot", n), f32::from(n == step), w);
-                div()
-                    .h(px(6.))
-                    .w(px(lerp(6., 20., on)))
-                    .rounded_full()
-                    .bg(chalk(lerp(0.28, 0.9, on)))
-            })
-            .collect();
+        let search = &self.intro.search;
+        let idle = step == PROJECTS && search.on;
+        let next = match step {
+            PROJECTS if !search.on && !search.done => "Scan for Projects",
+            PROJECTS if alone => "Done",
+            PROJECTS => "Open Found",
+            _ => "Continue",
+        };
+        let other = match step {
+            PROJECTS if search.on => Some("Stop"),
+            PROJECTS if search.done => Some("Scan Again"),
+            PROJECTS => Some("Not Now"),
+            _ if step < THEME => Some("Skip to Setup"),
+            _ => None,
+        };
         place
             .opacity(part)
+            .when(!alone, |d| {
+                d.child(
+                    row().absolute().left(px(MARGIN - 14.)).top_0().child(
+                        pill("back", tr("Back"), false)
+                            .on_click(cx.listener(|app, _, _, cx| app.intro_back(cx))),
+                    ),
+                )
+            })
             .child(
                 row()
                     .absolute()
-                    .inset_0()
-                    .justify_center()
-                    .gap(px(7.))
-                    .children(dots),
-            )
-            .child(
-                row().absolute().left(px(MARGIN - 14.)).top_0().child(
-                    pill("back", tr("Back"), false)
-                        .on_click(cx.listener(|app, _, _, cx| app.intro_back(cx))),
-                ),
-            )
-            .child(
-                row()
-                    .absolute()
-                    .right(px(44.))
+                    .right(px(WIDTH - STAGE.right()))
                     .top_0()
                     .gap(px(10.))
-                    .when(step < THEME, |d| {
-                        d.child(
-                            pill("skip", tr("Skip to Setup"), false)
-                                .on_click(cx.listener(|app, _, _, cx| app.intro_to(THEME, cx))),
-                        )
-                    })
+                    .children(other.map(|title| {
+                        pill("other", tr(title), false).on_click(cx.listener(
+                            move |app, _, w, cx| match title {
+                                "Stop" => {
+                                    app.intro.search.stop();
+                                    cx.notify()
+                                }
+                                "Scan Again" => app.look_for_projects(cx),
+                                "Not Now" => app.intro_over(w, cx),
+                                _ => app.intro_to(THEME, cx),
+                            },
+                        ))
+                    }))
                     .child(
-                        pill(
-                            "next",
-                            tr(if step + 1 == STEPS {
-                                "Open Found"
-                            } else {
-                                "Continue"
-                            }),
-                            true,
-                        )
-                        .on_click(cx.listener(|app, _, w, cx| app.intro_next(w, cx))),
+                        pill("next", tr(next), true)
+                            .when(idle, |d| d.opacity(0.45))
+                            .on_click(cx.listener(|app, _, w, cx| app.intro_next(w, cx))),
                     ),
             )
     }
 }
-/// The words at the left, under the small folder.
+/// The words at the left.
 fn column(title: impl IntoElement) -> Div {
     col()
         .absolute()
         .left(px(MARGIN))
-        .top(px(168.))
+        .top(px(STAGE.origin.y + 14.))
         .w(px(COLUMN))
-        .gap(px(12.))
+        .gap(px(14.))
         .child(
             div()
-                .text_size(px(27.))
-                .line_height(px(32.))
-                .font_weight(FontWeight::BOLD)
+                .text_size(px(24.))
+                .line_height(px(29.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
 }
@@ -565,14 +662,14 @@ fn pill(id: &'static str, label: String, main: bool) -> Stateful<Div> {
         .px(px(if main { 18. } else { 14. }))
         .flex_shrink_0()
         .justify_center()
-        .rounded_full()
+        .rounded(px(7.))
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .when_else(
             main,
             |d| {
                 d.bg(rgb(PAPER))
-                    .text_color(rgb(0x1D1D22))
+                    .text_color(rgb(DEEP))
                     .hover(|s| s.bg(rgb(0xFFFFFF)))
                     .active(|s| s.bg(rgb(SHADE)))
             },
@@ -588,6 +685,9 @@ fn pill(id: &'static str, label: String, main: bool) -> Stateful<Div> {
 fn each_step_ends_and_says_something_in_spanish() {
     assert_eq!(scenes::WORDS.len(), THEME - 1);
     let spanish = include_str!("es.strings");
+    for name in rail::NAMES {
+        assert!(spanish.contains(&format!("\"{name}\" = ")), "{name}");
+    }
     for (words, length) in scenes::WORDS.iter().zip(scenes::LENGTHS) {
         assert!(words.turn < length);
         for text in [words.title, words.finder, words.found] {

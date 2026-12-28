@@ -162,6 +162,7 @@ impl Browser {
         match cmd {
             "Projects" => self.browse_projects(w, cx),
             "Refresh Projects" => refresh(cx),
+            "Find Projects" => cx.defer(intro::find),
             changed::ONLY => self.only_action(cx),
             "Show Hidden Projects" => self.configure(cx, |p| p.excluded.clear()),
             "Developer Settings" => cx.defer(|cx| Browser::open_settings("Git", cx)),

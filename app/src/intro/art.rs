@@ -1,12 +1,20 @@
-//! What the introduction is drawn with: the folder and the file of Found's
-//! icon as shapes that can move, and the small things the scenes are made of.
+//! What the introduction is drawn with: its few flat colors, the folder and the
+//! file of Found as shapes that can move, and what the scenes are made of.
 use super::*;
 use std::sync::LazyLock;
 
-pub const PAPER: u32 = 0xF7F7FA;
-pub const SHADE: u32 = 0xC9CAD4;
-pub const EMBER: u32 = 0xFF8F5C;
-const FLAME: u32 = 0xF0371F;
+pub const PAPER: u32 = 0xEDF1F7;
+pub const SHADE: u32 = 0xC6CEDA;
+/// What everything stands on, and the darker side of it.
+pub const SLATE: u32 = 0x22262F;
+pub const DEEP: u32 = 0x1A1D25;
+pub const EDGE: u32 = 0x363D4A;
+/// The two branches, as the map of a project colors them. The second one is
+/// also what was added, and the file that matters.
+pub const TRUNK: u32 = 0x6CA8FF;
+pub const MINT: u32 = 0x50D4BA;
+/// What was taken away.
+pub const ROSE: u32 = 0xFF8D9C;
 
 /// How far `t` is between two moments, from 0 to 1.
 pub fn span(t: f32, from: f32, to: f32) -> f32 {
@@ -49,8 +57,40 @@ fn down(from: u32, to: u32, alpha: f32) -> Background {
     let stop = |c, at| linear_color_stop(Rgba { a: alpha, ..rgb(c) }, at);
     linear_gradient(180., stop(from, 0.), stop(to, 1.))
 }
-pub fn ground() -> Background {
-    down(0x3D3E48, 0x17171B, 1.)
+/// The folder and its file: flat here, and as they are in the icon.
+struct Paint {
+    back: [u32; 2],
+    front: [u32; 2],
+    file: [u32; 2],
+    fold: u32,
+}
+const FLAT: Paint = Paint {
+    back: [0x5D6779; 2],
+    front: [PAPER; 2],
+    file: [MINT; 2],
+    fold: 0xBDF2E6,
+};
+const ICON: Paint = Paint {
+    back: [0x8B8C98, 0x62636E],
+    front: [0xF7F7FA, 0xC9CAD4],
+    file: [0xFF8F5C, 0xF0371F],
+    fold: 0xFFC4A6,
+};
+/// Found as macOS shows it in its settings, where it has to be recognized.
+pub fn icon(side: f32) -> Div {
+    let emblem = Emblem {
+        center: point(side / 2., side * 0.53),
+        scale: side * 0.036 / 32.,
+        icon: true,
+        ..Emblem::opening(10., point(0., 0.), 1.)
+    };
+    div()
+        .relative()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(px(side / 4.))
+        .bg(down(0x3D3E48, 0x17171B, 1.))
+        .child(emblem.show())
 }
 
 /// From the 1024 points the icon is drawn in to the window.
@@ -148,6 +188,8 @@ pub struct Emblem {
     pub alpha: f32,
     /// Seconds into the opening, while files are still flying around.
     pub sweep: Option<f32>,
+    /// In the colors of the icon.
+    pub icon: bool,
 }
 impl Emblem {
     /// The opening: loose files come together and one comes out of them.
@@ -166,6 +208,7 @@ impl Emblem {
             out: spring(span(t, FILE_RISES, FILE_RISES + 0.6)),
             alpha: here,
             sweep: (t < SWEEP[1] + FLIGHT).then_some(t),
+            icon: false,
         }
     }
     fn paint(self, room: Bounds<Pixels>, w: &mut Window) {
@@ -177,25 +220,7 @@ impl Emblem {
         let around = |x: f32, y: f32, wide: f32, high: f32| {
             Bounds::new(map.to(x, y), size(px(wide * s), px(high * s)))
         };
-        let shadow = |alpha: f32, blur: f32, color: u32| BoxShadow {
-            color: Hsla::from(Rgba {
-                a: alpha,
-                ..rgb(color)
-            }),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(blur * s),
-            spread_radius: px(0.),
-            inset: false,
-        };
-        // The glow of the one file that matters.
-        let glow = self.out.clamp(0., 1.);
-        if glow > 0. {
-            w.paint_drop_shadows(
-                around(330., 240., 380., 420.),
-                Corners::all(px(190. * s)),
-                &[shadow(0.34 * glow, 190., EMBER)],
-            );
-        }
+        let paint = if self.icon { ICON } else { FLAT };
         const R: f32 = 52.;
         let mut p = PathBuilder::fill();
         p.move_to(map.to(212., 730.));
@@ -210,7 +235,7 @@ impl Emblem {
         p.line_to(map.to(812., 730.));
         p.close();
         if let Ok(path) = p.build() {
-            w.paint_path(path, down(0x8B8C98, 0x62636E, 1.))
+            w.paint_path(path, down(paint.back[0], paint.back[1], 1.))
         }
         if let Some(t) = self.sweep {
             self.strays(t, map, room, w)
@@ -224,24 +249,19 @@ impl Emblem {
             }
             .paint(
                 lerp(250., 550., self.out.min(1.)),
-                [EMBER, FLAME],
-                0xFFC4A6,
+                paint.file,
+                paint.fold,
                 1.,
                 w,
             );
         }
         let front = around(212., 496., 600., 294.);
-        w.paint_drop_shadows(
-            front,
-            Corners::all(px(56. * s)),
-            &[shadow(0.4, 30., 0x000000)],
-        );
         w.paint_quad(quad(
             front,
             px(56. * s),
-            down(PAPER, SHADE, 1.),
-            px((3. * s).max(0.5)),
-            chalk(0.7),
+            down(paint.front[0], paint.front[1], 1.),
+            px(0.),
+            chalk(0.),
             BorderStyle::Solid,
         ));
     }
@@ -279,12 +299,12 @@ impl Emblem {
                 scale: lerp(s.size, self.scale * 0.42, part),
                 degrees: s.turn * (1. - part) + drift * 0.8,
             };
-            let gray = [0xA9AAB8, 0x8D8E9C, 0xBFC0CC][i % 3];
+            let gray = [0x7D889B, 0x667083, 0x98A3B5][i % 3];
             page.paint(
                 430.,
-                [gray, 0x777885],
-                0xDCDDE6,
-                shown * lerp(0.5, 0.95, part),
+                [gray; 2],
+                0xC6CEDA,
+                shown * lerp(0.6, 1., part),
                 w,
             )
         }
@@ -339,22 +359,20 @@ pub fn keys(labels: &[&'static str], x: f32, y: f32, down_by: f32) -> Div {
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .rounded(px(11.))
-                .bg(down(
-                    if down_by > 0.5 { 0xE4E5EC } else { PAPER },
-                    SHADE,
-                    1.,
-                ))
+                .rounded(px(8.))
+                .bg(rgb(if down_by > 0.5 { 0x3D4654 } else { 0x303744 }))
+                .border_1()
+                .border_color(rgb(0x4B5566))
                 .shadow(vec![BoxShadow {
-                    color: rgb(0x85869A).into(),
+                    color: rgb(0x12151B).into(),
                     offset: point(px(0.), px(4. - 3. * down_by)),
                     blur_radius: px(0.),
                     spread_radius: px(0.),
                     inset: false,
                 }])
-                .text_size(px(19.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(0x2A2B33))
+                .font_family(theme::MONO)
+                .text_size(px(17.))
+                .text_color(rgb(PAPER))
                 .child(*label)
         }))
 }

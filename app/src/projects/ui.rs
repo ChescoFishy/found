@@ -758,6 +758,7 @@ impl Browser {
         m.commands(
             self,
             &[
+                "Find Projects…",
                 "Add Project…",
                 "Clone Repository…",
                 "Initialize Repository…",
@@ -776,7 +777,7 @@ impl Browser {
         let message = if index.scanning {
             "Scanning…"
         } else if filter.is_empty() {
-            "Add a folder containing repositories, or clone a project."
+            "Find the projects in your home folder, add one, or clone it."
         } else {
             "No matching projects"
         };
@@ -793,6 +794,9 @@ impl Browser {
                 self.panes[i].room() < 520. && !index.scanning && filter.is_empty(),
                 |d| d.child(button(tr("Add Project…"), "Add Project", cx)),
             )
+            .when(!index.scanning && filter.is_empty(), |d| {
+                d.child(button(tr("Find Projects…"), "Find Projects", cx))
+            })
             .when(
                 index.clean.missing(index).any(|r| r.matches(&filter)),
                 |d| d.child(button(tr("Repository Cleanup…"), "Repository Cleanup", cx)),
@@ -980,11 +984,11 @@ impl Browser {
             let title = tr(if index.scanning {
                 "Scanning…"
             } else {
-                "Add Project…"
+                "Find Projects…"
             });
             let line = self
                 .project_cell("find-projects", "folder.badge.plus", title, h, false)
-                .on_click(cx.listener(|a, _, w, cx| a.run("Add Project", w, cx)));
+                .on_click(cx.listener(|a, _, w, cx| a.run("Find Projects", w, cx)));
             rows.push((h, line.into_any_element()));
         }
         let end = div().id("projects-end").h(px(7.)).flex_shrink_0();

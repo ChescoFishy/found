@@ -18,6 +18,7 @@ task() {
     shift 2
     if [[ "${1:-}" == --git ]]; then steps=(--git); shift; fi
     if [[ "${1:-}" == --size ]]; then steps+=(--size "$2"); shift 2; fi
+    if [[ "${1:-}" == --page ]]; then steps+=(--page "$2"); shift 2; fi
     [[ "$name" == *"$only"* ]] || return 0
     for step in "$@"; do steps+=(--do "$step"); done
     while (($(jobs -rp | wc -l) >= 4)); do sleep 0.05; done
@@ -231,6 +232,18 @@ task "projects stay open on the way back and a worktree is found alone" Document
     run:Projects wait:350 click:318,250 wait:350 click:330,306 key:cmd-down wait:400 \
     'expect:* "Worktrees/orbit/docs"' key:cmd-[ wait:400 'expect:of 8' click:330,278 key:cmd-down wait:400 \
     'expect:* "Projects/orbit"' key:cmd-[ wait:400 key:cmd-f type:gravity wait:400 'expect:of 1'
+task "the welcome finds the projects and lets one take some out" . --git --page Welcome:9 \
+    key:enter wait:200 'expect:welcome 10 found 0' key:enter wait:900 \
+    'expect:found 5 chosen 5 done true' key:space 'expect:chosen 4' key:down key:space \
+    'expect:chosen 3' key:up key:space 'expect:chosen 4'
+task "the welcome goes on and back with the arrows" . --page Welcome:0 key:right key:right \
+    'expect:welcome 2' key:left 'expect:welcome 1' click:160,300 'expect:welcome 5' \
+    click:960,576 'expect:welcome 6'
+task "finding projects by itself starts at once" . --git --page Welcome:find wait:900 \
+    'expect:found 5 chosen 5' click:780,120 'expect:chosen 0' click:780,120 'expect:chosen 5'
+task "what was taken out of the found projects is not listed" Documents --git wait:2500 \
+    run:Projects wait:400 'expect:lantern' show:projects-found wait:900 'expect:!lantern' \
+    "run:Show Hidden Projects" wait:300 'expect:lantern'
 map=(--git --size 1240x760 wait:2500 run:Projects wait:400 select:lantern "run:Get Info" wait:900)
 task "the map of a project tells about what is clicked" Documents "${map[@]}" \
     'expect:map Both of 10 nodes 9 edges' click:890,340 wait:600 'expect:picked 6 +5 -0' \

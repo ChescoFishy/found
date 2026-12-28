@@ -181,10 +181,10 @@ impl Browser {
                 studio.throw(FIRST + EVERY * i as f32, rgb(color), hit, until);
                 until = (theme::index(name).unwrap_or(0), Touches::default());
             }
-            studio.throw(RUNS - FLIGHT, rgb(EMBER), LAST, until);
+            studio.throw(RUNS - FLIGHT, rgb(MINT), LAST, until);
             studio.since = Some(Instant::now());
         } else {
-            studio.throw(0.12, rgb(EMBER), LAST, before);
+            studio.throw(0.12, rgb(MINT), LAST, before);
         }
         self.wear(dress, cx);
     }
@@ -206,7 +206,7 @@ impl Browser {
             let color = SWATCHES[studio.pick(SWATCHES.len())];
             *field(&mut touches) = (studio.chance() < 0.7).then_some(color);
         }
-        let color = touches.accent.or(touches.selection).unwrap_or(EMBER);
+        let color = touches.accent.or(touches.selection).unwrap_or(MINT);
         self.try_on(Some(rgb(color)), (id, touches), cx)
     }
 
@@ -336,12 +336,12 @@ impl Browser {
             .h(px(60.))
             .px(px(12.))
             .gap(px(12.))
-            .rounded(px(12.))
+            .rounded(px(8.))
             .border_1()
-            .border_color(if on { chalk(0.3) } else { rgba(0) })
+            .border_color(if on { rgb(EDGE) } else { rgba(0) })
             .when_else(
                 on,
-                |d| d.bg(chalk(0.12)),
+                |d| d.bg(rgb(DEEP)),
                 |d| d.hover(|s| s.bg(chalk(0.07))),
             )
             .child(picture)
@@ -364,7 +364,7 @@ impl Browser {
                     ),
             )
             .when(on, |d| {
-                d.child(symbol("checkmark.circle.fill", 15., rgb(EMBER)))
+                d.child(symbol("checkmark", 13., rgb(MINT)))
             })
             .on_click(cx.listener(move |app, _, _, cx| app.choose(choice, cx)))
     }
@@ -406,8 +406,8 @@ impl Browser {
                 .aria_label(tr(group.title()))
                 .aria_selected(on)
                 .h(px(22.))
-                .px(px(10.))
-                .rounded_full()
+                .px(px(9.))
+                .rounded(px(6.))
                 .text_color(chalk(if on { 0.94 } else { 0.66 }))
                 .when_else(
                     on,
@@ -436,7 +436,7 @@ impl Browser {
                     .h(px(22.))
                     .px(px(10.))
                     .gap(px(6.))
-                    .rounded_full()
+                    .rounded(px(6.))
                     .bg(chalk(0.14))
                     .hover(|s| s.bg(chalk(0.22)))
                     .child(symbol("dice.fill", 12., chalk(0.94)))
@@ -656,7 +656,7 @@ fn palette(room: Bounds<Pixels>, w: &mut Window) {
         (36., 11., 10., 0x1F9BFF),
         (22., 25., 8., 0xFFD52E),
         (39., 26., 6., 0x8B5CF6),
-        (26., 15., 6., EMBER),
+        (26., 15., 6., MINT),
     ];
     for (x, y, r, color) in drops {
         drop_at(room.origin + point(px(x), px(y)), r, rgb(color), w)
@@ -747,10 +747,10 @@ fn drop_at(at: Point<Pixels>, r: f32, color: Rgba, w: &mut Window) {
     let room = Bounds::new(at - point(r, r), size(r * 2., r * 2.));
     w.paint_quad(fill(room, color).corner_radii(r))
 }
-/// The mouth of the small folder over the words.
+/// The mouth of the small folder the steps come out of.
 const MOUTH: Point<f32> = Point {
-    x: MARGIN + 27.,
-    y: 98.,
+    x: ROOT.x,
+    y: ROOT.y - 12.,
 };
 const CORNER: f32 = 12.;
 
@@ -887,7 +887,7 @@ mod tests {
         }
         let live = (0, Touches::default());
         let mut studio = Studio::default();
-        studio.throw(0.5, rgb(EMBER), LAST, (4, live.1));
+        studio.throw(0.5, rgb(MINT), LAST, (4, live.1));
         assert_eq!(studio.dress(live).0, 4);
         studio.throws[0].start = Instant::now()
             .checked_sub(Duration::from_secs_f32(FLIGHT + COVERED + 0.01))

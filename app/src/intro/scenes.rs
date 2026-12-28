@@ -1,7 +1,8 @@
-//! The four things Found does differently, acted out: first the way it goes in
-//! Finder, then in Found. Each is a function of the seconds that have passed,
+//! What Found does differently, acted out: first the way it goes in Finder,
+//! then in Found. Each is a function of the seconds that have passed,
 //! and holds still once it has made its point.
 use super::*;
+use locale::trf;
 use theme::Look;
 
 pub struct Words {
@@ -11,7 +12,7 @@ pub struct Words {
     /// When Finder's turn is over.
     pub turn: f32,
 }
-pub const WORDS: [Words; 4] = [
+pub const WORDS: [Words; 6] = [
     Words {
         title: "Two folders, one window",
         finder: "Two windows, lined up by hand.",
@@ -36,8 +37,20 @@ pub const WORDS: [Words; 4] = [
         found: "⌥⌘K finds all three. Type a few letters and press Return.",
         turn: 2.2,
     },
+    Words {
+        title: "Worktrees stay with their project",
+        finder: "Every worktree is one more folder, somewhere in the list.",
+        found: "One row per project. Its worktrees are under it, with what changed in each and what is not pushed yet.",
+        turn: 1.8,
+    },
+    Words {
+        title: "See the history of a project",
+        finder: "Get Info shows the size and two dates.",
+        found: "⌘I on a project draws its branches and versions. Click any of them to see the commits.",
+        turn: 1.7,
+    },
 ];
-pub const LENGTHS: [f32; 4] = [4.4, 5.0, 5.6, 4.6];
+pub const LENGTHS: [f32; 6] = [4.4, 5.0, 5.6, 4.6, 4.2, 5.2];
 
 /// A small window in the theme that is on, without anything in it yet.
 fn window(t: &Look, r: Bounds<f32>, title: String, corners: [f32; 2], lights: f32) -> Div {
@@ -175,6 +188,8 @@ impl Browser {
             1 => panes(t, self.folders(18., cx)),
             2 => cut(t, self.folders(96., cx)),
             3 => shelf(t, self.folders(76., cx)),
+            TREES => trees(t, self.folders(20., cx)),
+            6 => history(t),
             _ => ask(t, self.folders(26., cx)),
         }
     }
@@ -404,10 +419,10 @@ fn shelf(t: f32, folder: Folders) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(PAPER))
+            .bg(rgb(MINT))
             .text_size(px(11.))
             .font_weight(FontWeight::BOLD)
-            .text_color(rgb(0x1D1D22))
+            .text_color(rgb(DEEP))
             .opacity(1. - span(t, 4.55, 4.7))
             .child(gathered.to_string())
     });
@@ -562,6 +577,455 @@ fn ask(t: f32, folder: Folders) -> Div {
         })
         .when(open > 0., |d| d.child(palette))
         .child(keys(&["⌥", "⌘", "K"], 225., 300., press(t, 2.6)).opacity(land(span(t, 2.2, 2.4))))
+}
+
+/// Folders that say nothing about each other become projects with what they
+/// are made of.
+fn trees(t: f32, folder: Folders) -> Div {
+    const HIGH: f32 = 38.;
+    const FIRST: f32 = 66.;
+    let look = theme::look();
+    let here = land(span(t, 0.1, 0.5));
+    let sorted = glide(span(t, 1.8, 2.5));
+    let known = |i: usize| land(span(t, 2.5 + 0.14 * i as f32, 2.85 + 0.14 * i as f32));
+    struct Line {
+        name: &'static str,
+        /// Its name as a checkout, if it is one of a project.
+        branch: Option<&'static str>,
+        /// The row it is in: in Finder, and in Found.
+        rows: [f32; 2],
+        worktrees: usize,
+        added: usize,
+        removed: usize,
+        ahead: usize,
+    }
+    let line = |name, branch, rows, worktrees, [added, removed, ahead]: [usize; 3]| Line {
+        name,
+        branch,
+        rows,
+        worktrees,
+        added,
+        removed,
+        ahead,
+    };
+    let lines = [
+        line("fix-login", Some("fix/login"), [0., 2.], 0, [42, 7, 0]),
+        line("lantern", None, [1., 0.], 0, [0, 0, 0]),
+        line("orbit", None, [2., 1.], 2, [0, 0, 1]),
+        line(
+            "themes-2",
+            Some("feature/themes"),
+            [3., 3.],
+            0,
+            [318, 24, 3],
+        ),
+        line("tide-api", None, [4., 4.], 0, [5, 5, 0]),
+    ];
+    let blend = |a: Rgba, part: f32| Rgba { a: a.a * part, ..a };
+    let head = |title: &str| div().child(tr(title));
+    let r = rect(0., 30., 450., FIRST + 5. * HIGH + 14.);
+    let title = if sorted < 0.5 {
+        "Developer".into()
+    } else {
+        tr("Projects")
+    };
+    let rows = lines.iter().enumerate().map(|(i, line)| {
+        let row_at = lerp(line.rows[0], line.rows[1], sorted);
+        let shown = known(line.rows[1] as usize);
+        let inside = if line.branch.is_some() { sorted } else { 0. };
+        let mark = |name: &str, color: Rgba| {
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(symbol(name, 15., color))
+        };
+        // The folder of a worktree turns into what it is.
+        let picture = div()
+            .relative()
+            .size(px(20.))
+            .flex_shrink_0()
+            .child(div().absolute().opacity(1. - inside).child(folder.show()))
+            .when(inside > 0., |d| {
+                d.child(mark(projects::WORKTREES, look.accent_text).opacity(inside))
+            });
+        let name = match line.branch {
+            Some(branch) if sorted > 0.5 => branch,
+            _ => line.name,
+        };
+        let part = |text: String, color: Rgba| div().text_color(color).child(text);
+        let mut state = vec![];
+        if line.added > 0 {
+            state.push(part(format!("+{}", line.added), look.added));
+            state.push(part(format!("−{}", line.removed), look.danger));
+        }
+        if line.ahead > 0 {
+            state.push(part(format!("↑{}", line.ahead), look.ink));
+        }
+        if state.is_empty() {
+            state.push(part("–".into(), look.soft));
+        }
+        // The one that travels goes over the others.
+        let lifted = if i == 0 { bump(sorted) } else { 0. };
+        row()
+            .absolute()
+            .left(px(8.))
+            .right(px(8.))
+            .top(px(FIRST + HIGH * row_at))
+            .h(px(HIGH - 2.))
+            .pl(px(lerp(10., 34., inside)))
+            .pr(px(10.))
+            .gap(px(9.))
+            .rounded(px(6.))
+            .text_size(px(13.))
+            .when(lifted > 0., |d| {
+                d.bg(blend(theme::over(look.pressed, look.panel), lifted))
+            })
+            .child(picture)
+            .child(
+                div()
+                    .font_weight(if line.branch.is_none() && sorted > 0.5 {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .child(name),
+            )
+            .when(line.worktrees > 0, |d| {
+                d.child(
+                    row()
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .text_color(look.accent_text)
+                        .opacity(shown)
+                        .child(symbol(projects::WORKTREES, 12., look.accent_text))
+                        .child(line.worktrees.to_string()),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                row()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .opacity(shown)
+                    .children(state),
+            )
+    });
+    let mut rows: Vec<_> = rows.collect();
+    rows.rotate_left(1);
+    let columns = row()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(28.))
+        .h(px(28.))
+        .px(px(18.))
+        .justify_between()
+        .border_b_1()
+        .border_color(look.line)
+        .text_size(px(11.5))
+        .text_color(look.soft)
+        .child(head("Name"))
+        .child(head("Changes").opacity(sorted));
+    div().size_full().opacity(here).child(shade(r, 1.)).child(
+        window(&look, r, title, [10., 10.], 1.)
+            .child(columns)
+            .children(rows),
+    )
+}
+
+/// What Finder says about a folder, and then where the project has been.
+fn history(t: f32) -> Div {
+    let look = theme::look();
+    let here = land(span(t, 0.1, 0.5));
+    let map = land(span(t, 1.9, 2.15));
+    let r = rect(0., 14., 450., 330.);
+    let hues = if look.dark {
+        [0x50d4ba, 0xffb668]
+    } else {
+        [0x00897b, 0xc37010]
+    };
+    let paper = theme::over(look.field, theme::over(look.list, look.panel));
+    let [mint, amber] = hues.map(|h| theme::readable(rgb(h), &[paper], 3.));
+    let main = look.accent;
+    let fact = |name: &str, value: String| {
+        row()
+            .gap(px(12.))
+            .text_size(px(13.))
+            .child(
+                div()
+                    .w(px(150.))
+                    .flex()
+                    .justify_end()
+                    .text_color(look.soft)
+                    .child(tr(name)),
+            )
+            .child(value)
+    };
+    let facts = col()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(96.))
+        .gap(px(12.))
+        .opacity(1. - span(t, 1.7, 1.9))
+        .child(fact("Kind", tr("Folder")))
+        .child(fact("Size", "48 MB".into()))
+        .child(fact("Created", "2026-08-03".into()))
+        .child(fact("Modified", "2026-12-28".into()));
+    // Points of the map, in the window.
+    const TRUNK_AT: f32 = 96.;
+    type Way = (&'static [[f32; 2]], Rgba, f32, f32, bool);
+    let ways: [Way; 3] = [
+        (&[[TRUNK_AT, 58.], [TRUNK_AT, 262.]], main, 2.0, 2.9, false),
+        (
+            &[
+                [TRUNK_AT, 142.],
+                [TRUNK_AT, 166.],
+                [322., 166.],
+                [322., 190.],
+            ],
+            amber,
+            2.6,
+            3.1,
+            false,
+        ),
+        (
+            &[
+                [TRUNK_AT, 198.],
+                [TRUNK_AT, 232.],
+                [240., 232.],
+                [240., 262.],
+            ],
+            mint,
+            2.8,
+            3.3,
+            true,
+        ),
+    ];
+    let lines = canvas(
+        |_, _, _| {},
+        move |room, _, w, _| {
+            for (points, color, from, to, dashed) in ways {
+                trace(points, span(t, from, to), color, dashed, room.origin, w)
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    let ink = Rgba { a: 0.1, ..look.ink };
+    let dots = canvas(
+        |_, _, _| {},
+        move |room, _, w, _| {
+            for x in (12..450).step_by(20) {
+                for y in (40..330).step_by(20) {
+                    let at = room.origin + point(px(x as f32), px(y as f32));
+                    w.paint_quad(fill(Bounds::new(at, size(px(1.5), px(1.5))), ink))
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    let come = |from: f32| land(span(t, from, from + 0.25));
+    let node = |x: f32, y: f32, wide: f32, icon: &str, name: &str, color: Rgba, on: f32| {
+        let ground = theme::over(
+            Rgba {
+                a: lerp(0.1, 1., on),
+                ..color
+            },
+            paper,
+        );
+        let ink = if on > 0.5 && color == main {
+            look.chosen
+        } else if on > 0.5 {
+            theme::foreground(ground)
+        } else {
+            look.ink
+        };
+        at(x - wide / 2., y - 15., wide, 30.)
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .px(px(10.))
+            .rounded(px(7.))
+            .bg(ground)
+            .border_1()
+            .border_color(color)
+            .text_size(px(12.5))
+            .text_color(ink)
+            .child(symbol(icon, 12., if on > 0.5 { ink } else { color }))
+            .child(div().truncate().child(name.to_owned()))
+    };
+    let pill = |x: f32, y: f32, text: String, color: Rgba| {
+        at(x - 48., y - 10., 96., 20.)
+            .flex()
+            .justify_center()
+            .child(
+                row()
+                    .h(px(20.))
+                    .px(px(8.))
+                    .rounded(px(10.))
+                    .bg(paper)
+                    .border_1()
+                    .border_color(Rgba { a: 0.45, ..color })
+                    .text_size(px(11.))
+                    .text_color(look.ink)
+                    .child(text),
+            )
+    };
+    let picked = land(span(t, 4.35, 4.5));
+    let start = at(TRUNK_AT - 6., 52., 12., 12.)
+        .rounded_full()
+        .bg(paper)
+        .border_2()
+        .border_color(main);
+    let card = at(196., 52., 232., 88.)
+        .p(px(12.))
+        .rounded(px(8.))
+        .bg(look.panel)
+        .border_1()
+        .border_color(look.line)
+        .shadow_lg()
+        .opacity(picked)
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .text_size(px(12.))
+        .child(
+            row()
+                .justify_between()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("fix/login")
+                .child(
+                    row()
+                        .gap(px(7.))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(div().text_color(look.added).child("+42"))
+                        .child(div().text_color(look.danger).child("−7")),
+                ),
+        )
+        .children(
+            ["Return to the page asked for", "Keep the session"].map(|text| {
+                row()
+                    .gap(px(7.))
+                    .text_color(look.soft)
+                    .child(div().size(px(5.)).rounded_full().bg(amber))
+                    .child(div().truncate().child(tr(text)))
+            }),
+        );
+    let commits = |n: usize| trf("%d commits", &[&n]);
+    let drawn = div()
+        .absolute()
+        .inset_0()
+        .opacity(map)
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(28.))
+                .bottom_0()
+                .rounded_b(px(10.))
+                .bg(paper),
+        )
+        .child(dots)
+        .child(lines)
+        .child(start.opacity(come(2.05)))
+        .child(pill(TRUNK_AT, 88., commits(12), main).opacity(come(2.2)))
+        .child(node(TRUNK_AT, 127., 136., "shippingbox", "0.1.0", main, 0.).opacity(come(2.35)))
+        .child(pill(TRUNK_AT, 183., commits(6), main).opacity(come(2.55)))
+        .child(node(TRUNK_AT, 277., 136., projects::BRANCH, "main", main, 1.).opacity(come(2.8)))
+        .child(
+            node(
+                322.,
+                205.,
+                150.,
+                projects::BRANCH,
+                "fix/login",
+                amber,
+                picked,
+            )
+            .opacity(come(3.05)),
+        )
+        .child(
+            node(
+                250.,
+                277.,
+                136.,
+                projects::WORKTREES,
+                "feature/themes",
+                mint,
+                0.,
+            )
+            .opacity(come(3.25)),
+        )
+        .when(picked > 0., |d| d.child(card));
+    let come_in = glide(span(t, 3.7, 4.25));
+    div()
+        .size_full()
+        .opacity(here)
+        .child(shade(r, 1.))
+        .child(
+            window(&look, r, "orbit".into(), [10., 10.], 1.)
+                .child(facts)
+                .when(map > 0., |d| d.child(drawn)),
+        )
+        .when(come_in > 0., |d| {
+            d.child(
+                pointer(lerp(420., 352., come_in), lerp(330., 224., come_in))
+                    .opacity(span(t, 3.7, 3.85)),
+            )
+        })
+        .child(keys(&["⌘", "I"], 225., 358., press(t, 1.65)).opacity(land(span(t, 1.2, 1.4))))
+}
+/// So much of a line through some points, round at its corners.
+fn trace(
+    points: &[[f32; 2]],
+    part: f32,
+    color: Rgba,
+    dashed: bool,
+    zero: Point<Pixels>,
+    w: &mut Window,
+) {
+    if part <= 0. {
+        return;
+    }
+    const R: f32 = 9.;
+    let long = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let total: f32 = points.windows(2).map(|p| long(p[0], p[1])).sum();
+    let mut left = total * part;
+    let mut p = PathBuilder::stroke(px(2.));
+    if dashed {
+        p = p.dash_array(&[px(5.), px(4.)]);
+    }
+    let on = |[x, y]: [f32; 2]| zero + point(px(x), px(y));
+    p.move_to(on(points[0]));
+    for (i, pair) in points.windows(2).enumerate() {
+        let [a, b] = [pair[0], pair[1]];
+        let far = long(a, b);
+        let toward = |by: f32| [lerp(a[0], b[0], by / far), lerp(a[1], b[1], by / far)];
+        let turns = points.get(i + 2).filter(|_| left > far + R);
+        let Some(&next) = turns else {
+            p.line_to(on(toward(left.min(far))));
+            break;
+        };
+        p.line_to(on(toward(far - R)));
+        let on_next = long(b, next);
+        let after = [
+            lerp(b[0], next[0], R / on_next),
+            lerp(b[1], next[1], R / on_next),
+        ];
+        p.curve_to(on(after), on(b));
+        left -= far;
+    }
+    if let Ok(path) = p.build() {
+        w.paint_path(path, color)
+    }
 }
 #[::core::prelude::v1::test]
 fn a_flight_ends_where_it_should() {

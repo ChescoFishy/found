@@ -1,4 +1,5 @@
-//! The last two steps: how Found shows folders, and being let in by macOS. Everything chosen holds at once and can be seen right there.
+//! How Found shows folders, and being let in by macOS.
+//! Everything chosen holds at once and can be seen right there.
 use super::*;
 use settings::{AlwaysHidden, FolderSizes, MODES};
 
@@ -9,11 +10,13 @@ impl Browser {
         let modes = row()
             .p(px(3.))
             .gap(px(3.))
-            .rounded(px(10.))
-            .bg(chalk(0.09))
+            .rounded(px(8.))
+            .bg(rgb(DEEP))
+            .border_1()
+            .border_color(rgb(EDGE))
             .children((0..3).map(|i| {
                 let on = mode == i;
-                let ink = if on { rgb(0x1D1D22) } else { chalk(0.85) };
+                let ink = if on { rgb(DEEP) } else { chalk(0.85) };
                 row()
                     .id(MODES[i])
                     .role(Role::RadioButton)
@@ -22,7 +25,7 @@ impl Browser {
                     .flex_1()
                     .h(px(30.))
                     .justify_center()
-                    .rounded(px(7.))
+                    .rounded(px(5.))
                     .when_else(on, |d| d.bg(rgb(PAPER)), |d| d.hover(|s| s.bg(chalk(0.1))))
                     .child(symbol(icons[i], 14., ink))
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -306,7 +309,7 @@ impl Browser {
         let explain = if open {
             tr("Full Disk Access is on. Found can open every folder without asking again.")
         } else {
-            tr("This lets Found read protected files across your Mac, including Mail and Messages.")
+            tr("The next step looks for your projects. With this, Found can look in Documents, Desktop and everywhere else without macOS asking for each folder.")
         };
         let steps = [
             if platform::needs_privacy_step() {
@@ -339,19 +342,18 @@ impl Browser {
         } else {
             "Full Disk Access"
         }))
-        .top(px(157.))
-        .gap(px(9.))
+        .gap(px(12.))
         .child(words(explain))
         .when(!open, |d| {
             d.child(list.pt(px(4.)))
                 .child(
                     row().pt(px(6.)).child(
                         pill("privacy", access::button_label(), false)
-                            .bg(chalk(0.13))
+                            .bg(rgb(0x303744))
                             .on_click(|_, _, cx| access::open(cx)),
                     ),
                 )
-                .child(note(tr("Optional. You can still use Found without it.")))
+                .child(note(tr("Optional, and Found works without it. macOS gives access to everything at once, Mail and Messages included.")))
         });
         div()
             .size_full()
@@ -401,7 +403,7 @@ impl Browser {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(rgb(if on > 0.5 { 0x2F9E57 } else { 0x55566A }))
+                        .bg(rgb(if on > 0.5 { 0x2F9E57 } else { 0x4B5566 }))
                         .child(symbol(lock, 12., rgb(0xFFFFFF))),
                 )
         });
@@ -418,21 +420,7 @@ impl Browser {
             .items_center()
             .px(px(16.))
             .gap(px(12.))
-            .child(
-                div()
-                    .relative()
-                    .size(px(32.))
-                    .rounded(px(8.))
-                    .bg(ground())
-                    .child(
-                        Emblem {
-                            center: point(16., 17.),
-                            scale: 0.036,
-                            ..Emblem::opening(OPENED, point(0., 0.), 1.)
-                        }
-                        .show(),
-                    ),
-            )
+            .child(icon(32.))
             .child(
                 div()
                     .flex_1()
@@ -455,22 +443,20 @@ impl Browser {
     }
     /// Look again every second for as long as this step is on.
     pub(super) fn watch_access(&mut self, cx: &mut Cx) {
-        self.intro.watch = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let look = cx
-                    .background_executor()
-                    .spawn(async { platform::has_full_access() });
-                let open = look.await;
-                let more = this.update(cx, |app, cx| {
-                    if app.intro.access.replace(open) != Some(open) {
-                        cx.notify()
-                    }
-                });
-                if more.is_err() || open {
-                    return;
+        self.intro.watch = Some(cx.spawn(async move |this, cx| loop {
+            let look = cx
+                .background_executor()
+                .spawn(async { platform::has_full_access() });
+            let open = look.await;
+            let more = this.update(cx, |app, cx| {
+                if app.intro.access.replace(open) != Some(open) {
+                    cx.notify()
                 }
-                cx.background_executor().timer(Duration::from_secs(1)).await
+            });
+            if more.is_err() || open {
+                return;
             }
+            cx.background_executor().timer(Duration::from_secs(1)).await
         }))
     }
 }
@@ -481,7 +467,7 @@ pub(super) fn words(text: String) -> Div {
         .text_color(chalk(0.76))
         .child(text)
 }
-fn note(text: String) -> Div {
+pub(super) fn note(text: String) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(17.))

@@ -288,8 +288,8 @@ pub fn intro_svgs() -> [(&'static str, String); 3] {
         )
     };
     [
-        ("intro_page_0", page("e9eaf0", "b4b5c2", "ffffff")),
-        ("intro_page_1", page("ff8f5c", "f0371f", "ffc4a6")),
+        ("intro_page_0", page("c3ccd9", "c3ccd9", "eef2f7")),
+        ("intro_page_1", page("50d4ba", "50d4ba", "bdf2e6")),
         (
             "intro_arrow",
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="22" height="30" viewBox="0 0 22 30">
