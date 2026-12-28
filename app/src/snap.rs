@@ -205,9 +205,10 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
       tell:WORD  prints where each pane is, what is chosen, what is open and
       what has the keyboard;  expect:TEXT  stops if none of that has TEXT in it
       (expect:!TEXT if it has);  offered:CMD  stops if the menus don't
-      let one do that now (offered:!CMD if they do);  files:FOLDER  prints what is on the disk
+      let one do that now (offered:!CMD if they do);  files:FOLDER  prints what is on the disk;
+      save:FILE  as another app would
       show:WHAT, for what cannot be reached with a click: progress, done,
-      update, loading, ready, failed, card, trouble, many
+      update, loading, ready, failed, card, trouble, many, routines
       menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
       pick:TITLE  from the context menu a right click opened
       window:N  goes on in another window, window:new in a new one
@@ -457,6 +458,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
         cx.set_global(update::Updates::default());
         cx.set_global(settings);
         menu::install(cx);
+        routines::start(cx);
     });
     let (page, step) = match shot.page.map(|p| p.split_once(':').unwrap_or((p, ""))) {
         Some((page, step)) => (Some(page), step.parse::<usize>().ok()),
@@ -768,6 +770,15 @@ impl Stage {
                 all.sort();
                 println!("  {rest}/ {all:?}")
             }
+            // As another app would, with something in it.
+            "save" => {
+                let path = home().join(rest);
+                assert!(
+                    outside([path.as_path()]).is_none(),
+                    "{step}: not in the home"
+                );
+                std::fs::write(path, rest).expect("save:FILE")
+            }
             "clip" => {
                 let text = rest.replace("\\n", "\n");
                 self.with(|app, _, cx| app.copied_elsewhere(text, cx))
@@ -845,6 +856,7 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         app.side_open > 0.,
         app.info_open > 0.,
     )];
+    lines.extend(routines::offered(cx));
     let text = cx.read_from_clipboard().and_then(|c| c.text());
     if let Some(text) = text.filter(|_| app.clip.files == 0) {
         lines.push(format!("clipboard {text:?}"))
@@ -876,6 +888,7 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
 fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
     let inside = |name: &str| home().join("Projects/orbit").join(name);
     match what {
+        "routines" => routines::pretend(cx),
         "progress" | "done" => {
             let id = app.window_id;
             cx.global_mut::<jobs::Jobs>().pretend(id, what == "done")

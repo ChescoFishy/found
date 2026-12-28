@@ -43,6 +43,17 @@ The [README](../README.md) is the short version of this page.
 
 Dragging from an archive to another app does not work yet. Take the file out first.
 
+## Routines
+
+- When you move files that have something in common from one folder to another for the third time, Found offers to do it by itself, in the corner of the window. Moves you undo don't count. Create makes the routine, Not Now asks again after a month at the earliest, and Never for This is for good
+- It proposes the narrowest pattern that fits, such as `invoice-*.pdf`, and nothing at all if that would also take files you left there. `*` stands for anything, `?` for one letter and `{png,jpg}` for one of several
+- A routine moves files that arrive while Found is open, once they are complete: not while a browser is still downloading, the file still grows or an app is writing to it. Several files make one notice, with Undo. A file you put back stays
+- Files that were already there stay. Apply to Files Already Here… shows which ones would move, and then moves them
+- Nothing is replaced: if the name is taken, the new file gets another one. Hidden files, folders and links are left alone
+- If a folder is missing or its disk is not connected, the routine pauses and says so. Found never makes the folder. One that was renamed or moved is followed
+- Settings > Routines lists them with what each did last. Turn them on or off, change the pattern and the folders, delete one, or write one yourself
+- To notice a habit, Found keeps the names of the files in your last 40 moves, for 30 days, in its own settings folder. Turning suggestions off deletes them
+
 ## The window
 
 - Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T). Each keeps its selection and place, and windows and tabs come back at the next launch

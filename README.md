@@ -24,6 +24,7 @@ Apple silicon, macOS 14 or later. Windows comes next.
 - **A command palette.** Folders, files, themes and every menu command, a few letters away.
 - **Archives that open like folders.** Look inside a `.zip` or `.tar.gz`, read a file and take out only what you need.
 - **Search that looks inside files.** Filters like `>10mb`, `today` or `kind:image` narrow it down.
+- **Routines.** Move invoices from Downloads to the same place three times and Found offers to do it by itself.
 - **A shelf.** Gather files from anywhere, then drop them all in one place.
 - **Undo, with a button.** For moves, copies, renames and the Trash.
 - **Tabs that come back.** Each keeps its place and selection, and they open again after you quit.
@@ -48,6 +49,12 @@ Marks show what is only on one side, newer, older or different. **Select Differe
 Double-click a `.zip`, `.tar`, `.tar.gz`, `.tar.bz2` or `.tar.xz` and you are in it, as in any folder. Copy or drag out what you want, or choose **Extract Here** for all of it. Nothing inside is ever changed.
 
 Tables can be read too: ⌘I shows the first rows of a `.csv`, a list in `.json` or a SQLite database.
+
+### Let it put files away
+
+After the third time, Found asks once: “Always move invoice-*.pdf from Downloads to Invoices?” New files then go there as soon as they are complete, with a button to undo it. It never replaces a file, and what it remembers stays on your Mac.
+
+**Settings > Routines** has the list. You can write one yourself there, or turn the suggestions off.
 
 ### Make it yours
 

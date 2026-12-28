@@ -25,6 +25,7 @@ mod palette;
 mod panes;
 mod paths;
 mod platform;
+mod routines;
 mod search;
 mod session;
 mod settings;
@@ -191,6 +192,8 @@ impl Browser {
         })
         .detach();
         cx.observe_global::<update::Updates>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<routines::Routines>(|_, cx| cx.notify())
             .detach();
         cx.observe_window_bounds(w, |app, w, cx| app.placed(w, cx))
             .detach();
@@ -411,6 +414,7 @@ fn main() {
                 cx.set_global(settings);
                 menu::install(cx);
                 update::start(cx);
+                routines::start(cx);
                 if greet {
                     return intro::open(Some(windows), cx);
                 }

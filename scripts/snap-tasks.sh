@@ -169,6 +169,44 @@ task "an archive that goes away" $packed/orbit-0.4.0 window:new go:Public select
     key:cmd-backspace wait:900 window:0 wait:500 'expect:!orbit-0.4.0.zip'
 task "a new folder beside a chosen archive" Public "menu:as Columns" select:orbit-0.4.0.zip wait:400 \
     key:shift-cmd-n wait:400 'expect:"Public" of 9' key:escape
+
+# Three moves by hand, and then by itself.
+move() { hand+=("select:$1" "run:Move to Other Pane" wait:300); }
+hand=(save:Downloads/invoice-0094.pdf save:Downloads/invoice-0095.pdf "run:Two Panes" go:Documents/Invoices
+    "run:Switch Pane" wait:200)
+move invoice-0093.pdf
+move invoice-0094.pdf
+twice=("${hand[@]}")
+move invoice-0095.pdf
+offer='expect:offers Always move invoice-*.pdf from “Downloads” to “Invoices”?'
+arrive=(wait:900 wait:900 wait:900 wait:900)
+one='expect:says "A routine moved “invoice-0096.pdf” to “Invoices”" with undo'
+task "a habit is offered as a routine" Downloads "${twice[@]}" 'expect:!offers' select:dataset.zip \
+    "${hand[@]:12:3}" "$offer" 'expect:keys files' 'expect:panel ""' "run:Not Now" 'expect:!offers'
+task "a move that was undone is no habit" Downloads "${twice[@]}" key:cmd-z wait:300 \
+    save:Downloads/invoice-0096.pdf wait:300 select:invoice-0096.pdf "run:Move to Other Pane" wait:300 \
+    'expect:!offers'
+task "an offer goes when the move is undone" Downloads "${hand[@]}" "$offer" key:cmd-z wait:300 'expect:!offers'
+task "a routine moves what arrives and undo keeps it" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
+    save:Downloads/invoice-0096.pdf save:Downloads/dataset-2.zip "${arrive[@]}" "$one" "run:Undo" wait:300 \
+    "${arrive[@]}" 'expect:!A routine' select:invoice-0096.pdf select:dataset-2.zip
+task "nothing moves before a routine is accepted" Downloads "${hand[@]}" "$offer" save:Downloads/invoice-0096.pdf \
+    "${arrive[@]}" "$offer" select:invoice-0096.pdf "run:Not Now" save:Downloads/invoice-0097.pdf \
+    "${arrive[@]}" 'expect:!A routine' select:invoice-0096.pdf,invoice-0097.pdf 'expect:chosen 2'
+task "a routine that is turned off moves nothing" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
+    "run:Routines" wait:300 window:1 'expect:* ""' click:564,295 wait:300 window:0 \
+    save:Downloads/invoice-0096.pdf "${arrive[@]}" 'expect:!A routine' select:invoice-0096.pdf
+task "two windows and one routine" Downloads "${hand[@]}" "run:Create Routine" window:new wait:300 \
+    save:Downloads/invoice-0096.pdf "${arrive[@]}" 'expect:!A routine' window:0 "$one" \
+    'expect:"Documents/Invoices" of 5'
+task "a routine follows a folder that gets a new name" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
+    go:Documents select:Invoices "run:Rename" key:cmd-a type:Bills key:enter wait:400 go:Downloads \
+    save:Downloads/invoice-0096.pdf "${arrive[@]}" 'expect:“invoice-0096.pdf” to “Bills”'
+task "a routine pauses without its folder" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
+    go:Documents select:Invoices "run:Move to Trash" "${arrive[@]}" "${arrive[@]}" \
+    'expect:says "The routine for invoice-*.pdf is paused. The folder “Invoices” is not there."' \
+    go:Downloads save:Downloads/invoice-0096.pdf "${arrive[@]}" select:invoice-0096.pdf \
+    key:cmd-z wait:300 "${arrive[@]}" "$one"
 # A picture can be of any folder, but changes only the made-up ones.
 elsewhere="$(mktemp -d)"
 echo kept >"$elsewhere/probe"

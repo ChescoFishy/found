@@ -1,14 +1,15 @@
-//! What there is to set: five pages in a window of their own, and the view
+//! What there is to set: seven pages in a window of their own, and the view
 //! options of one folder over its bar.
 use super::*;
 use locale::trf;
 use view::{button, col, row, symbol};
 
-pub const PAGES: [(&str, &str); 6] = [
+pub const PAGES: [(&str, &str); 7] = [
     ("General", "gearshape"),
     ("Views", "square.grid.2x2"),
     ("Files", "doc"),
     ("Sidebar", "sidebar.leading"),
+    ("Routines", "wand.and.stars"),
     ("Shortcuts", "keyboard"),
     ("Themes", "paintpalette"),
 ];
@@ -118,6 +119,7 @@ impl Browser {
             "Views" => self.views_page(cx).into_any_element(),
             "Files" => self.files_page(cx).into_any_element(),
             "Sidebar" => self.sidebar_editor(cx).into_any_element(),
+            "Routines" => self.routines_page(cx).into_any_element(),
             "Shortcuts" => self.shortcuts_page(w, cx).into_any_element(),
             _ => self.theme_picker(cx).into_any_element(),
         };
@@ -864,7 +866,7 @@ impl Browser {
     /// Commands while settings are in front. What is about files or a window
     /// with files goes to the one last used.
     pub fn run_in_settings(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
-        if self.update_command(cmd, w, cx) {
+        if self.update_command(cmd, w, cx) || self.routine_command(cmd, w, cx) {
             return;
         }
         match cmd {

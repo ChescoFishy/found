@@ -35,7 +35,7 @@ pub struct Jobs {
     /// Undo pressed again while the last one is still at work.
     waiting: std::collections::VecDeque<bool>,
     next: u64,
-    windows: Vec<WeakEntity<Browser>>,
+    pub windows: Vec<WeakEntity<Browser>>,
     /// Goes up whenever undo would take back something else than before.
     turn: u64,
 }
@@ -146,6 +146,8 @@ pub struct Then {
     pub shelf: bool,
     /// Where files went, to say so if it is not the folder on show.
     pub place: Option<PathBuf>,
+    /// It is what a routine does, so nobody waits for it.
+    pub routine: Option<Arc<routines::Errand>>,
 }
 
 impl Browser {
@@ -254,9 +256,12 @@ impl Browser {
         // Waiting for a job of the engine must not hold up gpui's own threads.
         let (answer, result) = async_channel::bounded(1);
         let doing = work.clone();
+        let stay = routines::stay(&work, step, then.routine.as_ref(), cx);
         std::thread::spawn(move || {
             let _ = answer.try_send(objc2::rc::autoreleasepool(|_| {
-                operations::execute(doing, step == Step::Undo, &tx)
+                routines::staying(doing, stay, |work| {
+                    operations::execute(work, step == Step::Undo, &tx)
+                })
             }));
         });
         let window = self.window_id;
@@ -303,6 +308,7 @@ impl Browser {
                     jobs.follow(&moves);
                     cx.global_mut::<Settings>().moved(&moves)
                 }
+                routines::done(&work, step, then.routine.as_ref(), &out, &moves, &this, cx);
                 let ticks = shown && out.errors.is_empty() && !out.cancelled && out.ask.is_none();
                 if let Some(job) = running(id, cx) {
                     job.done = ticks
@@ -362,6 +368,9 @@ impl Browser {
     ) {
         if let Some(ask) = out.ask {
             return self.ask(ask, then, cx);
+        }
+        if let Some(errand) = &then.routine {
+            return self.routine_finished(errand, &out, offer, cx);
         }
         if self.offer.is_some() && !self.offers_undo(cx) {
             // It was about something before this.
@@ -603,8 +612,9 @@ impl Browser {
                 (j.id, j.title.clone(), detail, left, way)
             })
             .collect();
-        let news = self.update_card(cx);
-        if jobs.is_empty() && news.is_none() {
+        let mut news: Vec<_> = self.update_card(cx).into_iter().collect();
+        news.extend(self.routine_card(cx));
+        if jobs.is_empty() && news.is_empty() {
             return None;
         }
         let busy = !jobs.is_empty();

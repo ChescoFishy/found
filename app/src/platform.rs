@@ -58,6 +58,7 @@ mod trackpad;
 pub mod vector;
 pub mod watch;
 mod words;
+pub mod writers;
 pub use kinds::*;
 pub use pictures::*;
 pub use popup::*;

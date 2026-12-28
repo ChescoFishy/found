@@ -88,6 +88,7 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Check for Updates…", ""),
             Rule,
             Item("Settings…", "cmd-,"),
+            Item("Routines…", ""),
             Rule,
             Item("Empty Trash…", "shift-cmd-backspace"),
             Rule,
@@ -229,6 +230,7 @@ const ALWAYS: &[&str] = &[
     "About Found",
     "Check for Updates…",
     "Settings…",
+    "Routines…",
     "Hide Found",
     "Hide Others",
     "Show All",
@@ -644,6 +646,7 @@ pub fn install(cx: &mut App) {
             launch(Tabs::new(folder), cx)
         }
         "Settings…" => Browser::open_settings("General", cx),
+        "Routines…" => Browser::open_settings("Routines", cx),
         "Check for Updates…" => {
             let folder = cx.global::<Settings>().first_folder();
             launch_and(Tabs::new(folder), Some(run.0), cx)

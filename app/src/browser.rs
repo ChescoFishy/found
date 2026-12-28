@@ -367,6 +367,7 @@ impl Browser {
             self.accept_name(true, w, cx);
         }
         if self.update_command(cmd, w, cx)
+            || self.routine_command(cmd, w, cx)
             || self.customize(cmd, w, cx)
             || self.search_command(cmd, cx)
             || self.workspace_action(cmd, w, cx)
@@ -433,6 +434,9 @@ impl Browser {
             return self.intro_key(k, w, cx);
         }
         if self.page.is_some() {
+            if self.routine_key(k, w, cx) {
+                return;
+            }
             if self.theme_prompt_open() {
                 match key {
                     "enter" if !m.modified() => self.accept_theme(w, cx),

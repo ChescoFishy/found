@@ -33,6 +33,10 @@ The app is signed ad hoc, so macOS may ask for folder permissions again after a 
 | `settings.rs` | How folders are shown: the global settings, and by path only what single folders do differently. The first launch takes over the theme and the general settings of the Swift app, but not its sidebar, toolbar or single folders |
 | `settings/pages.rs` | The pages of the Settings window |
 | `session.rs` | The open windows and tabs, which come back at the next launch. The app draws its own tabs |
+| `routines.rs` | Routines: what is saved, what is learned from moves by hand, and what to say |
+| `routines/habits.rs`, `routines/pattern.rs` | The moves that are remembered, and the patterns read from their names |
+| `routines/arrivals.rs`, `routines/keeper.rs` | Which new files are complete, and the watching of folders that have a routine |
+| `routines/page.rs` | The page in Settings, its sheets and the offer |
 | `theme.rs` | Shared colors and sizes. Found's own look uses the system's colors |
 | `theme/table.rs`, `theme/sets/` | The themes, one entry each. A test checks that the text of every theme has enough contrast |
 | `theme/options.rs` | What can be adjusted about every theme |
