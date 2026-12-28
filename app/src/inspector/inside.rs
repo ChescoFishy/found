@@ -227,7 +227,7 @@ impl Browser {
                 .on_click(cx.listener(move |app, _, w, cx| {
                     cx.stop_propagation();
                     if close {
-                        app.stop_editing(i, true, w, cx);
+                        app.stop_editing(i, EditSlot::Inside, w, cx);
                         if let Some(p) = &mut app.details[i].preview {
                             p.closing = true;
                         }
@@ -244,7 +244,7 @@ impl Browser {
             }
             None => (false, false, None),
         };
-        let can_edit = !editing && has_text && !archive::is_inside(&path) && !text::is_away(&path);
+        let can_edit = !editing && has_text && !archive::is_inside(&path);
         let edit_path = path.clone();
         let mut head = row()
             .h(px(32.))
@@ -279,7 +279,7 @@ impl Browser {
                         .child(tr(if dirty { "Cancel" } else { "Done" }))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             cx.stop_propagation();
-                            app.stop_editing(i, true, w, cx);
+                            app.stop_editing(i, EditSlot::Inside, w, cx);
                         })),
                 )
                 .child(
@@ -298,7 +298,7 @@ impl Browser {
                         .when(!saving, |d| {
                             d.on_click(cx.listener(move |app, _, w, cx| {
                                 cx.stop_propagation();
-                                app.save_editing(i, true, true, w, cx);
+                                app.save_editing(i, EditSlot::Inside, true, w, cx);
                             }))
                         })
                         .tooltip(tip(format!("{} (⌘S)", tr("Save"))))
@@ -319,7 +319,7 @@ impl Browser {
                     .tooltip(tip(tr("Edit File")))
                     .on_click(cx.listener(move |app, _, w, cx| {
                         cx.stop_propagation();
-                        app.start_editing(i, edit_path.clone(), true, place, w, cx);
+                        app.start_editing(i, edit_path.clone(), EditSlot::Inside, place, w, cx);
                     })),
             );
         }

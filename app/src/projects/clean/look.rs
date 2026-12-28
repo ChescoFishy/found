@@ -747,9 +747,11 @@ fn standing_inner(
             return Err(Skip::Nested(inside.to_owned()));
         }
     }
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let lends = |p: &PathBuf| p.starts_with(&canon_root) || p.starts_with(root);
     if let Some(alts) = &world.alternates {
         for (other, targets) in alts.iter().filter(|(o, _)| o != root) {
-            if targets.iter().any(|p| p.starts_with(root)) {
+            if targets.iter().any(lends) {
                 return Err(Skip::Lent(other.clone()));
             }
         }
@@ -758,14 +760,7 @@ fn standing_inner(
             // Not one inside: that was looked for above, and may be a submodule.
             let file = other.join(".git/objects/info/alternates");
             let lent = fs::read(file).unwrap_or_default();
-            let from = |l: &[u8]| {
-                let at = other.join(".git/objects").join(place(l));
-                at.canonicalize().is_ok_and(|p| p.starts_with(root))
-            };
-            if lent
-                .split(|&b| b == b'\n')
-                .any(|l| !l.is_empty() && from(l))
-            {
+            if parse_alternates(other, &lent).iter().any(lends) {
                 return Err(Skip::Lent(other.clone()));
             }
         }

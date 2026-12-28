@@ -149,7 +149,9 @@ impl Pane {
     }
     /// How wide a column is where its edge is taken.
     fn width_of(&self, at: usize) -> f32 {
-        let Column { field, width, .. } = self.list_columns()[at];
+        let Some(Column { field, width, .. }) = self.list_columns().get(at).copied() else {
+            return 0.;
+        };
         let shown = self.fields.iter().find(|(f, _)| *f == field);
         match shown.filter(|_| self.find.projects) {
             Some(&(_, shown)) => kept_width(field, shown),
@@ -158,7 +160,9 @@ impl Pane {
     }
     /// The edge of a column is on its left, and the names give or take the rest.
     pub fn resize_column(&mut self, at: usize, width: f32) {
-        let field = self.list_columns()[at].field;
+        let Some(field) = self.list_columns().get(at).map(|c| c.field) else {
+            return;
+        };
         if self.find.projects && !std::mem::replace(&mut self.held, true) {
             // The others stay as they are, or they would follow the room.
             for at in 0..self.project_list.columns.len() {
@@ -168,7 +172,9 @@ impl Pane {
             }
         }
         let width = width.clamp(settings::narrowest(field), 600.).floor();
-        self.list_columns_mut()[at].width = width;
+        if let Some(col) = self.list_columns_mut().get_mut(at) {
+            col.width = width;
+        }
         // Once the names have no more to give, the list grows at its end. It
         // scrolls as far, for the edge to stay below the pointer.
         let before = self.whole;

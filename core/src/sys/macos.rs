@@ -664,14 +664,21 @@ pub fn read_dir_identities(
             let mut cursor = entry_off + 4;
             entry_off = entry_end;
 
-            let returned =
-                unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const AttributeSet) };
-            cursor += std::mem::size_of::<AttributeSet>();
+            macro_rules! read_field {
+                ($ty:ty) => {{
+                    if cursor + std::mem::size_of::<$ty>() > entry_end {
+                        continue;
+                    }
+                    let val = unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const $ty) };
+                    cursor += std::mem::size_of::<$ty>();
+                    val
+                }};
+            }
+
+            let returned = read_field!(AttributeSet);
 
             if returned.commonattr & ATTR_CMN_ERROR != 0 {
-                let entry_err =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) };
-                cursor += 4;
+                let entry_err = read_field!(u32);
                 if entry_err != 0 {
                     continue;
                 }
@@ -681,11 +688,11 @@ pub fn read_dir_identities(
                 continue;
             }
             let name_ref_off = cursor;
-            let name_ref =
-                unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const AttrReference) };
-            cursor += std::mem::size_of::<AttrReference>();
-
-            let name_start = name_ref_off.wrapping_add(name_ref.data_offset as isize as usize);
+            let name_ref = read_field!(AttrReference);
+            if name_ref.data_offset < 0 {
+                continue;
+            }
+            let name_start = name_ref_off.saturating_add(name_ref.data_offset as usize);
             let name_end = name_start.saturating_add(name_ref.length as usize);
             if name_start > entry_end || name_end > entry_end {
                 continue;
@@ -704,51 +711,38 @@ pub fn read_dir_identities(
 
             let mut dev = None;
             if returned.commonattr & ATTR_CMN_DEVID != 0 {
-                let raw_dev =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const i32) };
-                cursor += 4;
-                dev = Some(raw_dev as u64);
+                dev = Some(read_field!(i32) as u64);
             }
 
             let mut obj_type = None;
             if returned.commonattr & ATTR_CMN_OBJTYPE != 0 {
-                obj_type =
-                    Some(unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) });
-                cursor += 4;
+                obj_type = Some(read_field!(u32));
             }
 
             let mut created = None;
             if returned.commonattr & ATTR_CMN_CRTIME != 0 {
-                let ts =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
-                cursor += std::mem::size_of::<Timespec>();
-                created = timespec_to_system_time(ts);
+                created = timespec_to_system_time(read_field!(Timespec));
             }
 
             let mut modified = None;
             if returned.commonattr & ATTR_CMN_MODTIME != 0 {
-                let ts =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
-                cursor += std::mem::size_of::<Timespec>();
-                modified = timespec_to_system_time(ts);
+                modified = timespec_to_system_time(read_field!(Timespec));
             }
 
             let mut flags = 0u32;
             if returned.commonattr & ATTR_CMN_FLAGS != 0 {
-                flags = unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) };
-                cursor += 4;
+                flags = read_field!(u32);
             }
 
             let mut ino = None;
             if returned.commonattr & ATTR_CMN_FILEID != 0 {
-                ino = Some(unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u64) });
-                cursor += 8;
+                ino = Some(read_field!(u64));
             }
 
             let mut size = None;
             if returned.fileattr & ATTR_FILE_DATALENGTH != 0 {
-                let raw_size =
-                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const i64) };
+                let raw_size = read_field!(i64);
+                let _ = cursor;
                 size = Some(raw_size.max(0) as u64);
             }
 

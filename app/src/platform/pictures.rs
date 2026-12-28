@@ -55,6 +55,30 @@ impl Picture {
             .h(px(self.height))
             .flex_shrink_0()
     }
+    pub fn show_round(&self, side: f32) -> Canvas<()> {
+        let image = self.image.clone();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, w, _| {
+                if image.frame_count() == 0 {
+                    return;
+                }
+                let new_bounds = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+                let radius = px(side / 2.);
+                let _ = w.paint_image(
+                    bounds,
+                    new_bounds,
+                    Corners::all(radius),
+                    image,
+                    0,
+                    false,
+                );
+            },
+        )
+        .w(px(side))
+        .h(px(side))
+        .flex_shrink_0()
+    }
 }
 
 /// Draw ready pixels directly through `Window::paint_image` without pulling in
@@ -192,7 +216,8 @@ pub fn application_icon(side: f32) -> Option<Picture> {
 
 fn fitted(image: &NSImage, side: f32) -> Option<Picture> {
     let size = image.size();
-    if size.width <= 0. || size.height <= 0. {
+    if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0. || size.height <= 0.
+    {
         return None;
     }
     let scale = f64::from(side) / size.width.max(size.height);
@@ -204,25 +229,88 @@ fn fitted(image: &NSImage, side: f32) -> Option<Picture> {
     )
 }
 
+/// Reads a regular non-symlink file up to `limit` bytes without following links
+/// or blocking on special files.
+fn read_regular_capped(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+/// Parse an SVG length attribute in user units (`"64"`, `"64px"`).
+fn svg_length(raw: &str) -> Option<f32> {
+    let s = raw.trim();
+    let num = s.strip_suffix("px").unwrap_or(s);
+    num.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.)
+}
+
+/// Reject obviously extreme SVG aspect ratios before rasterizing so a tiny file
+/// like `viewBox="0 0 1 10000"` cannot allocate a giant bitmap first.
+fn svg_ratio_ok(root: roxmltree::Node<'_, '_>) -> bool {
+    if let Some(vb) = root.attribute("viewBox") {
+        let mut nums = vb
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<f32>().ok());
+        if let (Some(_), Some(_), Some(w), Some(h)) =
+            (nums.next(), nums.next(), nums.next(), nums.next())
+        {
+            return w.is_finite()
+                && h.is_finite()
+                && w > 0.
+                && h > 0.
+                && h <= w * 2.
+                && w <= h * 20.;
+        }
+    }
+    if let (Some(w), Some(h)) = (
+        root.attribute("width").and_then(svg_length),
+        root.attribute("height").and_then(svg_length),
+    ) {
+        return h <= w * 2. && w <= h * 20.;
+    }
+    true
+}
+
 /// macOS puts the letters in a drawing where they don't belong. Only for a
 /// small one with letters, and with nothing in it that is somewhere else.
 fn lettered(path: &Path, side: f32, svg: &SvgRenderer) -> Option<Picture> {
-    if path.symlink_metadata().ok()?.len() > 64 << 10 {
-        return None;
-    }
-    let text = std::fs::read_to_string(path).ok()?;
-    if ["<!ENTITY", "url(\"", "url('"].iter().any(|part| text.contains(part)) {
+    let bytes = read_regular_capped(path, 64 << 10)?;
+    let text = String::from_utf8(bytes).ok()?;
+    if ["<!ENTITY", "url(\"", "url('"]
+        .iter()
+        .any(|part| text.contains(part))
+    {
         return None;
     }
     // By their real names, as a tag can have any prefix. What draws it would
-    // open the files that these name.
+    // open the files that these name or run expensive raster filters.
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
         ..Default::default()
     };
     let parts = roxmltree::Document::parse_with_options(&text, options).ok()?;
-    let has = |names: &[&str]| parts.descendants().any(|n| names.contains(&n.tag_name().name()));
-    if !has(&["text"]) || has(&["image", "feImage", "use"]) {
+    let has = |names: &[&str]| {
+        parts
+            .descendants()
+            .any(|n| names.contains(&n.tag_name().name()))
+    };
+    if !has(&["text"])
+        || has(&["image", "feImage", "use", "filter", "mask", "pattern"])
+        || !svg_ratio_ok(parts.root_element())
+    {
         return None;
     }
     let drawing = svg.parse_svg(text.as_bytes()).ok()?;
@@ -240,6 +328,62 @@ fn lettered(path: &Path, side: f32, svg: &SvgRenderer) -> Option<Picture> {
     })
 }
 
+/// Validate all frame dimensions inside already-loaded image bytes using a
+/// single `CGImageSource` so the validated bytes are the exact bytes decoded.
+fn all_frames_modest(bytes: &[u8]) -> bool {
+    use core_foundation::{
+        base::{CFType, CFTypeRef, TCFType},
+        data::{CFData, CFDataRef},
+        dictionary::{CFDictionary, CFDictionaryRef},
+        number::CFNumber,
+        string::CFString,
+    };
+    #[link(name = "ImageIO", kind = "framework")]
+    unsafe extern "C" {
+        fn CGImageSourceCreateWithData(data: CFDataRef, options: CFDictionaryRef) -> CFTypeRef;
+        fn CGImageSourceGetCount(source: CFTypeRef) -> usize;
+        fn CGImageSourceCopyPropertiesAtIndex(
+            source: CFTypeRef,
+            index: usize,
+            options: CFDictionaryRef,
+        ) -> CFDictionaryRef;
+    }
+    let data = CFData::from_buffer(bytes);
+    // SAFETY: Create/Copy follow the CF create rule and are wrapped immediately.
+    unsafe {
+        let source = CGImageSourceCreateWithData(data.as_concrete_TypeRef(), std::ptr::null());
+        if source.is_null() {
+            return false;
+        }
+        let source = CFType::wrap_under_create_rule(source);
+        let count = CGImageSourceGetCount(source.as_CFTypeRef());
+        if !(1..=64).contains(&count) {
+            return false;
+        }
+        for index in 0..count {
+            let facts =
+                CGImageSourceCopyPropertiesAtIndex(source.as_CFTypeRef(), index, std::ptr::null());
+            if facts.is_null() {
+                return false;
+            }
+            let facts: CFDictionary<CFString, CFType> = CFDictionary::wrap_under_create_rule(facts);
+            let number = |key: &'static str| {
+                facts
+                    .find(CFString::from_static_string(key))?
+                    .downcast::<CFNumber>()?
+                    .to_i64()
+            };
+            let (Some(w), Some(h)) = (number("PixelWidth"), number("PixelHeight")) else {
+                return false;
+            };
+            if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// What is in the file of a picture, drawn as it is. Reads the disk.
 pub fn image(path: &Path, side: f32, letters: &SvgRenderer) -> Option<Picture> {
     let drawn = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
@@ -247,20 +391,37 @@ pub fn image(path: &Path, side: f32, letters: &SvgRenderer) -> Option<Picture> {
         return lettered(path, side, letters).or_else(|| thumbnail(path, side));
     }
     // A small file can hold a picture that takes gigabytes to draw. An icon is
-    // often several, and NSImage may take any of them.
-    let count = pictures_in(path);
-    let modest = |n| {
-        let size = dimensions_of(path, n);
-        size.is_some_and(|size| size.iter().all(|side| (1..=4096).contains(side)))
-    };
-    if !(1..=64).contains(&count) || !(0..count).all(modest) {
+    // often several, and NSImage may take any of them. Read once without
+    // following symlinks so validation and decoding see the exact same bytes.
+    let bytes = read_regular_capped(path, 12 << 20)?;
+    if !all_frames_modest(&bytes) {
         return None;
     }
     autoreleasepool(|_| {
-        let file = NSString::from_str(path.to_str()?);
-        let image = NSImage::initWithContentsOfFile(NSImage::alloc(), &file)?;
+        let data = objc2_foundation::NSData::with_bytes(&bytes);
+        let image = NSImage::initWithData(NSImage::alloc(), &data)?;
         let picture = fitted(&image, side)?;
         (!picture.is_empty()).then_some(picture)
+    })
+}
+
+/// Decodes an in-memory avatar image (PNG, JPEG, WebP, etc.) into a square `Picture`.
+pub fn avatar(bytes: &[u8], side: f32) -> Option<Picture> {
+    if bytes.is_empty() || bytes.len() > 2 << 20 || !all_frames_modest(bytes) {
+        return None;
+    }
+    autoreleasepool(|_| {
+        let data = objc2_foundation::NSData::with_bytes(bytes);
+        let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+        let size = image.size();
+        if !size.width.is_finite()
+            || !size.height.is_finite()
+            || size.width <= 0.
+            || size.height <= 0.
+        {
+            return None;
+        }
+        pixels(&image, side, side, None)
     })
 }
 
@@ -320,6 +481,22 @@ fn huge_pictures_are_no_icons() {
             assert!(lettered(&named, 16., &svg).is_none(), "{more}");
         }
     }
+    // Reject expensive SVG filter/mask/pattern tags and extreme aspect ratios.
+    std::fs::write(&named, text("<filter id=\"b\"><feGaussianBlur stdDeviation=\"500\"/></filter>")).unwrap();
+    assert!(lettered(&named, 16., &svg).is_none());
+    std::fs::write(
+        &named,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 10000\"><text>x</text></svg>",
+    )
+    .unwrap();
+    assert!(lettered(&named, 16., &svg).is_none());
+    // Reject symlinks in both lettered() and image().
+    std::fs::write(&named, text("")).unwrap();
+    let link = file.with_extension("link.svg");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&named, &link).unwrap();
+    assert!(lettered(&link, 16., &svg).is_none());
+    let _ = std::fs::remove_file(&link);
     std::fs::remove_file(icon).unwrap();
     std::fs::remove_file(named).unwrap();
 }
@@ -481,30 +658,6 @@ fn quick_look(
 /// read, and nothing is said about files that are no picture.
 pub fn dimensions(path: &Path) -> Option<[i64; 2]> {
     dimensions_of(path, 0)
-}
-fn pictures_in(path: &Path) -> usize {
-    use core_foundation::{
-        base::{CFType, CFTypeRef, TCFType},
-        dictionary::CFDictionaryRef,
-        url::{CFURL, CFURLRef},
-    };
-    #[link(name = "ImageIO", kind = "framework")]
-    unsafe extern "C" {
-        fn CGImageSourceCreateWithURL(url: CFURLRef, options: CFDictionaryRef) -> CFTypeRef;
-        fn CGImageSourceGetCount(source: CFTypeRef) -> usize;
-    }
-    let Some(url) = CFURL::from_path(path, false) else {
-        return 0;
-    };
-    // SAFETY: it follows the create rule, so the source is owned here.
-    unsafe {
-        let source = CGImageSourceCreateWithURL(url.as_concrete_TypeRef(), std::ptr::null());
-        if source.is_null() {
-            return 0;
-        }
-        let source = CFType::wrap_under_create_rule(source);
-        CGImageSourceGetCount(source.as_CFTypeRef())
-    }
 }
 fn dimensions_of(path: &Path, index: usize) -> Option<[i64; 2]> {
     use core_foundation::{

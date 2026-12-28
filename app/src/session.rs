@@ -262,7 +262,9 @@ impl Tabs {
 pub struct Windows {
     windows: Vec<(WindowId, Tabs)>,
     pub settings: Option<AnyWindowHandle>,
+    pub opening_settings: bool,
     pub intro: Option<AnyWindowHandle>,
+    pub opening_intro: bool,
     pub access: Option<AnyWindowHandle>,
     /// To open once the introduction is over.
     pub waiting: Option<Vec<Tabs>>,

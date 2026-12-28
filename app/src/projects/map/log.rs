@@ -66,10 +66,14 @@ impl Layout {
                 total += weight;
             }
         }
-        if extra <= 0. {
+        if !delta.is_finite() || extra <= 0. {
             return;
         }
-        let shift = (delta * total / extra).clamp(1. - start[a], start[b] - 1.);
+        let (lo, hi) = (1. - start[a], start[b] - 1.);
+        if !lo.is_finite() || !hi.is_finite() || lo > hi {
+            return;
+        }
+        let shift = (delta * total / extra).clamp(lo, hi);
         self.weights[a] = start[a] + shift;
         self.weights[b] = start[b] - shift;
     }
@@ -85,13 +89,31 @@ pub(super) struct Log {
     scroll: UniformListScrollHandle,
     files: Option<git::Result<Vec<CommittedFile>>>,
     file: Option<usize>,
+    file_editable: bool,
     files_scroll: UniformListScrollHandle,
     patch: Option<git::Result<Option<Diff>>>,
     patch_scroll: UniformListScrollHandle,
     reading: Option<archive::Leash>,
+    pub(super) editor: Option<Entity<inspector::editor::TextEditor>>,
+    pub(super) editor_sub: Option<Subscription>,
+    pub(super) editor_path: Option<PathBuf>,
+    pub(super) saving: bool,
 }
 
 impl Log {
+    pub fn clear_editor(&mut self) {
+        self.editor = None;
+        self.editor_sub = None;
+        self.editor_path = None;
+        self.saving = false;
+    }
+
+    pub fn selected_file_path(&self, root: &Path) -> Option<PathBuf> {
+        let files = self.files.as_ref()?.as_ref().ok()?;
+        let file = files.get(self.file?)?;
+        Some(root.join(&file.file))
+    }
+
     pub fn refresh(&mut self) {
         *self = Self {
             branch: self.branch.take(),
@@ -124,8 +146,14 @@ impl Log {
             ));
         };
         let diff = self.patch.as_ref()?.as_ref().ok()?.as_ref();
+        let editing = self
+            .editor_path
+            .as_ref()
+            .filter(|_| self.editor.is_some())
+            .map(|p| format!(" editing {}", name(p)))
+            .unwrap_or_default();
         Some(format!(
-            "history {} file {} +{} -{} closed {:?} floating {:?} weights {:.0?}",
+            "history {} file {} +{} -{} closed {:?} floating {:?} weights {:.0?}{editing}",
             commit.subject,
             file.file.display(),
             diff.map_or(0, |d| d.added),
@@ -197,6 +225,7 @@ impl Browser {
 
     fn log_select(&mut self, i: usize, selected: usize, cx: &mut Cx) {
         let log = &mut self.projects.maps[i].log;
+        log.clear_editor();
         log.selected = selected;
         log.files = None;
         log.files_scroll = Default::default();
@@ -211,13 +240,49 @@ impl Browser {
         cx.notify();
     }
 
+    pub(super) fn open_in_history(
+        &mut self,
+        i: usize,
+        branch: Option<Branch>,
+        commit_hash: Box<str>,
+        cx: &mut Cx,
+    ) {
+        self.projects.maps[i].close_wing();
+        self.configure(cx, |p| {
+            p.map_hidden = false;
+            p.history = true;
+        });
+        let map = &mut self.projects.maps[i];
+        map.log.branch = branch;
+        map.log.refresh();
+        if let Some(history) = map.history.clone() {
+            let rows = history.log(&map.root, map.log.branch.as_ref());
+            let idx = rows
+                .iter()
+                .position(|&id| history.commits[id as usize].hash == commit_hash)
+                .unwrap_or(0);
+            let any = !rows.is_empty();
+            map.log.rows = Some(rows);
+            if any {
+                self.log_select(i, idx, cx);
+                self.projects.maps[i]
+                    .log
+                    .scroll
+                    .scroll_to_item(idx, ScrollStrategy::Center);
+            }
+        }
+        cx.notify();
+    }
+
     fn log_file(&mut self, i: usize, n: usize, cx: &mut Cx) {
         let log = &mut self.projects.maps[i].log;
         let Some(Ok(files)) = &log.files else { return };
         let Some(file) = files.get(n).cloned() else {
             return;
         };
+        log.clear_editor();
         log.file = Some(n);
+        log.file_editable = false;
         log.layout.hidden[2] = false;
         log.layout.closed[2] = false;
         log.files_scroll.scroll_to_item(n, ScrollStrategy::Nearest);
@@ -228,13 +293,25 @@ impl Browser {
             i,
             cx,
             move |root, hash, stop| {
+                let full = root.join(&file.file);
+                let editable =
+                    file.counts.is_some() && full.is_file() && !inspector::is_away(&full);
                 if file.counts.is_none() {
-                    return Ok(None);
+                    return Ok((None, editable));
                 }
                 let patch = git::commit_patch(root, hash, &file, stop)?;
-                Ok(inspector::parse_commit(&patch, &name(&file.file)))
+                Ok((inspector::parse_commit(&patch, &name(&file.file)), editable))
             },
-            move |app, patch, _| app.projects.maps[i].log.patch = Some(patch),
+            move |app, result, _| match result {
+                Ok((patch, editable)) => {
+                    app.projects.maps[i].log.file_editable = editable;
+                    app.projects.maps[i].log.patch = Some(Ok(patch));
+                }
+                Err(e) => {
+                    app.projects.maps[i].log.file_editable = false;
+                    app.projects.maps[i].log.patch = Some(Err(e));
+                }
+            },
         );
         cx.notify()
     }
@@ -346,7 +423,7 @@ impl Browser {
             }
             above = above.max(shown);
             panel = panel.child(
-                self.history_header(i, section, width, false, cx)
+                self.history_header(i, section, place, width, false, cx)
                     .id(("log-head", n))
                     .overflow_hidden()
                     .h(px(HEADER * shown))
@@ -414,6 +491,14 @@ impl Browser {
             .resize(split, start, delta.into());
     }
 
+    pub(crate) fn has_history_overlay(&self, i: usize) -> bool {
+        let map = &self.projects.maps[i];
+        map.log.layout.floating.is_some()
+            && self.shows_map(i)
+            && self.projects.index.prefs.history
+            && map.error.is_none()
+    }
+
     pub(crate) fn restore_history(&mut self, i: usize) -> bool {
         let log = &mut self.projects.maps[i].log;
         // A row chosen in the larger list can be below the fold back in Info.
@@ -448,7 +533,7 @@ impl Browser {
         const INSET: f32 = 8.;
         const PAD: f32 = 10.;
         let inner = width - 2. * (INSET + PAD + 1.);
-        let header = self.history_header(i, section, inner, true, cx);
+        let header = self.history_header(i, section, place, inner, true, cx);
         let body = self.history_body(i, section, place, inner, cx);
         let card = col()
             .id(("history-window", i))
@@ -500,6 +585,7 @@ impl Browser {
         &mut self,
         i: usize,
         section: Section,
+        place: Place,
         width: f32,
         floating: bool,
         cx: &mut Cx,
@@ -530,22 +616,112 @@ impl Browser {
                 ),
             );
         }
+        let mut diff_controls: Vec<AnyElement> = vec![];
         let title = match section {
             Section::Commits => self.branch_header(i, width, cx),
             Section::Files => self.files_header(i),
             Section::Diff => {
-                let map = &self.projects.maps[i];
-                let file = map
-                    .log
-                    .files
+                let (full_path, diff_counts, path, editor, saving, file_editable) = {
+                    let map = &self.projects.maps[i];
+                    let file = map
+                        .log
+                        .files
+                        .as_ref()
+                        .and_then(|v| v.as_ref().ok())
+                        .and_then(|v| v.get(map.log.file?));
+                    let full_path = file.map(|f| map.root.join(&f.file));
+                    let diff_counts = file.and_then(|f| f.counts);
+                    let path = file
+                        .map(|f| f.file.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| label.clone());
+                    (
+                        full_path,
+                        diff_counts,
+                        path,
+                        map.log.editor.clone(),
+                        map.log.saving,
+                        map.log.file_editable,
+                    )
+                };
+                let (editing, dirty) = match &editor {
+                    Some(ed) => (true, ed.read(cx).is_dirty()),
+                    None => (false, false),
+                };
+                if editing {
+                    diff_controls.push(
+                        row()
+                            .id("log-edit-cancel")
+                            .role(Role::Button)
+                            .aria_label(tr(if dirty { "Cancel" } else { "Done" }))
+                            .h(px(21.))
+                            .px(px(7.))
+                            .rounded(theme::round(5.))
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(t.ink)
+                            .hover(|s| s.bg(look().hover))
+                            .child(tr(if dirty { "Cancel" } else { "Done" }))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                cx.stop_propagation();
+                                app.stop_editing(i, inspector::EditSlot::History, w, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                    diff_controls.push(
+                        row()
+                            .id("log-edit-save")
+                            .role(Role::Button)
+                            .aria_label(tr("Save"))
+                            .h(px(21.))
+                            .px(px(7.))
+                            .rounded(theme::round(5.))
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .bg(if dirty { t.accent_fill } else { t.pressed })
+                            .text_color(if dirty { t.on_accent } else { t.soft })
+                            .when(!saving, |d| {
+                                d.on_click(cx.listener(move |app, _, w, cx| {
+                                    cx.stop_propagation();
+                                    app.save_editing(i, inspector::EditSlot::History, true, w, cx);
+                                }))
+                            })
+                            .tooltip(tip(format!("{} (⌘S)", tr("Save"))))
+                            .child(tr("Save"))
+                            .into_any_element(),
+                    );
+                } else if let Some(edit_path) = full_path
                     .as_ref()
-                    .and_then(|v| v.as_ref().ok())
-                    .and_then(|v| v.get(map.log.file?));
-                let full_path = file.map(|f| map.root.join(&f.file));
-                let diff_counts = file.and_then(|f| f.counts);
-                let path = file
-                    .map(|f| f.file.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| label.clone());
+                    .filter(|_| file_editable)
+                    .cloned()
+                {
+                    diff_controls.push(
+                        row()
+                            .id("log-edit")
+                            .role(Role::Button)
+                            .aria_label(tr("Edit File"))
+                            .size(px(21.))
+                            .justify_center()
+                            .rounded(theme::round(5.))
+                            .hover(|s| s.bg(look().hover))
+                            .cursor_pointer()
+                            .child(symbol("pencil", 11., t.accent_text))
+                            .tooltip(tip(tr("Edit File")))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                cx.stop_propagation();
+                                app.projects.maps[i].log.layout.closed[2] = false;
+                                app.start_editing(
+                                    i,
+                                    edit_path.clone(),
+                                    inspector::EditSlot::History,
+                                    place,
+                                    w,
+                                    cx,
+                                );
+                            }))
+                            .into_any_element(),
+                    );
+                }
                 let icon = match full_path {
                     Some(p) => self.picture_at(&p, 15., cx),
                     None => symbol("doc", 11., t.accent_text),
@@ -555,6 +731,9 @@ impl Browser {
                     .min_w_0()
                     .gap(px(6.))
                     .child(icon)
+                    .when(dirty, |d| {
+                        d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(t.accent))
+                    })
                     .child(
                         div()
                             .id("log-path")
@@ -567,8 +746,10 @@ impl Browser {
                             .child(path.clone())
                             .tooltip(tip(path)),
                     )
-                    .when_some(diff_counts, |d, (added, removed)| {
-                        counts(d, added, removed)
+                    .when(!editing, |d| {
+                        d.when_some(diff_counts, |d, (added, removed)| {
+                            counts(d, added, removed)
+                        })
                     })
             }
         };
@@ -578,6 +759,7 @@ impl Browser {
             ("arrow.up.left.and.arrow.down.right", "Enlarge section")
         };
         head.child(title)
+            .children(diff_controls)
             .when(section != Section::Commits, |d| {
                 d.child(
                     tool_button(
@@ -610,6 +792,7 @@ impl Browser {
                         let log = &mut app.projects.maps[i].log;
                         log.layout.hidden[n] = true;
                         if section == Section::Diff {
+                            log.clear_editor();
                             log.file = None;
                             log.reading = None;
                         }
@@ -708,13 +891,42 @@ impl Browser {
                     look().theme.quick,
                 );
             }
+            if let Some(ed) = log.editor.clone() {
+                let t = look();
+                let error = ed.read(cx).error.clone();
+                return col()
+                    .size_full()
+                    .rounded(theme::round(6.))
+                    .overflow_hidden()
+                    .bg(t.button)
+                    .border_1()
+                    .border_color(t.accent)
+                    .when_some(error, |d, err| {
+                        d.child(
+                            div()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .border_b_1()
+                                .border_color(t.line)
+                                .text_size(px(11.))
+                                .text_color(t.danger)
+                                .child(err),
+                        )
+                    })
+                    .child(div().flex_1().min_h_0().w_full().child(ed))
+                    .into_any_element();
+            }
             return match &log.patch {
                 Some(Ok(Some(diff))) => self
                     .history_diff(i, diff, &log.patch_scroll, place, width, cx)
                     .h_full()
                     .into_any_element(),
                 Some(Ok(None)) => {
-                    message(tr(if log.file.is_some_and(|n| files[n].counts.is_none()) {
+                    message(tr(if log
+                        .file
+                        .and_then(|n| files.get(n))
+                        .is_some_and(|f| f.counts.is_none())
+                    {
                         "Binary file"
                     } else {
                         "No text changes"
@@ -727,14 +939,25 @@ impl Browser {
         }
         let selected = log.selected;
         let count = log.rows.as_ref().map_or(0, Vec::len);
+        let remote = self.mapped(i).and_then(|(repo, _)| repo.remote.clone());
         let list = uniform_list(
             ("history-list", i),
             count,
             cx.processor(move |app, range: Range<usize>, _, cx| {
-                let rows = &app.projects.maps[i].log.rows;
-                range
-                    .filter_map(|n| {
-                        let id = *rows.as_ref()?.get(n)?;
+                let ids: Vec<(usize, u32)> = {
+                    let rows = &app.projects.maps[i].log.rows;
+                    range
+                        .filter_map(|n| Some((n, *rows.as_ref()?.get(n)?)))
+                        .collect()
+                };
+                app.ensure_avatars(
+                    remote.clone(),
+                    ids.iter()
+                        .filter_map(|&(_, id)| history.commits.get(id as usize)),
+                    cx,
+                );
+                ids.into_iter()
+                    .filter_map(|(n, id)| {
                         let commit = history.commits.get(id as usize)?;
                         Some(app.history_row(i, n, commit, n == selected, cx))
                     })
@@ -756,7 +979,7 @@ impl Browser {
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let t = look();
-        let day = platform::date(c.when * 1000, 4);
+        let day = platform::date(c.when.saturating_mul(1000), 4);
         let hash = c.hash.to_string();
         let short: String = hash.chars().take(7).collect();
         let ink = if on { t.accent_text } else { t.soft };
@@ -809,6 +1032,7 @@ impl Browser {
             .when(on, |d| d.bg(part(t.accent, 0.13)))
             .when(!on, |d| d.hover(|s| s.bg(look().hover)))
             .child(stop)
+            .child(self.author_avatar(c, 20.))
             .child(
                 col()
                     .flex_1()
@@ -1025,4 +1249,8 @@ fn dividers_only_share_space_between_open_neighbors() {
     layout.closed[2] = true;
     assert!(layout.neighbors(1).is_none());
     assert!(layout.neighbors(2).is_none());
+    // Floating-point drift below 1.0 or NaN delta must not panic in clamp().
+    layout.closed = [false; 3];
+    layout.resize(1, [0.99999994, 1., 98.], 10.);
+    layout.resize(1, WEIGHTS, f32::NAN);
 }

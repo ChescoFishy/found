@@ -170,9 +170,11 @@ fn parse_patch(raw: &str, name: &str, include_new: bool) -> Option<Diff> {
                     }
                 }
             };
+            let prefix = format!("{sign:signs$}");
+            let shift = prefix.len();
             let inks = inks
                 .into_iter()
-                .map(|(r, ink)| (r.start + signs..r.end + signs, ink));
+                .map(|(r, ink)| (r.start + shift..r.end + shift, ink));
             let number = (tone != Tone::Removed).then_some(at);
             match tone {
                 Tone::Added => added += 1,
@@ -190,7 +192,7 @@ fn parse_patch(raw: &str, name: &str, include_new: bool) -> Option<Diff> {
                 max_line = Some(max_line.map_or(n, |m| m.max(n)));
             }
             lines.push(Line::changed(
-                format!("{sign:signs$}{words}"),
+                format!("{prefix}{words}"),
                 inks.collect(),
                 Part { tone, number },
             ));
@@ -219,8 +221,9 @@ fn parse_patch(raw: &str, name: &str, include_new: bool) -> Option<Diff> {
                     },
                 ));
             }
-        } else if line.starts_with("@@") {
-            let (marks, next_signs, next_left, next_at) = hunk_header(line)?;
+        } else if line.starts_with("@@")
+            && let Some((marks, next_signs, next_left, next_at)) = hunk_header(line)
+        {
             signs = next_signs;
             left = next_left;
             at = next_at;
@@ -310,8 +313,16 @@ impl Browser {
                 .text_color(if on { t.ink } else { t.soft })
                 .when(on, |d| d.bg(t.pressed))
                 .child(tr(label))
-                .on_click(cx.listener(move |app, _, _, cx| {
+                .on_click(cx.listener(move |app, _, w, cx| {
                     cx.stop_propagation();
+                    if !contents
+                        && let Some(ed) = app.details[i].editor.as_ref()
+                    {
+                        if ed.read(cx).is_dirty() {
+                            return;
+                        }
+                        app.stop_editing(i, EditSlot::Main, w, cx);
+                    }
                     app.details[i].scroll = Default::default();
                     app.read_contents(contents, cx)
                 }))
@@ -469,5 +480,18 @@ mod tests {
                 .iter()
                 .any(|(r, ink)| *ink == code::Ink::Word && &same_line.text[r.clone()] == "let")
         );
+    }
+    #[::core::prelude::v1::test]
+    fn stray_at_lines_and_multibyte_prefixes_do_not_abort_or_misalign() {
+        let raw = format!("Unstaged\n{HEAD}@@ not a hunk header\n@@ -1,1 +1,1 @@\n-old\n+new\n");
+        let diff = parse_diff(&raw, "a.rs").unwrap();
+        assert_eq!((diff.added, diff.removed), (1, 1));
+        // Combined diff line starting with a 2-byte UTF-8 char pads by chars, not bytes.
+        let weird = "Unstaged\ndiff --cc a.rs\n@@@ -1,1 -1,1 +1,1 @@@\nélet fn = \"é\";\n";
+        let diff = parse_diff(weird, "a.rs").unwrap();
+        let line = &diff.text.lines[1];
+        for (r, _) in &line.inks {
+            assert!(line.text.is_char_boundary(r.start) && line.text.is_char_boundary(r.end));
+        }
     }
 }

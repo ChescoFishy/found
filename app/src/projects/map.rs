@@ -1,5 +1,6 @@
 //! Info about a project: its history as a map. It is moved like one, with the
 //! fingers or by dragging, and tells more about what is clicked.
+pub mod avatars;
 mod graph;
 mod log;
 mod paint;
@@ -56,7 +57,16 @@ struct Flight {
     since: Instant,
 }
 
-#[derive(Default)]
+/// The commit flyout wing that unfolds to the right of a map edge's "commits" pill.
+struct Wing {
+    edge: usize,
+    pinned: bool,
+    pill_hovered: bool,
+    card_hovered: bool,
+    scroll: UniformListScrollHandle,
+    close: Option<Task<()>>,
+}
+
 pub struct Map {
     /// The project, and what its branches were at.
     of: Option<(PathBuf, u64)>,
@@ -72,20 +82,92 @@ pub struct Map {
     room: Rc<Cell<Bounds<Pixels>>>,
     chosen: Option<Pick>,
     over: Option<Target>,
+    wing: Option<Wing>,
     pulse: Option<Instant>,
     flight: Option<Flight>,
     sums: HashMap<Box<str>, Sum>,
     reading: Option<Task<()>>,
     adding: Option<Task<()>>,
+    adding_leash: Option<archive::Leash>,
     /// How much room there was when what is chosen was last brought into view.
     looked: (f32, f32),
     scroll: UniformListScrollHandle,
 }
+impl Default for Map {
+    fn default() -> Self {
+        Self {
+            of: None,
+            root: PathBuf::new(),
+            history: None,
+            log: Default::default(),
+            plan: None,
+            error: None,
+            at: (0., 0.),
+            zoom: 1.,
+            placed: false,
+            room: Default::default(),
+            chosen: None,
+            over: None,
+            wing: None,
+            pulse: None,
+            flight: None,
+            sums: HashMap::new(),
+            reading: None,
+            adding: None,
+            adding_leash: None,
+            looked: (0., 0.),
+            scroll: Default::default(),
+        }
+    }
+}
 impl Map {
+    pub(crate) fn history_editor(&self) -> Option<&Entity<inspector::editor::TextEditor>> {
+        self.log.editor.as_ref()
+    }
+    pub(crate) fn history_file_path(&self) -> Option<PathBuf> {
+        self.log.selected_file_path(&self.root)
+    }
+    pub(crate) fn set_history_editor(
+        &mut self,
+        path: PathBuf,
+        ed: Entity<inspector::editor::TextEditor>,
+        sub: Subscription,
+    ) {
+        self.log.editor_path = Some(path);
+        self.log.editor = Some(ed);
+        self.log.editor_sub = Some(sub);
+        self.log.saving = false;
+    }
+    pub(crate) fn clear_history_editor(&mut self) {
+        self.log.clear_editor();
+    }
+    pub(crate) fn begin_history_save(&mut self) -> bool {
+        if self.log.saving {
+            return false;
+        }
+        self.log.saving = true;
+        true
+    }
+    pub(crate) fn end_history_save(&mut self) {
+        self.log.saving = false;
+    }
+    pub(crate) fn close_wing(&mut self) {
+        self.wing = None;
+    }
+    pub(crate) fn stop_adding(&mut self) {
+        self.adding = None;
+        self.adding_leash = None;
+    }
     fn hover(&mut self, target: Option<Target>, cx: &mut Cx) {
-        if self.over != target {
-            self.over = target;
-            self.pulse = target.map(|_| Instant::now());
+        let valid = target.filter(|t| {
+            self.plan().is_some_and(|plan| match *t {
+                Target::Node(n) => n < plan.nodes.len(),
+                Target::Edge(e) => e < plan.edges.len(),
+            })
+        });
+        if self.over != valid {
+            self.over = valid;
+            self.pulse = valid.map(|_| Instant::now());
             cx.notify();
         }
     }
@@ -103,6 +185,7 @@ impl Map {
         self.flight = None;
         self.over = None;
         self.pulse = None;
+        self.wing = None;
     }
     /// Repeated button presses accumulate, even before the first zoom lands.
     fn navigate(&mut self, action: impl FnOnce(&mut Self)) {
@@ -149,26 +232,39 @@ impl Map {
     }
     /// Where on the map something in the window is.
     fn under(&self, p: Point<Pixels>) -> (f32, f32) {
+        let zoom = if self.zoom.is_finite() && self.zoom > 0. {
+            self.zoom
+        } else {
+            1.
+        };
         let p = p - self.room.get().origin;
         (
-            self.at.0 + f32::from(p.x) / self.zoom,
-            self.at.1 + f32::from(p.y) / self.zoom,
+            self.at.0 + f32::from(p.x) / zoom,
+            self.at.1 + f32::from(p.y) / zoom,
         )
     }
     /// Some of it always stays in sight.
     fn move_to(&mut self, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() || !self.zoom.is_finite() || self.zoom <= 0. {
+            return;
+        }
         let Some(size) = self.plan().map(|p| p.size) else {
             return;
         };
         let room = self.size();
         let within = |at: f32, size: f32, room: f32| {
             let room = room / self.zoom;
-            at.clamp(-room * 0.6, (size - room * 0.4).max(-room * 0.6))
+            let lo = -room * 0.6;
+            let hi = (size - room * 0.4).max(lo);
+            at.clamp(lo, hi)
         };
         self.at = (within(x, size.0, room.0), within(y, size.1, room.1))
     }
     /// What is under `p` stays there.
     fn zoom_to(&mut self, zoom: f32, p: Point<Pixels>) {
+        if !zoom.is_finite() || zoom <= 0. {
+            return;
+        }
         let held = self.under(p);
         self.zoom = zoom.clamp(*ZOOM.start(), *ZOOM.end());
         let now = self.under(p);
@@ -176,6 +272,9 @@ impl Map {
     }
     /// As much as there is room for, without space that could show something.
     fn show(&mut self, zoom: f32, middle: (f32, f32)) {
+        if !zoom.is_finite() || zoom <= 0. || !middle.0.is_finite() || !middle.1.is_finite() {
+            return;
+        }
         let Some(size) = self.plan().map(|p| p.size) else {
             return;
         };
@@ -358,13 +457,22 @@ impl Browser {
     pub fn shows_map(&self, i: usize) -> bool {
         !self.projects.index.prefs.map_hidden && self.mapped(i).is_some()
     }
+    /// Stop in-flight diff-tree batches for this pane's map.
+    pub fn stop_map(&mut self, i: usize) {
+        self.projects.maps[i].stop_adding();
+    }
     /// Called while drawing, for each pane whose details are on show.
     pub fn chart(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
-        if self.projects.index.prefs.history {
+        let history_mode = self.projects.index.prefs.history;
+        if history_mode {
             self.history_motion(i, w);
+            self.projects.maps[i].stop_adding();
+        } else {
+            self.restore_history(i);
         }
         if !self.shows_map(i) {
             self.restore_history(i);
+            self.projects.maps[i].stop_adding();
             return;
         }
         let Some((repo, tree)) = self.mapped(i) else {
@@ -398,6 +506,7 @@ impl Browser {
                 let found = task.await;
                 this.update(cx, |app, cx| {
                     let view = app.projects.index.prefs.map;
+                    let in_history = app.projects.index.prefs.history;
                     let map = &mut app.projects.maps[i];
                     if map.of.as_ref() != Some(&key) {
                         return;
@@ -422,26 +531,40 @@ impl Browser {
                             });
                             map.log.refresh();
                             map.history = Some(Arc::new(history));
-                            map.replan(view);
-                            if let Some((hash, before)) = kept
-                                && let Some(plan) = map.plan().cloned()
-                                && let Some(n) =
-                                    plan.nodes.iter().find(|n| map.hash(n.commit) == hash)
-                            {
-                                let (x, y) = map.at;
-                                map.move_to(x + n.middle.0 - before.0, y + n.middle.1 - before.1)
+                            if !in_history {
+                                map.replan(view);
+                                if let Some((hash, before)) = kept
+                                    && let Some(plan) = map.plan().cloned()
+                                    && let Some(n) =
+                                        plan.nodes.iter().find(|n| map.hash(n.commit) == hash)
+                                {
+                                    let (x, y) = map.at;
+                                    map.move_to(
+                                        x + n.middle.0 - before.0,
+                                        y + n.middle.1 - before.1,
+                                    )
+                                }
+                                app.add_up(i, cx)
                             }
-                            app.add_up(i, cx)
                         }
-                        Err(e) => map.error = Some(e),
+                        Err(e) => {
+                            map.plan = None;
+                            map.error = Some(e);
+                        }
                     }
                     cx.notify()
                 })
                 .ok();
             }))
         }
-        if map.plan.as_ref().is_some_and(|(of, _)| *of != view) {
-            map.replan(view)
+        if !history_mode
+            && map.history.is_some()
+            && map.plan.as_ref().is_none_or(|(of, _)| *of != view)
+        {
+            map.replan(view);
+            if map.chosen.is_some() {
+                self.add_up(i, cx);
+            }
         }
     }
     fn pick(&mut self, i: usize, what: Option<Pick>, cx: &mut Cx) {
@@ -449,27 +572,141 @@ impl Browser {
         map.chosen = if map.chosen == what { None } else { what };
         map.pulse = map.chosen.as_ref().map(|_| Instant::now());
         map.scroll = Default::default();
+        if !matches!(map.chosen, Some(Pick::Edge(..))) {
+            map.close_wing();
+        }
         self.add_up(i, cx);
         cx.notify()
+    }
+    fn open_wing(&mut self, i: usize, edge: usize, pinned: bool, pill_hovered: bool, cx: &mut Cx) {
+        let map = &mut self.projects.maps[i];
+        if map
+            .plan()
+            .is_none_or(|plan| edge >= plan.edges.len() || plan.edges[edge].commits.is_empty())
+        {
+            return;
+        }
+        let same = map.wing.as_ref().is_some_and(|w| w.edge == edge);
+        if same {
+            if let Some(w) = &mut map.wing {
+                w.pinned |= pinned;
+                w.pill_hovered |= pill_hovered;
+                w.close = None;
+            }
+        } else {
+            // Do not yank away a wing the user explicitly pinned unless they click another pill.
+            if !pinned && map.wing.as_ref().is_some_and(|w| w.pinned) {
+                return;
+            }
+            map.wing = Some(Wing {
+                edge,
+                pinned,
+                pill_hovered,
+                card_hovered: false,
+                scroll: Default::default(),
+                close: None,
+            });
+        }
+        let hashes: Vec<Box<str>> = {
+            let map = &self.projects.maps[i];
+            map.plan()
+                .and_then(|p| p.edges.get(edge))
+                .map(|e| {
+                    e.commits
+                        .iter()
+                        .map(|&c| map.hash(c))
+                        .filter(|h| !map.sums.contains_key(h))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if !hashes.is_empty() {
+            self.add_up_hashes(i, hashes, cx);
+        }
+        cx.notify();
+    }
+    fn schedule_wing_close(&mut self, i: usize, cx: &mut Cx) {
+        let Some(w) = &mut self.projects.maps[i].wing else {
+            return;
+        };
+        if w.pinned || w.pill_hovered || w.card_hovered {
+            w.close = None;
+            return;
+        }
+        let edge = w.edge;
+        w.close = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(220))
+                .await;
+            this.update(cx, |app, cx| {
+                if let Some(w) = &app.projects.maps[i].wing
+                    && w.edge == edge
+                    && !w.pinned
+                    && !w.pill_hovered
+                    && !w.card_hovered
+                {
+                    app.projects.maps[i].wing = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+    fn wing_pill_hover(&mut self, i: usize, edge: usize, on: bool, cx: &mut Cx) {
+        if on {
+            self.open_wing(i, edge, false, true, cx);
+        } else {
+            if let Some(w) = &mut self.projects.maps[i].wing
+                && w.edge == edge
+            {
+                w.pill_hovered = false;
+            }
+            self.schedule_wing_close(i, cx);
+        }
+    }
+    fn wing_card_hover(&mut self, i: usize, on: bool, cx: &mut Cx) {
+        if let Some(w) = &mut self.projects.maps[i].wing {
+            w.card_hovered = on;
+            if on {
+                w.close = None;
+            }
+        }
+        if !on {
+            self.schedule_wing_close(i, cx);
+        }
     }
     /// What the chosen commits changed, a part at a time.
     fn add_up(&mut self, i: usize, cx: &mut Cx) {
         let map = &mut self.projects.maps[i];
-        map.adding = None;
+        map.stop_adding();
         let all = map.picked().unwrap_or_default().into_iter();
         let mut hashes: Vec<_> = all.map(|c| map.hash(c)).collect();
         hashes.retain(|h| !map.sums.contains_key(h));
         if hashes.is_empty() {
             return;
         }
+        self.add_up_hashes(i, hashes, cx);
+    }
+    fn add_up_hashes(&mut self, i: usize, hashes: Vec<Box<str>>, cx: &mut Cx) {
+        let map = &mut self.projects.maps[i];
+        map.stop_adding();
         let root = map.root.clone();
+        let leash = archive::Leash::default();
+        let stop = leash.stop();
+        map.adding_leash = Some(leash);
         map.adding = Some(cx.spawn(async move |this, cx| {
             for part in hashes.chunks(PART) {
-                let (root, part) = (root.clone(), part.to_vec());
+                if stop.is_asked() {
+                    return;
+                }
+                let (root, part, stop_part) = (root.clone(), part.to_vec(), stop.clone());
                 let task = cx
                     .background_executor()
-                    .spawn(async move { graph::sums(&root, &part) });
+                    .spawn(async move { graph::sums_with_stop(&root, &part, &stop_part) });
                 let Ok(sums) = task.await else { break };
+                if stop.is_asked() {
+                    return;
+                }
                 let still = this.update(cx, |app, cx| {
                     app.projects.maps[i].sums.extend(sums);
                     cx.notify()
@@ -479,8 +716,10 @@ impl Browser {
                 }
             }
             this.update(cx, |app, cx| {
-                app.projects.maps[i].adding = None;
-                cx.notify()
+                if !stop.is_asked() {
+                    app.projects.maps[i].stop_adding();
+                    cx.notify()
+                }
             })
             .ok();
         }))
@@ -651,9 +890,13 @@ impl Browser {
                 .text_color(t.soft)
                 .child(div().min_w_0().child(text))
         };
+        if let Some(error) = &map.error {
+            return col().size_full().child(sheet.child(words(error.clone())));
+        }
         let Some(plan) = map.plan().cloned() else {
-            let why = map.error.clone().unwrap_or_else(|| tr("Reading history…"));
-            return col().size_full().child(sheet.child(words(why)));
+            return col()
+                .size_full()
+                .child(sheet.child(words(tr("Reading history…"))));
         };
         if plan.nodes.is_empty() {
             let why = tr("No commits yet");
@@ -761,7 +1004,8 @@ impl Browser {
                 t.theme.standard,
             ))
             .children(self.map_scope(i, cx))
-            .child(self.map_tools(i, branch, cx));
+            .child(self.map_tools(i, branch, cx))
+            .children(self.map_wing(i, &plan, colors, cx));
         col()
             .size_full()
             .gap(px(8.))
@@ -861,11 +1105,19 @@ impl Browser {
                         d.tooltip(tip(hint))
                     })
                     .on_mouse_move(self.map_hover(i, Target::Edge(n), cx))
+                    .on_hover(cx.listener(move |app, &on, _, cx| {
+                        app.wing_pill_hover(i, n, on, cx);
+                    }))
                     .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         if is_still(e) {
                             let pick = app.projects.maps[i].pick_of(n);
-                            app.pick(i, pick, cx)
+                            app.pick(i, pick, cx);
+                            if matches!(app.projects.maps[i].chosen, Some(Pick::Edge(..))) {
+                                app.open_wing(i, n, true, true, cx);
+                            } else {
+                                app.projects.maps[i].close_wing();
+                            }
                         }
                     })),
             )
@@ -1241,10 +1493,273 @@ impl Browser {
             .child(reset)
             .child(tool("map-in", "plus", "Zoom In").on_click(cx.listener(zoom(1.25))))
     }
+    pub(crate) fn close_map_wing(&mut self, i: usize) -> bool {
+        if self.projects.maps[i].wing.is_some() {
+            self.projects.maps[i].close_wing();
+            true
+        } else {
+            false
+        }
+    }
+    /// The scrollable "wing" flyout that unfolds to the right of a map edge's
+    /// "commits" pill on hover or click. Clicking a commit jumps straight to
+    /// History on that branch with the commit selected.
+    fn map_wing(
+        &self,
+        i: usize,
+        plan: &Arc<Plan>,
+        colors: Palette,
+        cx: &mut Cx,
+    ) -> Option<AnyElement> {
+        let map = &self.projects.maps[i];
+        let wing = map.wing.as_ref()?;
+        let edge_idx = wing.edge;
+        let edge = plan.edges.get(edge_idx)?;
+        if edge.commits.is_empty() {
+            return None;
+        }
+        let history = map.history.clone()?;
+        let &(ex, ey) = edge.points.last()?;
+        let room = map.size();
+        if room.0 <= 0. || room.1 <= 0. {
+            return None;
+        }
+        let (at, zoom) = (map.at, map.zoom);
+        let px_x = (ex - at.0) * zoom;
+        let px_y = (ey - 31. - at.1) * zoom;
+        let pill_h = 20. * zoom;
+        let compact = zoom < READABLE;
+        let pill_half = (if compact { 18. } else { 44. } * zoom).min(CARD.0 * zoom * 0.5);
+        let pill_right = px_x + pill_half;
+
+        const WING_HEAD: f32 = 30.;
+        const WING_ROW: f32 = 40.;
+        let count = edge.commits.len();
+        let wing_w = (room.0 - 16.).clamp(180., 248.);
+        let list_h = (count as f32 * WING_ROW).clamp(WING_ROW, 220.);
+        let wing_h = (WING_HEAD + list_h + 8.).min((room.1 - 16.).max(92.));
+
+        let max_left = (room.0 - wing_w - 6.).max(6.);
+        let left = (pill_right + 4.).clamp(6., max_left);
+        let top_pad = if room.1 - wing_h >= 68. { 32. } else { 6. };
+        let max_top = (room.1 - wing_h - top_pad).max(6.);
+        let top = (px_y + pill_h / 2. - wing_h / 2.).clamp(top_pad.min(max_top), max_top);
+        let bridge = (left - pill_right).clamp(0., 12.);
+
+        let t = look();
+        let to_node = plan.nodes.get(edge.to)?;
+        let color = colors.lane(to_node.lane);
+        let to_name = to_node.cards.first().map(|card| match card {
+            Card::Branch(name, ..) => name.to_string(),
+            Card::Tree(root) => self.projects.index.checkout_name(root),
+            Card::Tag(name, version) => version
+                .as_ref()
+                .map_or(name.to_string(), |v| trf("Version %@", &[v])),
+        });
+        let heading = match to_name {
+            Some(branch) => format!("{} · {branch}", commits(count)),
+            None => commits(count),
+        };
+        let close = tool_button("wing-close", "xmark", tr("Close"), false).on_click(cx.listener(
+            move |app, _, _, cx| {
+                cx.stop_propagation();
+                let map = &mut app.projects.maps[i];
+                if map.chosen_edge() == Some(edge_idx) {
+                    map.chosen = None;
+                }
+                map.close_wing();
+                cx.notify();
+            },
+        ));
+        let head = row()
+            .h(px(WING_HEAD))
+            .flex_shrink_0()
+            .px(px(8.))
+            .gap(px(6.))
+            .border_b_1()
+            .border_color(t.line)
+            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color))
+            .child(
+                div()
+                    .id("wing-heading")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(heading.clone())
+                    .tooltip(tip(heading)),
+            )
+            .child(close);
+
+        // Compute the owning branch once for the edge rather than running a
+        // full reachability traversal per visible commit on every scroll frame.
+        let wing_branch = history.branch_for(&map.root, edge.commits[0], plan, Some(edge.to));
+        let edge_commits = edge.commits.clone();
+        let remote = self.mapped(i).and_then(|(repo, _)| repo.remote.clone());
+        let list = uniform_list(
+            ("map-wing-list", i),
+            count,
+            cx.processor(move |app, range: Range<usize>, _, cx| {
+                let ids: Vec<u32> = range
+                    .filter_map(|n| edge_commits.get(n).copied())
+                    .collect();
+                app.ensure_avatars(
+                    remote.clone(),
+                    ids.iter()
+                        .filter_map(|&c| history.commits.get(c as usize)),
+                    cx,
+                );
+                ids.into_iter()
+                    .filter_map(|c_id| {
+                        let commit = history.commits.get(c_id as usize)?;
+                        Some(app.wing_commit_row(i, commit, wing_branch.clone(), WING_ROW, cx))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&wing.scroll)
+        .size_full();
+
+        let card = row()
+            .id(("map-wing-card", edge_idx))
+            .size_full()
+            .overflow_hidden()
+            .rounded_r(theme::round(12.))
+            .rounded_l(theme::round(6.))
+            .bg(theme::over(t.panel, t.window))
+            .border_1()
+            .border_color(t.divider)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(div().w(px(2.5)).h_full().flex_shrink_0().bg(color))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(head)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .p(px(3.))
+                            .child(self.scrolled(("map-wing-bar", i), list, &wing.scroll, cx)),
+                    ),
+            );
+
+        Some(
+            div()
+                .id(("map-wing", i))
+                .absolute()
+                .left(px(left - bridge))
+                .top(px(top))
+                .w(px(wing_w + bridge))
+                .h(px(wing_h))
+                .pl(px(bridge))
+                .on_hover(cx.listener(move |app, &on, _, cx| {
+                    app.wing_card_hover(i, on, cx);
+                }))
+                .child(theme::arrive(
+                    card,
+                    ("map-wing-in", edge_idx),
+                    point(-10., 0.),
+                    t.theme.quick,
+                ))
+                .into_any_element(),
+        )
+    }
+    fn wing_commit_row(
+        &self,
+        i: usize,
+        c: &graph::Commit,
+        branch: Option<graph::Branch>,
+        height: f32,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let t = look();
+        let sum = self.projects.maps[i].sums.get(&c.hash).copied();
+        let hash_full = c.hash.clone();
+        let short: String = hash_full.chars().take(7).collect();
+        let day = platform::date(c.when.saturating_mul(1000), 4);
+        let branch_label = branch
+            .as_ref()
+            .map(|b| b.name.clone())
+            .or_else(|| self.mapped(i).map(|(_, tree)| tree.branch.clone()));
+        let mut hint = vec![c.subject.to_string(), format!("{} · {short} · {day}", c.author)];
+        if let Some(name) = branch_label {
+            hint.push(format!("{} ({name})", tr("Open in History")));
+        } else {
+            hint.push(tr("Open in History"));
+        }
+        let hover = t.hover;
+        let part = |sign: &str, n: usize, ink: Rgba| {
+            (n > 0).then(|| div().text_color(ink).child(format!("{sign}{}", brief(n))))
+        };
+        let [added, removed, _] = sum.unwrap_or_default();
+        row()
+            .id(SharedString::from(format!("wing-{}", hash_full)))
+            .role(Role::Button)
+            .aria_label(format!("{} {short}", c.subject))
+            .w_full()
+            .h(px(height))
+            .px(px(6.))
+            .gap(px(7.))
+            .rounded(theme::round(5.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(self.author_avatar(c, 20.))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(c.subject.to_string()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(10.))
+                            .text_color(t.soft)
+                            .child(format!("{} · {day}", c.author)),
+                    ),
+            )
+            .when(added + removed > 0, |d| {
+                d.child(
+                    row()
+                        .flex_shrink_0()
+                        .gap(px(4.))
+                        .text_size(px(10.5))
+                        .font_features(files::even_digits())
+                        .children(part("+", added, t.added))
+                        .children(part("−", removed, t.danger)),
+                )
+            })
+            .tooltip(tip(hint.join("\n")))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                app.open_in_history(i, branch.clone(), hash_full.clone(), cx);
+            }))
+    }
     /// What is chosen: how much it is, and its commits.
     fn map_details(&self, i: usize, plan: &Arc<Plan>, cx: &mut Cx) -> Option<Div> {
         let t = look();
         let map = &self.projects.maps[i];
+        if map
+            .wing
+            .as_ref()
+            .is_some_and(|w| map.chosen_edge() == Some(w.edge))
+        {
+            return None;
+        }
         let picked = map.picked()?;
         let history = map.history.clone()?;
         let index = &self.projects.index;
@@ -1280,7 +1795,7 @@ impl Browser {
             }
             None => {
                 let edge = &plan.edges[map.chosen_edge()?];
-                let when = |c: &u32| history.commits[*c as usize].when * 1000;
+                let when = |c: &u32| history.commits[*c as usize].when.saturating_mul(1000);
                 let (old, new) = (
                     picked.iter().map(when).min()?,
                     picked.iter().map(when).max()?,
@@ -1386,12 +1901,23 @@ impl Browser {
             .collect();
         let count = picked.len();
         let high = (count as f32).min(4.5) * LINE;
+        let remote = self.mapped(i).and_then(|(repo, _)| repo.remote.clone());
         let list = uniform_list(
             ("map-commits", i),
             count,
             cx.processor(move |app, range: Range<usize>, _, cx| {
-                let rows = range.filter_map(|n| picked.get(n));
-                rows.map(|&c| app.commit_row(i, &history.commits[c as usize], cx))
+                let ids: Vec<u32> = range.filter_map(|n| picked.get(n).copied()).collect();
+                app.ensure_avatars(
+                    remote.clone(),
+                    ids.iter()
+                        .filter_map(|&c| history.commits.get(c as usize)),
+                    cx,
+                );
+                ids.into_iter()
+                    .filter_map(|c| {
+                        let commit = history.commits.get(c as usize)?;
+                        Some(app.commit_row(i, commit, cx))
+                    })
                     .collect::<Vec<_>>()
             }),
         )
@@ -1417,7 +1943,7 @@ impl Browser {
         let t = look();
         let sum = self.projects.maps[i].sums.get(&c.hash).copied();
         let hash: String = c.hash.chars().take(7).collect();
-        let day = platform::date(c.when * 1000, 4);
+        let day = platform::date(c.when.saturating_mul(1000), 4);
         let files = sum
             .filter(|s| s[2] > 0)
             .map(|s| counted(s[2], "1 file", "%d files"));
@@ -1443,6 +1969,7 @@ impl Browser {
             .gap(px(8.))
             .rounded(theme::round(5.))
             .hover(move |s| s.bg(hover))
+            .child(self.author_avatar(c, 18.))
             .child(
                 col()
                     .flex_1()

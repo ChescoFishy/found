@@ -570,7 +570,10 @@ impl Browser {
         if self.editing_text(w, cx).is_some() {
             return;
         }
-        if key == "escape" && self.restore_history(self.active) {
+        if key == "escape" && self.has_history_overlay(self.active) && self.restore_history(self.active) {
+            return cx.notify();
+        }
+        if key == "escape" && self.close_map_wing(self.active) {
             return cx.notify();
         }
         if key == "escape" && self.pane().searching() {

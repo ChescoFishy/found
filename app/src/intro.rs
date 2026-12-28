@@ -234,12 +234,17 @@ fn open_as(waiting: Option<Vec<Tabs>>, alone: bool, cx: &mut App) {
     if known.is_some_and(|known| known.update(cx, |_, w, _| w.activate_window()).is_ok()) {
         return;
     }
-    if waiting.is_none() && cx.global::<session::Windows>().waiting.is_some() {
+    let win = cx.global::<session::Windows>();
+    if win.opening_intro || (waiting.is_none() && win.waiting.is_some()) {
         return;
     }
     let first = waiting.is_some();
-    if first {
-        cx.global_mut::<session::Windows>().waiting = waiting;
+    {
+        let win = cx.global_mut::<session::Windows>();
+        win.opening_intro = true;
+        if first {
+            win.waiting = waiting;
+        }
     }
     let (title, room) = if alone {
         ("Find Projects", ALONE)
@@ -259,13 +264,22 @@ fn open_as(waiting: Option<Vec<Tabs>>, alone: bool, cx: &mut App) {
         ..Default::default()
     };
     let opened = cx.open_window(options, move |w, cx| {
+        let win = cx.global_mut::<session::Windows>();
+        win.intro = Some(w.window_handle());
+        win.opening_intro = false;
         cx.new(|cx| {
             let mut app = Browser::with_page(Tabs::new(home()), Some(PAGE), w, cx);
             // macOS restarts Found once it was let in. Go on from there.
             app.intro_dress();
             if let Some(step) = app.settings.welcome.filter(|s| first && *s > 0) {
-                let last = app.intro.steps().last().copied();
-                app.intro_to(step.min(last.unwrap_or(HELLO)), cx)
+                let steps = app.intro.steps();
+                let valid = steps
+                    .iter()
+                    .copied()
+                    .rev()
+                    .find(|&s| s <= step)
+                    .unwrap_or(HELLO);
+                app.intro_to(valid, cx)
             }
             if alone {
                 app.intro_alone(cx)
@@ -274,11 +288,17 @@ fn open_as(waiting: Option<Vec<Tabs>>, alone: bool, cx: &mut App) {
         })
     });
     cx.spawn(async move |cx| match opened.await {
-        Ok(handle) => {
-            cx.update(|cx| cx.global_mut::<session::Windows>().intro = Some(handle.into()))
-        }
-        Err(_) if first => cx.update(closed),
-        Err(_) => {}
+        Ok(handle) => cx.update(|cx| {
+            let win = cx.global_mut::<session::Windows>();
+            win.opening_intro = false;
+            win.intro = Some(handle.into());
+        }),
+        Err(_) => cx.update(|cx| {
+            cx.global_mut::<session::Windows>().opening_intro = false;
+            if first {
+                closed(cx)
+            }
+        }),
     })
     .detach();
     cx.activate(true)
@@ -369,7 +389,8 @@ impl Browser {
         if self.intro.closing.is_some() {
             return;
         }
-        projects::find::keep(std::mem::take(&mut self.intro.search), cx);
+        projects::find::keep_found(&self.intro.search, cx);
+        self.intro.search.stop();
         if !theme::moves() || self.intro.alone {
             return w.remove_window();
         }

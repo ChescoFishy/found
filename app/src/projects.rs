@@ -310,7 +310,8 @@ pub struct State {
     changes_scroll: UniformListScrollHandle,
     serial: u64,
     watched: changed::Watched,
-    maps: [map::Map; 2],
+    pub(crate) maps: [map::Map; 2],
+    pub(crate) avatars: map::avatars::Cache,
     /// What is about to be cleaned, and whether someone picked it.
     asked: Vec<(PathBuf, Option<clean::News>)>,
     by_hand: bool,
@@ -637,10 +638,12 @@ pub fn init_empty(cx: &mut App) {
 /// The projects of the made-up home, looked at as always.
 #[cfg(feature = "snapshots")]
 pub fn init_git(cx: &mut App) {
-    let mut prefs = Preferences::default();
-    prefs.roots = vec![home().join("Projects")];
     // The made-up home is inside the repository of Found, which is not in it.
-    prefs.discover = false;
+    let prefs = Preferences {
+        roots: vec![home().join("Projects")],
+        discover: false,
+        ..Default::default()
+    };
     start(prefs, cx)
 }
 pub fn start(prefs: Preferences, cx: &mut App) {
@@ -709,7 +712,7 @@ pub fn start(prefs: Preferences, cx: &mut App) {
                             changed = true;
                         }
                         Event::Lost(path) => {
-                            if let Some((repo_id, main_root, is_main)) = index
+                            if let Some((repo_id, next_root, is_main)) = index
                                 .repos
                                 .iter()
                                 .flat_map(|r| r.trees.iter().map(move |t| (r, t)))
@@ -718,15 +721,24 @@ pub fn start(prefs: Preferences, cx: &mut App) {
                                 })
                                 .max_by_key(|(_, t)| t.root.as_os_str().len())
                                 .map(|(r, t)| {
-                                    (r.id.clone(), r.root().to_owned(), t.root == r.root())
+                                    let is_main = t.root == r.root();
+                                    let fallback = r
+                                        .trees
+                                        .iter()
+                                        .find(|other| other.available() && other.root != t.root)
+                                        .map(|other| other.root.clone());
+                                    (r.id.clone(), fallback, is_main)
                                 })
                             {
                                 if is_main {
                                     index.repos.retain(|r| r.id != repo_id);
                                     changed = true;
+                                } else if let Some(next_root) = next_root {
+                                    // A linked worktree disappeared: re-inspect a surviving checkout.
+                                    let _ = requests.send(Request::Visit(next_root));
                                 } else {
-                                    // A linked worktree disappeared: re-inspect the main checkout.
-                                    let _ = requests.send(Request::Visit(main_root));
+                                    index.repos.retain(|r| r.id != repo_id);
+                                    changed = true;
                                 }
                             } else if index.repos.iter().any(|r| r.root() == path) {
                                 index.repos.retain(|r| r.root() != path);
@@ -734,10 +746,11 @@ pub fn start(prefs: Preferences, cx: &mut App) {
                             }
                         }
                         Event::Done(scan_id, scanned, seen, issue) => {
-                            if scan_id == current_scan {
-                                index.scanning = false;
-                                index.issue = issue;
+                            if scan_id != current_scan {
+                                continue;
                             }
+                            index.scanning = false;
+                            index.issue = issue;
                             // A visit queued after the scan was requested may have
                             // discovered another checkout outside the scan folders.
                             index

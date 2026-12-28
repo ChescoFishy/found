@@ -75,17 +75,96 @@ pub enum EditorEvent {
 /// Files larger than this are read-only in the inspector preview.
 pub const MAX_EDIT_BYTES: u64 = 2 << 20;
 const HIGHLIGHT_LIMIT: usize = 256 << 10;
+const MAX_UNDO_BYTES: usize = 16 << 20;
 const REMEMBERED: usize = 200;
 const PAD_X: f32 = 10.;
 const PAD_Y: f32 = 8.;
 const SCROLLBAR_W: f32 = 6.;
 
+/// Text encoding detected when loading a file so saving preserves it losslessly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoding {
+    Utf8 { bom: bool },
+    Utf16Le { bom: bool },
+    Utf16Be { bom: bool },
+}
+
+struct EditStep {
+    start: usize,
+    removed: String,
+    inserted: String,
+    before_sel: Range<usize>,
+    before_rev: bool,
+    after_sel: Range<usize>,
+    after_rev: bool,
+}
+
+impl EditStep {
+    fn bytes(&self) -> usize {
+        self.removed.len() + self.inserted.len()
+    }
+}
+
 /// Raw file text loaded for editing, preserving encoding details for saving.
 pub struct Loaded {
     pub content: String,
     pub line_ending: &'static str,
-    pub bom: bool,
+    pub encoding: Encoding,
     pub use_tabs: bool,
+}
+
+/// Writes `bytes` safely to `path`: resolves symlinks so links are not replaced
+/// with regular files, writes a temp file in the target's folder with the
+/// original permissions, syncs it, and renames it atomically into place.
+pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let target = if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+    } else {
+        path.to_owned()
+    };
+    let mode = target.metadata().ok().map(|m| m.mode() & 0o7777);
+    if let Some(parent) = target.parent() {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".found-edit-{}-{seq}", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(mut file) => {
+                let res = (|| -> std::io::Result<()> {
+                    file.write_all(bytes)?;
+                    if let Some(mode) = mode {
+                        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+                    }
+                    file.sync_all()?;
+                    drop(file);
+                    std::fs::rename(&tmp, &target)
+                })();
+                return match res {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp);
+                        Err(e.to_string())
+                    }
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&target)
+        .map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())
 }
 
 /// Reads the full text of a file for editing. Never call on the main thread.
@@ -119,28 +198,61 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
     decode_editable(&bytes).ok_or_else(|| tr("This file can’t be edited as text"))
 }
 
+fn decode_utf16_strict(bytes: &[u8], read: fn([u8; 2]) -> u16) -> Option<String> {
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let units = bytes.as_chunks::<2>().0.iter().map(|pair| read(*pair));
+    let mut text = String::with_capacity(bytes.len() / 2);
+    for ch in char::decode_utf16(units) {
+        let ch = ch.ok()?;
+        if ch == '\0' {
+            return None;
+        }
+        text.push(ch);
+    }
+    Some(text)
+}
+
 fn decode_editable(bytes: &[u8]) -> Option<Loaded> {
     if bytes.is_empty() {
         return Some(Loaded {
             content: String::new(),
             line_ending: "\n",
-            bom: false,
+            encoding: Encoding::Utf8 { bom: false },
             use_tabs: false,
         });
     }
-    let (bom, raw) = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        (true, std::str::from_utf8(rest).ok().map(str::to_owned))
-    } else {
-        (false, std::str::from_utf8(bytes).ok().map(str::to_owned))
-    };
-    let text = match raw {
-        Some(t) => {
-            if t.contains('\0') {
+    let (encoding, text) = match bytes {
+        [0xFF, 0xFE, 0, 0, ..] | [0, 0, 0xFE, 0xFF, ..] => return None,
+        [0xEF, 0xBB, 0xBF, rest @ ..] => {
+            let s = std::str::from_utf8(rest).ok()?;
+            if s.contains('\0') {
                 return None;
             }
-            t
+            (Encoding::Utf8 { bom: true }, s.to_owned())
         }
-        None => super::text::decode(bytes, false)?,
+        [0xFF, 0xFE, rest @ ..] => (
+            Encoding::Utf16Le { bom: true },
+            decode_utf16_strict(rest, u16::from_le_bytes)?,
+        ),
+        [0xFE, 0xFF, rest @ ..] => (
+            Encoding::Utf16Be { bom: true },
+            decode_utf16_strict(rest, u16::from_be_bytes)?,
+        ),
+        _ if [&b"%PDF"[..], b"%!PS", b"{\\rtf"]
+            .iter()
+            .any(|start| bytes.starts_with(start)) =>
+        {
+            return None;
+        }
+        _ => {
+            let s = std::str::from_utf8(bytes).ok()?;
+            if s.contains('\0') {
+                return None;
+            }
+            (Encoding::Utf8 { bom: false }, s.to_owned())
+        }
     };
     let line_ending = if text.contains("\r\n") {
         "\r\n"
@@ -158,7 +270,7 @@ fn decode_editable(bytes: &[u8]) -> Option<Loaded> {
     Some(Loaded {
         content,
         line_ending,
-        bom,
+        encoding,
         use_tabs,
     })
 }
@@ -170,7 +282,7 @@ pub struct TextEditor {
     content: String,
     saved: String,
     line_ending: &'static str,
-    bom: bool,
+    encoding: Encoding,
     use_tabs: bool,
     line_starts: Vec<usize>,
     line_inks: Vec<Vec<(Range<usize>, Ink)>>,
@@ -181,8 +293,9 @@ pub struct TextEditor {
     scroll: Point<Pixels>,
     needs_reveal: bool,
     is_selecting: bool,
-    past: Vec<(String, Range<usize>, bool)>,
-    future: Vec<(String, Range<usize>, bool)>,
+    past: Vec<EditStep>,
+    future: Vec<EditStep>,
+    past_bytes: usize,
     was_typing: bool,
     pub font_size: f32,
     pub error: Option<String>,
@@ -213,7 +326,7 @@ impl TextEditor {
             content: loaded.content,
             saved,
             line_ending: loaded.line_ending,
-            bom: loaded.bom,
+            encoding: loaded.encoding,
             use_tabs: loaded.use_tabs,
             line_starts: vec![0],
             line_inks: vec![],
@@ -226,12 +339,13 @@ impl TextEditor {
             is_selecting: false,
             past: vec![],
             future: vec![],
+            past_bytes: 0,
             was_typing: false,
             font_size,
             error: None,
             last_bounds: None,
             last_gutter: px(0.),
-            last_line_height: px((font_size * 1.5).round()),
+            last_line_height: px((font_size * 1.5).round()).max(px(1.)),
             last_max_x: px(0.),
             last_shaped: vec![],
         };
@@ -254,13 +368,34 @@ impl TextEditor {
             "\r" => self.content.replace('\n', "\r"),
             _ => self.content.clone(),
         };
-        if self.bom {
-            let mut out = Vec::with_capacity(3 + body.len());
-            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-            out.extend_from_slice(body.as_bytes());
-            out
-        } else {
-            body.into_bytes()
+        match self.encoding {
+            Encoding::Utf8 { bom: true } => {
+                let mut out = Vec::with_capacity(3 + body.len());
+                out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+                out.extend_from_slice(body.as_bytes());
+                out
+            }
+            Encoding::Utf8 { bom: false } => body.into_bytes(),
+            Encoding::Utf16Le { bom } => {
+                let mut out = Vec::with_capacity(body.len() * 2 + if bom { 2 } else { 0 });
+                if bom {
+                    out.extend_from_slice(&[0xFF, 0xFE]);
+                }
+                for unit in body.encode_utf16() {
+                    out.extend_from_slice(&unit.to_le_bytes());
+                }
+                out
+            }
+            Encoding::Utf16Be { bom } => {
+                let mut out = Vec::with_capacity(body.len() * 2 + if bom { 2 } else { 0 });
+                if bom {
+                    out.extend_from_slice(&[0xFE, 0xFF]);
+                }
+                for unit in body.encode_utf16() {
+                    out.extend_from_slice(&unit.to_be_bytes());
+                }
+                out
+            }
         }
     }
 
@@ -296,6 +431,8 @@ impl TextEditor {
                 self.line_inks.push(painter.line(&self.content[r]));
             }
         }
+        // Reset horizontal extent so deleting long lines shrinks the scroll width.
+        self.last_max_x = px(0.);
     }
 
     fn line_count(&self) -> usize {
@@ -339,52 +476,92 @@ impl TextEditor {
             .map_or(self.content.len(), |(idx, _)| offset + idx)
     }
 
-    fn remember(&mut self, typing: bool) {
-        if !(typing && self.was_typing && self.selected_range.is_empty()) {
-            self.past.push((
-                self.content.clone(),
-                self.selected_range.clone(),
-                self.selection_reversed,
-            ));
-            if self.past.len() > REMEMBERED {
-                self.past.remove(0);
-            }
+    fn record_edit(
+        &mut self,
+        step: EditStep,
+        end: usize,
+        typing: bool,
+        in_marked: bool,
+    ) {
+        self.future.clear();
+        if in_marked
+            && let Some(last) = self.past.last_mut()
+            && last.start == step.start
+            && last.start + last.inserted.len() == end
+        {
+            self.past_bytes = self.past_bytes.saturating_sub(last.inserted.len());
+            self.past_bytes += step.inserted.len();
+            last.inserted = step.inserted;
+            last.after_sel = step.after_sel;
+            last.after_rev = step.after_rev;
+        } else if typing
+            && self.was_typing
+            && step.removed.is_empty()
+            && step.before_sel.is_empty()
+            && let Some(last) = self.past.last_mut()
+            && last.removed.is_empty()
+            && last.start + last.inserted.len() == step.start
+        {
+            self.past_bytes += step.inserted.len();
+            last.inserted.push_str(&step.inserted);
+            last.after_sel = step.after_sel;
+            last.after_rev = step.after_rev;
+        } else {
+            self.past_bytes += step.bytes();
+            self.past.push(step);
+        }
+        while self.past.len() > REMEMBERED
+            || (self.past.len() > 1 && self.past_bytes > MAX_UNDO_BYTES)
+        {
+            let old = self.past.remove(0);
+            self.past_bytes = self.past_bytes.saturating_sub(old.bytes());
         }
         self.was_typing = typing;
-        self.future.clear();
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(state) = self.past.pop() {
-            self.future.push((
-                self.content.clone(),
-                self.selected_range.clone(),
-                self.selection_reversed,
-            ));
-            self.restore(state, window, cx);
+        if let Some(step) = self.past.pop() {
+            self.past_bytes = self.past_bytes.saturating_sub(step.bytes());
+            let end = step.start.saturating_add(step.inserted.len());
+            if end <= self.content.len()
+                && self.content.is_char_boundary(step.start)
+                && self.content.is_char_boundary(end)
+            {
+                self.content.replace_range(step.start..end, &step.removed);
+                let (sel, rev) = (step.before_sel.clone(), step.before_rev);
+                self.future.push(step);
+                self.finish_restore(sel, rev, window, cx);
+            }
         }
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(state) = self.future.pop() {
-            self.past.push((
-                self.content.clone(),
-                self.selected_range.clone(),
-                self.selection_reversed,
-            ));
-            self.restore(state, window, cx);
+        if let Some(step) = self.future.pop() {
+            let end = step.start.saturating_add(step.removed.len());
+            if end <= self.content.len()
+                && self.content.is_char_boundary(step.start)
+                && self.content.is_char_boundary(end)
+            {
+                self.content.replace_range(step.start..end, &step.inserted);
+                let (sel, rev) = (step.after_sel.clone(), step.after_rev);
+                self.past_bytes += step.bytes();
+                self.past.push(step);
+                self.finish_restore(sel, rev, window, cx);
+            }
         }
     }
 
-    fn restore(
+    fn finish_restore(
         &mut self,
-        (text, range, reversed): (String, Range<usize>, bool),
+        range: Range<usize>,
+        reversed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.content = text;
         self.rebuild_index();
-        self.selected_range = range;
+        let start = range.start.min(self.content.len());
+        let end = range.end.min(self.content.len()).max(start);
+        self.selected_range = start..end;
         self.selection_reversed = reversed;
         self.marked_range = None;
         self.was_typing = false;
@@ -398,6 +575,8 @@ impl TextEditor {
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
+        self.marked_range = None;
+        self.was_typing = false;
         self.preferred_x = None;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -407,6 +586,7 @@ impl TextEditor {
         let offset = offset.min(self.content.len());
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.marked_range = None;
         self.needs_reveal = true;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -414,6 +594,7 @@ impl TextEditor {
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         let offset = offset.min(self.content.len());
+        self.marked_range = None;
         if self.selection_reversed {
             self.selected_range.start = offset;
         } else {
@@ -490,7 +671,10 @@ impl TextEditor {
         self.was_typing = false;
         let page_lines = self
             .last_bounds
-            .map(|b| (f32::from(b.size.height) / f32::from(self.last_line_height)).max(1.) as isize)
+            .map(|b| {
+                (f32::from(b.size.height) / f32::from(self.last_line_height.max(px(1.))))
+                    .max(1.) as isize
+            })
             .unwrap_or(10);
         match to.dir {
             Move::Up => return self.move_vertical(-1, to.select, window, cx),
@@ -593,6 +777,7 @@ impl TextEditor {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let clean = text.replace("\r\n", "\n").replace('\r', "\n");
+            self.was_typing = false;
             self.preferred_x = None;
             self.replace_text_in_range(None, &clean, window, cx);
         }
@@ -613,6 +798,8 @@ impl TextEditor {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
+            self.marked_range = None;
+            self.was_typing = false;
             self.preferred_x = None;
             self.replace_text_in_range(None, "", window, cx);
         }
@@ -848,6 +1035,8 @@ impl EntityInputHandler for TextEditor {
     ) {
         self.selected_range = self.range_from_utf16(&range_utf16);
         self.selection_reversed = false;
+        self.marked_range = None;
+        self.was_typing = false;
         self.preferred_x = None;
         self.needs_reveal = true;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -875,19 +1064,36 @@ impl EntityInputHandler for TextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let in_marked = range_utf16.is_none() && self.marked_range.is_some();
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
-        if self.marked_range.is_none() {
-            self.remember(new_text.chars().count() == 1 && new_text != "\n");
-        }
+        let before_sel = self.selected_range.clone();
+        let before_rev = self.selection_reversed;
+        let removed = self.content[range.clone()].to_owned();
         let clean = new_text.replace("\r\n", "\n").replace('\r', "\n");
-        self.content.replace_range(range.clone(), &clean);
-        self.rebuild_index();
         let caret = range.start + clean.len();
-        self.selected_range = caret..caret;
+        let after_sel = caret..caret;
+        let typing = new_text.chars().count() == 1 && new_text != "\n";
+        self.record_edit(
+            EditStep {
+                start: range.start,
+                removed,
+                inserted: clean.clone(),
+                before_sel,
+                before_rev,
+                after_sel: after_sel.clone(),
+                after_rev: false,
+            },
+            range.end,
+            typing,
+            in_marked,
+        );
+        self.content.replace_range(range, &clean);
+        self.rebuild_index();
+        self.selected_range = after_sel;
         self.selection_reversed = false;
         self.marked_range = None;
         self.preferred_x = None;
@@ -905,21 +1111,22 @@ impl EntityInputHandler for TextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let in_marked = range_utf16.is_none() && self.marked_range.is_some();
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
-        if self.marked_range.is_none() {
-            self.remember(new_text.chars().count() == 1);
-        }
+        let before_sel = self.selected_range.clone();
+        let before_rev = self.selection_reversed;
+        let removed = self.content[range.clone()].to_owned();
         let clean = new_text.replace("\r\n", "\n").replace('\r', "\n");
         self.content.replace_range(range.clone(), &clean);
         self.rebuild_index();
         self.marked_range = (!clean.is_empty()).then_some(range.start..range.start + clean.len());
         let start_utf16 = self.offset_to_utf16(range.start);
         let len_utf16 = clean.encode_utf16().count();
-        self.selected_range = new_selected_range_utf16
+        let after_sel = new_selected_range_utf16
             .map(|selected| {
                 self.range_from_utf16(
                     &(start_utf16 + selected.start.min(len_utf16)
@@ -927,6 +1134,22 @@ impl EntityInputHandler for TextEditor {
                 )
             })
             .unwrap_or_else(|| range.start + clean.len()..range.start + clean.len());
+        let typing = new_text.chars().count() == 1;
+        self.record_edit(
+            EditStep {
+                start: range.start,
+                removed,
+                inserted: clean,
+                before_sel,
+                before_rev,
+                after_sel: after_sel.clone(),
+                after_rev: false,
+            },
+            range.end,
+            typing,
+            in_marked,
+        );
+        self.selected_range = after_sel;
         self.selection_reversed = false;
         self.preferred_x = None;
         self.needs_reveal = true;
@@ -1048,7 +1271,7 @@ impl Element for EditorElement {
         let editor = self.editor.read(cx);
         let style = window.text_style();
         let font_size = px(editor.font_size);
-        let line_height = px((editor.font_size * 1.5).round());
+        let line_height = px((editor.font_size * 1.5).round()).max(px(1.));
         let line_count = editor.line_count();
         let digits = line_count.to_string().len().max(2);
         let show_gutter = f32::from(bounds.size.width) >= 180.;
@@ -1077,17 +1300,22 @@ impl Element for EditorElement {
             }
         }
 
-        let first = ((f32::from(scroll.y) - PAD_Y) / f32::from(line_height))
+        let first = (((f32::from(scroll.y) - PAD_Y) / f32::from(line_height))
             .floor()
-            .max(0.) as usize;
-        let visible_rows = (f32::from(bounds.size.height) / f32::from(line_height)).ceil() as usize + 2;
-        let last = (first + visible_rows).min(line_count);
+            .max(0.) as usize)
+            .min(line_count);
+        let visible_rows = (f32::from(bounds.size.height) / f32::from(line_height))
+            .ceil()
+            .max(0.) as usize
+            + 2;
+        let last = first.saturating_add(visible_rows).min(line_count);
 
         let back = if t.theme.modern { t.list } else { t.window };
         let surface = theme::over(t.button, theme::over(back, t.panel));
         let quote = quote_on(surface);
 
-        let mut shaped_lines: Vec<(usize, ShapedLine)> = Vec::with_capacity(last - first + 1);
+        let mut shaped_lines: Vec<(usize, ShapedLine)> =
+            Vec::with_capacity(last.saturating_sub(first) + 1);
         let mut max_x = editor.last_max_x;
         let shape_one = |line_idx: usize, window: &mut Window| -> ShapedLine {
             let range = editor.line_range(line_idx);
@@ -1110,13 +1338,19 @@ impl Element for EditorElement {
 
         let mut cursor_x = px(0.);
         let mut cursor_shaped_here = false;
-        for idx in first..last {
+        for (idx, &line_start) in editor
+            .line_starts
+            .iter()
+            .enumerate()
+            .take(last)
+            .skip(first)
+        {
             let shaped = shape_one(idx, window);
             if shaped.width > max_x {
                 max_x = shaped.width;
             }
             if idx == cursor_line {
-                let col = cursor - editor.line_starts[idx];
+                let col = cursor - line_start;
                 cursor_x = shaped.x_for_index(col);
                 cursor_shaped_here = true;
             }
@@ -1150,7 +1384,7 @@ impl Element for EditorElement {
             ..t.accent
         };
 
-        let mut painted = Vec::with_capacity(last - first);
+        let mut painted = Vec::with_capacity(last.saturating_sub(first));
         let mut current_line = None;
         let mut cursor_quad = None;
 
@@ -1547,16 +1781,27 @@ mod tests {
         let crlf = decode_editable(b"\xEF\xBB\xBFone\r\ntwo\r\n").unwrap();
         assert_eq!(crlf.content, "one\ntwo\n");
         assert_eq!(crlf.line_ending, "\r\n");
-        assert!(crlf.bom);
+        assert_eq!(crlf.encoding, Encoding::Utf8 { bom: true });
 
         let empty = decode_editable(b"").unwrap();
         assert_eq!(empty.content, "");
         assert_eq!(empty.line_ending, "\n");
-        assert!(!empty.bom);
+        assert_eq!(empty.encoding, Encoding::Utf8 { bom: false });
 
         let tabbed = decode_editable(b"\tindented\nplain\n").unwrap();
         assert!(tabbed.use_tabs);
 
+        // UTF-16LE with BOM decodes strictly and preserves encoding; non-UTF-8
+        // lossy encodings (like raw Windows-1252) are refused to avoid corrupting them.
+        let mut utf16 = vec![0xFF, 0xFE];
+        for u in "hola\r\n".encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        let wide = decode_editable(&utf16).unwrap();
+        assert_eq!(wide.content, "hola\n");
+        assert_eq!(wide.line_ending, "\r\n");
+        assert_eq!(wide.encoding, Encoding::Utf16Le { bom: true });
+        assert!(decode_editable(b"Caf\xE9").is_none());
         assert!(decode_editable(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").is_none());
     }
 
@@ -1575,5 +1820,31 @@ mod tests {
         let total: usize = runs.iter().map(|r| r.len).sum();
         assert_eq!(total, 12);
         assert!(runs.iter().all(|r| r.len > 0));
+    }
+
+    #[::core::prelude::v1::test]
+    fn save_preserves_symlinks_and_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("found-editor-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.txt");
+        let link = dir.join("link.txt");
+        std::fs::write(&real, "before\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        save(&link, b"after\n").unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"after\n");
+        assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        // No leftover temp file in directory.
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

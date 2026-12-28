@@ -253,7 +253,13 @@ impl Browser {
                     "Run Again" => self.start_run(root, kind, w, cx),
                     "Copy Output" => {
                         let job = cx.global::<Runs>().job(&root, kind);
-                        let text = job.map(|j| j.output.log.lock().unwrap().text());
+                        let text = job.map(|j| {
+                            j.output
+                                .log
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .text()
+                        });
                         if let Some(text) = text {
                             self.copy_output(text, cx)
                         }
@@ -365,7 +371,13 @@ impl Browser {
                     let runs = cx.global_mut::<Runs>();
                     let job = runs.jobs.iter_mut().find(|j| j.id == id)?;
                     if needs_addr {
-                        let address = job.output.log.lock().unwrap().address.clone();
+                        let address = job
+                            .output
+                            .log
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .address
+                            .clone();
                         if job.address != address {
                             job.address = address;
                             runs.turn += 1

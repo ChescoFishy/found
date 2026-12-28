@@ -81,10 +81,15 @@ fn marks(a: (&Path, &[Entry]), b: (&Path, &[Entry]), hidden: bool) -> [Marks; 2]
             continue;
         };
         both.insert(&e.name);
+        let known = e.modified != i64::MIN && other.modified != i64::MIN;
         let [mine, its] = match (e.is_dir, other.is_dir) {
             (true, true) => continue,
-            (false, false) if e.modified - other.modified > SAME_TIME => [Mark::Newer, Mark::Older],
-            (false, false) if other.modified - e.modified > SAME_TIME => [Mark::Older, Mark::Newer],
+            (false, false) if known && e.modified.saturating_sub(other.modified) > SAME_TIME => {
+                [Mark::Newer, Mark::Older]
+            }
+            (false, false) if known && other.modified.saturating_sub(e.modified) > SAME_TIME => {
+                [Mark::Older, Mark::Newer]
+            }
             (false, false) if e.size == other.size => continue,
             _ => [Mark::Other; 2],
         };
@@ -362,5 +367,23 @@ mod tests {
             said(&theirs),
             named(&[("long", Other), ("new", Older), ("yours", Only)])
         );
+    }
+    #[::core::prelude::v1::test]
+    fn undated_archive_entries_do_not_overflow_or_invert_newer() {
+        let dir = PathBuf::from("/tmp/found-panes-undated");
+        let make = |name: &str, modified: i64, size: u64| {
+            let mut e = Entry::made(dir.join(name), name.into(), false, Some(size));
+            e.modified = modified;
+            e
+        };
+        let a = [make("same.txt", i64::MIN, 10), make("diff.txt", i64::MIN, 10)];
+        let b = [
+            make("same.txt", 1_700_000_000_000, 10),
+            make("diff.txt", 1_700_000_000_000, 20),
+        ];
+        let [ours, theirs] = marks((&dir, &a), (&dir, &b), false);
+        assert_eq!(ours.get(&dir.join("same.txt")), None);
+        assert_eq!(ours.get(&dir.join("diff.txt")), Some(&Mark::Other));
+        assert_eq!(theirs.get(&dir.join("diff.txt")), Some(&Mark::Other));
     }
 }

@@ -107,24 +107,78 @@ pub struct World {
     /// How long a server may take to answer.
     pub patience: Duration,
 }
+/// Parse `.git/objects/info/alternates` lines per gitrepository-layout(5):
+/// skip empty lines and `#` comments, strip trailing `\r`, and unquote C-style
+/// `"..."` entries before resolving relative to `other/.git/objects`.
+pub(super) fn parse_alternates(other: &Path, raw: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let base = other.join(".git/objects");
+    raw.split(|&b| b == b'\n')
+        .filter_map(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.is_empty() || line.starts_with(b"#") {
+                return None;
+            }
+            let bytes = if line.len() >= 2 && line[0] == b'"' && line[line.len() - 1] == b'"' {
+                unquote_alternate(&line[1..line.len() - 1])
+            } else {
+                line.to_vec()
+            };
+            if bytes.is_empty() {
+                return None;
+            }
+            let path: PathBuf = std::ffi::OsString::from_vec(bytes).into();
+            base.join(path).canonicalize().ok()
+        })
+        .collect()
+}
+
+fn unquote_alternate(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'\\' && i + 1 < raw.len() {
+            i += 1;
+            match raw[i] {
+                b'a' => out.push(0x07),
+                b'b' => out.push(0x08),
+                b'f' => out.push(0x0C),
+                b'n' => out.push(b'\n'),
+                b'r' => out.push(b'\r'),
+                b't' => out.push(b'\t'),
+                b'v' => out.push(0x0B),
+                b'\\' => out.push(b'\\'),
+                b'"' => out.push(b'"'),
+                b'0'..=b'3' if i + 2 < raw.len()
+                    && (b'0'..=b'7').contains(&raw[i + 1])
+                    && (b'0'..=b'7').contains(&raw[i + 2]) =>
+                {
+                    let val = ((raw[i] - b'0') << 6)
+                        | ((raw[i + 1] - b'0') << 3)
+                        | (raw[i + 2] - b'0');
+                    out.push(val);
+                    i += 2;
+                }
+                other => out.push(other),
+            }
+        } else {
+            out.push(raw[i]);
+        }
+        i += 1;
+    }
+    out
+}
+
 impl World {
     /// Pre-read non-empty `.git/objects/info/alternates` files once off the UI thread.
     pub fn prepare_alternates(&mut self) {
-        use std::os::unix::ffi::OsStringExt;
         let mut all = Vec::new();
         for other in &self.others {
             let file = other.join(".git/objects/info/alternates");
             let Ok(lent) = fs::read(file) else {
                 continue;
             };
-            let targets: Vec<PathBuf> = lent
-                .split(|&b| b == b'\n')
-                .filter(|l| !l.is_empty())
-                .filter_map(|l| {
-                    let path: PathBuf = std::ffi::OsString::from_vec(l.to_vec()).into();
-                    other.join(".git/objects").join(path).canonicalize().ok()
-                })
-                .collect();
+            let targets = parse_alternates(other, &lent);
             if !targets.is_empty() {
                 all.push((other.clone(), targets));
             }

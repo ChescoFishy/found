@@ -334,12 +334,16 @@ impl Browser {
         let bad = matches!(job.state, State::Failed(_));
         let (words, command) = (job.words(), job.command.clone());
         let output = job.output.clone();
-        let count = output.log.lock().unwrap().count();
+        let count = output
+            .log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .count();
         self.keep_to_end(count);
         let back = t.button;
         let lines = output.clone();
         let list = uniform_list("output", count, move |range, _, _| {
-            let log = lines.log.lock().unwrap();
+            let log = lines.log.lock().unwrap_or_else(|e| e.into_inner());
             range
                 .map(|n| {
                     div()

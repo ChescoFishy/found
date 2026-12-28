@@ -10,7 +10,7 @@ use theme::look;
 use view::*;
 
 mod code;
-mod editor;
+pub(crate) mod editor;
 mod inside;
 mod table;
 mod text;
@@ -22,6 +22,14 @@ pub(crate) use diff::{Diff, parse_commit};
 use projects::changed::Edit;
 use text::Text;
 pub use text::{Start, is_away, start};
+
+/// Which inline text editor slot in the inspector is active.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EditSlot {
+    Main,
+    Inside,
+    History,
+}
 
 /// Holding an arrow key passes over files; only where it rests is read.
 const REST: std::time::Duration = std::time::Duration::from_millis(45);
@@ -91,6 +99,7 @@ struct Read {
     tags: Vec<String>,
     facts: Vec<(&'static str, String)>,
 }
+#[allow(clippy::too_many_arguments)]
 fn read(
     path: &Path,
     folder: bool,
@@ -279,6 +288,8 @@ fn subject(p: &Pane, chosen: &[&Entry], git: &projects::Index) -> u64 {
 impl Browser {
     /// Cancel any in-flight jobs and clear stale details when hidden.
     pub fn clear_inspector(&mut self, i: usize, cx: &mut Cx) {
+        self.projects.maps[i].clear_history_editor();
+        self.stop_map(i);
         if self.details[i].stamp.is_some()
             || self.details[i].measuring.is_some()
             || self.details[i].reading.is_some()
@@ -794,7 +805,7 @@ impl Browser {
             let editable = self.details[i]
                 .path
                 .as_ref()
-                .filter(|p| !archive::is_inside(p) && !text::is_away(p))
+                .filter(|p| !archive::is_inside(p))
                 .cloned();
             if let Some(path) = editable {
                 return room.child(self.editable_text_card(i, path, &text, place, width, cx));
@@ -897,13 +908,20 @@ impl Browser {
                 return Some(ed.clone());
             }
         }
+        for m in &self.projects.maps {
+            if let Some(ed) = m.history_editor()
+                && ed.focus_handle(cx).is_focused(w)
+            {
+                return Some(ed.clone());
+            }
+        }
         None
     }
-    pub(super) fn start_editing(
+    pub(crate) fn start_editing(
         &mut self,
         i: usize,
         path: PathBuf,
-        inside: bool,
+        slot: EditSlot,
         place: Place,
         w: &mut Window,
         cx: &mut Cx,
@@ -920,39 +938,48 @@ impl Browser {
             let result = task.await;
             this.update_in(cx, |app, w, cx| match result {
                 Ok(loaded) => {
-                    let matches_target = if inside {
-                        app.details[i]
+                    let matches_target = match slot {
+                        EditSlot::Inside => app.details[i]
                             .preview
                             .as_ref()
-                            .is_some_and(|p| p.path == path && !p.closing)
-                    } else {
-                        app.details[i].path.as_ref() == Some(&path)
+                            .is_some_and(|p| p.path == path && !p.closing),
+                        EditSlot::Main => app.details[i].path.as_ref() == Some(&path),
+                        EditSlot::History => {
+                            app.projects.maps[i].history_file_path().as_ref() == Some(&path)
+                        }
                     };
                     if !matches_target {
                         return;
                     }
-                    let ed = cx.new(|cx| editor::TextEditor::new(path, loaded, font_size, w, cx));
+                    let ed =
+                        cx.new(|cx| editor::TextEditor::new(path.clone(), loaded, font_size, w, cx));
                     let sub = cx.subscribe_in(&ed, w, move |app, _, event, w, cx| match event {
-                        editor::EditorEvent::Save => app.save_editing(i, inside, false, w, cx),
+                        editor::EditorEvent::Save => app.save_editing(i, slot, false, w, cx),
                         editor::EditorEvent::Cancel => {
                             let dirty = app
-                                .active_editor(i, inside)
+                                .active_editor(i, slot)
                                 .is_some_and(|e| e.read(cx).is_dirty());
                             if !dirty {
-                                app.stop_editing(i, inside, w, cx);
+                                app.stop_editing(i, slot, w, cx);
                             }
                         }
                     });
-                    if inside {
-                        if let Some(p) = &mut app.details[i].preview {
-                            p.editor = Some(ed);
-                            p.editor_sub = Some(sub);
-                            p.saving = false;
+                    match slot {
+                        EditSlot::Inside => {
+                            if let Some(p) = &mut app.details[i].preview {
+                                p.editor = Some(ed);
+                                p.editor_sub = Some(sub);
+                                p.saving = false;
+                            }
                         }
-                    } else {
-                        app.details[i].editor = Some(ed);
-                        app.details[i].editor_sub = Some(sub);
-                        app.details[i].saving = false;
+                        EditSlot::Main => {
+                            app.details[i].editor = Some(ed);
+                            app.details[i].editor_sub = Some(sub);
+                            app.details[i].saving = false;
+                        }
+                        EditSlot::History => {
+                            app.projects.maps[i].set_history_editor(path, ed, sub);
+                        }
                     }
                     cx.notify();
                 }
@@ -964,37 +991,43 @@ impl Browser {
         })
         .detach();
     }
-    fn active_editor(&self, i: usize, inside: bool) -> Option<Entity<editor::TextEditor>> {
-        if inside {
-            self.details[i].preview.as_ref()?.editor.clone()
-        } else {
-            self.details[i].editor.clone()
+    fn active_editor(&self, i: usize, slot: EditSlot) -> Option<Entity<editor::TextEditor>> {
+        match slot {
+            EditSlot::Inside => self.details[i].preview.as_ref()?.editor.clone(),
+            EditSlot::Main => self.details[i].editor.clone(),
+            EditSlot::History => self.projects.maps[i].history_editor().cloned(),
         }
     }
-    pub(super) fn stop_editing(&mut self, i: usize, inside: bool, w: &mut Window, cx: &mut Cx) {
-        if inside {
-            if let Some(p) = &mut self.details[i].preview {
-                p.editor = None;
-                p.editor_sub = None;
-                p.saving = false;
+    pub(crate) fn stop_editing(&mut self, i: usize, slot: EditSlot, w: &mut Window, cx: &mut Cx) {
+        match slot {
+            EditSlot::Inside => {
+                if let Some(p) = &mut self.details[i].preview {
+                    p.editor = None;
+                    p.editor_sub = None;
+                    p.saving = false;
+                }
             }
-        } else {
-            self.details[i].editor = None;
-            self.details[i].editor_sub = None;
-            self.details[i].saving = false;
+            EditSlot::Main => {
+                self.details[i].editor = None;
+                self.details[i].editor_sub = None;
+                self.details[i].saving = false;
+            }
+            EditSlot::History => {
+                self.projects.maps[i].clear_history_editor();
+            }
         }
         w.focus(&self.focus, cx);
         cx.notify();
     }
-    pub(super) fn save_editing(
+    pub(crate) fn save_editing(
         &mut self,
         i: usize,
-        inside: bool,
+        slot: EditSlot,
         close_after: bool,
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        let Some(ed) = self.active_editor(i, inside) else {
+        let Some(ed) = self.active_editor(i, slot) else {
             return;
         };
         let (path, bytes, saved_text) = {
@@ -1009,35 +1042,52 @@ impl Browser {
             });
             return;
         }
-        if inside {
-            if let Some(p) = &mut self.details[i].preview {
-                if p.saving {
+        match slot {
+            EditSlot::Inside => {
+                if let Some(p) = &mut self.details[i].preview {
+                    if p.saving {
+                        return;
+                    }
+                    p.saving = true;
+                }
+            }
+            EditSlot::Main => {
+                if self.details[i].saving {
                     return;
                 }
-                p.saving = true;
+                self.details[i].saving = true;
             }
-        } else {
-            if self.details[i].saving {
-                return;
+            EditSlot::History => {
+                if !self.projects.maps[i].begin_history_save() {
+                    return;
+                }
             }
-            self.details[i].saving = true;
         }
         cx.notify();
         let write_path = path.clone();
         let task = cx.background_executor().spawn(async move {
-            std::fs::write(&write_path, &bytes).map_err(|e| e.to_string())?;
+            editor::save(&write_path, &bytes)?;
             let preview = text::from_bytes(&bytes, false, &write_path, &[]).map(Arc::new);
             Ok::<_, String>(preview)
         });
         cx.spawn_in(w, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |app, w, cx| {
-                if inside {
-                    if let Some(p) = &mut app.details[i].preview {
-                        p.saving = false;
+                let still_this = app.active_editor(i, slot).as_ref() == Some(&ed);
+                if still_this {
+                    match slot {
+                        EditSlot::Inside => {
+                            if let Some(p) = &mut app.details[i].preview {
+                                p.saving = false;
+                            }
+                        }
+                        EditSlot::Main => {
+                            app.details[i].saving = false;
+                        }
+                        EditSlot::History => {
+                            app.projects.maps[i].end_history_save();
+                        }
                     }
-                } else {
-                    app.details[i].saving = false;
                 }
                 match result {
                     Ok(preview) => {
@@ -1045,21 +1095,27 @@ impl Browser {
                             e.mark_saved(&saved_text);
                             cx.notify();
                         });
-                        if inside {
-                            if let Some(p) = &mut app.details[i].preview
-                                && p.path == path
-                            {
-                                p.text = preview;
+                        match slot {
+                            EditSlot::Inside => {
+                                if let Some(p) = &mut app.details[i].preview
+                                    && p.path == path
+                                {
+                                    p.text = preview;
+                                }
                             }
-                        } else if app.details[i].path.as_ref() == Some(&path) {
-                            app.details[i].text = preview;
+                            EditSlot::Main => {
+                                if app.details[i].path.as_ref() == Some(&path) {
+                                    app.details[i].text = preview;
+                                }
+                            }
+                            EditSlot::History => {}
                         }
                         if let Some(parent) = path.parent() {
                             projects::visit(parent, cx);
                         }
                         app.announce(tr("Saved"), "checkmark.circle", cx);
-                        if close_after {
-                            app.stop_editing(i, inside, w, cx);
+                        if close_after && still_this && !ed.read(cx).is_dirty() {
+                            app.stop_editing(i, slot, w, cx);
                         }
                     }
                     Err(err) => {
@@ -1118,7 +1174,7 @@ impl Browser {
             .tooltip(tip(tr("Edit File")))
             .on_click(cx.listener(move |app, _, w, cx| {
                 cx.stop_propagation();
-                app.start_editing(i, path.clone(), false, place, w, cx);
+                app.start_editing(i, path.clone(), EditSlot::Main, place, w, cx);
             }));
         let header = row()
             .h(px(BAR))
@@ -1180,7 +1236,7 @@ impl Browser {
             .child(tr(if dirty { "Cancel" } else { "Done" }))
             .on_click(cx.listener(move |app, _, w, cx| {
                 cx.stop_propagation();
-                app.stop_editing(i, false, w, cx);
+                app.stop_editing(i, EditSlot::Main, w, cx);
             }));
         let save = row()
             .id(("editor-save", i))
@@ -1197,7 +1253,7 @@ impl Browser {
             .when(!saving, |d| {
                 d.on_click(cx.listener(move |app, _, w, cx| {
                     cx.stop_propagation();
-                    app.save_editing(i, false, true, w, cx);
+                    app.save_editing(i, EditSlot::Main, true, w, cx);
                 }))
             })
             .tooltip(tip(format!("{} (⌘S)", tr("Save"))))

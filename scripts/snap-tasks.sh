@@ -309,6 +309,15 @@ task "history files have a right-click menu and text files can be edited and sav
     key:cmd-down key:enter 'type:# saved' wait:200 'expect:editing Cargo.toml dirty true' \
     key:cmd-s wait:400 'expect:editing Cargo.toml dirty false' \
     key:escape wait:250 'expect:!editing Cargo.toml'
+task "history file changes can be edited directly with the pencil button" Documents "${map[@]}" \
+    click:862,162 wait:500 click:855,538 wait:500 \
+    'expect:history Paint, step 3 file CHANGES.md +1 -0' \
+    click:1165,545 wait:400 'expect:editing CHANGES.md' \
+    key:cmd-down key:enter 'type:edited from history' wait:200 \
+    key:cmd-s wait:400 key:escape wait:300 'expect:!editing CHANGES.md'
+task "map commits wing opens a commit directly in history" Documents "${map[@]}" \
+    click:890,340 wait:600 'expect:picked 6 +5 -0' \
+    click:1040,306 wait:600 'expect:history Wick, step 3 files 1 no preview'
 columns=(--git --size 1240x760 wait:2500 run:Projects wait:400)
 task "a column of projects is made narrower and wider" Documents "${columns[@]}" \
     'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80, Kind 140' \

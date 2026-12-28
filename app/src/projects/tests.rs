@@ -39,7 +39,7 @@ pub(super) fn inspect(root: &Path) -> Repo {
 
 #[::core::prelude::v1::test]
 fn lines_are_counted_since_the_last_commit() {
-    assert_eq!(git::lines(b"3\t1\ta.rs\0-\t-\tb.png\020\t0\tc d.rs\0"), (23, 1));
+    assert_eq!(git::lines(b"3\t1\ta.rs\0-\t-\tb.png\x0020\t0\tc d.rs\0"), (23, 1));
     let f = Fixture::new();
     let root = f.init();
     fs::write(root.join("hello world"), "one\ntwo\n").unwrap();
@@ -78,7 +78,7 @@ fn an_added_folder_is_a_project_or_has_some() {
     fs::create_dir(&empty).unwrap();
     let added = Added::sort(vec![root.clone(), f.0.clone(), empty.clone()]);
     assert_eq!(added.projects, [root]);
-    assert_eq!(added.roots, [f.0.clone()]);
+    assert_eq!(added.roots, std::slice::from_ref(&f.0));
     assert_eq!(added.empty, [empty]);
 }
 #[::core::prelude::v1::test]
@@ -460,7 +460,7 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
     };
     // A project is one row, with all of its places below it once it is open.
     let paths = |rows: &[Entry]| rows.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
-    assert_eq!(paths(&list(&index, "", &[])), [root.clone()]);
+    assert_eq!(paths(&list(&index, "", &[])), std::slice::from_ref(&root));
     let rows = list(&index, "", &[&root]);
     assert_eq!(paths(&rows), [root.clone(), root.clone(), linked.clone()]);
     let parts = |rows: &[Entry]| {
@@ -498,7 +498,7 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
     std::fs::remove_file(root.join("large")).unwrap();
     index.repos = vec![Arc::new(inspect(&root))];
     index.reindex();
-    assert_eq!(paths(&list(&index, "git:changed", &[])), [root.clone()]);
+    assert_eq!(paths(&list(&index, "git:changed", &[])), std::slice::from_ref(&root));
     assert!(list(&index, "git:clean", &[]).is_empty());
     let entries = list(&index, "LIBRARY tools feature", &[]);
     assert_eq!(entries.len(), 1);

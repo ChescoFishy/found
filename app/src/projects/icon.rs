@@ -87,7 +87,7 @@ pub fn find(root: &Path) -> Option<PathBuf> {
     let mut queue = VecDeque::from([(root.to_owned(), 0, true)]);
     let mut left = MOST;
     let mut best = None;
-    while let Some((dir, depth, usual)) = queue.pop_front() {
+    'walk: while let Some((dir, depth, usual)) = queue.pop_front() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
@@ -95,7 +95,7 @@ pub fn find(root: &Path) -> Option<PathBuf> {
         let set = dir.file_name().is_some_and(|n| n == "AppIcon.appiconset");
         for entry in entries.flatten() {
             if left == 0 {
-                break;
+                break 'walk;
             }
             left -= 1;
             let (Ok(kind), name) = (entry.file_type(), entry.file_name()) else {

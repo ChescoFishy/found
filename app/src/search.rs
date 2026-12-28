@@ -201,6 +201,9 @@ fn tail(text: &str) -> &str {
     let Some(last) = engine::parts(text).pop() else {
         return "";
     };
+    if last.range.end != text.len() {
+        return "";
+    }
     let token = &text[last.range];
     if token.starts_with('"')
         || last
@@ -262,6 +265,7 @@ struct Snapshot {
     index: load::Index,
     done: bool,
 }
+#[allow(clippy::too_many_arguments)]
 async fn search(
     root: PathBuf,
     text: String,
@@ -1059,6 +1063,7 @@ impl Browser {
                 .child(means.clone())
                 .child(symbol("xmark", 7.5, t.soft))
                 .on_click(cx.listener(move |app, _, w, cx| {
+                    app.activate(i, cx);
                     let mut text = app.pane().query.clone();
                     if text.get(range.clone()).is_some() {
                         text.replace_range(range.clone(), "");
@@ -1352,6 +1357,10 @@ mod tests {
         assert_eq!(suggested("main", "ext:"), "main ext:");
         assert_eq!(suggested("", "today"), "today ");
         assert_eq!(suggested("main ", ">10mb"), "main >10mb ");
+        // Trailing empty or whitespace-only quotes must not slice into an earlier UTF-8 token.
+        assert_eq!(tail("tipo:cód \"    \""), "");
+        assert_eq!(suggested("tipo:cód \"    \"", "tipo:código"), "tipo:cód \"    \" tipo:código ");
+        assert_eq!(suggested("kind:i \"\"", "kind:image"), "kind:i \"\" kind:image ");
         assert_eq!(tail("text:\"use kind:"), "");
         assert_eq!(tail("\"use kind:"), "");
         assert_eq!(tail("text:\"use kind:\" kind:im"), "kind:im");

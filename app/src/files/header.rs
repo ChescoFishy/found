@@ -94,6 +94,8 @@ impl Browser {
                                             cx.stop_propagation();
                                             app.activate(i, cx);
                                             app.grab = Some(Grab::Column(
+                                                i,
+                                                app.panes[i].find.projects,
                                                 at,
                                                 f32::from(e.position.x),
                                                 app.panes[i].width_of(at),

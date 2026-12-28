@@ -127,9 +127,9 @@ pub enum Grab {
     Info,
     /// The line between two panes.
     Split,
-    /// The left edge of a column: its place in the list, where it was
-    /// grabbed, and how wide it was then.
-    Column(usize, f32, f32),
+    /// The left edge of a column: its pane, whether it was Projects, its place
+    /// in the list, where it was grabbed, and how wide it was then.
+    Column(usize, bool, usize, f32, f32),
     Marquee(Box<files::Marquee>),
     IconSize(Bounds<Pixels>),
     Zoom(Bounds<Pixels>),
@@ -246,8 +246,12 @@ impl Browser {
                     }
                 }
             }
-            Grab::Column(n, from, width) => {
-                self.current().resize_column(n, width + from - x)
+            Grab::Column(i, projects, n, from, width) => {
+                if let Some(p) = self.panes.get_mut(i)
+                    && p.find.projects == projects
+                {
+                    p.resize_column(n, width + from - x)
+                }
             }
             Grab::Marquee(mut m) => {
                 self.sweep(&mut m, e.position);
@@ -282,10 +286,18 @@ impl Browser {
     fn let_go(&mut self, cx: &mut Cx) {
         match self.grab.take() {
             Some(Grab::Sidebar | Grab::Info | Grab::Zoom(_) | Grab::Level(..)) => self.save(cx),
-            Some(Grab::Column(..)) => {
-                self.current().held = false;
-                let columns = self.pane().list_columns().to_vec();
-                self.change_columns(cx, |all| all.copy_from_slice(&columns))
+            Some(Grab::Column(i, projects, ..)) => {
+                if let Some(p) = self.panes.get_mut(i) {
+                    p.held = false;
+                    if p.find.projects == projects && i == self.active {
+                        let columns = p.list_columns().to_vec();
+                        self.change_columns(cx, |all| {
+                            if all.len() == columns.len() {
+                                all.copy_from_slice(&columns)
+                            }
+                        })
+                    }
+                }
             }
             Some(Grab::Split) => {
                 self.settings.split = self.split;

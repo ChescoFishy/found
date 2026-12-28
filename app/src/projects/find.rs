@@ -54,7 +54,9 @@ pub fn candidate(root: &Path) -> Option<Candidate> {
     // Git writes this for what only a newer one can read.
     let branch = branch.filter(|b| *b != ".invalid");
     // What a worktree stands for is where its project is.
-    let main = (id != own && id.ends_with(".git")).then(|| id.parent().map(Path::to_owned));
+    let main = (id != own && id.ends_with(".git"))
+        .then(|| id.parent().map(Path::to_owned))
+        .flatten();
     let worktrees = fs::read_dir(id.join("worktrees")).map_or(0, |all| {
         all.flatten()
             .filter(|t| {
@@ -64,7 +66,7 @@ pub fn candidate(root: &Path) -> Option<Candidate> {
     });
     Some(Candidate {
         branch: branch.map(str::to_owned),
-        root: main.flatten().unwrap_or_else(|| root.to_owned()),
+        root: main.unwrap_or_else(|| root.to_owned()),
         id,
         worktrees,
     })
@@ -82,9 +84,20 @@ pub fn look_through(home: &Path, others: &[PathBuf], mut tell: impl FnMut(News) 
     let mut seen = HashSet::new();
     let mut known = HashSet::new();
     let mut left = MOST;
+    let mut last_looking: Option<Instant> = None;
     while let Some((dir, depth)) = queue.pop_front() {
         if !seen.insert(dir.clone()) {
             continue;
+        }
+        // Said first, as macOS may ask before it goes on (always for shallow
+        // folders, throttled deeper to avoid flooding the channel).
+        let due = depth <= 1
+            || last_looking.is_none_or(|t| t.elapsed() >= Duration::from_millis(35));
+        if due {
+            last_looking = Some(Instant::now());
+            if !tell(News::Looking(dir.clone())) {
+                return;
+            }
         }
         // A home that is a repository, as for dotfiles, has others in it.
         if dir.join(".git").exists() {
@@ -97,10 +110,6 @@ pub fn look_through(home: &Path, others: &[PathBuf], mut tell: impl FnMut(News) 
             if depth > 0 {
                 continue;
             }
-        }
-        // Said first, as macOS may ask before it goes on.
-        if !tell(News::Looking(dir.clone())) {
-            return;
         }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
@@ -136,7 +145,7 @@ pub struct Search {
 }
 impl Search {
     pub fn chosen(&self) -> usize {
-        self.found.len() - self.left_out.len()
+        self.found.len().saturating_sub(self.left_out.len())
     }
     /// Enough of it; what was found so far is there to choose from.
     pub fn stop(&mut self) {
@@ -211,15 +220,19 @@ impl Browser {
     }
 }
 /// The chosen ones are in Projects from now on, the others are not.
+#[cfg(feature = "snapshots")]
 pub fn keep(search: Search, cx: &mut App) {
+    keep_found(&search, cx)
+}
+pub fn keep_found(search: &Search, cx: &mut App) {
     if search.found.is_empty() {
         return;
     }
-    let (found, left_out) = (search.found, search.left_out);
+    let (found, left_out) = (&search.found, &search.left_out);
     let lib = cx.global_mut::<Library>();
     let index = Arc::make_mut(&mut lib.index);
     let prefs = Arc::make_mut(&mut index.prefs);
-    for one in &found {
+    for one in found {
         if left_out.contains(&one.id) {
             prefs.excluded.insert(one.id.clone());
         } else {
@@ -229,7 +242,7 @@ pub fn keep(search: Search, cx: &mut App) {
     index.reindex();
     index.version = index.version.wrapping_add(1);
     index.prefs.save();
-    for one in found.into_iter().filter(|c| !left_out.contains(&c.id)) {
-        let _ = lib.requests.send(Request::Visit(one.root));
+    for one in found.iter().filter(|c| !left_out.contains(&c.id)) {
+        let _ = lib.requests.send(Request::Visit(one.root.clone()));
     }
 }

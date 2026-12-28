@@ -1062,6 +1062,19 @@ fn prepared_alternates_detects_lending_without_rereading() {
     assert!(world.alternates.as_ref().is_some_and(|a| a.len() == 1));
     assert_eq!(
         whole_look(&root, &root.join(".git"), Mode::Everything, &world).map(drop),
+        Err(Skip::Lent(borrower.clone()))
+    );
+    // Quoted and commented alternates entries must also be detected.
+    let alt_path = borrower.join(".git/objects/info/alternates");
+    let target = root.join(".git/objects");
+    fs::write(
+        &alt_path,
+        format!("# comment\n\"{}\"\r\n", target.display()),
+    )
+    .unwrap();
+    world.prepare_alternates();
+    assert_eq!(
+        whole_look(&root, &root.join(".git"), Mode::Everything, &world).map(drop),
         Err(Skip::Lent(borrower))
     );
 }

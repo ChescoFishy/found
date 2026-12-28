@@ -98,7 +98,7 @@ impl Record {
         Some(record)
     }
     fn forget(&self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        let _ = remove(&self.dir);
     }
     /// Its files, for someone who wants to look at them.
     pub fn files(&self) -> PathBuf {
@@ -528,6 +528,17 @@ impl Record {
         if is_there(&self.root) {
             return Err(taken());
         }
+        if self.stage == Stage::Deleting
+            && let Some(left) = self
+                .beside
+                .clone()
+                .filter(|p| identity(p) == Some(self.identity))
+        {
+            remove(&left).map_err(text)?;
+            self.beside = None;
+            self.stage = Stage::Gone;
+            let _ = self.write();
+        }
         let Some((source, _)) = self.source().cloned() else {
             return Err(tr("There is no address to clone it from."));
         };
@@ -650,12 +661,22 @@ impl Record {
                 lost.push(tr("Submodules"))
             }
         }
-        // One by one: a file that is there now comes from GitHub and stays.
+        // Copy non-clashing kept items in one batch so read-only parent
+        // directories have their permissions restored only after all children
+        // are copied; a file already present came from GitHub and stays.
+        let mut missing = Vec::new();
+        let mut clashing = Vec::new();
         for file in &self.keep {
             if !is_there(&to.join(file)) {
-                copy_all(&self.files(), to, std::slice::from_ref(file))?;
-                continue;
+                missing.push(file.clone());
+            } else {
+                clashing.push(file);
             }
+        }
+        if !missing.is_empty() {
+            copy_all(&self.files(), to, &missing)?;
+        }
+        for file in clashing {
             let from = self.files().join(file);
             if !from.is_dir() || from.is_symlink() {
                 let mut other = to.join(file).into_os_string();

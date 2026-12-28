@@ -18,6 +18,7 @@ pub struct Commit {
     /// Seconds since 1970.
     pub when: i64,
     pub author: Box<str>,
+    pub email: Box<str>,
     pub subject: Box<str>,
 }
 impl Commit {
@@ -117,7 +118,7 @@ pub fn read(root: &Path, trees: &[(PathBuf, String)]) -> Result<History> {
     let count = format!("--max-count={}", MOST + 1);
     log.args(["log", "--topo-order", "--no-show-signature", &count]);
     log.args([
-        "--format=%H%x1f%P%x1f%ct%x1f%an%x1f%s",
+        "--format=%H%x1f%P%x1f%ct%x1f%an%x1f%ae%x1f%s",
         "--branches",
         "--remotes",
     ]);
@@ -129,7 +130,7 @@ pub fn read(root: &Path, trees: &[(PathBuf, String)]) -> Result<History> {
     let lines: Vec<_> = raw.lines().take(MOST).collect();
     history.cut = raw.lines().nth(MOST).is_some();
     let field =
-        |line: &'_ str, n: usize| line.splitn(5, '\x1f').nth(n).unwrap_or_default().to_owned();
+        |line: &'_ str, n: usize| line.splitn(6, '\x1f').nth(n).unwrap_or_default().to_owned();
     let hashes: Vec<_> = lines.iter().map(|line| field(line, 0)).collect();
     let place: HashMap<&str, u32> = hashes.iter().zip(0..).map(|(h, i)| (&**h, i)).collect();
     for (line, hash) in lines.iter().zip(&hashes) {
@@ -140,7 +141,8 @@ pub fn read(root: &Path, trees: &[(PathBuf, String)]) -> Result<History> {
             parents: parents.collect(),
             when: field(line, 2).parse().unwrap_or_default(),
             author: field(line, 3).into(),
-            subject: field(line, 4).into(),
+            email: field(line, 4).into(),
+            subject: field(line, 5).into(),
         })
     }
     for (name, kind, hash) in named {
@@ -226,7 +228,7 @@ fn version(tag: &str) -> Option<SharedString> {
         .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()));
     (first && second).then(|| number.to_owned().into())
 }
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Branch {
     pub name: String,
     pub remote: bool,
@@ -262,6 +264,88 @@ impl History {
             .enumerate()
             .filter_map(|(c, seen)| seen.then_some(c as u32))
             .collect()
+    }
+
+    /// Choose the best branch for viewing `commit` in History, preferring the
+    /// branch that owns `edge_to` on the Map. Returns `None` when the current
+    /// checkout (`root`) is the best match.
+    pub fn branch_for(
+        &self,
+        root: &Path,
+        commit: u32,
+        plan: &Plan,
+        edge_to: Option<usize>,
+    ) -> Option<Branch> {
+        let contains = |branch: Option<&Branch>| self.log(root, branch).contains(&commit);
+        let ref_at = |at: u32| -> Option<Option<Branch>> {
+            if self.trees.iter().any(|(p, head)| p == root && *head == at) && contains(None) {
+                return Some(None);
+            }
+            for kind in [Kind::Local, Kind::Remote] {
+                if let Some(r) = self.of(kind).find(|r| r.at == at) {
+                    let b = Branch {
+                        name: r.name.clone(),
+                        remote: kind == Kind::Remote,
+                    };
+                    if contains(Some(&b)) {
+                        return Some(Some(b));
+                    }
+                }
+            }
+            None
+        };
+        if let Some(to) = edge_to
+            && let Some(node) = plan.nodes.get(to)
+        {
+            if let Some(chosen) = ref_at(node.commit) {
+                return chosen;
+            }
+            // Walk forward along the same lineage (line) in the plan to reach its tip branch.
+            let line = node.line;
+            let mut cur = to;
+            let mut seen = HashSet::new();
+            while seen.insert(cur) {
+                let next = plan
+                    .edges
+                    .iter()
+                    .find(|e| e.from == cur && plan.nodes[e.to].line == line)
+                    .map(|e| e.to);
+                let Some(next) = next else { break };
+                if let Some(chosen) = ref_at(plan.nodes[next].commit) {
+                    return chosen;
+                }
+                cur = next;
+            }
+            // Any descendant node on the map that has a branch card.
+            let mut stack = vec![to];
+            let mut visited = HashSet::new();
+            while let Some(n) = stack.pop() {
+                if !visited.insert(n) {
+                    continue;
+                }
+                if let Some(chosen) = ref_at(plan.nodes[n].commit) {
+                    return chosen;
+                }
+                for e in plan.edges.iter().filter(|e| e.from == n) {
+                    stack.push(e.to);
+                }
+            }
+        }
+        if contains(None) {
+            return None;
+        }
+        for kind in [Kind::Local, Kind::Remote] {
+            for r in self.of(kind) {
+                let b = Branch {
+                    name: r.name.clone(),
+                    remote: kind == Kind::Remote,
+                };
+                if contains(Some(&b)) {
+                    return Some(b);
+                }
+            }
+        }
+        None
     }
 
     /// All that `tips` have in their history.
@@ -389,6 +473,33 @@ impl History {
         key.extend(merges.values().flat_map(|&(a, b)| [a, b]));
 
         let mut plan = Plan::default();
+        // Precompute per-commit lookup tables once so building cards is O(N)
+        // instead of O(N^2) on repositories with many branches or tags.
+        let several = {
+            let remotes = self.of(Kind::Remote).filter_map(|r| r.name.split_once('/'));
+            remotes
+                .map(|(remote, _)| remote)
+                .collect::<HashSet<_>>()
+                .len()
+                > 1
+        };
+        let local_names: HashSet<&str> = branches
+            .iter()
+            .filter(|b| b.kind == Kind::Local)
+            .map(|b| b.name.as_str())
+            .collect();
+        let mut branches_at: HashMap<u32, Vec<&Ref>> = HashMap::new();
+        for &r in &branches {
+            branches_at.entry(r.at).or_default().push(r);
+        }
+        let mut trees_at: HashMap<u32, Vec<&PathBuf>> = HashMap::new();
+        for &(root, at) in &trees {
+            trees_at.entry(*at).or_default().push(root);
+        }
+        let mut tags_at: HashMap<u32, Vec<&Ref>> = HashMap::new();
+        for &t in &tags {
+            tags_at.entry(t.at).or_default().push(t);
+        }
         // Parents before what comes after them.
         let mut keys: Vec<_> = key.into_iter().collect();
         keys.sort_unstable_by(|a, b| b.cmp(a));
@@ -396,7 +507,13 @@ impl History {
         for &commit in &keys {
             let line = owner[commit as usize].0 as usize;
             let first = lines[line].from.is_none() && lines[line].commits[0] == commit;
-            let cards = self.cards(commit, &branches, &trees, &tags);
+            let cards = Self::cards_at(
+                several,
+                &local_names,
+                branches_at.get(&commit).map_or(&[], Vec::as_slice),
+                trees_at.get(&commit).map_or(&[], Vec::as_slice),
+                tags_at.get(&commit).map_or(&[], Vec::as_slice),
+            );
             let height = match cards.len() as f32 {
                 0. => DOT,
                 n => n * CARD.1 + (n - 1.) * APART,
@@ -445,55 +562,42 @@ impl History {
         plan.place(&lines, &node);
         plan
     }
-    fn cards(
-        &self,
-        at: u32,
+    fn cards_at(
+        several: bool,
+        local_names: &HashSet<&str>,
         branches: &[&Ref],
-        trees: &[&(PathBuf, u32)],
+        trees: &[&PathBuf],
         tags: &[&Ref],
     ) -> Vec<Card> {
-        let several = {
-            let remotes = self.of(Kind::Remote).filter_map(|r| r.name.split_once('/'));
-            remotes
-                .map(|(remote, _)| remote)
-                .collect::<HashSet<_>>()
-                .len()
-                > 1
-        };
         let mut cards = vec![];
-        for r in branches
-            .iter()
-            .filter(|r| r.at == at && r.kind == Kind::Local)
-        {
+        for r in branches.iter().filter(|r| r.kind == Kind::Local) {
             cards.push(Card::Branch(r.name.clone().into(), true, false))
         }
-        for r in branches
-            .iter()
-            .filter(|r| r.at == at && r.kind == Kind::Remote)
-        {
+        for r in branches.iter().filter(|r| r.kind == Kind::Remote) {
+            let short_name = short(&r.name);
             let same = cards.iter_mut().find_map(|card| match card {
-                Card::Branch(name, true, there) if *name == *short(&r.name) => Some(there),
+                Card::Branch(name, true, there) if *name == *short_name => Some(there),
                 _ => None,
             });
             match same {
                 Some(there) => *there = true,
                 None => {
                     // Its name alone would be the one of the branch here.
-                    let mut here = branches.iter().filter(|b| b.kind == Kind::Local);
-                    let both = here.any(|b| b.name == short(&r.name));
+                    let both = local_names.contains(short_name);
                     let name = if several || both {
                         &r.name
                     } else {
-                        short(&r.name)
+                        short_name
                     };
                     cards.push(Card::Branch(name.to_owned().into(), false, true))
                 }
             }
         }
-        let trees = trees.iter().filter(|t| t.1 == at);
-        cards.extend(trees.map(|(root, _)| Card::Tree(root.clone())));
-        let tags = tags.iter().filter(|t| t.at == at);
-        cards.extend(tags.map(|t| Card::Tag(t.name.clone().into(), version(&t.name))));
+        cards.extend(trees.iter().map(|root| Card::Tree((*root).clone())));
+        cards.extend(
+            tags.iter()
+                .map(|t| Card::Tag(t.name.clone().into(), version(&t.name))),
+        );
         cards
     }
 }
@@ -658,9 +762,20 @@ fn rounded(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
 
 /// Lines that a commit added and removed, and how many files it is about.
 pub type Sum = [usize; 3];
-/// What some commits changed, in the order asked for. A merge has nothing of
-/// its own.
+#[cfg(test)]
 pub fn sums(root: &Path, hashes: &[Box<str>]) -> Result<HashMap<Box<str>, Sum>> {
+    sums_with_stop(root, hashes, &archive::Stop::default())
+}
+/// What some commits changed, in the order asked for. A merge has nothing of
+/// its own. Cancels and reaps the child when `stop` is requested.
+pub fn sums_with_stop(
+    root: &Path,
+    hashes: &[Box<str>],
+    stop: &archive::Stop,
+) -> Result<HashMap<Box<str>, Sum>> {
+    if stop.is_asked() {
+        return Err(String::new());
+    }
     let mut cmd = passive(root);
     cmd.args(["diff-tree", "--stdin", "--root", "-r", "-M", "--numstat"]);
     cmd.args(["--no-ext-diff", "--no-textconv"]);
@@ -669,10 +784,13 @@ pub fn sums(root: &Path, hashes: &[Box<str>]) -> Result<HashMap<Box<str>, Sum>> 
     cmd.stderr(std::process::Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("Git • {e}"))?;
     let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
         return Err("Git".into());
     };
     let mut all: HashMap<Box<str>, Sum> = hashes.iter().map(|h| (h.clone(), [0; 3])).collect();
     let asked = hashes.iter().map(|h| format!("{h}\n")).collect::<String>();
+    let mut cancelled = false;
     std::thread::scope(|s| {
         // It can answer before it has read everything.
         s.spawn(move || to.write_all(asked.as_bytes()));
@@ -680,6 +798,11 @@ pub fn sums(root: &Path, hashes: &[Box<str>]) -> Result<HashMap<Box<str>, Sum>> 
         let mut line = vec![];
         let mut current: Option<Box<str>> = None;
         loop {
+            if stop.is_asked() {
+                cancelled = true;
+                let _ = child.kill();
+                break;
+            }
             line.clear();
             // A name can be long, but not endless.
             match (&mut from).take(1 << 20).read_until(b'\n', &mut line) {
@@ -702,7 +825,9 @@ pub fn sums(root: &Path, hashes: &[Box<str>]) -> Result<HashMap<Box<str>, Sum>> 
         }
     });
     let done = child.wait().map_err(|e| format!("Git • {e}"))?;
-    if done.success() {
+    if cancelled {
+        Err(String::new())
+    } else if done.success() {
         Ok(all)
     } else {
         Err("Git".into())
@@ -951,6 +1076,7 @@ mod tests {
                 parents: parents.collect(),
                 when: (count - c).into(),
                 author: "".into(),
+                email: "".into(),
                 subject: "".into(),
             })
         }
@@ -968,5 +1094,56 @@ mod tests {
         let edges = plan.edges.iter().map(|e| e.commits.len()).sum::<usize>();
         let first = plan.nodes.iter().filter(|n| n.first).count();
         assert_eq!(edges + first, count as usize)
+    }
+
+    #[::core::prelude::v1::test]
+    fn branch_for_picks_the_branch_owning_the_edge() {
+        let f = Fixture::new();
+        let root = f.init();
+        commit(&root, "base");
+        run(&root, &["switch", "-c", "feature/wing"]);
+        commit(&root, "feat-1");
+        commit(&root, "feat-2");
+        run(&root, &["switch", "main"]);
+        commit(&root, "main-1");
+        let h = history(&root);
+        let plan = h.plan(View::default());
+        let feat_edge = plan
+            .edges
+            .iter()
+            .find(|e| {
+                e.commits
+                    .iter()
+                    .any(|&c| &*h.commits[c as usize].subject == "feat-1")
+            })
+            .unwrap();
+        let feat_commit = *feat_edge
+            .commits
+            .iter()
+            .find(|&&c| &*h.commits[c as usize].subject == "feat-1")
+            .unwrap();
+        let picked = h.branch_for(&root, feat_commit, &plan, Some(feat_edge.to));
+        assert_eq!(
+            picked,
+            Some(Branch {
+                name: "feature/wing".into(),
+                remote: false,
+            })
+        );
+        // The main edge resolves to the current checkout (None).
+        let main_edge = plan
+            .edges
+            .iter()
+            .find(|e| {
+                e.commits
+                    .iter()
+                    .any(|&c| &*h.commits[c as usize].subject == "main-1")
+            })
+            .unwrap();
+        let main_commit = main_edge.commits[0];
+        assert_eq!(
+            h.branch_for(&root, main_commit, &plan, Some(main_edge.to)),
+            None
+        );
     }
 }

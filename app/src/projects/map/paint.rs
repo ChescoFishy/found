@@ -38,23 +38,27 @@ pub(super) struct Trace {
 impl Trace {
     pub fn new(map: &Map, plan: &Plan, chosen: Option<usize>) -> Self {
         let node = match map.over {
-            Some(Target::Node(n)) => Some(n),
-            Some(Target::Edge(e)) => Some(plan.edges[e].to),
+            Some(Target::Node(n)) => (n < plan.nodes.len()).then_some(n),
+            Some(Target::Edge(e)) => plan.edges.get(e).map(|edge| edge.to),
             None => match &map.chosen {
-                Some(Pick::Node(hash)) => {
-                    let history = map.history.as_ref().unwrap();
-                    plan.nodes
-                        .iter()
-                        .position(|n| history.commits[n.commit as usize].hash == *hash)
-                }
-                _ => chosen.map(|e| plan.edges[e].to),
+                Some(Pick::Node(hash)) => map.history.as_ref().and_then(|history| {
+                    plan.nodes.iter().position(|n| {
+                        history
+                            .commits
+                            .get(n.commit as usize)
+                            .is_some_and(|c| c.hash == *hash)
+                    })
+                }),
+                _ => chosen.and_then(|e| plan.edges.get(e)).map(|edge| edge.to),
             },
         };
         let mut path = HashSet::new();
         let mut next = node;
-        while let Some(e) = next.and_then(|n| plan.nodes[n].incoming) {
-            path.insert(e);
-            next = Some(plan.edges[e].from);
+        while let Some(e) = next.and_then(|n| plan.nodes.get(n)?.incoming) {
+            if !path.insert(e) {
+                break;
+            }
+            next = plan.edges.get(e).map(|edge| edge.from);
         }
         Self {
             chosen,
@@ -82,6 +86,9 @@ fn circle(w: &mut Window, center: Point<Pixels>, radius: f32, color: Rgba) {
 
 /// The dots travel with the graph. Skip every other row and column at low zoom.
 fn grid(w: &mut Window, room: Bounds<Pixels>, at: (f32, f32), zoom: f32, ink: Rgba) {
+    if !zoom.is_finite() || zoom <= 0. || !at.0.is_finite() || !at.1.is_finite() {
+        return;
+    }
     let mut step = 22. * zoom;
     while step < 15. {
         step *= 2.;
@@ -123,7 +130,10 @@ pub(super) fn lines(map: &Map, plan: Arc<Plan>, colors: Palette, trace: Trace) -
                 room.origin + point(px((p.0 - at.0) * zoom), px((p.1 - at.1) * zoom))
             };
             let mut draw = |points: &[(f32, f32)], width: f32, dashes: bool, ink: Rgba| {
-                let first = place(points[0]);
+                let Some(&p0) = points.first() else {
+                    return;
+                };
+                let first = place(p0);
                 let (mut low, mut high) = (first, first);
                 for &p in points {
                     let p = place(p);
@@ -198,10 +208,13 @@ pub(super) fn lines(map: &Map, plan: Arc<Plan>, colors: Palette, trace: Trace) -
                 }
             }
             if let (Some(node), Some(progress)) = (trace.node, trace.pulse)
-                && let Some(edge) = plan.nodes[node].incoming
+                && let Some(node_data) = plan.nodes.get(node)
+                && let Some(edge) = node_data.incoming
+                && let Some(edge_data) = plan.edges.get(edge)
+                && !edge_data.points.is_empty()
             {
-                let p = place(along(&plan.edges[edge].points, progress));
-                let hue = colors.lane(plan.nodes[node].lane);
+                let p = place(along(&edge_data.points, progress));
+                let hue = colors.lane(node_data.lane);
                 circle(w, p, 8., part(hue, 0.2));
                 circle(w, p, 4., hue);
                 circle(w, p, 2., colors.paper);

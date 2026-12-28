@@ -792,7 +792,11 @@ impl Browser {
         let usual = ProjectList::beside(&Options::default().columns);
         let reset_columns = (list.columns != usual.columns).then(|| {
             reset_button("reset-columns", tr("Reset to default"), cx, move |app, _, cx| {
-                app.change_columns(cx, |all| all.copy_from_slice(&usual.columns))
+                app.change_columns(cx, |all| {
+                    if all.len() == usual.columns.len() {
+                        all.copy_from_slice(&usual.columns)
+                    }
+                })
             })
         });
         let form = Form::compact()
@@ -1064,6 +1068,10 @@ impl Browser {
         {
             return;
         }
+        if cx.global::<session::Windows>().opening_settings {
+            return;
+        }
+        cx.global_mut::<session::Windows>().opening_settings = true;
         let bounds = Bounds::centered(None, size(px(620.), px(520.)), cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
@@ -1078,12 +1086,20 @@ impl Browser {
             ..Default::default()
         };
         let opened = cx.open_window(options, |w, cx| {
+            let win = cx.global_mut::<session::Windows>();
+            win.settings = Some(w.window_handle());
+            win.opening_settings = false;
             cx.new(|cx| Browser::with_page(Tabs::new(home()), Some(page), w, cx))
         });
         cx.spawn(async move |cx| {
-            if let Ok(handle) = opened.await {
-                cx.update(|cx| cx.global_mut::<session::Windows>().settings = Some(handle.into()))
-            }
+            let res = opened.await;
+            cx.update(|cx| {
+                let win = cx.global_mut::<session::Windows>();
+                win.opening_settings = false;
+                if let Ok(handle) = res {
+                    win.settings = Some(handle.into());
+                }
+            })
         })
         .detach()
     }

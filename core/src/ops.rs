@@ -231,7 +231,10 @@ fn transfer_one(
                     .file_name()
                     .is_some_and(|n| crate::name::is_package_name(&n.to_string_lossy()));
                 if is_dir && existing.is_dir() && !is_pkg {
-                    if from.parent().is_some_and(|p| is_inside(p, sys::file_id(&existing))) {
+                    let existing_id = sys::file_id(&existing);
+                    if existing_id == sys::file_id(&meta)
+                        || from.parent().is_some_and(|p| is_inside(p, existing_id))
+                    {
                         return job.fail_with(from, ERROR_REPLACES_SOURCE);
                     }
                     let complete = merge_dir(action, from, &to, job);
@@ -288,13 +291,13 @@ fn transfer_one(
             }
         }
     }
+    if let Ok(meta) = to.symlink_metadata() {
+        targets.brought.insert(sys::file_id(&meta));
+    }
     if let Some(copied) = copied {
         if !remove_copied(copied, job) {
             return;
         }
-    }
-    if let Ok(meta) = to.symlink_metadata() {
-        targets.brought.insert(sys::file_id(&meta));
     }
     job.results
         .lock()

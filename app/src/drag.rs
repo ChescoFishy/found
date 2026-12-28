@@ -452,8 +452,14 @@ pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> 
                 file_drag::accept_drop();
                 app.place_shelf(files, path.clone(), action, w, cx);
             }
-        } else if app.receive(files, path.clone(), copy, cx) {
-            file_drag::accept_drop();
+        } else {
+            let then = jobs::Then {
+                shelf: from_shelf,
+                ..Default::default()
+            };
+            if app.receive_with(files, path.clone(), copy, then, cx) {
+                file_drag::accept_drop();
+            }
         }
     }))
 }

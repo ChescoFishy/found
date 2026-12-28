@@ -521,116 +521,119 @@ impl Browser {
         cx.global_mut::<Library>().busy = true;
         self.announce(format!("{}…", tr(cmd)), "arrow.triangle.2.circlepath", cx);
         let task = cx.background_executor().spawn(async move {
-            if cmd == "Clone Repository" {
-                let dest = if second.is_empty() {
-                    let part = first
-                        .trim_end_matches('/')
-                        .rsplit(['/', ':'])
-                        .next()
-                        .unwrap_or("")
-                        .trim_end_matches(".git");
-                    if matches!(part, "" | "." | "..") {
-                        return Err(tr("Enter a destination."));
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                if cmd == "Clone Repository" {
+                    let dest = if second.is_empty() {
+                        let part = first
+                            .trim_end_matches('/')
+                            .rsplit(['/', ':'])
+                            .next()
+                            .unwrap_or("")
+                            .trim_end_matches(".git");
+                        if matches!(part, "" | "." | "..") {
+                            return Err(tr("Enter a destination."));
+                        }
+                        prefs.projects.join(part)
+                    } else {
+                        absolute(&second)?
+                    };
+                    clone_repo(&first, &dest)?;
+                    return Ok(Some(dest));
+                }
+                if cmd == "Initialize Repository" {
+                    if root.join(".git").exists() {
+                        return Err(tr("Already a Git repository."));
                     }
-                    prefs.projects.join(part)
+                    output(command(&root).arg("init"))?;
+                    return Ok(Some(root));
+                }
+                git::validate(&root, &id)?;
+                let trees = if expected.is_some() || matches!(cmd, "New Worktree" | "Remove Worktree") {
+                    Some(git::list_worktrees(&root)?)
                 } else {
-                    absolute(&second)?
+                    None
                 };
-                clone_repo(&first, &dest)?;
-                return Ok(Some(dest));
-            }
-            if cmd == "Initialize Repository" {
-                if root.join(".git").exists() {
-                    return Err(tr("Already a Git repository."));
+                if let (Some(expected), Some(trees)) = (expected, trees.as_deref()) {
+                    git::check_branch_in(trees, &root, &expected)?;
                 }
-                output(command(&root).arg("init"))?;
-                return Ok(Some(root));
-            }
-            git::validate(&root, &id)?;
-            let trees = if expected.is_some() || matches!(cmd, "New Worktree" | "Remove Worktree") {
-                Some(git::list_worktrees(&root)?)
-            } else {
-                None
-            };
-            if let (Some(expected), Some(trees)) = (expected, trees.as_deref()) {
-                git::check_branch_in(trees, &root, &expected)?;
-            }
-            match cmd {
-                "New Worktree" => {
-                    let dest = destination(
-                        &prefs.worktrees,
-                        name_root_in(trees.as_deref().unwrap_or(&[]))?,
-                        &first,
-                        custom.as_deref(),
-                    );
-                    git::add(&root, &first, (!existing).then_some(second.as_str()), &dest)?;
-                    if env {
-                        copy_env(&root, &dest)?
+                match cmd {
+                    "New Worktree" => {
+                        let dest = destination(
+                            &prefs.worktrees,
+                            name_root_in(trees.as_deref().unwrap_or(&[]))?,
+                            &first,
+                            custom.as_deref(),
+                        );
+                        git::add(&root, &first, (!existing).then_some(second.as_str()), &dest)?;
+                        if env {
+                            copy_env(&root, &dest)?
+                        }
+                        return Ok(Some(dest));
                     }
-                    return Ok(Some(dest));
-                }
-                "Move Worktree" => {
-                    let dest = absolute(&first)?;
-                    if fs::symlink_metadata(&dest).is_ok() {
-                        return Err(tr("Choose a new folder that does not exist yet."));
+                    "Move Worktree" => {
+                        let dest = absolute(&first)?;
+                        if fs::symlink_metadata(&dest).is_ok() {
+                            return Err(tr("Choose a new folder that does not exist yet."));
+                        }
+                        output(
+                            command(&id)
+                                .args(["worktree", "move", "--"])
+                                .arg(&root)
+                                .arg(&dest),
+                        )?;
+                        return Ok(Some(dest));
                     }
-                    output(
-                        command(&id)
-                            .args(["worktree", "move", "--"])
-                            .arg(&root)
-                            .arg(&dest),
-                    )?;
-                    return Ok(Some(dest));
+                    "Remove Worktree" => {
+                        let trees = trees.as_deref().unwrap_or(&[]);
+                        let fallback = surviving_tree_in(trees, &root);
+                        git::remove_checked(&root, &id, trees)?;
+                        return Ok(fallback);
+                    }
+                    "Lock Worktree" | "Unlock Worktree" => {
+                        output(
+                            command(&id)
+                                .args([
+                                    "worktree",
+                                    if cmd == "Lock Worktree" {
+                                        "lock"
+                                    } else {
+                                        "unlock"
+                                    },
+                                    "--",
+                                ])
+                                .arg(&root),
+                        )?;
+                    }
+                    "Switch Branch" => {
+                        output(command(&root).args([
+                            "show-ref",
+                            "--verify",
+                            "--quiet",
+                            &format!("refs/heads/{first}"),
+                        ]))
+                        .map_err(|_| tr("Choose an existing local branch."))?;
+                        output(command(&root).args(["switch", "--", &first]))?;
+                    }
+                    "Stage Selection" | "Unstage Selection" => {
+                        git::stage(&root, &files, cmd == "Stage Selection")?
+                    }
+                    "Commit Staged" => {
+                        output(command(&root).args(["commit", "-m", &first]))?;
+                    }
+                    "Fetch" => {
+                        output(command(&root).arg("fetch"))?;
+                    }
+                    "Pull" => {
+                        output(command(&root).args(["pull", "--ff-only"]))?;
+                    }
+                    "Push" => {
+                        output(command(&root).args(["push", "--no-force"]))?;
+                    }
+                    _ => return Err(tr("Unknown Git operation")),
                 }
-                "Remove Worktree" => {
-                    let trees = trees.as_deref().unwrap_or(&[]);
-                    let fallback = surviving_tree_in(trees, &root);
-                    git::remove_checked(&root, &id, trees)?;
-                    return Ok(fallback);
-                }
-                "Lock Worktree" | "Unlock Worktree" => {
-                    output(
-                        command(&id)
-                            .args([
-                                "worktree",
-                                if cmd == "Lock Worktree" {
-                                    "lock"
-                                } else {
-                                    "unlock"
-                                },
-                                "--",
-                            ])
-                            .arg(&root),
-                    )?;
-                }
-                "Switch Branch" => {
-                    output(command(&root).args([
-                        "show-ref",
-                        "--verify",
-                        "--quiet",
-                        &format!("refs/heads/{first}"),
-                    ]))
-                    .map_err(|_| tr("Choose an existing local branch."))?;
-                    output(command(&root).args(["switch", "--", &first]))?;
-                }
-                "Stage Selection" | "Unstage Selection" => {
-                    git::stage(&root, &files, cmd == "Stage Selection")?
-                }
-                "Commit Staged" => {
-                    output(command(&root).args(["commit", "-m", &first]))?;
-                }
-                "Fetch" => {
-                    output(command(&root).arg("fetch"))?;
-                }
-                "Pull" => {
-                    output(command(&root).args(["pull", "--ff-only"]))?;
-                }
-                "Push" => {
-                    output(command(&root).args(["push", "--no-force"]))?;
-                }
-                _ => return Err(tr("Unknown Git operation")),
-            }
-            Ok(None)
+                Ok(None)
+            }))
+            .unwrap_or_else(|_| Err(tr("Unknown Git operation")))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -706,8 +709,9 @@ impl Browser {
             let value = (|| -> git::Result<String> {
                 git::validate(&root, &id)?;
                 let Some(change) = change else {
-                    return output(command(&root).args([
+                    return output(git::passive(&root).args([
                         "log",
+                        "--no-show-signature",
                         "-100",
                         "--format=%h   %as   %an   %s",
                     ]))

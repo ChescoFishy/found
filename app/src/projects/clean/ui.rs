@@ -693,7 +693,7 @@ impl Browser {
             .bg(t.hover)
             .p(px(4.));
         let (mut total, mut count, mut kept) = (0, 0, 0);
-        let (mut risk, mut direct, mut waits) = (false, true, false);
+        let (mut risk, mut any_direct, mut all_direct, mut waits) = (false, false, true, false);
         for (n, (id, news)) in s.asked.iter().enumerate() {
             let Some(r) = index.repos.iter().find(|r| r.id == *id) else {
                 continue;
@@ -710,7 +710,9 @@ impl Browser {
                     kept += fit.kept;
                     count += 1;
                     risk |= fit.risk.is_some();
-                    direct &= index.prefs.cleaning.of(id).direct;
+                    let is_direct = index.prefs.cleaning.of(id).direct;
+                    any_direct |= is_direct;
+                    all_direct &= is_direct;
                     let detail = match &fit.risk {
                         Some(risk) => why(risk),
                         None => about(fit),
@@ -729,7 +731,7 @@ impl Browser {
                 ))
             }));
         }
-        direct &= count > 0;
+        all_direct &= count > 0;
         let title = match (s.by_hand, &*s.asked) {
             (true, [(_, Some(News::Stays(_)))]) => tr("This repository can’t be cleaned"),
             (true, _) => tr("Clean this repository?"),
@@ -737,8 +739,10 @@ impl Browser {
         };
         let mut words = vec![];
         if count > 0 {
-            words.push(if direct {
+            words.push(if all_direct {
                 tr("This deletes right away and can’t be undone. From Projects it can all be cloned again, at the same place and on the same branch.")
+            } else if any_direct {
+                tr("Some repositories delete right away and can’t be undone; the rest move to the Trash. From Projects it can all be cloned again, at the same place and on the same branch.")
             } else {
                 tr("This moves to the Trash, and the space is free once you empty it. From Projects it can all be cloned again, at the same place and on the same branch.")
             });
@@ -755,16 +759,20 @@ impl Browser {
             ))
         }
         let warning = risk.then(|| {
-            tr("What is marked is not on GitHub. If you empty the Trash, it is lost for good.")
+            tr(if any_direct {
+                "What is marked is not on GitHub. Deleting right away loses it for good."
+            } else {
+                "What is marked is not on GitHub. If you empty the Trash, it is lost for good."
+            })
         });
-        let label = if direct {
+        let label = if any_direct {
             tr("Delete Now")
         } else {
             tr("Move to Trash")
         };
         let go = if count == 0 || waits || index.busy {
             disabled_button(label, "Clean Now")
-        } else if direct || risk {
+        } else if any_direct || risk {
             dialog::risky(button(label, "Clean Now", cx))
         } else {
             main_button(label, "Clean Now", cx)

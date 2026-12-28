@@ -273,7 +273,7 @@ impl Log {
             'K' if number.unwrap_or(0) == 0 => self.now.truncate(self.at),
             'K' if number == Some(2) => self.now.clear(),
             'G' => self.at = (by - 1).min(COLUMNS - 1),
-            'C' => self.at = (self.at + by).min(COLUMNS - 1),
+            'C' => self.at = self.at.saturating_add(by).min(COLUMNS - 1),
             'D' => self.at = self.at.saturating_sub(by),
             _ => {}
         }
@@ -479,6 +479,10 @@ mod tests {
         assert_eq!(said(&[b"abcde\rxy\x1b[;2K\n"]), ["xy"]);
         // Cursor positioning: G (1-based column), C (right), D (left).
         assert_eq!(said(&[b"abcdef\x1b[3GX\x1b[2CY\x1b[1DZ\n"]), ["abXdeZ"]);
+        // Huge cursor-forward count must saturate to COLUMNS - 1 instead of overflowing.
+        let huge_c = said(&[b"a\x1b[18446744073709551615CZ\n"]);
+        assert_eq!(huge_c.len(), 1);
+        assert!(huge_c[0].ends_with('Z'));
         // Overlong CSI (>64 bytes) aborts escape without panicking.
         let mut overlong = b"\x1b[".to_vec();
         overlong.extend(std::iter::repeat_n(b'1', 70));

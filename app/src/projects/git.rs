@@ -20,6 +20,9 @@ pub fn command(root: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GIT_HTTP_LOW_SPEED_LIMIT", "1024")
+        .env("GIT_HTTP_LOW_SPEED_TIME", "30")
         .args([
             "--no-pager",
             "-c",
@@ -27,6 +30,12 @@ pub fn command(root: &Path) -> Command {
             "-c",
             "color.ui=false",
         ]);
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        cmd.env(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3",
+        );
+    }
     for key in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -774,7 +783,8 @@ pub fn remove_checked(root: &Path, id: &Path, trees: &[Tree]) -> Result<()> {
     }
     // Git normally deletes ignored files too. Check them explicitly, including
     // ignored local secrets and generated folders, immediately before removal.
-    let files = output(command(root).args([
+    let mut status_cmd = careful(root)?;
+    let files = output(status_cmd.args([
         "status",
         "--porcelain=v1",
         "-z",
@@ -895,49 +905,81 @@ fn stream_output(
         .spawn()
         .map_err(|e| format!("Git • {e}"))?;
     let mut stdout = child.stdout.take().ok_or_else(|| "Git • no stdout".to_owned())?;
+    let stderr = child.stderr.take();
     let mut buf = Vec::new();
     let max_read = limit.saturating_add(1);
     let mut chunk = [0u8; 8192];
-    loop {
-        if stop.is_asked() {
-            drop(stdout);
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(String::new());
-        }
-        let want = (max_read - buf.len()).min(chunk.len());
-        if want == 0 {
-            drop(stdout);
-            let _ = child.kill();
-            let _ = child.wait();
-            buf.truncate(limit);
-            return Ok((buf, true));
-        }
-        match stdout.read(&mut chunk[..want]) {
-            Ok(0) => break,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if buf.len() > limit {
-                    drop(stdout);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    buf.truncate(limit);
-                    return Ok((buf, true));
+    let mut err_buf = Vec::new();
+    let mut hit_cap = false;
+    let mut read_err: Option<String> = None;
+    let mut stopped = false;
+
+    // Drain stderr concurrently so a verbose error stream (>64 KiB pipe buffer)
+    // can never deadlock stdout reads.
+    std::thread::scope(|s| {
+        let err_handle = s.spawn(|| {
+            let mut captured = Vec::new();
+            if let Some(mut err_pipe) = stderr {
+                let mut tmp = [0u8; 4096];
+                loop {
+                    match err_pipe.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if captured.len() < 4096 {
+                                let take = (4096 - captured.len()).min(n);
+                                captured.extend_from_slice(&tmp[..take]);
+                            }
+                        }
+                    }
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => {
-                drop(stdout);
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Git • {e}"));
+            captured
+        });
+        loop {
+            if stop.is_asked() {
+                stopped = true;
+                break;
+            }
+            let want = (max_read - buf.len()).min(chunk.len());
+            if want == 0 {
+                hit_cap = true;
+                break;
+            }
+            match stdout.read(&mut chunk[..want]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.len() > limit {
+                        hit_cap = true;
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    read_err = Some(format!("Git • {e}"));
+                    break;
+                }
             }
         }
+        drop(stdout);
+        if stopped || hit_cap || read_err.is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Ok(captured) = err_handle.join() {
+            err_buf = captured;
+        }
+    });
+
+    if stopped {
+        return Err(String::new());
     }
-    drop(stdout);
-    let mut err_buf = Vec::new();
-    if let Some(stderr) = child.stderr.take() {
-        let _ = stderr.take(4096).read_to_end(&mut err_buf);
+    if let Some(err) = read_err {
+        return Err(err);
+    }
+    if hit_cap {
+        buf.truncate(limit);
+        return Ok((buf, true));
     }
     let status = child.wait().map_err(|e| format!("Git • {e}"))?;
     if status.success() {

@@ -472,7 +472,11 @@ fn compared(old: Option<&Entry>, new: Option<&Entry>) -> [Vec<(String, bool)>; 2
         let Some(e) = of else { return vec![] };
         let date = platform::date(e.modified, 2).to_string();
         // What a disk without fractions of seconds kept is no other date.
-        let newer = other.is_some_and(|o| e.modified > o.modified + 2000);
+        let newer = other.is_some_and(|o| {
+            e.modified != i64::MIN
+                && o.modified != i64::MIN
+                && e.modified > o.modified.saturating_add(2000)
+        });
         let larger = other.is_some_and(|o| !e.is_dir && !o.is_dir && e.size > o.size);
         let size = if e.is_dir {
             tr("Folder")
@@ -647,8 +651,8 @@ pub fn execute(work: Work, undo: bool, tx: &async_channel::Sender<Arc<State>>) -
             return done;
         }
         Work::Transfer(Action::Move, mut items, policy) if undo => {
-            let trash = home_dir().join(".Trash");
-            let from_trash = !items.is_empty() && items.iter().all(|(from, _)| from.starts_with(&trash));
+            let from_trash =
+                !items.is_empty() && items.iter().all(|(from, _)| load::in_trash(from));
             let mut lost = vec![];
             items.retain(|(from, to)| {
                 let made = to.parent().map_or(Ok(()), std::fs::create_dir_all);

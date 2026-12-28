@@ -392,6 +392,9 @@ pub fn install_drop_host(window: &gpui::Window) {
     let Some(content_view) = ns_window.contentView() else {
         return;
     };
+    if std::ptr::eq(gpui_view, &*content_view) {
+        return;
+    }
     // SAFETY: `gpui_view` is live on the main thread; `superview()` returns a retained NSView.
     let already_wrapped = unsafe { gpui_view.superview() }
         .is_some_and(|superview| superview.isKindOfClass(FoundDragHostView::class()));

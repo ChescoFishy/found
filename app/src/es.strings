@@ -1043,7 +1043,6 @@
 "Show Projects in sidebar" = "Mostrar proyectos en la barra lateral";
 "Show Git status next to filenames" = "Mostrar el estado de Git junto a los nombres";
 "No matching projects" = "No se encontraron proyectos";
-"Create" = "Crear";
 "Destination" = "Destino";
 "Dim ignored files" = "Atenuar los archivos ignorados";
 "1 project" = "1 proyecto";
@@ -1180,7 +1179,6 @@
 "Git was told not to look at changes in %@" = "Git tiene la orden de no mirar los cambios de %@";
 "1 stash" = "1 stash guardado";
 "%d stashes" = "%d stashes guardados";
-"No commits yet" = "Todavía no tiene commits";
 "This is the only copy: it has no remote" = "Es la única copia: no tiene remoto";
 "Its remote is not on GitHub" = "Su remoto no está en GitHub";
 "GitHub could not be asked: %@" = "No se pudo consultar a GitHub: %@";
@@ -1226,7 +1224,6 @@
 "“%@” has finished" = "“%@” ha terminado";
 "“%@” couldn’t be built" = "No se pudo compilar “%@”";
 "“%@” ended with an error" = "“%@” terminó con un error";
-"Stopping…" = "Deteniendo…";
 "Running for %@" = "En marcha desde hace %@";
 "Finished in %@" = "Terminado en %@";
 "Failed with code %1$@ after %2$@" = "Falló con el código %1$@ tras %2$@";
@@ -1277,6 +1274,7 @@
 "Where branches part or meet" = "Donde se separan o se juntan ramas";
 "Click to copy its ID" = "Haz clic para copiar su ID";
 "Commit ID copied" = "ID de la confirmación copiado";
+"Open in History" = "Abrir en Historial";
 
 /* The columns and the order of the list of projects */
 "Project Order" = "Orden de los proyectos";
@@ -1338,3 +1336,8 @@
 "File is too large to edit" = "El archivo es demasiado grande para editarlo";
 "Not a regular file" = "No es un archivo normal";
 "This file can’t be edited as text" = "Este archivo no se puede editar como texto";
+"Icons" = "Iconos";
+"List" = "Lista";
+"Columns" = "Columnas";
+"Some repositories delete right away and can’t be undone; the rest move to the Trash. From Projects it can all be cloned again, at the same place and on the same branch." = "Algunos repositorios se eliminarán al momento y no se podrá deshacer; los demás irán a la papelera. Desde Proyectos se pueden volver a clonar todos, en el mismo lugar y en la misma rama.";
+"What is marked is not on GitHub. Deleting right away loses it for good." = "Lo señalado no está en GitHub. Si lo eliminas al momento, se perderá para siempre.";
