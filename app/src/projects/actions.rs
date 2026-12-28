@@ -165,6 +165,9 @@ impl Browser {
             changed::ONLY => self.only_action(cx),
             "Show Hidden Projects" => self.configure(cx, |p| p.excluded.clear()),
             "Developer Settings" => cx.defer(|cx| Browser::open_settings("Git", cx)),
+            "Add Project" => self.choose_folders(true, w, cx, |app, folders, cx| {
+                app.add_projects(folders, cx)
+            }),
             "Add Scan Folder" => self.choose_folders(true, w, cx, |app, folders, cx| {
                 app.configure(cx, |p| {
                     for dir in folders {
@@ -247,6 +250,53 @@ impl Browser {
         }
         cx.notify();
         true
+    }
+
+    /// A chosen folder is a project, or has some in it, and is then looked
+    /// through from now on. One with neither is not kept.
+    pub fn add_projects(&mut self, folders: Vec<PathBuf>, cx: &mut Cx) {
+        let task = cx
+            .background_executor()
+            .spawn(async move { Added::sort(folders) });
+        cx.spawn(async move |this, cx| {
+            let added = task.await;
+            this.update(cx, |app, cx| {
+                let shown: Vec<_> = added
+                    .projects
+                    .iter()
+                    .filter_map(|p| Some(app.projects.index.at(p)?.0.id.clone()))
+                    .collect();
+                app.configure(cx, |p| {
+                    p.excluded.retain(|id| !shown.contains(id));
+                    for dir in &added.roots {
+                        if !p.roots.contains(dir) {
+                            p.roots.push(dir.clone())
+                        }
+                    }
+                });
+                for path in &added.projects {
+                    let requests = &cx.global::<Library>().requests;
+                    let _ = requests.send(Request::Visit(path.clone()));
+                }
+                if !added.roots.is_empty() {
+                    refresh(cx)
+                }
+                let (text, icon) = match (&added.empty[..], added.projects.len()) {
+                    ([dir, ..], _) => (
+                        trf("No Git repositories in “%@”", &[&name(dir)]),
+                        "exclamationmark.triangle",
+                    ),
+                    ([], 1) if added.roots.is_empty() => (
+                        trf("“%@” is in Projects", &[&name(&added.projects[0])]),
+                        "checkmark",
+                    ),
+                    _ => (tr("Projects added"), "checkmark"),
+                };
+                app.announce(text, icon, cx)
+            })
+            .ok();
+        })
+        .detach()
     }
 
     pub(super) fn tree_action(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {

@@ -754,6 +754,11 @@ impl Stage {
                     cx.notify()
                 })
             }
+            // As if chosen in the panel of the system, which is not there.
+            "add" => {
+                let to = home().join(rest);
+                self.with(|app, _, cx| app.add_projects(vec![to], cx))
+            }
             "go" => {
                 let to = home().join(rest);
                 self.with(|app, _, cx| app.go(to, cx))

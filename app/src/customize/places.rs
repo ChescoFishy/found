@@ -60,6 +60,35 @@ impl Render for Shortcut {
             .child(self.1.clone())
     }
 }
+/// A button in the heading of a section, there while the pointer is over it.
+fn header_tool(
+    id: &'static str,
+    icon: &str,
+    label: String,
+    action: impl Fn(&mut Browser, &mut Window, &mut Cx) + 'static,
+    cx: &mut Cx,
+) -> Stateful<Div> {
+    let t = look();
+    let hover = t.hover;
+    row()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .justify_center()
+        .size(px(18.))
+        .flex_shrink_0()
+        .rounded(theme::round(4.))
+        .invisible()
+        .group_hover("section", |s| s.visible())
+        .hover(move |s| s.bg(hover))
+        .child(symbol(icon, 11., t.side_soft))
+        .tooltip(tip(label))
+        .on_click(cx.listener(move |app, _, w, cx| {
+            cx.stop_propagation();
+            app.leave_field(w, cx);
+            action(app, w, cx)
+        }))
+}
 impl Layout {
     pub(crate) fn side_size(&self, side: &theme::Side) -> f32 {
         side.size + 2. * f32::from(self.size)
@@ -689,20 +718,23 @@ impl Browser {
                 self.name_field()
             } else {
                 let title = theme::heading(title, t.theme.details);
-                div().flex_1().min_w_0().truncate().child(
-                    div().id("section-title").truncate().child(title).when(
-                        id == PROJECTS && !s.collapsed,
-                        |d| {
-                            d.role(Role::Button)
-                                .aria_label(tr("Projects…"))
-                                .on_click(cx.listener(|app, _, w, cx| {
-                                    cx.stop_propagation();
-                                    app.leave_field(w, cx);
-                                    app.run("Projects", w, cx)
-                                }))
-                        },
-                    ),
-                )
+                div().flex_1().min_w_0().truncate().child(title)
+            })
+            .when(!naming && id == PROJECTS, |d| {
+                d.child(header_tool(
+                    "all-projects",
+                    "rectangle.stack",
+                    tr("All Projects"),
+                    |app, w, cx| app.run("Projects", w, cx),
+                    cx,
+                ))
+                .child(header_tool(
+                    "add-project",
+                    "plus",
+                    tr("Add Project"),
+                    |app, w, cx| app.add_project_menu(w, cx),
+                    cx,
+                ))
             })
             .when(!naming, |d| {
                 let arrow = if s.collapsed {
@@ -1007,16 +1039,9 @@ impl Browser {
             app.name_place(Selection::header(id), w, cx)
         });
         if id == PROJECTS {
-            m.commands(
-                self,
-                &[
-                    "Projects…",
-                    "Add Scan Folder…",
-                    "Clone Repository…",
-                    "Initialize Repository…",
-                    "Developer Settings…",
-                ],
-            );
+            m.named(self, tr("All Projects"), "Projects…").rule();
+            self.add_project_choices(m);
+            m.rule().command(self, "Developer Settings…");
             self.project_order_choices(m);
         } else if id == MOST_USED {
             self.used_lines(m)

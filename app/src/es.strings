@@ -932,7 +932,12 @@
 "Reset Project Order" = "Restablecer el orden de los proyectos";
 "Projects…" = "Proyectos…";
 "Find Projects…" = "Buscar proyectos…";
+"All Projects" = "Todos los proyectos";
 "Add Project" = "Agregar proyecto";
+"Add Project…" = "Agregar proyecto…";
+"No Git repositories in “%@”" = "No hay repositorios de Git en “%@”";
+"“%@” is in Projects" = "“%@” está en Proyectos";
+"Projects added" = "Proyectos agregados";
 "Refresh Projects" = "Actualizar proyectos";
 "Add Scan Folder…" = "Agregar carpeta de búsqueda…";
 "Add Scan Folder" = "Agregar carpeta de búsqueda";

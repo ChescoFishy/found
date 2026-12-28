@@ -190,7 +190,7 @@ impl Browser {
                 .child(status),
         )
         .when(p.room() >= 520., |d| {
-            d.child(button(tr("Add Scan Folder…"), "Add Scan Folder", cx).h(px(21.)))
+            d.child(button(tr("Add Project…"), "Add Project", cx).h(px(21.)))
                 .child(button(tr("Clone Repository…"), "Clone Repository", cx).h(px(21.)))
         })
         .when(p.room() < 520., |d| {
@@ -200,13 +200,26 @@ impl Browser {
                 tr("Add Project"),
                 move |a, w, cx| {
                     a.activate(i, cx);
-                    let mut menu = Choices::default();
-                    menu.commands(a, &["Add Scan Folder…", "Clone Repository…"]);
-                    menu.open(w, cx)
+                    a.add_project_menu(w, cx)
                 },
                 cx,
             ))
         })
+    }
+    pub fn add_project_choices(&self, m: &mut Choices) {
+        m.commands(
+            self,
+            &[
+                "Add Project…",
+                "Clone Repository…",
+                "Initialize Repository…",
+            ],
+        );
+    }
+    pub fn add_project_menu(&mut self, w: &Window, cx: &mut Cx) {
+        let mut m = Choices::default();
+        self.add_project_choices(&mut m);
+        m.open(w, cx)
     }
     pub fn no_projects(&self, i: usize, cx: &mut Cx) -> Div {
         let t = look();
@@ -230,7 +243,7 @@ impl Browser {
             .child(tr(message))
             .when(
                 self.panes[i].room() < 520. && !index.scanning && filter.is_empty(),
-                |d| d.child(button(tr("Add Scan Folder…"), "Add Scan Folder", cx)),
+                |d| d.child(button(tr("Add Project…"), "Add Project", cx)),
             )
             .when(
                 index.clean.missing(index).any(|r| r.matches(&filter)),
@@ -416,11 +429,11 @@ impl Browser {
             let title = tr(if index.scanning {
                 "Scanning…"
             } else {
-                "Add Scan Folder…"
+                "Add Project…"
             });
             rows.push(
                 self.project_cell("find-projects", "folder.badge.plus", title, h, false)
-                    .on_click(cx.listener(|a, _, w, cx| a.run("Add Scan Folder", w, cx))),
+                    .on_click(cx.listener(|a, _, w, cx| a.run("Add Project", w, cx))),
             );
         }
         let end = div().id("projects-end").h(px(7.)).flex_shrink_0();

@@ -375,7 +375,31 @@ fn discover_cancellable(
     (found, false)
 }
 
-#[cfg(test)]
+/// What the folders someone wants to add are.
+#[derive(Default)]
+struct Added {
+    projects: Vec<PathBuf>,
+    /// Folders with projects in them.
+    roots: Vec<PathBuf>,
+    empty: Vec<PathBuf>,
+}
+impl Added {
+    fn sort(folders: Vec<PathBuf>) -> Self {
+        let mut all = Self::default();
+        for dir in folders {
+            let (found, limited) = discover(vec![dir.clone()]);
+            if found.first() == Some(&dir) {
+                all.projects.push(dir)
+            } else if limited || !found.is_empty() {
+                all.roots.push(dir)
+            } else {
+                all.empty.push(dir)
+            }
+        }
+        all
+    }
+}
+
 fn discover(roots: Vec<PathBuf>) -> (Vec<PathBuf>, bool) {
     discover_cancellable(roots, None, &AtomicU64::new(0))
 }

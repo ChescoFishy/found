@@ -38,6 +38,17 @@ pub(super) fn inspect(root: &Path) -> Repo {
 }
 
 #[::core::prelude::v1::test]
+fn an_added_folder_is_a_project_or_has_some() {
+    let f = Fixture::new();
+    let root = f.init();
+    let empty = f.0.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let added = Added::sort(vec![root.clone(), f.0.clone(), empty.clone()]);
+    assert_eq!(added.projects, [root]);
+    assert_eq!(added.roots, [f.0.clone()]);
+    assert_eq!(added.empty, [empty]);
+}
+#[::core::prelude::v1::test]
 fn groups_linked_worktrees_and_distinguishes_other_clones() {
     let f = Fixture::new();
     let root = f.init();

@@ -223,6 +223,7 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("Merge All Windows", "macwindow.on.rectangle"),
     ("Projects", "shippingbox"),
     ("Refresh Projects", "arrow.clockwise"),
+    ("Add Project", "plus"),
     ("Add Scan Folder", "folder.badge.plus"),
     ("Clone Repository", "arrow.down.circle"),
     ("Initialize Repository", "plus.circle"),

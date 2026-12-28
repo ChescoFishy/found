@@ -227,6 +227,15 @@ task "projects can go back while filtering" Documents --git wait:1500 \
 task "projects move with their section and independently" Documents --git wait:1500 \
     drag:45,391,55,268 wait:350 drag:65,376,54,293 wait:350 click:58,293 wait:500 \
     'expect:* "Projects/orbit"'
+task "the projects heading folds and has its own buttons" Documents --git wait:1500 \
+    click:40,391 wait:400 click:58,500 wait:300 'expect:* "Documents" of 10' \
+    click:40,391 wait:400 click:148,391 wait:400 'expect:panel "Find"' 'expect:of 5' key:cmd-[ wait:300 \
+    click:170,391 wait:200 "pick:Clone Repository…" wait:300 'expect:panel "Git Form"' key:escape wait:200 \
+    click:58,500 wait:400 'expect:* "Projects/orbit"'
+task "projects can be added again after hiding" Documents --git wait:1500 \
+    right:60,500 wait:200 "pick:Hide Project" wait:300 run:Projects wait:300 'expect:of 4' \
+    add:Projects/orbit wait:900 'expect:of 5' 'expect:is in Projects' \
+    add:Documents wait:500 'expect:No Git repositories in “Documents”'
 task "projects use the selected checkout for Git" Documents --git wait:1500 \
     run:Projects 'offered:!Open in Editor' type:feature wait:400 key:down 'offered:Open in Editor' \
     'offered:!Stage Selection' 'menu:Git Changes' 'expect:panel "Git Changes"'
