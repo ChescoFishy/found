@@ -952,10 +952,10 @@ impl Browser {
             && !p.find.choices.is_empty()
             && (p.rows.is_empty() || p.awaits())
     }
-    pub fn filter_choices(&self, i: usize, cx: &mut Cx) -> Div {
+    pub fn filter_choices(&self, i: usize, w: &Window, cx: &mut Cx) -> Div {
         let t = look();
         let f = &self.panes[i].find;
-        let bar = self.search_bar(i, cx);
+        let bar = self.search_bar(i, w, cx);
         let choices = f.choices.iter().enumerate().map(|(n, value)| {
             let label = value.rsplit(':').next().unwrap_or(value).to_owned();
             let pick = value.clone();
@@ -991,7 +991,7 @@ impl Browser {
     }
     /// Above the results: the filters as they were understood, more of them to
     /// add while typing, and how far the search goes.
-    pub fn search_bar(&self, i: usize, cx: &mut Cx) -> Option<Stateful<Div>> {
+    pub fn search_bar(&self, i: usize, w: &Window, cx: &mut Cx) -> Option<Stateful<Div>> {
         let p = &self.panes[i];
         let typing = self.active == i && self.panel == "Find";
         if !p.searching() && !typing {
@@ -1015,7 +1015,7 @@ impl Browser {
                 bar.child(self.tips_button(cx))
             });
         if p.find.projects {
-            return Some(self.projects_bar(bar, i, cx));
+            return Some(self.projects_bar(bar, i, w, cx));
         }
         if typing && self.edit.search_tips.is_some() {
             return Some(

@@ -1141,6 +1141,9 @@ impl Browser {
         {
             return w.dispatch_action(edit, cx);
         }
+        if self.editing_text(w, cx).is_some() && inspector::dispatch_editor_edit(cmd, w, cx) {
+            return;
+        }
         self.run(cmd, w, cx)
     }
     fn typing_in(&self, w: &Window, cx: &App) -> Option<&Entity<input::TextInput>> {
@@ -1152,6 +1155,7 @@ impl Browser {
     /// commands that change files stay out of the way.
     pub fn allows(&self, cmd: &str, w: &Window, cx: &App) -> bool {
         let typing = self.typing_in(w, cx);
+        let editor = self.editing_text(w, cx);
         let editing_layout = match self.panel {
             "Customize Toolbar" => Some(self.panel),
             _ if self.panel == "Edit Sidebar" || self.page == Some("Sidebar") => {
@@ -1176,6 +1180,18 @@ impl Browser {
             | "Push…" => (self.in_repo(), false),
             _ => (false, false),
         };
+        if let Some(editor) = editor {
+            if editing(cmd).is_some() {
+                return editor.read(cx).can(cmd);
+            }
+            return match cmd {
+                _ if leaves(cmd) || ELSEWHERE.contains(&cmd) => {
+                    self.enabled_with(cmd, in_repo, has_remote)
+                }
+                "Zoom" | "New Window" | "Close" => self.enabled_with(cmd, in_repo, has_remote),
+                _ => false,
+            };
+        }
         self.allows_with(cmd, typing, editing_layout, in_repo, has_remote, cx)
     }
     fn allows_with(

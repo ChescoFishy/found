@@ -10,11 +10,15 @@ use theme::look;
 use view::*;
 
 mod code;
+mod editor;
+mod inside;
 mod table;
 mod text;
+pub use editor::{bind as bind_editor, dispatch_edit as dispatch_editor_edit};
 use table::Table;
 mod diff;
 use diff::Tone;
+pub(crate) use diff::{Diff, parse_commit};
 use projects::changed::Edit;
 use text::Text;
 pub use text::{Start, is_away, start};
@@ -50,6 +54,11 @@ pub struct Details {
     aim: Cell<Option<usize>>,
     /// What a chosen folder has in it.
     inside: Arc<Vec<Entry>>,
+    preview: Option<inside::Preview>,
+    preview_height: f32,
+    editor: Option<Entity<editor::TextEditor>>,
+    editor_sub: Option<Subscription>,
+    saving: bool,
     /// Nothing more is coming that could take the place of the icon.
     settled: bool,
     scroll: UniformListScrollHandle,
@@ -274,6 +283,8 @@ impl Browser {
             || self.details[i].measuring.is_some()
             || self.details[i].reading.is_some()
         {
+            self.restore_history(i);
+            self.details[i].discard_preview(cx);
             let mut old = std::mem::take(&mut self.details[i]);
             if let Some(job) = old.measuring.take() {
                 job.0
@@ -410,11 +421,17 @@ impl Browser {
         // Another version of the same: keep what is shown until it is replaced.
         if old.path == d.path && old.entries.len() == d.entries.len() {
             (d.picture, d.text) = (old.picture.take(), old.text.take());
+            d.preview = old.preview.take();
+            d.editor = old.editor.take();
+            d.editor_sub = old.editor_sub.take();
+            d.saving = old.saving;
             d.table = old.table;
             d.diff = old.diff.take();
             (d.tags, d.inside) = (old.tags, old.inside);
             (d.note, d.scroll) = (old.note, old.scroll);
             d.settled = old.settled
+        } else {
+            old.discard_preview(cx);
         }
         d.picked = old.picked;
         if let Some(gone) = old.picture {
@@ -468,6 +485,7 @@ impl Browser {
                     if d.table.is_some() { d.picture = None; }
                     d.diff = found.diff;
                     d.inside = Arc::new(found.inside);
+                    d.check_preview(cx);
                     d.note = found.note;
                     d.tags = found.tags;
                     d.facts.extend(found.facts);
@@ -730,12 +748,13 @@ impl Browser {
                 t.theme.quick,
             ))
             .child(foot)
+            .children(self.history_overlay(i, place, width, cx))
     }
     /// The middle: what changed in a file, or what is in it.
     fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
         if let Some(switch) = self.map_switch(i, cx) {
             let shown = if self.shows_map(i) {
-                self.map_view(i, cx)
+                self.map_view(i, place, width, cx)
             } else {
                 self.contents_now(i, place, width, cx)
             };
@@ -747,7 +766,14 @@ impl Browser {
         };
         let shown = match self.details[i].diff.clone() {
             Some(diff) if self.reads_diff(i) => {
-                let text = self.text_view(i, &diff.text, diff.max_line, place, width, cx);
+                let text = self.text_view(
+                    (i, &self.details[i].scroll),
+                    &diff.text,
+                    diff.max_line,
+                    place,
+                    width,
+                    cx,
+                );
                 col().flex_1().min_h_0().w_full().child(text)
             }
             _ => self.contents_now(i, place, width, cx),
@@ -757,19 +783,31 @@ impl Browser {
     }
     /// Text, a picture, what is in a folder, or at least its icon.
     fn contents_now(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
-        let d = &self.details[i];
         let room = col().flex_1().min_h_0().w_full();
-        if let Some(table) = &d.table {
-            return room.child(self.table_view(i, table, place, width, cx));
+        if let Some(table) = self.details[i].table.clone() {
+            return room.child(self.table_view(i, &table, place, width, cx));
         }
-        if let Some(text) = &d.text {
-            return room.child(self.text_view(i, text, None, place, width, cx));
+        if let Some(editor) = self.details[i].editor.clone() {
+            return room.child(self.editor_card(i, editor, cx));
         }
-        if let Some(picture) = &d.picture {
-            return room.child(page(picture.clone()).size_full());
+        if let Some(text) = self.details[i].text.clone() {
+            let editable = self.details[i]
+                .path
+                .as_ref()
+                .filter(|p| !archive::is_inside(p) && !text::is_away(p))
+                .cloned();
+            if let Some(path) = editable {
+                return room.child(self.editable_text_card(i, path, &text, place, width, cx));
+            }
+            let scroll = self.details[i].scroll.clone();
+            return room.child(self.text_view((i, &scroll), &text, None, place, width, cx));
         }
-        if !d.inside.is_empty() {
-            let rows = d.inside.clone();
+        if let Some(picture) = self.details[i].picture.clone() {
+            return room.child(page(picture).size_full());
+        }
+        if !self.details[i].inside.is_empty() {
+            let rows = self.details[i].inside.clone();
+            let scroll = self.details[i].scroll.clone();
             let list = uniform_list(
                 ("inside", i),
                 rows.len(),
@@ -777,12 +815,12 @@ impl Browser {
                     let t = look();
                     let rows = rows.clone();
                     range
-                        .filter_map(|j| rows.get(j))
-                        .map(|e| {
+                        .filter_map(|j| rows.get(j).map(|e| (j, e)))
+                        .map(|(j, e)| {
                             let within = e.path.parent().unwrap_or(&e.path);
                             let (_, mark) = app.projects.index.row_decoration(e, within);
                             let mark = mark.map(str::to_owned);
-                            row()
+                            let line = row()
                                 .h(px(22.))
                                 .w_full()
                                 .gap(px(7.))
@@ -806,15 +844,26 @@ impl Browser {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.accent_text)
                                         .child(code)
-                                }))
+                                }));
+                            if archive::is_inside(&e.path) {
+                                line.id(("packed-child", j))
+                            } else {
+                                app.inside_row(i, j, e, line, cx)
+                            }
                         })
                         .collect::<Vec<_>>()
                 }),
             )
-            .track_scroll(&d.scroll)
+            .track_scroll(&scroll)
             .size_full();
-            return room.child(self.scrolled(("inside-bar", i), list, &d.scroll, cx));
+            let files = self.scrolled(("inside-bar", i), list, &scroll, cx);
+            let preview = self.inside_preview(i, place, width, cx);
+            return room
+                .overflow_hidden()
+                .child(div().flex_1().min_h_0().overflow_hidden().child(files))
+                .children(preview);
         }
+        let d = &self.details[i];
         let room = room.items_center().justify_center();
         if !d.settled {
             return room;
@@ -835,9 +884,359 @@ impl Browser {
         let icons: Vec<_> = entries.iter().map(|e| self.picture(e, side, cx)).collect();
         room.child(row().gap(px(12.)).children(icons))
     }
-    fn text_view(
+    pub fn editing_text(&self, w: &Window, cx: &App) -> Option<Entity<editor::TextEditor>> {
+        for d in &self.details {
+            if let Some(ed) = &d.editor
+                && ed.focus_handle(cx).is_focused(w)
+            {
+                return Some(ed.clone());
+            }
+            if let Some(ed) = d.preview.as_ref().and_then(|p| p.editor.as_ref())
+                && ed.focus_handle(cx).is_focused(w)
+            {
+                return Some(ed.clone());
+            }
+        }
+        None
+    }
+    pub(super) fn start_editing(
+        &mut self,
+        i: usize,
+        path: PathBuf,
+        inside: bool,
+        place: Place,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let font_size = match place {
+            Place::Panel => 11.,
+            Place::Column => 11.5 * self.settings.zoom.max(1.),
+        };
+        let load_path = path.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { editor::load(&load_path) });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |app, w, cx| match result {
+                Ok(loaded) => {
+                    let matches_target = if inside {
+                        app.details[i]
+                            .preview
+                            .as_ref()
+                            .is_some_and(|p| p.path == path && !p.closing)
+                    } else {
+                        app.details[i].path.as_ref() == Some(&path)
+                    };
+                    if !matches_target {
+                        return;
+                    }
+                    let ed = cx.new(|cx| editor::TextEditor::new(path, loaded, font_size, w, cx));
+                    let sub = cx.subscribe_in(&ed, w, move |app, _, event, w, cx| match event {
+                        editor::EditorEvent::Save => app.save_editing(i, inside, false, w, cx),
+                        editor::EditorEvent::Cancel => {
+                            let dirty = app
+                                .active_editor(i, inside)
+                                .is_some_and(|e| e.read(cx).is_dirty());
+                            if !dirty {
+                                app.stop_editing(i, inside, w, cx);
+                            }
+                        }
+                    });
+                    if inside {
+                        if let Some(p) = &mut app.details[i].preview {
+                            p.editor = Some(ed);
+                            p.editor_sub = Some(sub);
+                            p.saving = false;
+                        }
+                    } else {
+                        app.details[i].editor = Some(ed);
+                        app.details[i].editor_sub = Some(sub);
+                        app.details[i].saving = false;
+                    }
+                    cx.notify();
+                }
+                Err(why) => {
+                    app.announce(why, "exclamationmark.triangle", cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+    fn active_editor(&self, i: usize, inside: bool) -> Option<Entity<editor::TextEditor>> {
+        if inside {
+            self.details[i].preview.as_ref()?.editor.clone()
+        } else {
+            self.details[i].editor.clone()
+        }
+    }
+    pub(super) fn stop_editing(&mut self, i: usize, inside: bool, w: &mut Window, cx: &mut Cx) {
+        if inside {
+            if let Some(p) = &mut self.details[i].preview {
+                p.editor = None;
+                p.editor_sub = None;
+                p.saving = false;
+            }
+        } else {
+            self.details[i].editor = None;
+            self.details[i].editor_sub = None;
+            self.details[i].saving = false;
+        }
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+    pub(super) fn save_editing(
+        &mut self,
+        i: usize,
+        inside: bool,
+        close_after: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some(ed) = self.active_editor(i, inside) else {
+            return;
+        };
+        let (path, bytes, saved_text) = {
+            let e = ed.read(cx);
+            (e.path.clone(), e.serialize(), e.content().to_owned())
+        };
+        #[cfg(feature = "snapshots")]
+        if snap::outside([path.as_path()]).is_some() {
+            ed.update(cx, |e, cx| {
+                e.error = Some("Outside sandbox".into());
+                cx.notify();
+            });
+            return;
+        }
+        if inside {
+            if let Some(p) = &mut self.details[i].preview {
+                if p.saving {
+                    return;
+                }
+                p.saving = true;
+            }
+        } else {
+            if self.details[i].saving {
+                return;
+            }
+            self.details[i].saving = true;
+        }
+        cx.notify();
+        let write_path = path.clone();
+        let task = cx.background_executor().spawn(async move {
+            std::fs::write(&write_path, &bytes).map_err(|e| e.to_string())?;
+            let preview = text::from_bytes(&bytes, false, &write_path, &[]).map(Arc::new);
+            Ok::<_, String>(preview)
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |app, w, cx| {
+                if inside {
+                    if let Some(p) = &mut app.details[i].preview {
+                        p.saving = false;
+                    }
+                } else {
+                    app.details[i].saving = false;
+                }
+                match result {
+                    Ok(preview) => {
+                        ed.update(cx, |e, cx| {
+                            e.mark_saved(&saved_text);
+                            cx.notify();
+                        });
+                        if inside {
+                            if let Some(p) = &mut app.details[i].preview
+                                && p.path == path
+                            {
+                                p.text = preview;
+                            }
+                        } else if app.details[i].path.as_ref() == Some(&path) {
+                            app.details[i].text = preview;
+                        }
+                        if let Some(parent) = path.parent() {
+                            projects::visit(parent, cx);
+                        }
+                        app.announce(tr("Saved"), "checkmark.circle", cx);
+                        if close_after {
+                            app.stop_editing(i, inside, w, cx);
+                        }
+                    }
+                    Err(err) => {
+                        ed.update(cx, |e, cx| {
+                            e.error = Some(trf("Couldn’t save “%@”.", &[&name(&path)]) + " " + &err);
+                            cx.notify();
+                        });
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+    fn editable_text_card(
         &self,
         i: usize,
+        path: PathBuf,
+        text: &Arc<Text>,
+        place: Place,
+        width: f32,
+        cx: &mut Cx,
+    ) -> Div {
+        let t = look();
+        let size = match place {
+            Place::Panel => 10.5,
+            Place::Column => 11.5 * self.settings.zoom.max(1.),
+        };
+        let height = (size * 1.5).round();
+        let numbers = place == Place::Column;
+        let digits = (text.skipped + text.lines.len()).to_string().len();
+        let letter = size * 0.602;
+        let aside = if numbers {
+            digits as f32 * letter + 12.
+        } else {
+            0.
+        };
+        let rows = text.rows(((width - 21. - aside) / letter).max(0.) as usize);
+        let whole = (rows.all.len() + usize::from(text.more)) as f32 * height + 16.;
+        const BAR: f32 = 28.;
+        let edit_btn = row()
+            .id(("text-edit", i))
+            .role(Role::Button)
+            .aria_label(tr("Edit File"))
+            .h(px(20.))
+            .px(px(7.))
+            .gap(px(4.))
+            .rounded(theme::round(5.))
+            .cursor_pointer()
+            .text_size(px(11.))
+            .text_color(t.ink)
+            .hover(|s| s.bg(look().hover))
+            .child(symbol("pencil", 10.5, t.accent_text))
+            .child(tr("Edit File"))
+            .tooltip(tip(tr("Edit File")))
+            .on_click(cx.listener(move |app, _, w, cx| {
+                cx.stop_propagation();
+                app.start_editing(i, path.clone(), false, place, w, cx);
+            }));
+        let header = row()
+            .h(px(BAR))
+            .flex_shrink_0()
+            .px(px(8.))
+            .border_b_1()
+            .border_color(t.line)
+            .justify_end()
+            .child(edit_btn);
+        let viewer = self
+            .text_view((i, &self.details[i].scroll), text, None, place, width, cx)
+            .bg(transparent_black())
+            .rounded(px(0.))
+            .h_full();
+        col()
+            .w_full()
+            .h(px(whole + BAR))
+            .max_h_full()
+            .rounded(theme::round(6.))
+            .overflow_hidden()
+            .bg(t.button)
+            .child(header)
+            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(viewer))
+    }
+    fn editor_card(&self, i: usize, editor: Entity<editor::TextEditor>, cx: &mut Cx) -> Stateful<Div> {
+        let t = look();
+        let (dirty, error) = {
+            let e = editor.read(cx);
+            (e.is_dirty(), e.error.clone())
+        };
+        let saving = self.details[i].saving;
+        let status = row()
+            .flex_1()
+            .min_w_0()
+            .gap(px(5.))
+            .text_size(px(11.))
+            .when(dirty, |d| {
+                d.child(div().size(px(6.)).rounded_full().bg(t.accent))
+            })
+            .child(
+                div()
+                    .truncate()
+                    .text_color(if error.is_some() { t.danger } else { t.soft })
+                    .child(error.unwrap_or_else(|| {
+                        tr(if dirty { "Unsaved changes" } else { "Editing" })
+                    })),
+            );
+        let cancel = row()
+            .id(("editor-cancel", i))
+            .role(Role::Button)
+            .aria_label(tr(if dirty { "Cancel" } else { "Done" }))
+            .h(px(21.))
+            .px(px(8.))
+            .rounded(theme::round(5.))
+            .cursor_pointer()
+            .text_size(px(11.))
+            .text_color(t.ink)
+            .hover(|s| s.bg(look().hover))
+            .child(tr(if dirty { "Cancel" } else { "Done" }))
+            .on_click(cx.listener(move |app, _, w, cx| {
+                cx.stop_propagation();
+                app.stop_editing(i, false, w, cx);
+            }));
+        let save = row()
+            .id(("editor-save", i))
+            .role(Role::Button)
+            .aria_label(tr("Save"))
+            .h(px(21.))
+            .px(px(8.))
+            .rounded(theme::round(5.))
+            .cursor_pointer()
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .bg(if dirty { t.accent_fill } else { t.pressed })
+            .text_color(if dirty { t.on_accent } else { t.soft })
+            .when(!saving, |d| {
+                d.on_click(cx.listener(move |app, _, w, cx| {
+                    cx.stop_propagation();
+                    app.save_editing(i, false, true, w, cx);
+                }))
+            })
+            .tooltip(tip(format!("{} (⌘S)", tr("Save"))))
+            .child(tr("Save"));
+        let bar = row()
+            .h(px(30.))
+            .flex_shrink_0()
+            .px(px(8.))
+            .gap(px(5.))
+            .border_b_1()
+            .border_color(t.line)
+            .child(status)
+            .child(cancel)
+            .child(save);
+        col()
+            .id(("editor-card", i))
+            .size_full()
+            .rounded(theme::round(6.))
+            .overflow_hidden()
+            .bg(t.button)
+            .border_1()
+            .border_color(t.accent)
+            .child(bar)
+            .child(div().flex_1().min_h_0().w_full().child(editor))
+    }
+    pub(crate) fn history_diff(
+        &self,
+        i: usize,
+        diff: &Diff,
+        scroll: &UniformListScrollHandle,
+        place: Place,
+        width: f32,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        self.text_view((i, scroll), &diff.text, diff.max_line, place, width, cx)
+    }
+    fn text_view(
+        &self,
+        (i, handle): (usize, &UniformListScrollHandle),
         text: &Arc<Text>,
         max_line: Option<usize>,
         place: Place,
@@ -852,7 +1251,6 @@ impl Browser {
             Place::Column => 11.5 * self.settings.zoom.max(1.),
         };
         let height = (size * 1.5).round();
-        let handle = &self.details[i].scroll;
         let lines = text.clone();
         // Numbers are for the wide one; beside the files every letter counts.
         let skipped = text.skipped;

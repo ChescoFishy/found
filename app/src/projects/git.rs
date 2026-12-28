@@ -253,14 +253,14 @@ impl Tree {
         if self.locked {
             parts.push(tr("Locked"))
         }
-        if changes && !self.changes.is_empty() {
-            parts.push(ui::counted(self.changes.len(), "1 file", "%d files"))
-        }
         if self.ahead > 0 {
             parts.push(format!("↑{}", self.ahead))
         }
         if self.behind > 0 {
             parts.push(format!("↓{}", self.behind))
+        }
+        if changes && !self.changes.is_empty() {
+            parts.push(ui::counted(self.changes.len(), "1 file", "%d files"))
         }
         parts.join("  ")
     }
@@ -1021,4 +1021,82 @@ pub fn diff_with_stop(root: &Path, change: &Change, stop: &archive::Stop) -> Res
         value.push_str(&format!("\n{}", tr("Preview truncated")))
     }
     Ok(value)
+}
+
+/// Paths are kept byte for byte, including tabs, newlines and both sides of
+/// a rename. Git reports no line counts for binary files.
+#[derive(Clone, Debug)]
+pub struct CommittedFile {
+    pub file: PathBuf,
+    pub from: Option<PathBuf>,
+    pub counts: Option<(usize, usize)>,
+}
+
+fn commit_command(root: &Path, hash: &str) -> Result<Command> {
+    let mut cmd = careful(root)?;
+    cmd.args([
+        "diff-tree",
+        "--root",
+        "--diff-merges=first-parent",
+        "--no-commit-id",
+        "-r",
+        "-M",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--submodule=short",
+        "--ignore-submodules=none",
+        hash,
+    ]);
+    Ok(cmd)
+}
+
+pub fn commit_files(root: &Path, hash: &str, stop: &archive::Stop) -> Result<Vec<CommittedFile>> {
+    let mut cmd = commit_command(root, hash)?;
+    let (bytes, cut) = stream_output(cmd.args(["--numstat", "-z", "--"]), 16 << 20, stop)?;
+    if cut {
+        return Err(tr("Preview truncated"));
+    }
+    let mut fields = bytes.split(|b| *b == 0);
+    let mut files = vec![];
+    while let Some(row) = fields.next().filter(|r| !r.is_empty()) {
+        let mut parts = row.splitn(3, |b| *b == b'\t');
+        let mut number = || text(parts.next()?).parse::<usize>().ok();
+        let counts = number().zip(number());
+        let Some(mut file) = parts.next() else { break };
+        let mut from = None;
+        if file.is_empty() {
+            let (Some(a), Some(b)) = (fields.next(), fields.next()) else {
+                break;
+            };
+            from = Some(path(a));
+            file = b;
+        }
+        files.push(CommittedFile {
+            file: path(file),
+            from,
+            counts,
+        });
+    }
+    Ok(files)
+}
+
+pub fn commit_patch(
+    root: &Path,
+    hash: &str,
+    file: &CommittedFile,
+    stop: &archive::Stop,
+) -> Result<String> {
+    let mut cmd = commit_command(root, hash)?;
+    cmd.args(["-p", "--"]).arg(&file.file).args(&file.from);
+    let (bytes, cut) = stream_output(&mut cmd, 256 << 10, stop)?;
+    if cut {
+        Ok(format!(
+            "{}\n{}",
+            text(truncate_utf8(&bytes)),
+            tr("Preview truncated")
+        ))
+    } else {
+        Ok(text(&bytes))
+    }
 }

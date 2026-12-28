@@ -316,6 +316,9 @@ fn launch(args: Vec<std::ffi::OsString>) {
 pub fn open(files: Vec<PathBuf>) {
     launch(files.into_iter().map(Into::into).collect())
 }
+pub fn reveal_in_finder(path: PathBuf) {
+    launch(vec!["-R".into(), path.into()])
+}
 pub fn terminal(path: PathBuf) {
     launch(vec!["-a".into(), "Terminal".into(), path.into()])
 }

@@ -20,6 +20,11 @@ pub struct Commit {
     pub author: Box<str>,
     pub subject: Box<str>,
 }
+impl Commit {
+    pub fn is_merge(&self) -> bool {
+        self.parents.len() > 1
+    }
+}
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
     Local,
@@ -221,7 +226,44 @@ fn version(tag: &str) -> Option<SharedString> {
         .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()));
     (first && second).then(|| number.to_owned().into())
 }
+#[derive(Clone, PartialEq)]
+pub struct Branch {
+    pub name: String,
+    pub remote: bool,
+}
+
 impl History {
+    pub fn branches(&self) -> impl Iterator<Item = Branch> + '_ {
+        self.refs
+            .iter()
+            .filter(|r| r.kind != Kind::Tag)
+            .map(|r| Branch {
+                name: r.name.clone(),
+                remote: r.kind == Kind::Remote,
+            })
+    }
+
+    /// Git's topological order already puts each commit before its parents.
+    /// Follow both sides of merges and keep each ancestor only once.
+    pub fn log(&self, root: &Path, branch: Option<&Branch>) -> Vec<u32> {
+        let tip = match branch {
+            Some(b) => {
+                let kind = if b.remote { Kind::Remote } else { Kind::Local };
+                self.of(kind).find(|r| r.name == b.name).map(|r| r.at)
+            }
+            None => self
+                .trees
+                .iter()
+                .find(|(p, _)| p == root)
+                .map(|(_, at)| *at),
+        };
+        self.reach(tip.into_iter())
+            .into_iter()
+            .enumerate()
+            .filter_map(|(c, seen)| seen.then_some(c as u32))
+            .collect()
+    }
+
     /// All that `tips` have in their history.
     fn reach(&self, tips: impl Iterator<Item = u32>) -> Vec<bool> {
         let mut found = vec![false; self.commits.len()];
@@ -766,6 +808,10 @@ mod tests {
         commit(&root, "seven");
         let h = history(&root);
         let plan = h.plan(only(Scope::Both));
+        let main = h.branches().find(|b| b.name == "main").unwrap();
+        let rows = h.log(&root, Some(&main));
+        assert_eq!(rows.len(), 6);
+        assert_eq!(&*h.commits[rows[0] as usize].subject, "with gone");
         assert!(told(&h, &plan).contains(&"main* > with main".into()));
         is_tidy(&plan)
     }
@@ -782,6 +828,11 @@ mod tests {
         commit(&root, "mine");
         let h = history(&root);
         assert!(h.has_remote);
+        let far = h.branches().find(|b| b.name == "origin/far").unwrap();
+        assert_eq!(h.log(&root, None).len(), 2);
+        let remote = h.log(&root, Some(&far));
+        assert_eq!(remote.len(), 1);
+        assert_eq!(&*h.commits[remote[0] as usize].subject, "start");
         let shown = |scope| {
             let plan = h.plan(only(scope));
             is_tidy(&plan);

@@ -137,6 +137,8 @@ pub enum Grab {
     Level(Slider, Bounds<Pixels>),
     /// The map of a project: whose, where it was taken, and what was there.
     Map(usize, Point<Pixels>, (f32, f32)),
+    /// Pane, divider, starting height and proportions of the three sections.
+    History(usize, usize, Pixels, [f32; 3]),
     /// The thumb of a scroll bar and how far from its top it was grabbed.
     Scroll(UniformListScrollHandle, f32),
     /// The bar below the list of a pane, and where in it.
@@ -265,6 +267,9 @@ impl Browser {
             }
             Grab::IconSize(_) | Grab::Zoom(_) | Grab::Level(..) => {}
             Grab::Map(i, from, at) => self.drag_map(i, from, at, e.position),
+            Grab::History(i, split, y, weights) => {
+                self.drag_history(i, split, weights, e.position.y - y)
+            }
             Grab::Scroll(list, from) => files::scroll_to(&list, e.position.y, from),
             Grab::Sideways(i, from) => {
                 if let Some(p) = self.panes.get(i) {
@@ -396,8 +401,9 @@ impl Render for Browser {
                 cx.listener(|app, e, w, cx| platform::timing::part("Key", || app.key(e, w, cx))),
             )
             .child(self.grab_events(cx));
-        let typing_filter =
-            self.page == Some("Shortcuts") && self.input.focus_handle(cx).is_focused(w);
+        let typing_filter = (self.page == Some("Shortcuts")
+            && self.input.focus_handle(cx).is_focused(w))
+            || self.editing_text(w, cx).is_some();
         self.keep_renaming();
         let modal_without_input = matches!(
             self.panel,
@@ -446,13 +452,15 @@ impl Render for Browser {
         }
         if inspecting {
             self.inspect(self.active, inspector::Place::Panel, cx);
-            self.chart(self.active, cx)
+            self.contents_motion(self.active, w, cx);
+            self.chart(self.active, w, cx)
         }
         self.compare(cx);
         for i in 0..self.panes.len() {
             if self.shows_sheet(i) {
                 self.inspect(i, inspector::Place::Column, cx);
-                self.chart(i, cx)
+                self.contents_motion(i, w, cx);
+                self.chart(i, w, cx)
             } else if !(inspecting && i == self.active) {
                 self.clear_inspector(i, cx)
             }
@@ -808,7 +816,7 @@ impl Browser {
         let strip = t.path_bar();
         let shows_bar = self.shows_bar(i);
         let bar = shows_bar.then(|| self.pane_bar(i, w, cx));
-        let files = self.body(i, cx);
+        let files = self.body(i, w, cx);
         let p = &self.panes[i];
         let from = match p.heading {
             Heading::Inward => t.theme.travel,

@@ -567,6 +567,12 @@ impl Browser {
         if self.slider_key(k, cx) {
             return;
         }
+        if self.editing_text(w, cx).is_some() {
+            return;
+        }
+        if key == "escape" && self.restore_history(self.active) {
+            return cx.notify();
+        }
         if key == "escape" && self.pane().searching() {
             return self.end_search(cx);
         }

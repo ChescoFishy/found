@@ -57,6 +57,7 @@ pub struct Preferences {
     /// What the map of a project shows, and whether its files are there instead.
     map: map::View,
     map_hidden: bool,
+    history: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -85,6 +86,7 @@ impl Default for Preferences {
             cleaning: Default::default(),
             map: Default::default(),
             map_hidden: false,
+            history: false,
         }
     }
 }
@@ -223,7 +225,7 @@ impl Index {
     fn is_pinned(&self, id: &Path) -> bool {
         self.pinned.contains(id)
     }
-    fn at(&self, path: &Path) -> Option<(&Repo, &Tree)> {
+    pub(crate) fn at(&self, path: &Path) -> Option<(&Repo, &Tree)> {
         if self.by_root.is_empty() {
             return None;
         }

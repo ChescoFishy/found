@@ -301,10 +301,30 @@ impl Browser {
             Some(k) => (k.picture.clone(), k.folder),
             None => {
                 let path = path.to_owned();
-                self.read_icon(key, move || platform::icon_of(&path, size), false, cx);
+                self.read_icon(
+                    key,
+                    move || {
+                        if path.symlink_metadata().is_ok() {
+                            platform::icon_of(&path, size)
+                        } else {
+                            let file = name(&path);
+                            let ext = platform::extension(&file);
+                            platform::type_icon(ext, size).map(|p| (p, Folder::Own))
+                        }
+                    },
+                    false,
+                    cx,
+                );
                 (None, Folder::Own)
             }
         };
+        let shown = shown.or_else(|| {
+            let file = name(path);
+            let ext = platform::extension(&file);
+            (!ext.is_empty())
+                .then(|| self.shared(ext, size, cx))
+                .flatten()
+        });
         match theme::folder(&theme::look(), side).filter(|_| folder != Folder::Own) {
             Some(art) => div()
                 .relative()

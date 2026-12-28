@@ -106,6 +106,13 @@ fn remaining_has_compare<'a>(
 /// for the rest. Nothing if there is no text to compare, or nothing but new
 /// lines, which are the contents.
 pub fn parse_diff(raw: &str, name: &str) -> Option<Diff> {
+    parse_patch(raw, name, false)
+}
+/// A new file in an older commit has no working copy to show instead.
+pub fn parse_commit(raw: &str, name: &str) -> Option<Diff> {
+    parse_patch(raw, name, true)
+}
+fn parse_patch(raw: &str, name: &str, include_new: bool) -> Option<Diff> {
     let both = has_multiple_diffs(raw);
     let mut lines: Vec<Line> = vec![];
     // The old lines and the new ones are two texts, each with its own quotes
@@ -244,7 +251,7 @@ pub fn parse_diff(raw: &str, name: &str) -> Option<Diff> {
             heading = line
         }
     }
-    if !has_compare && removed + same == 0 {
+    if !has_compare && removed + same == 0 && !(include_new && added > 0) {
         return None;
     }
     Some(Diff {
@@ -277,7 +284,8 @@ impl Browser {
     /// Whether the change is on show and not the file as it is. After a search
     /// inside files the file is, with what was found.
     pub(super) fn reads_diff(&self, i: usize) -> bool {
-        self.details[i].diff.is_some()
+        self.details[i].editor.is_none()
+            && self.details[i].diff.is_some()
             && !self.projects.index.reads_contents()
             && self.panes[i].find.texts.is_empty()
     }

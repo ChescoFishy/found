@@ -146,7 +146,7 @@ impl Browser {
             .on_click(cx.listener(|app, _, _, cx| app.toggle_tips(cx)))
     }
 
-    pub fn search_tips(&self, i: usize, cx: &mut Cx) -> Option<Div> {
+    pub fn search_tips(&self, i: usize, w: &Window, cx: &mut Cx) -> Option<Div> {
         if self.panel != "Find" || self.active != i {
             return None;
         }
@@ -193,7 +193,7 @@ impl Browser {
                     .child(meaning)
             });
         Some(
-            col().size_full().children(self.search_bar(i, cx)).child(
+            col().size_full().children(self.search_bar(i, w, cx)).child(
                 col()
                     .id("search-tip-list")
                     .role(Role::List)

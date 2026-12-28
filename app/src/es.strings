@@ -21,6 +21,7 @@
 "Open in New Tab" = "Abrir en una pestaña nueva";
 "Open in Terminal" = "Abrir en Terminal";
 "Open Selection" = "Abrir selección";
+"Show in Finder" = "Mostrar en el Finder";
 "Show in Its Folder" = "Mostrar en su carpeta";
 "Close" = "Cerrar";
 "Get Info" = "Obtener información";
@@ -1052,6 +1053,7 @@
 "%d branches" = "%d ramas";
 "%d uncommitted" = "%d sin confirmar";
 "%d to push" = "%d por enviar";
+"%d to pull" = "%d por recibir";
 "1 uncommitted change" = "1 cambio sin confirmar";
 "%d uncommitted changes" = "%d cambios sin confirmar";
 "+%@ −%@ lines" = "+%@ −%@ líneas";
@@ -1235,6 +1237,15 @@
 
 /* The map of a project */
 "Map" = "Mapa";
+"History" = "Historial";
+"Browse branches" = "Explorar ramas";
+"Changed files" = "Archivos modificados";
+"File changes" = "Cambios del archivo";
+"Enlarge section" = "Ampliar sección";
+"Restore sections" = "Restaurar secciones";
+"No files changed" = "No se modificaron archivos";
+"No text changes" = "Sin cambios de texto";
+"Changes since the first parent" = "Cambios desde el primer padre";
 "Local" = "Local";
 "Global" = "Global";
 "Both" = "Ambos";
@@ -1318,3 +1329,12 @@
 "Not a developer?" = "¿No eres developer?";
 "Go back" = "Volver";
 "Introduction for developers" = "Presentación para developers";
+/* Text file editor in Info */
+"Edit File" = "Editar archivo";
+"Editing" = "Editando";
+"Unsaved changes" = "Cambios sin guardar";
+"Saved" = "Guardado";
+"Couldn’t save “%@”." = "No se pudo guardar “%@”.";
+"File is too large to edit" = "El archivo es demasiado grande para editarlo";
+"Not a regular file" = "No es un archivo normal";
+"This file can’t be edited as text" = "Este archivo no se puede editar como texto";

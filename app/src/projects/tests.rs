@@ -512,14 +512,120 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
 }
 
 #[::core::prelude::v1::test]
-fn changes_are_in_words_where_these_fit() {
-    let fit = |all: &[&str], width| ui::fit(all.iter().copied(), 12., width);
-    // The two widths that the column has without being dragged.
-    assert!(fit(&["6 files", "↑3"], 104.));
-    assert!(fit(&["6 archivos", "+49", "−12"], 172.));
-    assert!(!fit(&["6 archivos", "↑3"], 104.));
-    assert!(!fit(&["12 files", "+1234", "−567", "↑2", "↓1"], 172.));
-    assert!(!fit(&["1 file"], 40.));
+fn historical_diffs_use_committed_bytes_even_for_new_and_renamed_files() {
+    let fixture = Fixture::new();
+    let root = fixture.init();
+    let stop = archive::Stop::default();
+    let list = |revision: &str| git::commit_files(&root, revision, &stop).unwrap();
+    let files = list("HEAD");
+    let hello = files
+        .iter()
+        .find(|f| f.file == Path::new("hello world"))
+        .unwrap();
+    let patch = git::commit_patch(&root, "HEAD", hello, &stop).unwrap();
+    let diff = inspector::parse_commit(&patch, "hello world").unwrap();
+    assert_eq!((diff.added, diff.removed), (1, 0));
+
+    let renamed = "literal\t[*]\nname";
+    run(&root, &["mv", "hello world", renamed]);
+    fs::write(root.join("binary"), b"\0test").unwrap();
+    run(&root, &["add", "."]);
+    run(&root, &["commit", "-m", "renamed"]);
+    let files = list("HEAD");
+    assert_eq!(files.len(), 2);
+    let moved = files.iter().find(|f| f.file == Path::new(renamed)).unwrap();
+    assert_eq!(moved.from.as_deref(), Some(Path::new("hello world")));
+    assert_eq!(moved.counts, Some((0, 0)));
+    assert!(
+        files
+            .iter()
+            .any(|f| f.file == Path::new("binary") && f.counts.is_none())
+    );
+    fs::write(root.join(renamed), "after\n").unwrap();
+    run(&root, &["commit", "-am", "changed"]);
+    fs::write(root.join(renamed), "uncommitted\n").unwrap();
+    let files = list("HEAD");
+    assert_eq!(files[0].counts, Some((1, 1)));
+    let patch = git::commit_patch(&root, "HEAD", &files[0], &stop).unwrap();
+    assert!(patch.contains("-before\n+after") && !patch.contains("uncommitted"));
+}
+
+#[::core::prelude::v1::test]
+fn merge_changes_are_relative_to_the_first_parent() {
+    let fixture = Fixture::new();
+    let root = fixture.init();
+    run(&root, &["switch", "-c", "side"]);
+    fs::write(root.join("side"), "other\n").unwrap();
+    run(&root, &["add", "."]);
+    run(&root, &["commit", "-m", "side"]);
+    run(&root, &["switch", "main"]);
+    fs::write(root.join("hello world"), "after\n").unwrap();
+    run(&root, &["commit", "-am", "main"]);
+    run(&root, &["merge", "--no-ff", "-m", "both", "side"]);
+    let stop = archive::Stop::default();
+    let files = git::commit_files(&root, "HEAD", &stop).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].file, Path::new("side"));
+    let patch = git::commit_patch(&root, "HEAD", &files[0], &stop).unwrap();
+    assert!(patch.contains("+other"));
+    run(&root, &["commit", "--allow-empty", "-m", "empty"]);
+    assert!(git::commit_files(&root, "HEAD", &stop).unwrap().is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn changes_are_push_pull_files_and_lines_in_this_order() {
+    use ui::{Mark::*, Sum};
+    let sum = Sum {
+        files: 5,
+        added: 8,
+        removed: 2,
+        ahead: 3,
+        behind: 1,
+    };
+    assert_eq!(sum.marks(172.), [Push(3), Pull(1), Files(5), Lines(8, 2)]);
+    // A narrow column has no lines, but the same order.
+    assert_eq!(sum.marks(104.), [Push(3), Pull(1), Files(5)]);
+    let sum = Sum { ahead: 0, removed: 0, ..sum };
+    assert_eq!(sum.marks(172.), [Pull(1), Files(5), Lines(8, 0)]);
+    assert!(Sum::default().marks(172.).is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn counts_over_the_list_include_what_is_to_pull() {
+    let f = Fixture::new();
+    let root = f.init();
+    let other = f.0.join("other");
+    actions::clone_repo(root.to_str().unwrap(), &other).unwrap();
+    run(&root, &["commit", "--allow-empty", "-m", "theirs"]);
+    run(&other, &["config", "user.email", "test@example.invalid"]);
+    run(&other, &["config", "user.name", "Test"]);
+    run(&other, &["config", "commit.gpgsign", "false"]);
+    run(&other, &["commit", "--allow-empty", "-m", "ours"]);
+    run(&other, &["fetch"]);
+    let mut index = Index {
+        repos: vec![Arc::new(inspect(&other))],
+        ..Default::default()
+    };
+    index.reindex();
+    let counts = index.counts();
+    let all: Vec<_> = counts.iter().map(|c| (c.sign, c.n)).collect();
+    assert_eq!(
+        all,
+        [(ui::PROJECTS, 1), (ui::BRANCH, 1), ("↑", 1), ("↓", 1)]
+    );
+}
+
+#[::core::prelude::v1::test]
+fn counts_lose_their_words_one_by_one_from_the_end() {
+    // With words and without, and 14 points between two of them.
+    let worded = |room| ui::worded(&[(60., 20.), (80., 30.), (50., 25.)], room);
+    assert_eq!(worded(218.), 3);
+    assert_eq!(worded(217.), 2);
+    assert_eq!(worded(193.), 2);
+    assert_eq!(worded(192.), 1);
+    assert_eq!(worded(143.), 1);
+    assert_eq!(worded(142.), 0);
+    assert_eq!(worded(10.), 0);
 }
 
 fn come_across(home: &Path, others: &[PathBuf]) -> Vec<find::Candidate> {

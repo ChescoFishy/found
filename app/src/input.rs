@@ -863,6 +863,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-x", Cut, context),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
     ]);
+    crate::inspector::bind_editor(cx);
 }
 
 #[::core::prelude::v1::test]

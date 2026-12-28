@@ -20,8 +20,17 @@ pub(super) fn tool(
     action: impl Fn(&mut Browser, &mut Window, &mut Cx) + 'static,
     cx: &mut Cx,
 ) -> Stateful<Div> {
-    let t = look();
-    let hover = t.hover;
+    tool_with_ink(id, icon, look().accent_text, label, action, cx)
+}
+fn tool_with_ink(
+    id: impl Into<SharedString>,
+    icon: &str,
+    ink: Rgba,
+    label: String,
+    action: impl Fn(&mut Browser, &mut Window, &mut Cx) + 'static,
+    cx: &mut Cx,
+) -> Stateful<Div> {
+    let hover = look().hover;
     row()
         .id(id.into())
         .role(Role::Button)
@@ -31,7 +40,7 @@ pub(super) fn tool(
         .flex_shrink_0()
         .rounded(theme::round(5.))
         .hover(move |s| s.bg(hover))
-        .child(symbol(icon, 12., t.accent_text))
+        .child(symbol(icon, 12., ink))
         .tooltip(tip(label))
         .on_click(cx.listener(move |app, _, w, cx| {
             cx.stop_propagation();
@@ -79,24 +88,28 @@ const STATES: [(&str, &str); 4] = [
     ("To Pull", "git:pull"),
     ("Clean", "git:clean"),
 ];
-/// Whether checkouts are together as a word says, if that is one of these.
-fn is_so(sum: &Sum, word: &str) -> Option<bool> {
-    let state = word.strip_prefix("git:")?;
-    Some(match state {
-        "push" => sum.ahead > 0,
-        "pull" => sum.behind > 0,
-        "clean" => sum.is_empty(),
-        _ if state == "changed" || state == tr("changed") => sum.files > 0,
-        _ => return None,
-    })
+/// The menu and the list recognize the same filters, including typed ones.
+fn project_state(word: &str) -> Option<&'static str> {
+    let (key, value) = word.split_once(':')?;
+    if !key.eq_ignore_ascii_case("git") {
+        return None;
+    }
+    STATES.iter().find_map(|&(_, state)| word.eq_ignore_ascii_case(state).then_some(state))
+        .or_else(|| value.eq_ignore_ascii_case(&tr("changed")).then_some("git:changed"))
 }
 fn matches_filter_words(p: &Preferences, r: &Repo, t: &Tree, sum: &Sum, words: &[&str]) -> bool {
-    let states = words.iter().filter_map(|word| is_so(sum, word));
-    if !states.fold(true, |all, so| all && so) {
-        return false;
+    let mut text = Vec::new();
+    for &word in words {
+        match project_state(word) {
+            Some("git:push") if sum.ahead == 0 => return false,
+            Some("git:pull") if sum.behind == 0 => return false,
+            Some("git:clean") if !sum.is_empty() => return false,
+            Some("git:changed") if sum.files == 0 => return false,
+            Some(_) => {}
+            None => text.push(word),
+        }
     }
-    let words: Vec<_> = words.iter().filter(|word| is_so(sum, word).is_none()).collect();
-    if words.is_empty() {
+    if text.is_empty() {
         return true;
     }
     let combined = format!(
@@ -116,7 +129,7 @@ fn matches_filter_words(p: &Preferences, r: &Repo, t: &Tree, sum: &Sum, words: &
         r.root().display()
     )
     .to_lowercase();
-    words.iter().all(|word| combined.contains(**word))
+    text.into_iter().all(|word| combined.contains(word))
 }
 pub(super) fn activity(last: Option<u64>) -> String {
     let Some(last) = last else {
@@ -162,28 +175,10 @@ pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
 }
 /// Between the parts of what changed.
 const PARTS: f32 = 6.;
-/// Whether all parts have room next to each other in a column. Nothing is
-/// measured, so this counts with letters as wide as the widest font has them.
-pub(super) fn fit<'a>(parts: impl Iterator<Item = &'a str>, size: f32, width: f32) -> bool {
-    // Up to 16 points of a column stay empty at its end.
-    let needed: f32 = parts
-        .map(|text| text.chars().count() as f32 * size * 0.64 + PARTS)
-        .sum();
-    needed - PARTS <= width - 16.
-}
-/// What Git has to say about a checkout, a line for each.
+/// What Git has to say about a checkout, a line for each, in the order of the
+/// signs in the list.
 pub(super) fn told(tree: &Tree) -> Vec<String> {
     let mut all = vec![];
-    if !tree.changes.is_empty() {
-        all.push(counted(
-            tree.changes.len(),
-            "1 uncommitted change",
-            "%d uncommitted changes",
-        ));
-        if tree.added + tree.removed > 0 {
-            all.push(trf("+%@ −%@ lines", &[&tree.added, &tree.removed]))
-        }
-    }
     if tree.ahead > 0 {
         all.push(counted(
             tree.ahead,
@@ -197,6 +192,16 @@ pub(super) fn told(tree: &Tree) -> Vec<String> {
             "1 commit to pull",
             "%d commits to pull",
         ))
+    }
+    if !tree.changes.is_empty() {
+        all.push(counted(
+            tree.changes.len(),
+            "1 uncommitted change",
+            "%d uncommitted changes",
+        ));
+        if tree.added + tree.removed > 0 {
+            all.push(trf("+%@ −%@ lines", &[&tree.added, &tree.removed]))
+        }
     }
     all
 }
@@ -256,12 +261,21 @@ fn size_of(places: &[&Tree]) -> (Option<u64>, bool) {
 }
 /// What is to be done in some checkouts together.
 #[derive(Default)]
-struct Sum {
-    files: usize,
-    added: usize,
-    removed: usize,
-    ahead: usize,
-    behind: usize,
+pub(super) struct Sum {
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub ahead: usize,
+    pub behind: usize,
+}
+/// One of the things that a row of Projects says about its changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Mark {
+    Push(usize),
+    Pull(usize),
+    Files(usize),
+    /// Added and removed.
+    Lines(usize, usize),
 }
 impl Sum {
     fn of<'a>(trees: impl Iterator<Item = &'a Tree>) -> Self {
@@ -275,6 +289,19 @@ impl Sum {
     }
     fn is_empty(&self) -> bool {
         self.files + self.ahead + self.behind == 0
+    }
+    /// What there is to say, always in this order. Lines need a wide column.
+    pub fn marks(&self, width: f32) -> Vec<Mark> {
+        let lines = if width >= 150. { self.added + self.removed } else { 0 };
+        [
+            (self.ahead, Mark::Push(self.ahead)),
+            (self.behind, Mark::Pull(self.behind)),
+            (self.files, Mark::Files(self.files)),
+            (lines, Mark::Lines(self.added, self.removed)),
+        ]
+        .into_iter()
+        .filter_map(|(n, mark)| (n > 0).then_some(mark))
+        .collect()
     }
 }
 /// A line for each checkout with what there is to do in it.
@@ -297,7 +324,49 @@ pub const BRANCH: &str = "git-branch";
 /// Files with changes that are not committed.
 pub(super) const UNCOMMITTED: &str = "file-pen";
 
+/// A number over the list, for all projects together.
+pub(super) struct Count {
+    /// A sign of Git, or an arrow for what is to push or to pull.
+    pub sign: &'static str,
+    pub n: usize,
+    pub words: String,
+}
+/// Between a sign and its number, and between the counts.
+const SIGN: f32 = 4.;
+const APART: f32 = 14.;
+/// How many counts, from the first on, keep their words so that all of them have
+/// room next to each other. Each is as wide as it says with words and without.
+pub(super) fn worded(widths: &[(f32, f32)], room: f32) -> usize {
+    let wide = |n: usize| {
+        let all = widths.iter().enumerate();
+        all.map(|(k, (words, number))| APART + if k < n { words } else { number }).sum::<f32>() - APART
+    };
+    (1..=widths.len()).rev().find(|&n| wide(n) <= room).unwrap_or(0)
+}
+
 impl Index {
+    /// Those that are nothing are left out.
+    pub(super) fn counts(&self) -> Vec<Count> {
+        let (mut worktrees, mut branches) = (0, 0);
+        for repo in self.listed() {
+            branches += repo.branches.len();
+            worktrees += repo.checkouts().count().saturating_sub(1);
+        }
+        let sum = Sum::of(self.listed().flat_map(|repo| repo.checkouts()));
+        let of = |sign, n, words| Count { sign, n, words };
+        let n = self.listed_count;
+        let mut all = vec![
+            of(WORKTREES, worktrees, counted(worktrees, "1 worktree", "%d worktrees")),
+            of(BRANCH, branches, counted(branches, "1 branch", "%d branches")),
+            of(UNCOMMITTED, sum.files, trf("%d uncommitted", &[&sum.files])),
+            of("↑", sum.ahead, trf("%d to push", &[&sum.ahead])),
+            of("↓", sum.behind, trf("%d to pull", &[&sum.behind])),
+        ];
+        all.retain(|count| count.n > 0);
+        // No projects are worth saying too.
+        all.insert(0, of(PROJECTS, n, counted(n, "1 project", "%d projects")));
+        all
+    }
     // Read real directory entries off the UI thread so all file commands
     // operate on the checkout path, even when a project has a display alias.
     /// A row for each project, and below those that are open their worktrees.
@@ -444,53 +513,101 @@ impl Index {
         )
     }
 }
+/// From here on the buttons over the list have their words.
+const WIDE: f32 = 520.;
 impl Browser {
-    pub fn projects_bar(&self, bar: Stateful<Div>, i: usize, cx: &mut Cx) -> Stateful<Div> {
+    /// How many of the counts over the list have room for their words.
+    pub fn counts_in_words(&self, i: usize, w: &Window) -> usize {
+        let t = look();
+        let wide = |text: &str, size| bar::text_width(text, size, FontWeight::NORMAL, &t, w);
+        let room = self.panes[i].room();
+        // The buttons, and the space around everything.
+        let buttons = if room >= WIDE {
+            ["Add Project…", "Clone Repository…"]
+                .map(|label| 8. + 24. + wide(&tr(label), 13.))
+                .iter()
+                .sum()
+        } else {
+            8. + 23.
+        };
+        let room = room - 20. - 8. - 23. - buttons;
+        let counts = self.projects.index.counts();
+        let widths = counts.iter().map(|count| {
+            let number = wide(&count.n.to_string(), 11.);
+            let sign = match count.sign {
+                "↑" | "↓" => wide(count.sign, 11.),
+                icon => platform::symbol(icon, 11., t.soft).map_or(0., |p| p.width),
+            };
+            let sign = sign + SIGN;
+            (sign + wide(&count.words, 11.), sign + number)
+        });
+        worded(&widths.collect::<Vec<_>>(), room)
+    }
+    pub fn projects_bar(
+        &self,
+        bar: Stateful<Div>,
+        i: usize,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let t = look();
         let index = &self.projects.index;
         let p = &self.panes[i];
         let status = if index.scanning {
-            tr("Scanning…")
+            Some(tr("Scanning…"))
         } else if let Some(issue) = &index.issue {
-            issue.clone()
+            Some(issue.clone())
         } else if !p.query.is_empty() {
-            locale::count(p.rows.len())
-        } else if index.listed_count == 1 {
-            tr("1 project")
+            Some(locale::count(p.rows.len()))
         } else {
-            trf("%d projects", &[&index.listed_count])
+            None
         };
-        let quiet = index.scanning || index.issue.is_some() || !p.query.is_empty();
-        let sums = if quiet { vec![] } else { self.project_sums() };
-        bar.child(
-            row()
-                .flex_1()
-                .min_w_0()
-                // What does not fit whole is left out.
-                .h(px(20.))
-                .flex_wrap()
-                .gap_x(px(14.))
-                .overflow_hidden()
-                .text_color(t.soft)
-                .child(
-                    row()
-                        .h(px(20.))
-                        .max_w_full()
-                        .gap(px(4.))
-                        .when(!quiet, |d| d.child(symbol(PROJECTS, 11., t.soft)))
-                        .child(div().truncate().child(status)),
-                )
-                .children(sums),
-        )
+        let line = row()
+            .flex_1()
+            .min_w_0()
+            .h(px(20.))
+            .overflow_hidden()
+            .text_color(t.soft);
+        let line = if let Some(status) = status {
+            line.child(div().truncate().child(status))
+        } else {
+            let worded = self.counts_in_words(i, w);
+            let counts = index.counts().into_iter().enumerate().map(|(n, count)| {
+                let sign = match count.sign {
+                    "↑" | "↓" => div().text_color(t.accent_text).child(count.sign),
+                    icon => symbol(icon, 11., t.soft),
+                };
+                let words = SharedString::from(count.words);
+                row()
+                    .id(count.sign)
+                    .role(Role::Label)
+                    .aria_label(words.clone())
+                    .h(px(20.))
+                    .gap(px(SIGN))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(sign)
+                    .map(|d| match n < worded {
+                        true => d.child(words),
+                        false => d.child(count.n.to_string()).tooltip(tip(words)),
+                    })
+            });
+            // What does not fit whole is left out.
+            line.flex_wrap()
+                .gap_x(px(if worded > 0 { APART } else { 10. }))
+                .children(counts)
+        };
+        bar.child(line)
         .child(self.states_button(i, cx))
-        .when(p.room() >= 520., |d| {
+        .when(p.room() >= WIDE, |d| {
             d.child(button(tr("Add Project…"), "Add Project", cx).h(px(21.)))
                 .child(button(tr("Clone Repository…"), "Clone Repository", cx).h(px(21.)))
         })
-        .when(p.room() < 520., |d| {
-            d.child(tool(
+        .when(p.room() < WIDE, |d| {
+            d.child(tool_with_ink(
                 format!("project-add-{i}"),
                 "plus",
+                t.ink,
                 tr("Add Project"),
                 move |a, w, cx| {
                     a.activate(i, cx);
@@ -503,80 +620,36 @@ impl Browser {
     /// Only the projects with something to do. It writes a word into the search,
     /// where one sees it and can take it out again.
     fn states_button(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
-        let on = move |app: &Self, state: &str| {
-            let mut words = app.panes[i].query.split_whitespace();
-            words.any(|word| word.eq_ignore_ascii_case(state))
-        };
-        let filled = STATES.iter().any(|(_, state)| on(self, state));
+        let active: Vec<_> = self.panes[i].query.split_whitespace().filter_map(project_state).collect();
+        let filled = !active.is_empty();
         let t = look();
-        tool(
+        tool_with_ink(
             format!("project-states-{i}"),
             "line.3.horizontal.decrease.circle",
+            if filled { t.accent_text } else { t.ink },
             tr("Filter Projects"),
             move |app, w, cx| {
                 app.activate(i, cx);
                 let mut m = Choices::default();
-                for (title, state) in STATES {
-                    let now = on(app, state);
-                    m.line(tr(title), true, Some(now), None, move |app, w, cx| {
-                        let query = app.pane().query.clone();
-                        let is_state = |word: &&str| {
-                            STATES.iter().any(|(_, s)| word.eq_ignore_ascii_case(s))
-                        };
-                        let mut words: Vec<_> =
-                            query.split_whitespace().filter(|w| !is_state(w)).collect();
-                        // The same again takes it away.
-                        words.extend((!now).then_some(state));
+                let apply = |state: Option<&'static str>| {
+                    move |app: &mut Browser, w: &mut Window, cx: &mut Cx| {
+                        let words = app.pane().query.split_whitespace()
+                            .filter(|word| project_state(word).is_none())
+                            .chain(state)
+                            .collect::<Vec<_>>();
                         app.retype(words.join(" "), w, cx)
-                    });
+                    }
+                };
+                m.line(tr("All"), true, Some(!filled), None, apply(None)).rule();
+                for (title, state) in STATES {
+                    let now = active.contains(&state);
+                    m.line(tr(title), true, Some(now), None, apply((!now).then_some(state)));
                 }
                 m.open(w, cx)
             },
             cx,
         )
         .when(filled, |d| d.bg(t.pressed))
-    }
-    /// All projects together.
-    fn project_sums(&self) -> Vec<Div> {
-        let t = look();
-        let (mut worktrees, mut branches, mut changes, mut ahead) = (0, 0, 0, 0);
-        for repo in self.projects.index.listed() {
-            branches += repo.branches.len();
-            worktrees += repo.checkouts().count().saturating_sub(1);
-            for tree in repo.checkouts() {
-                changes += tree.changes.len();
-                ahead += tree.ahead
-            }
-        }
-        let sum = |sign: AnyElement, text: String| {
-            row()
-                .h(px(20.))
-                .gap(px(4.))
-                .flex_shrink_0()
-                .child(sign)
-                .child(text)
-        };
-        let sign = |icon: &str| symbol(icon, 11., t.soft).into_any_element();
-        let up = div()
-            .text_color(t.accent_text)
-            .child("↑")
-            .into_any_element();
-        let mut all = vec![];
-        if worktrees > 0 {
-            let text = counted(worktrees, "1 worktree", "%d worktrees");
-            all.push(sum(sign(WORKTREES), text))
-        }
-        if branches > 0 {
-            let text = counted(branches, "1 branch", "%d branches");
-            all.push(sum(sign(BRANCH), text))
-        }
-        if changes > 0 {
-            all.push(sum(sign(UNCOMMITTED), trf("%d uncommitted", &[&changes])))
-        }
-        if ahead > 0 {
-            all.push(sum(up, trf("%d to push", &[&ahead])))
-        }
-        all
     }
     /// The picture of a project, or the sign of a worktree. Folders without
     /// an icon of their own look as they always do.
@@ -711,46 +784,41 @@ impl Browser {
                 .tooltip(tip(tr("Clean")))
                 .into_any_element();
         }
-        let files = sum.files;
-        let words = counted(files, "1 file", "%d files");
-        let mut parts = vec![];
-        if width >= 150. && sum.added > 0 {
-            parts.push((format!("+{}", brief(sum.added)), t.added))
-        }
-        if width >= 150. && sum.removed > 0 {
-            parts.push((format!("−{}", brief(sum.removed)), t.danger))
-        }
-        if sum.ahead > 0 {
-            parts.push((format!("↑{}", brief(sum.ahead)), t.ink))
-        }
-        if sum.behind > 0 {
-            parts.push((format!("↓{}", brief(sum.behind)), t.ink))
-        }
         let size = theme::detail_size(self.settings.zoom);
-        let all = std::iter::once(words.as_str()).chain(parts.iter().map(|(text, _)| text.as_str()));
-        let worded = fit(all, size, width);
+        let line = (size * 1.6).ceil();
         let part = |text: String, color: Rgba| {
             div()
                 .flex_shrink_0()
                 .text_color(chosen.unwrap_or(color))
                 .child(text)
         };
+        let marks = sum.marks(width).into_iter().map(|mark| {
+            let group = row().flex_shrink_0().h(px(line));
+            match mark {
+                Mark::Push(n) => group.child(part(format!("↑{}", brief(n)), t.ink)),
+                Mark::Pull(n) => group.child(part(format!("↓{}", brief(n)), t.ink)),
+                Mark::Files(n) => group
+                    .gap(px(3.))
+                    .child(symbol(UNCOMMITTED, size - 1., chosen.unwrap_or(t.soft)))
+                    .child(part(brief(n), t.ink)),
+                Mark::Lines(added, removed) => group
+                    .gap(px(PARTS))
+                    .when(added > 0, |d| d.child(part(format!("+{}", brief(added)), t.added)))
+                    .when(removed > 0, |d| d.child(part(format!("−{}", brief(removed)), t.danger))),
+            }
+        });
         row()
             .id("changes")
+            .w_full()
+            // The last ones are left out where not all of them fit whole.
+            .h(px(line))
+            .flex_wrap()
+            .overflow_hidden()
             .when(ends, |d| d.justify_end())
-            .gap(px(PARTS))
-            .when(files > 0 && worded, |d| d.child(part(words, t.ink)))
-            .when(files > 0 && !worded, |d| {
-                let sign = symbol(UNCOMMITTED, size - 1., chosen.unwrap_or(t.soft));
-                d.child(
-                    row()
-                        .flex_shrink_0()
-                        .gap(px(3.))
-                        .child(sign)
-                        .child(part(brief(files), t.ink)),
-                )
-            })
-            .children(parts.into_iter().map(|(text, color)| part(text, color)))
+            .gap_x(px(PARTS))
+            .role(Role::Label)
+            .aria_label(lines.join(", "))
+            .children(marks)
             .tooltip(tip(lines.join("\n")))
             .into_any_element()
     }

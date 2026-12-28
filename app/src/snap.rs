@@ -927,8 +927,10 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         }
         if p.find.projects {
             let rows: Vec<_> = p.rows.iter().take(12).map(|e| &*e.name).collect();
-            lines.push(format!("  projects {}", rows.join(" ")))
+            lines.push(format!("  projects {}", rows.join(" ")));
+            lines.push(format!("  counts in words {}", app.counts_in_words(i, w)))
         }
+        lines.extend(app.details[i].preview_told(cx));
         lines.extend(app.map_told(i))
     }
     lines.join("\n  ")

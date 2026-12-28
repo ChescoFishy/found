@@ -363,4 +363,225 @@ impl Browser {
         }
         m.open(w, cx)
     }
+    /// Full file-viewer context menu for a single path shown in the inspector
+    /// (Contents or History), without altering the main pane selection.
+    pub fn inspector_file_menu(
+        &mut self,
+        i: usize,
+        path: PathBuf,
+        relative: Option<PathBuf>,
+        w: &Window,
+        cx: &mut Cx,
+    ) {
+        self.check_clip(cx);
+        let inspect_path = path.clone();
+        let task = cx.background_executor().spawn(async move {
+            let entry = Entry::read(inspect_path.clone());
+            let apps = match &entry {
+                Some(e) if !e.is_folder() => platform::apps_for(&inspect_path),
+                _ => vec![],
+            };
+            let tags = if entry.is_some() {
+                platform::tags::read(&inspect_path).unwrap_or_default()
+            } else {
+                vec![]
+            };
+            (entry, apps, tags)
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let (entry, apps, tags) = task.await;
+            this.update_in(cx, |app, w, cx| {
+                if app.panel.is_empty() {
+                    app.show_inspector_file_menu(i, path, relative, entry, apps, tags, w, cx)
+                }
+            })
+            .ok();
+        })
+        .detach()
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn show_inspector_file_menu(
+        &mut self,
+        i: usize,
+        path: PathBuf,
+        relative: Option<PathBuf>,
+        entry: Option<Entry>,
+        apps: Vec<PathBuf>,
+        file_tags: Vec<String>,
+        w: &Window,
+        cx: &mut Cx,
+    ) {
+        use found_core::ops::{Action, Conflict};
+        use jobs::Then;
+        use operations::Work;
+
+        let mut m = Choices::default();
+        let rel = relative.or_else(|| {
+            let (_, tree) = self.projects.index.at(&path)?;
+            path.strip_prefix(&tree.root).ok().map(Path::to_owned)
+        });
+        let Some(e) = entry else {
+            if let Some(rel) = rel {
+                let text = rel.to_string_lossy().into_owned();
+                m.add(tr("Copy Relative Path"), move |app, _, cx| {
+                    app.copy_told(vec![text], cx)
+                });
+            }
+            let text = path.display().to_string();
+            m.add(tr("Copy Path"), move |app, _, cx| app.copy_text(text, cx));
+            return m.open(w, cx);
+        };
+        let folder = e.is_folder();
+        let leads = archive::leads_in(&e);
+        let open_path = path.clone();
+        m.add(tr("Open"), move |app, _, cx| {
+            if leads {
+                app.activate(i, cx);
+                app.go(open_path, cx);
+            } else {
+                let file = open_path.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        settings::record_access(std::slice::from_ref(&file));
+                        platform::open(vec![file]);
+                    })
+                    .detach();
+            }
+        });
+        if leads {
+            let tab_path = path.clone();
+            m.add(tr("Open in New Tab"), move |app, _, cx| {
+                app.activate(i, cx);
+                app.new_tab(tab_path, cx);
+            });
+        }
+        if !folder {
+            if archive::is_archive(&e) {
+                let file = path.clone();
+                m.add(tr("Open in Default App"), move |_, _, cx| {
+                    cx.background_executor()
+                        .spawn(async move {
+                            settings::record_access(std::slice::from_ref(&file));
+                            platform::open(vec![file]);
+                        })
+                        .detach();
+                });
+            }
+            m.sub(tr("Open With"), |m| {
+                for (idx, app_path) in apps.into_iter().enumerate() {
+                    let title = name(&app_path);
+                    let title = title.strip_suffix(".app").unwrap_or(&title);
+                    let title = if idx == 0 {
+                        trf("%@ (default)", &[&title])
+                    } else {
+                        title.to_owned()
+                    };
+                    let file = path.clone();
+                    let mark = Some(Mark::App(app_path.clone()));
+                    m.line(title, true, Some(false), mark, move |_, _, _| {
+                        settings::record_access(std::slice::from_ref(&file));
+                        platform::open_with(app_path, vec![file])
+                    });
+                }
+            });
+        }
+        let here = path.clone();
+        m.add(tr("Show in Its Folder"), move |app, _, cx| {
+            app.activate(i, cx);
+            app.show_file(here, false, false, cx);
+        });
+        let finder = path.clone();
+        m.add(tr("Show in Finder"), move |_, _, _| {
+            platform::reveal_in_finder(finder)
+        });
+        m.rule();
+        let trash = path.clone();
+        m.add(tr("Move to Trash"), move |app, _, cx| {
+            app.perform(Work::Trash(vec![trash]), Then::default(), cx)
+        });
+        m.rule();
+        let rename_path = path.clone();
+        m.add(tr("Rename"), move |app, _, cx| {
+            app.activate(i, cx);
+            app.show_file(rename_path.clone(), false, false, cx);
+            app.rename_after = Some(rename_path);
+        });
+        let dup = path.clone();
+        m.add(tr("Duplicate"), move |app, _, cx| {
+            app.perform(
+                Work::Transfer(
+                    Action::Copy,
+                    vec![(dup.clone(), dup)],
+                    Some(Conflict::KeepBoth),
+                ),
+                Then::default(),
+                cx,
+            )
+        });
+        let zip = path.clone();
+        m.add(tr("Compress"), move |app, _, cx| {
+            app.perform(Work::Compress(vec![zip]), Then::default(), cx)
+        });
+        let ql = path.clone();
+        m.add(tr("Quick Look"), move |app, _, cx| {
+            app.previewed = vec![ql.clone()];
+            settings::record_access(&app.previewed);
+            app.look_at(vec![ql], cx);
+        });
+        m.sub(tr("Tags"), |m| {
+            for id in tags::ORDER {
+                let cmd = tags::NAMES[id];
+                let mark = Some(Mark::Dot(tags::COLORS[id]));
+                let on = file_tags.iter().any(|t| tags::index(t) == id);
+                let target = path.clone();
+                m.line(tr(cmd), true, Some(on), mark, move |app, _, cx| {
+                    app.perform(Work::Tags(vec![target], id), Then::default(), cx)
+                });
+            }
+            let target = path.clone();
+            m.rule().line(
+                tr(tags::NAMES[0]),
+                !file_tags.is_empty(),
+                Some(false),
+                None,
+                move |app, _, cx| app.perform(Work::Tags(vec![target], 0), Then::default(), cx),
+            );
+        });
+        m.rule();
+        let cut_path = path.clone();
+        m.add(tr("Cut"), move |app, _, cx| {
+            app.copy_files(vec![(cut_path, folder)], true, cx)
+        });
+        let copy_path = path.clone();
+        m.add(tr("Copy"), move |app, _, cx| {
+            app.copy_files(vec![(copy_path, folder)], false, cx)
+        });
+        if self.clip.files > 0 && folder {
+            let into = path.clone();
+            m.add(
+                trf("Paste into “%@”", &[&name(&path)]),
+                move |app, _, cx| app.paste_into(into, cx),
+            );
+        }
+        let full = path.display().to_string();
+        m.add(tr("Copy Path"), move |app, _, cx| app.copy_text(full, cx));
+        if let Some(rel) = rel {
+            let text = rel.to_string_lossy().into_owned();
+            m.add(tr("Copy Relative Path"), move |app, _, cx| {
+                app.copy_told(vec![text], cx)
+            });
+        }
+        let shelf_path = path.clone();
+        m.add(tr("Add to Shelf"), move |_, _, cx| {
+            session::keep(vec![(shelf_path, folder)], cx)
+        });
+        if folder {
+            let term = path.clone();
+            m.rule().add(tr("Open in Terminal"), move |app, _, _| {
+                app.project_terminal(term)
+            });
+        }
+        m.rule().share(vec![path]);
+        m.open(w, cx)
+    }
 }

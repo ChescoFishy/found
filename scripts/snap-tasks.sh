@@ -265,7 +265,50 @@ task "the map is moved and zoomed" Documents "${map[@]}" \
     wheel:1000,500,-90 'expect:at 100,150' click:1207,686 'expect:zoom 1.1' click:1143,686 'expect:zoom 0.90' \
     click:1118,686 'expect:zoom 0.53' click:1175,686 'expect:zoom 1.00'
 task "the contents of a project instead of its map" Documents "${map[@]}" \
-    click:871,162 wait:300 'expect:!map Both' click:816,162 wait:300 'expect:map Both'
+    click:929,162 wait:300 'expect:!map Both' click:816,162 wait:300 'expect:map Both'
+task "the history tab compares commits on local and remote branches" Documents "${map[@]}" \
+    click:862,162 wait:500 'expect:history Paint, step 3 files 1 no preview' \
+    click:855,538 wait:450 'expect:history Paint, step 3 file CHANGES.md +1 -0' \
+    click:855,280 wait:500 'expect:history Paint, step 2 files 1 no preview' \
+    click:870,195 pick:fix/flicker wait:500 'expect:history Flicker, step 2 files 1 no preview' \
+    click:855,538 wait:450 'expect:history Flicker, step 2 file flicker.md +1 -0' \
+    click:870,195 pick:origin/feature/solar wait:500 'expect:history Solar, step 3 files 1 no preview' \
+    click:855,538 wait:450 'expect:history Solar, step 3 file solar.md +1 -0' \
+    click:816,162 wait:300 'expect:map Both'
+task "the history tab opens a file only on request" Documents "${map[@]}" \
+    select:orbit wait:600 click:862,162 wait:500 'expect:history Notes about trails files 1 no preview' \
+    click:855,280 wait:500 'expect:history Begin files 26 no preview' \
+    click:845,588 wait:500 'expect:history Begin file Cargo.toml +4 -0' \
+    click:1191,395 wait:250 'expect:floating Some(Files)' \
+    click:845,604 wait:500 'expect:history Begin file src/lib.rs +57 -0' \
+    key:escape 'expect:floating None' click:1191,545 wait:250 'expect:floating Some(Diff)' \
+    click:1211,120 'expect:floating None' 'expect:history Begin file src/lib.rs +57 -0' \
+    click:1216,545 wait:400 'expect:history Begin files 26 no preview'
+task "the history tab keeps commits open while files and diffs can fold or disappear" Documents "${map[@]}" \
+    click:862,162 wait:500 click:1216,198 wait:300 'expect:closed [false, false, false] hidden [false, false, true]' \
+    click:805,510 wait:400 'expect:closed [false, true, false]' \
+    click:1216,689 wait:400 'expect:hidden [false, true, true]' \
+    click:854,231 wait:400 'expect:hidden [false, false, true]' \
+    click:855,538 wait:500 click:805,545 wait:400 'expect:closed [false, false, true]' \
+    click:1216,689 wait:400 'expect:hidden [false, false, true]'
+task "the history tab resizes the sections and resets the dividers" Documents "${map[@]}" \
+    click:862,162 wait:500 click:855,538 wait:500 drag:1010,374,1010,326 drag:1010,524,1010,581 \
+    'expect:weights [23, 61, 16]' click:1191,603 wait:220 'expect:floating Some(Diff)' \
+    key:escape 'expect:floating None weights [23, 61, 16]' \
+    double:1010,326 'expect:weights [40, 24, 36]'
+task "project contents preview opens below the list and reveals a file" Documents "${map[@]}" \
+    select:orbit wait:600 click:929,162 wait:400 click:850,478 wait:500 \
+    'expect:contents preview README.md text true large false' \
+    click:1189,405 wait:400 'expect:contents preview README.md text true large true' \
+    click:1215,198 wait:400 'expect:!contents preview' \
+    right:850,347 'pick:Show in Its Folder' wait:500 'expect:cursor "Cargo.toml"'
+task "history files have a right-click menu and text files can be edited and saved" Documents "${map[@]}" \
+    select:orbit wait:600 click:862,162 wait:500 click:855,280 wait:500 \
+    right:845,588 wait:300 'pick:Show in Its Folder' wait:500 'expect:cursor "Cargo.toml"' \
+    click:1185,172 wait:400 'expect:editing Cargo.toml dirty false' \
+    key:cmd-down key:enter 'type:# saved' wait:200 'expect:editing Cargo.toml dirty true' \
+    key:cmd-s wait:400 'expect:editing Cargo.toml dirty false' \
+    key:escape wait:250 'expect:!editing Cargo.toml'
 columns=(--git --size 1240x760 wait:2500 run:Projects wait:400)
 task "a column of projects is made narrower and wider" Documents "${columns[@]}" \
     'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80, Kind 140' \
@@ -320,9 +363,18 @@ task "a folder and the projects are sorted apart" Documents "${columns[@]}" \
     'expect:by Some(("Changes", false))' 'expect:projects orbit lantern'
 task "only projects with something to do" Documents "${columns[@]}" \
     click:959,101 wait:100 "pick:To Push" wait:400 'expect:query "git:push"' 'expect:projects field-notes' \
+    click:959,101 wait:100 pick:All wait:400 'expect:query ""' 'expect:of 5' \
     click:959,101 wait:100 pick:Clean wait:400 'expect:query "git:clean"' 'expect:projects dotfiles' \
     click:959,101 wait:100 "pick:With Changes" wait:400 'expect:query "git:changed"' 'expect:projects' \
     click:959,101 wait:100 "pick:With Changes" wait:400 'expect:query ""' 'expect:of 5'
+task "All clears project filters and keeps the search" Documents "${columns[@]}" \
+    'type:orbit git:clean' wait:400 'expect:of 0' \
+    click:959,101 wait:100 pick:All wait:400 'expect:query "orbit"' 'expect:projects orbit'
+task "the counts over the projects lose their words one by one from the end" Documents "${columns[@]}" \
+    'expect:counts in words 6' size:1020x760 wait:300 'expect:counts in words 5' \
+    size:980x760 wait:300 'expect:counts in words 4' size:920x760 wait:300 'expect:counts in words 3' \
+    size:860x760 wait:300 'expect:counts in words 2' size:800x760 wait:300 'expect:counts in words 1' \
+    size:740x760 wait:300 'expect:counts in words 0' size:1240x760 wait:300 'expect:counts in words 6'
 task "projects can go back while filtering" Documents --git wait:1500 \
     run:Projects type:feature wait:400 key:cmd-[ wait:350 'expect:* "Documents" of 10' 'expect:panel ""'
 task "projects are a place to go back and forward to" Documents --git wait:1500 \

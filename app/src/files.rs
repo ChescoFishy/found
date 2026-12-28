@@ -824,12 +824,12 @@ impl Browser {
         )
     }
     /// What a pane shows, without its bar.
-    pub fn body(&mut self, i: usize, cx: &mut Cx) -> Div {
-        if let Some(tips) = self.search_tips(i, cx) {
+    pub fn body(&mut self, i: usize, w: &Window, cx: &mut Cx) -> Div {
+        if let Some(tips) = self.search_tips(i, w, cx) {
             return tips;
         }
         if self.choosing_filter(i) {
-            return self.filter_choices(i, cx);
+            return self.filter_choices(i, w, cx);
         }
         let p = &self.panes[i];
         let columns = p.opts.mode == 2 && p.shows_columns();
@@ -943,7 +943,7 @@ impl Browser {
             );
         col()
             .size_full()
-            .children(self.search_bar(i, cx))
+            .children(self.search_bar(i, w, cx))
             .when(p.opts.mode == 1 && p.error.is_none(), |d| {
                 d.child(self.header(i, cx))
             })

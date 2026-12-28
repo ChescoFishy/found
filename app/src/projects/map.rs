@@ -1,6 +1,7 @@
 //! Info about a project: its history as a map. It is moved like one, with the
 //! fingers or by dragging, and tells more about what is clicked.
 mod graph;
+mod log;
 mod paint;
 use super::*;
 pub use graph::View;
@@ -61,6 +62,7 @@ pub struct Map {
     of: Option<(PathBuf, u64)>,
     root: PathBuf,
     history: Option<Arc<History>>,
+    log: log::Log,
     plan: Option<(View, Arc<Plan>)>,
     error: Option<String>,
     /// The place on the map in the upper left corner.
@@ -357,8 +359,12 @@ impl Browser {
         !self.projects.index.prefs.map_hidden && self.mapped(i).is_some()
     }
     /// Called while drawing, for each pane whose details are on show.
-    pub fn chart(&mut self, i: usize, cx: &mut Cx) {
+    pub fn chart(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        if self.projects.index.prefs.history {
+            self.history_motion(i, w);
+        }
         if !self.shows_map(i) {
+            self.restore_history(i);
             return;
         }
         let Some((repo, tree)) = self.mapped(i) else {
@@ -379,6 +385,7 @@ impl Browser {
         }
         if map.root != root {
             map.root = root.clone();
+            map.log = Default::default();
             map.interrupt();
             map.placed = false
         }
@@ -413,6 +420,7 @@ impl Browser {
                                 let hash = old.commits[near.commit as usize].hash.clone();
                                 Some((hash, near.middle))
                             });
+                            map.log.refresh();
                             map.history = Some(Arc::new(history));
                             map.replan(view);
                             if let Some((hash, before)) = kept
@@ -494,6 +502,9 @@ impl Browser {
             return None;
         }
         let map = &self.projects.maps[i];
+        if self.projects.index.prefs.history {
+            return map.log.told(map.history.as_ref()?);
+        }
         let (view, plan) = map.plan.as_ref()?;
         let picked = map.picked().unwrap_or_default();
         let sums = picked.iter().filter_map(|&c| map.sums.get(&map.hash(c)));
@@ -516,20 +527,25 @@ impl Browser {
     pub fn map_switch(&self, i: usize, cx: &mut Cx) -> Option<Div> {
         let (repo, tree) = self.mapped(i)?;
         let t = look();
-        let on = self.shows_map(i);
+        let prefs = &self.projects.index.prefs;
         let (root, remote) = (tree.root.clone(), repo.remote.is_some());
-        let choice = |label: &'static str, on: bool, hidden: bool, cx: &mut Cx| {
-            self.map_choice(label, on, cx, move |p| p.map_hidden = hidden)
+        let choice = |label: &'static str, hidden: bool, history: bool, cx: &mut Cx| {
+            let on = prefs.map_hidden == hidden && prefs.history == history;
+            self.map_choice(label, on, cx, move |p| {
+                p.map_hidden = hidden;
+                p.history = history;
+            })
         };
         let choices = row()
             .p(px(2.))
             .gap(px(2.))
             .rounded(theme::round(7.))
             .bg(t.button)
-            .child(choice("Map", on, false, cx))
-            .child(choice("Contents", !on, true, cx));
+            .child(choice("Map", false, false, cx))
+            .child(choice("History", false, true, cx))
+            .child(choice("Contents", true, false, cx));
         let global = self.projects.index.prefs.map.scope != Scope::Local;
-        let fetch = (on && remote && global).then(|| {
+        let fetch = (!prefs.map_hidden && remote && (global || prefs.history)).then(|| {
             tool_button("map-fetch", "arrow.down.circle", tr("Fetch…"), false).on_click(
                 cx.listener(move |app, _, w, cx| {
                     app.target_tree(&root);
@@ -573,7 +589,10 @@ impl Browser {
                 cx.notify()
             }))
     }
-    pub fn map_view(&mut self, i: usize, cx: &mut Cx) -> Div {
+    pub fn map_view(&mut self, i: usize, place: inspector::Place, width: f32, cx: &mut Cx) -> Div {
+        if self.projects.index.prefs.history {
+            return self.history_view(i, place, width, cx);
+        }
         let t = look();
         let back = theme::over(
             t.button,

@@ -21,6 +21,14 @@ begin() {
     git remote add origin "$hub/$1.git"
     git fetch -q && git branch -q -u origin/main
 }
+# Someone else pushes to a branch, which leaves one commit to pull.
+elsewhere() {
+    git clone -q -b "$2" "$hub/$1.git" "$run/elsewhere"
+    git -C "$run/elsewhere" commit -q --allow-empty -m "From elsewhere"
+    git -C "$run/elsewhere" push -q
+    rm -rf "$run/elsewhere"
+    git fetch -q
+}
 mkdir -p "$HOME/Projects/lantern/assets"
 cat >"$HOME/Projects/lantern/assets/icon.svg" <<'END'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -61,6 +69,7 @@ truncate -s 9000000 fixtures.bin && save "Fixtures" && git push -q
 begin field-notes
 printf 'Tides\n' >tides.md && save "Tides"
 printf 'Wind\n' >wind.md && save "Wind"
+elsewhere field-notes main
 cd "$HOME/Projects/dotfiles" && git init -q && save "Begin"
 for name in lantern tide-api field-notes dotfiles; do
     find "$HOME/Projects/$name" -exec touch -h -t 202609020900 {} +
@@ -74,6 +83,7 @@ A trail is the last few places of a body.
 END
 save "Notes about trails"
 git push -q -u origin feature/trails
+elsewhere orbit feature/trails
 sed -i '' -e 's|    pub time: f64,|    pub time: f64,\
     /// How many places a trail keeps.\
     pub trail: usize,|' -e 's|time: 0.0 }|time: 0.0, trail: 120 }|' src/lib.rs

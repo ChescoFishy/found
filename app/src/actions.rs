@@ -31,7 +31,7 @@ impl Browser {
         self.announce(tr("Commit ID copied"), "doc.on.doc", cx)
     }
     /// For what is not the plain path: says what it is.
-    fn copy_told(&mut self, lines: Vec<String>, cx: &mut Cx) {
+    pub(crate) fn copy_told(&mut self, lines: Vec<String>, cx: &mut Cx) {
         let said = match &lines[..] {
             [one] => trf("Copied “%@”", &[one]),
             _ => tr("Paths copied"),
@@ -73,7 +73,7 @@ impl Browser {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.check_clip(cx)
     }
-    fn copy_files(&mut self, files: Vec<(PathBuf, bool)>, cut: bool, cx: &mut Cx) {
+    pub(crate) fn copy_files(&mut self, files: Vec<(PathBuf, bool)>, cut: bool, cx: &mut Cx) {
         let n = count(files.len());
         // Only for those that take long enough to read it.
         let wait = (files.len() > 2000).then(|| trf("Preparing %@…", &[&n]));
