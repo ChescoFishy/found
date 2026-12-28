@@ -127,6 +127,37 @@ task "another folder is not compared yet" Downloads/orbit-main key:shift-cmd-2 g
     key:ctrl-cmd-c wait:100 go:Documents "+run:Select Differences" 'expect:!chosen 4'
 task "tab before the list" $orbit "run:Go to Folder" "type:~/Projects/or" wait:200 key:cmd-a \
     "type:~/Pic" +key:tab wait:300 'expect:~/Pictures/'
+# Three moves by hand, and then by itself.
+move() { hand+=("select:$1" "run:Move to Other Pane" wait:300); }
+hand=(save:Downloads/invoice-0094.pdf save:Downloads/invoice-0095.pdf "run:Two Panes" go:Documents/Invoices
+    "run:Switch Pane" wait:200)
+move invoice-0093.pdf
+move invoice-0094.pdf
+twice=("${hand[@]}")
+move invoice-0095.pdf
+offer='expect:offers Always move invoice-*.pdf from “Downloads” to “Invoices”?'
+arrive=(wait:900 wait:900 wait:900 wait:900)
+one='expect:says "A routine moved “invoice-0096.pdf” to “Invoices”" with undo'
+task "a habit is offered as a routine" Downloads "${twice[@]}" 'expect:!offers' select:dataset.zip \
+    "${hand[@]:12:3}" "$offer" 'expect:keys files' 'expect:panel ""' "run:Not Now" 'expect:!offers'
+task "a move that was undone is no habit" Downloads "${twice[@]}" key:cmd-z wait:300 \
+    save:Downloads/invoice-0096.pdf wait:300 select:invoice-0096.pdf "run:Move to Other Pane" wait:300 \
+    'expect:!offers'
+task "an offer goes when the move is undone" Downloads "${hand[@]}" "$offer" key:cmd-z wait:300 'expect:!offers'
+task "a routine moves what arrives and undo keeps it" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
+    save:Downloads/invoice-0096.pdf save:Downloads/dataset-2.zip "${arrive[@]}" "$one" "run:Undo" wait:300 \
+    "${arrive[@]}" 'expect:!A routine' select:invoice-0096.pdf select:dataset-2.zip
+task "two windows and one routine" Downloads "${hand[@]}" "run:Create Routine" window:new wait:300 \
+    save:Downloads/invoice-0096.pdf "${arrive[@]}" 'expect:!A routine' window:0 "$one" \
+    'expect:"Documents/Invoices" of 5'
+task "a routine follows a folder that gets a new name" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
+    go:Documents select:Invoices "run:Rename" key:cmd-a type:Bills key:enter wait:400 go:Downloads \
+    save:Downloads/invoice-0096.pdf "${arrive[@]}" 'expect:“invoice-0096.pdf” to “Bills”'
+task "a routine pauses without its folder" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
+    go:Documents select:Invoices "run:Move to Trash" "${arrive[@]}" "${arrive[@]}" \
+    'expect:says "The routine for invoice-*.pdf is paused. The folder “Invoices” is not there."' \
+    go:Downloads save:Downloads/invoice-0096.pdf "${arrive[@]}" select:invoice-0096.pdf \
+    key:cmd-z wait:300 "${arrive[@]}" "$one"
 # A picture can be of any folder, but changes only the made-up ones.
 elsewhere="$(mktemp -d)"
 echo kept >"$elsewhere/probe"

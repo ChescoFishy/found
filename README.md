@@ -23,6 +23,7 @@ Apple silicon, macOS 14 or later. Windows comes next.
 - **Cut and paste for files.** ⌘X and ⌘V, as you’d expect.
 - **A command palette.** Folders, files, themes and every menu command, a few letters away.
 - **Search that looks inside files.** Filters like `>10mb`, `today` or `kind:image` narrow it down.
+- **Routines.** Move invoices from Downloads to the same place three times and Found offers to do it by itself.
 - **A shelf.** Gather files from anywhere, then drop them all in one place.
 - **Undo, with a button.** For moves, copies, renames and the Trash.
 - **Tabs that come back.** Each keeps its place and selection, and they open again after you quit.
@@ -41,6 +42,12 @@ Marks show what is only on one side, newer, older or different. **Select Differe
 `text:orbit` finds every file that says “orbit”. Put quotes around several words to keep them together.
 
 <img src="docs/pictures/search.webp" width="860" alt="A search for the text orbit, with nine files that contain it">
+
+### Let it put files away
+
+After the third time, Found asks once: “Always move invoice-*.pdf from Downloads to Invoices?” New files then go there as soon as they are complete, with a button to undo it. It never replaces a file, and what it remembers stays on your Mac.
+
+**Settings > Routines** has the list. You can write one yourself there, or turn the suggestions off.
 
 ### Make it yours
 

@@ -23,7 +23,7 @@ pub fn choice(
 }
 /// A switch of macOS. The row it is in takes the click and has the name.
 #[derive(IntoElement)]
-struct Switch(bool);
+pub struct Switch(pub bool);
 impl RenderOnce for Switch {
     fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
         let t = theme::look();
@@ -97,6 +97,11 @@ impl Form {
             self.line(label, control).into_any_element(),
             None,
         ));
+        self
+    }
+    /// A row that looks like nothing else here.
+    pub fn item(mut self, item: impl IntoElement) -> Self {
+        self.rows.push(Part::Row(item.into_any_element(), None));
         self
     }
     pub fn toggle(

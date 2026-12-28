@@ -57,6 +57,7 @@ pub mod timing;
 mod trackpad;
 pub mod watch;
 mod words;
+pub mod writers;
 pub use kinds::*;
 pub use pictures::*;
 pub use popup::*;

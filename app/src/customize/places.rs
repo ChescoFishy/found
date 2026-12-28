@@ -220,6 +220,7 @@ impl Browser {
                     let moves = load::Moves::new(&found.moved, vec![]);
                     app.settings.moved(&moves);
                     cx.global_mut::<jobs::Jobs>().follow(&moves);
+                    routines::moved(&moves, cx);
                 }
                 if app.settings.known != found.known || !found.moved.is_empty() {
                     app.settings.known = found.known;

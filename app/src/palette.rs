@@ -163,6 +163,7 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("About Found", "info.circle"),
     ("Check for Updates", "arrow.down.circle"),
     ("Settings", "gearshape"),
+    ("Routines", "wand.and.stars"),
     ("Hide Found", "eye.slash"),
     ("Hide Others", "eye.slash"),
     ("Show All", "macwindow.on.rectangle"),
@@ -241,6 +242,11 @@ const NAMES: &[(&str, &[&str], &[&str])] = &[
         "Settings…",
         &["Preferences", "Options"],
         &["Preferencias", "Opciones"],
+    ),
+    (
+        "Routines…",
+        &["Rules", "Automation", "Move Files Automatically"],
+        &["Reglas", "Automatización", "Mover archivos solos"],
     ),
     (
         "Move to Trash",

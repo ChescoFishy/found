@@ -190,6 +190,7 @@ impl Browser {
         let version = self.edit.version;
         let text = self.input.read(cx).content.to_string();
         match self.panel {
+            _ if self.routine_sheet_open() => self.routine_changed(cx),
             "Go to Folder" => {
                 self.edit.missing = false;
                 self.edit.gone = None;
@@ -515,6 +516,7 @@ impl Browser {
         };
         let dialog = match self.panel {
             _ if self.theme_prompt_open() => self.theme_dialog(cx),
+            _ if self.routine_sheet_open() => self.routine_sheet(cx),
             "Command Palette" => self.palette(w, cx),
             "Confirm" => self.question(cx),
             "Error" => self

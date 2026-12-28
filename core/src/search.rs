@@ -52,7 +52,7 @@ impl FileKind {
         }
     }
 
-    fn matches(self, is_dir: bool, name_str: &str, ext_lower: &str) -> bool {
+    pub fn matches(self, is_dir: bool, name_str: &str, ext_lower: &str) -> bool {
         if self == FileKind::Folder {
             return is_dir && !name::is_package_name(name_str);
         }
