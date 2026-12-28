@@ -918,8 +918,8 @@ fn files_with_holes_have_them_again() {
     f.write("disk/plain", b"plain");
     let image = f.0.join("disk/image");
     let mut file = fs::File::create(&image).unwrap();
-    file.set_len(3 << 20).unwrap();
-    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(1 << 20)).unwrap();
+    file.set_len(64 << 20).unwrap();
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(32 << 20)).unwrap();
     file.write_all(&b"here".repeat(4096)).unwrap();
     drop(file);
     let empty = fs::File::create(f.0.join("disk/only a hole")).unwrap();
@@ -935,12 +935,17 @@ fn files_with_holes_have_them_again() {
     inside.sort();
     assert_eq!(inside, ["image", "only a hole", "plain"]);
     let size = |name: &str| entry(&archive.join(name)).unwrap().size;
-    assert_eq!(size("disk/image"), Some(3 << 20));
+    assert_eq!(size("disk/image"), Some(64 << 20));
     assert!(unpack(&archive, &f.out()).errors.is_empty());
     for name in ["image", "only a hole", "plain"] {
         let [was, is] = [&f.0, &f.out()].map(|at| fs::read(at.join("disk").join(name)).unwrap());
         assert!(was == is, "{name}")
     }
+    // They take no more room than before. The disk of a Mac only does that for
+    // files as large as this one.
+    use std::os::unix::fs::MetadataExt;
+    let taken = |name: &str| fs::metadata(f.out().join(name)).unwrap().blocks() * 512;
+    assert!(taken("disk/image") < 1 << 20 && taken("disk/only a hole") < 1 << 18);
 
     // Lists of parts that make no sense, or more of them than there is.
     let sparse = |list: &str, size: &str, name: &str| {

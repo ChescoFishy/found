@@ -181,6 +181,10 @@ impl Browser {
                 if p.next().as_ref() != Some(&path) {
                     return None;
                 }
+                if rows.as_ref().is_err_and(archive::is_stopped) {
+                    // It is being read again, and that says what is in it.
+                    return None;
+                }
                 let scroll = p.after.take().map(|l| l.scroll).unwrap_or_default();
                 p.after = Some(Level {
                     error: rows.as_ref().err().map(archive::error_code),

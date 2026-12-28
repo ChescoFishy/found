@@ -94,6 +94,10 @@ impl From<Trouble> for io::Error {
 fn trouble(e: &io::Error) -> Option<Trouble> {
     e.get_ref()?.downcast_ref().copied()
 }
+/// Whoever wanted to know has gone away.
+pub fn is_stopped(e: &io::Error) -> bool {
+    trouble(e) == Some(Trouble::Stopped)
+}
 /// Like the engine's own, but it knows what can be wrong with an archive.
 pub fn error_code(e: &io::Error) -> i32 {
     trouble(e).map_or_else(|| job::error_code(e), Trouble::code)

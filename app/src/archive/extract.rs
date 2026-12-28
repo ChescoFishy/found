@@ -20,7 +20,7 @@ use std::{
     collections::HashMap,
     ffi::CString,
     fs::{self, File, Permissions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     os::{
         fd::AsRawFd,
         unix::{
@@ -42,6 +42,9 @@ const NESTED: u64 = 2 << 30;
 const SPARE: u64 = 64 << 20;
 /// Every file takes at least this much, however small it is.
 const BLOCK: u64 = 4096;
+/// Nothing at all, to know it by. It is left out of what is written, so that a
+/// few bytes that stand for gigabytes of it don't fill the disk.
+static HOLE: [u8; 128 << 10] = [0; 128 << 10];
 
 fn gone() -> io::Error {
     io::Error::from_raw_os_error(libc::ENOENT)
@@ -318,7 +321,8 @@ impl<'a> Taking<'a> {
             }
             Err(e) => return Err(e),
         };
-        let mut space = vec![0; 128 << 10];
+        let mut space = vec![0; HOLE.len()];
+        let mut long = 0;
         let mut left = node.size;
         let failed = loop {
             if self.is_over() {
@@ -326,9 +330,16 @@ impl<'a> Taking<'a> {
             }
             match from.read(&mut space) {
                 Ok(0) if left > 0 => break Some(Trouble::Broken.into()),
-                Ok(0) => break None,
+                // Its last part can be a hole, which only the length tells.
+                Ok(0) => break file.set_len(long).err(),
                 Ok(n) => {
-                    if let Err(e) = file.write_all(&space[..n]) {
+                    let done = if space[..n] == HOLE {
+                        file.seek(SeekFrom::Current(n as i64)).map(drop)
+                    } else {
+                        file.write_all(&space[..n])
+                    };
+                    long += n as u64;
+                    if let Err(e) = done {
                         let _ = fs::remove_file(&path);
                         return Err(e);
                     }
