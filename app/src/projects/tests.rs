@@ -458,17 +458,42 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
         let open = open.iter().map(|p| p.to_path_buf()).collect();
         index.entries(query, &open, None, &stop)
     };
-    // A project is one row, with its worktrees below it once it is open.
+    // A project is one row, with all of its places below it once it is open.
     let paths = |rows: &[Entry]| rows.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
     assert_eq!(paths(&list(&index, "", &[])), [root.clone()]);
     let rows = list(&index, "", &[&root]);
-    assert_eq!(paths(&rows), [root.clone(), linked.clone()]);
-    let main = index.project_row(&root).unwrap();
-    assert!(!main.linked && main.worktrees == 1);
-    let row = index.project_row(&linked).unwrap();
-    assert!(row.linked && row.nested(&rows[..1], &index) && !row.nested(&[], &index));
-    let title = |nested| index.project_title(&linked, nested, false).unwrap();
-    assert_eq!([title(true), title(false)], ["linked tree", "Library  /  linked tree"]);
+    assert_eq!(paths(&rows), [root.clone(), root.clone(), linked.clone()]);
+    let parts = |rows: &[Entry]| {
+        let part = |j| index.row_of(rows, j).unwrap();
+        (0..rows.len()).map(|j| (part(j).part, part(j).nested(&rows[..j], &index))).collect::<Vec<_>>()
+    };
+    assert_eq!(parts(&rows), [(Part::Title, false), (Part::Place, true), (Part::Place, true)]);
+    // One that was looked for has no title above it.
+    assert_eq!(parts(&rows[2..]), [(Part::Place, false)]);
+    assert_eq!(index.row_of(&rows, 0).unwrap().worktrees, 1);
+    let title = |path, nested| index.project_title(path, nested, false).unwrap();
+    assert_eq!([title(&linked, true), title(&linked, false)], ["linked tree", "Library  /  linked tree"]);
+    assert_eq!([title(&root, true), title(&root, false)], [name(&root), "Library".into()]);
+    // The size of a project is that of all its places, each measured once.
+    std::fs::write(root.join("large"), vec![7; 300_000]).unwrap();
+    std::fs::write(linked.join("large"), vec![7; 200_000]).unwrap();
+    assert_eq!(index.unmeasured(&rows), index.unmeasured(&rows[..1]));
+    let mut places = vec![root.clone(), linked.clone()];
+    places.sort();
+    assert_eq!(index.unmeasured(&rows), places);
+    let measure = |root: &Path| {
+        let job = found_core::size::start(vec![root.to_owned()]);
+        while !job.0.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(2))
+        }
+    };
+    measure(&linked);
+    let half = &index.measured(&rows)[0];
+    assert!(half.size_estimated && half.size.unwrap() >= 200_000);
+    measure(&root);
+    let all = index.measured(&rows);
+    assert!(!all[0].size_estimated && index.unmeasured(&rows).is_empty());
+    assert_eq!(all[0].size.unwrap(), all[1].size.unwrap() + all[2].size.unwrap());
     let entries = list(&index, "LIBRARY tools feature", &[]);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].path, linked);

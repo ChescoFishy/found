@@ -2,7 +2,7 @@
 //! the last one it asked for; its ticket says which that is.
 use super::*;
 use platform::watch::Watch;
-use projects::changed::Changed;
+use projects::{changed::Changed, is_first_place};
 use settings::{FolderSizes, Options};
 use std::time::{Duration, Instant};
 
@@ -191,7 +191,15 @@ impl Pane {
     /// Show other rows and keep to the same files: selection, cursor and the
     /// other end of a range stay with their paths.
     pub fn show(&mut self, rows: Arc<Vec<Entry>>, index: &Index, cx: &mut Cx) {
-        let place = |i: usize| index.get(&self.rows.get(i)?.path).copied();
+        // Of two rows for one folder, the index knows the last.
+        let title = |j: usize| j - usize::from(self.find.projects && is_first_place(&rows, j));
+        let place = |i: usize| {
+            let j = index.get(&self.rows.get(i)?.path).copied()?;
+            Some(match self.find.projects && is_first_place(&self.rows, i) {
+                true => j,
+                false => title(j),
+            })
+        };
         let was = self.cursor.or(self.gap).filter(|_| !self.rows.is_empty());
         self.gap = was.map(|i| after(&self.rows, i, index));
         self.cursor = self.cursor.and_then(place);
@@ -205,7 +213,7 @@ impl Pane {
                 .iter()
                 .filter_map(|p| index.get(p))
                 .min()
-                .copied();
+                .map(|j| title(*j));
         }
         self.anchor = self.anchor.or(self.cursor);
         self.gap = self.gap.filter(|_| self.cursor.is_none());
@@ -487,6 +495,12 @@ impl Browser {
         })
         .detach();
         cx.notify();
+    }
+    /// A project in several places, which are below it when it is open.
+    pub fn is_heading(&self, i: usize, j: usize) -> bool {
+        let p = &self.panes[i];
+        let row = p.find.projects.then(|| self.projects.index.row_of(&p.rows, j));
+        row.flatten().is_some_and(|row| row.part == projects::Part::Title)
     }
     /// Open or close a folder in the list. Closing also closes those inside.
     pub fn expand(&mut self, i: usize, j: usize, cx: &mut Cx) {

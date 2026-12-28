@@ -114,8 +114,11 @@ pub(super) fn activity(last: Option<u64>) -> String {
 /// after the project, and the one around it is what tells them apart.
 pub(super) fn worktree_name(repo: &Repo, root: &Path) -> String {
     let own = name(root);
+    let main = repo.checkouts().next().is_some_and(|m| m.root == root);
     match root.parent().map(name) {
-        Some(around) if own == name(repo.root()) && !around.is_empty() => around,
+        Some(around) if !main && own == name(repo.root()) && !around.is_empty() => {
+            around
+        }
         _ => own,
     }
 }
@@ -162,10 +165,21 @@ pub(super) fn told(tree: &Tree) -> Vec<String> {
     }
     all
 }
+/// What a row of the list is about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    /// A project in one place, which is all there is to say about it.
+    Alone,
+    /// A project in several, all of them together. It has no branch.
+    Title,
+    /// One of the places, the first one included.
+    Place,
+}
 pub struct ProjectRow {
     /// The folder that stands for the project.
     pub main: PathBuf,
     pub linked: bool,
+    pub part: Part,
     pub icon: Option<PathBuf>,
     /// Besides the main one.
     pub worktrees: usize,
@@ -174,13 +188,72 @@ impl ProjectRow {
     /// Whether it is shown below its project, given the rows before it.
     pub fn nested(&self, before: &[Entry], index: &Index) -> bool {
         let is_main = |e: &&Entry| index.project_row(&e.path).is_none_or(|row| !row.linked);
-        self.linked
+        self.part == Part::Place
             && before
                 .iter()
                 .rev()
                 .find(is_main)
                 .is_some_and(|e| e.path == self.main)
     }
+}
+/// Whether this row is a place of the project in the one before it.
+pub fn is_first_place(rows: &[Entry], j: usize) -> bool {
+    j > 0 && rows[j].path == rows[j - 1].path
+}
+/// Of several checkouts together. Those that are in another one count once,
+/// and as long as some are not known it is at least this much.
+fn size_of(places: &[&Tree]) -> (Option<u64>, bool) {
+    let inside = |t: &Tree| {
+        let mut others = places.iter().filter(|o| o.root != t.root);
+        others.any(|o| t.root.starts_with(&o.root))
+    };
+    let (mut size, mut estimated) = (None, false);
+    for tree in places.iter().filter(|t| !inside(t)) {
+        match found_core::size::cached_info(&tree.root) {
+            Some(m) => {
+                size = Some(size.unwrap_or(0) + m.bytes);
+                estimated |= m.estimated
+            }
+            None => estimated = true,
+        }
+    }
+    (size, estimated && size.is_some())
+}
+/// What is to be done in some checkouts together.
+#[derive(Default)]
+struct Sum {
+    files: usize,
+    added: usize,
+    removed: usize,
+    ahead: usize,
+    behind: usize,
+}
+impl Sum {
+    fn of<'a>(trees: impl Iterator<Item = &'a Tree>) -> Self {
+        trees.fold(Self::default(), |sum, tree| Self {
+            files: sum.files + tree.changes.len(),
+            added: sum.added + tree.added,
+            removed: sum.removed + tree.removed,
+            ahead: sum.ahead + tree.ahead,
+            behind: sum.behind + tree.behind,
+        })
+    }
+    fn is_empty(&self) -> bool {
+        self.files + self.ahead + self.behind == 0
+    }
+}
+/// A line for each checkout with what there is to do in it.
+fn state_of_all(repo: &Repo) -> Vec<String> {
+    let line = |tree: &Tree| {
+        let all = told(tree);
+        let state = if all.is_empty() {
+            tr("Clean")
+        } else {
+            all.join(", ")
+        };
+        format!("{}  •  {state}", worktree_name(repo, &tree.root))
+    };
+    repo.checkouts().map(line).collect()
 }
 pub(super) const WORKTREES: &str = "square.stack.3d.up";
 
@@ -209,10 +282,16 @@ impl Index {
             let fits = |tree: &Tree| matches_filter_words(&self.prefs, repo, tree, &words);
             let read = |tree: &Tree| Entry::read(tree.root.clone());
             if fits(main) {
-                rows.extend(read(main));
-                if open.contains(&main.root) {
-                    inside.insert(main.root.clone(), trees.filter_map(read).collect());
+                let Some(mut row) = read(main) else { continue };
+                let places: Vec<_> = repo.checkouts().collect();
+                if places.len() > 1 {
+                    if open.contains(&main.root) {
+                        let all = places.iter().filter_map(|t| read(t)).collect();
+                        inside.insert(main.root.clone(), all);
+                    }
+                    (row.size, row.size_estimated) = size_of(&places)
                 }
+                rows.push(row)
             } else {
                 rows.extend(trees.filter(|t| fits(t)).filter_map(read))
             }
@@ -236,6 +315,11 @@ impl Index {
         Some(ProjectRow {
             main: main.root.clone(),
             linked,
+            part: match repo.checkouts().count() {
+                _ if linked => Part::Place,
+                1 => Part::Alone,
+                _ => Part::Title,
+            },
             icon: repo.icon.clone().filter(|_| !linked),
             worktrees: if linked {
                 0
@@ -244,23 +328,63 @@ impl Index {
             },
         })
     }
+    /// The same for one of the rows. Below the title of a project that is open
+    /// is its first place, which is the same folder.
+    pub fn row_of(&self, rows: &[Entry], j: usize) -> Option<ProjectRow> {
+        let mut row = self.project_row(&rows.get(j)?.path)?;
+        if is_first_place(rows, j) {
+            row.part = Part::Place;
+            row.icon = None;
+            row.worktrees = 0
+        }
+        Some(row)
+    }
+    /// The places of these projects that were not measured yet.
+    pub fn unmeasured(&self, rows: &[Entry]) -> Vec<PathBuf> {
+        let known = |root: &Path| found_core::size::cached_info(root).is_some();
+        let mut all: Vec<_> = rows
+            .iter()
+            .filter_map(|e| Some((e, self.at(&e.path)?)))
+            .flat_map(|(e, (repo, tree))| {
+                let main = repo.checkouts().next().is_some_and(|m| m.root == tree.root);
+                let own = move |t: &&Tree| main || t.root == e.path;
+                repo.checkouts().filter(own).map(|t| t.root.clone())
+            })
+            .filter(|root| !known(root))
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+    /// The same rows with the sizes that are known by now.
+    pub fn measured(&self, rows: &[Entry]) -> Vec<Entry> {
+        let mut rows = rows.to_vec();
+        for j in 0..rows.len() {
+            let title = !is_first_place(&rows, j);
+            let Some((repo, tree)) = self.at(&rows[j].path) else {
+                continue;
+            };
+            let main = repo.checkouts().next().is_some_and(|m| m.root == tree.root);
+            let places: Vec<_> = match title && main {
+                true => repo.checkouts().collect(),
+                false => vec![tree],
+            };
+            (rows[j].size, rows[j].size_estimated) = size_of(&places)
+        }
+        rows
+    }
     /// The project alone, a worktree under its project, or one by itself.
     pub fn project_title(&self, path: &Path, nested: bool, include_branch: bool) -> Option<String> {
         let (repo, tree) = self.at(path)?;
         let mut title = self.prefs.title(repo);
-        if repo
-            .checkouts()
-            .next()
-            .is_some_and(|main| main.root != tree.root)
-        {
-            let own = worktree_name(repo, &tree.root);
-            title = if nested {
-                own
-            } else {
-                format!("{title}  /  {own}")
-            }
+        let main = repo.checkouts().next().is_some_and(|m| m.root == tree.root);
+        if nested {
+            title = worktree_name(repo, &tree.root)
+        } else if !main {
+            title = format!("{title}  /  {}", worktree_name(repo, &tree.root))
         }
-        Some(if include_branch {
+        let together = main && !nested && repo.checkouts().count() > 1;
+        Some(if include_branch && !together {
             format!("{title}  /  {}", tree.branch)
         } else {
             title
@@ -387,8 +511,9 @@ impl Browser {
         ink: Rgba,
         cx: &mut Cx,
     ) -> Div {
-        if row.linked {
-            return symbol(WORKTREES, side * 0.66, ink).size(px(side));
+        if row.part == Part::Place {
+            let sign = if row.linked { WORKTREES } else { "folder" };
+            return symbol(sign, side * 0.66, ink).size(px(side));
         }
         let icon = row
             .icon
@@ -413,19 +538,9 @@ impl Browser {
             return None;
         }
         // Closed, it still says that something in them is not finished.
-        let mut news = false;
+        let news = !Sum::of(repo.checkouts().skip(1)).is_empty();
         let mut lines = vec![counted(n, "1 worktree", "%d worktrees")];
-        for tree in repo.checkouts().skip(1) {
-            let all = told(tree);
-            news |= !all.is_empty();
-            let name = worktree_name(repo, &tree.root);
-            let state = if all.is_empty() {
-                tr("Clean")
-            } else {
-                all.join(", ")
-            };
-            lines.push(format!("{name}  •  {state}"))
-        }
+        lines.extend(state_of_all(repo));
         let ink = if news && !open && ink == t.soft {
             t.accent_text
         } else {
@@ -459,11 +574,14 @@ impl Browser {
         )
     }
     /// The branch of a checkout and, for a project, how many there are.
-    pub fn branch_cell(&self, path: &Path, ends: bool, ink: Rgba) -> AnyElement {
+    pub fn branch_cell(&self, path: &Path, part: Part, ends: bool, ink: Rgba) -> AnyElement {
         let Some((repo, tree)) = self.projects.index.at(path) else {
             return div().into_any_element();
         };
-        let main = repo.checkouts().next().is_some_and(|m| m.root == tree.root);
+        let branch = match part {
+            Part::Title => String::new(),
+            _ => tree.branch.clone(),
+        };
         let n = repo.branches.len();
         row()
             .gap(px(6.))
@@ -473,9 +591,9 @@ impl Browser {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(tree.branch.clone()),
+                    .child(branch),
             )
-            .when(main && n > 0, |d| {
+            .when(part != Part::Place && n > 0, |d| {
                 d.child(
                     row()
                         .id("branches")
@@ -493,16 +611,20 @@ impl Browser {
     pub fn changes_cell(
         &self,
         path: &Path,
+        part: Part,
         width: f32,
         ends: bool,
         chosen: Option<Rgba>,
     ) -> AnyElement {
         let t = look();
-        let Some((_, tree)) = self.projects.index.at(path) else {
+        let Some((repo, tree)) = self.projects.index.at(path) else {
             return div().into_any_element();
         };
-        let lines = told(tree);
-        if lines.is_empty() {
+        let (sum, lines) = match part {
+            Part::Title => (Sum::of(repo.checkouts()), state_of_all(repo)),
+            _ => (Sum::of([tree].into_iter()), told(tree)),
+        };
+        if sum.is_empty() {
             return div().child(tr("Clean")).into_any_element();
         }
         let part = |text: String, color: Rgba| {
@@ -511,7 +633,7 @@ impl Browser {
                 .text_color(chosen.unwrap_or(color))
                 .child(text)
         };
-        let files = tree.changes.len();
+        let files = sum.files;
         row()
             .id("changes")
             .when(ends, |d| d.justify_end())
@@ -529,17 +651,17 @@ impl Browser {
                         .child(part(brief(files), t.ink)),
                 )
             })
-            .when(width >= 150. && tree.added > 0, |d| {
-                d.child(part(format!("+{}", brief(tree.added)), t.accent_text))
+            .when(width >= 150. && sum.added > 0, |d| {
+                d.child(part(format!("+{}", brief(sum.added)), t.accent_text))
             })
-            .when(width >= 150. && tree.removed > 0, |d| {
-                d.child(part(format!("−{}", brief(tree.removed)), t.danger))
+            .when(width >= 150. && sum.removed > 0, |d| {
+                d.child(part(format!("−{}", brief(sum.removed)), t.danger))
             })
-            .when(tree.ahead > 0, |d| {
-                d.child(part(format!("↑{}", brief(tree.ahead)), t.ink))
+            .when(sum.ahead > 0, |d| {
+                d.child(part(format!("↑{}", brief(sum.ahead)), t.ink))
             })
-            .when(tree.behind > 0, |d| {
-                d.child(part(format!("↓{}", brief(tree.behind)), t.ink))
+            .when(sum.behind > 0, |d| {
+                d.child(part(format!("↓{}", brief(sum.behind)), t.ink))
             })
             .tooltip(tip(lines.join("\n")))
             .into_any_element()

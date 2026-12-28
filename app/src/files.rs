@@ -301,10 +301,10 @@ impl Browser {
         let p = &self.panes[i];
         let list = p.opts.mode == 1;
         let table = t.theme.chrome.table;
-        let chosen = p.is_chosen(n, &e.path);
+        let chosen = p.is_chosen(n, &e.path) && !p.is_other(j);
         let near = |j: Option<usize>| {
-            j.and_then(|j| rows.get(j))
-                .is_some_and(|e| p.is_chosen(n, &e.path))
+            j.and_then(|j| Some((j, rows.get(j)?)))
+                .is_some_and(|(j, e)| p.is_chosen(n, &e.path) && !p.is_other(j))
         };
         let joins = [near(j.checked_sub(1)), near(Some(j + 1))];
         let shade = match self.shade(i, chosen) {
@@ -323,7 +323,7 @@ impl Browser {
             _ => t.ink,
         };
         let cursor = self.is_cursor(i, n, j, chosen);
-        let project = p.find.projects.then(|| self.projects.index.project_row(&e.path));
+        let project = p.find.projects.then(|| self.projects.index.row_of(&rows, j));
         let project = project.flatten();
         let index = &self.projects.index;
         let depth = if project.as_ref().is_some_and(|row| row.nested(&rows[..j], index)) {
@@ -335,7 +335,8 @@ impl Browser {
         } else {
             0
         };
-        let open = p.expanded.contains(&e.path);
+        let part = project.as_ref().map_or(projects::Part::Alone, |row| row.part);
+        let open = p.expanded.contains(&e.path) && part != projects::Part::Place;
         let folder = e.is_folder();
         // An archive opens in its place too, and is still a file.
         let opens = match &project {
@@ -421,7 +422,7 @@ impl Browser {
                     let count = count.text_size(px(detail_size));
                     row().flex_1().flex_shrink_0().child(count)
                 }))
-                .when(project.as_ref().is_some_and(|row| !row.linked) && name_room > 310., |d| {
+                .when(project.is_some() && part != projects::Part::Place && name_room > 310., |d| {
                     d.children(self.projects.index.project_detail(&e.path).map(|detail| {
                         div()
                             .text_size(px(detail_size))
@@ -455,7 +456,11 @@ impl Browser {
             .gap(px(if table { 5. } else { 7. }))
             .pr(px(8.))
             .font_family(t.theme.family)
-            .font_weight(t.weight(folder))
+            // A project is the heading of what is in it.
+            .font_weight(match project {
+                Some(_) if part != projects::Part::Place => FontWeight::SEMIBOLD,
+                _ => t.weight(folder),
+            })
             .text_size(px(name_size))
             .child(icon.when(faint, |d| d.opacity(0.45)))
             .child(field);
@@ -466,6 +471,8 @@ impl Browser {
                 1 => platform::date(e.modified, self.settings.dates),
                 2 => platform::date(e.created, self.settings.dates),
                 3 if e.is_dir && !show_sizes && table => "--".into(),
+                // It is in several folders, so what is in one says little.
+                3 if part == projects::Part::Title && !show_sizes => "–".into(),
                 3 if e.is_dir && !show_sizes => {
                     items.map_or("–".into(), |n| counts::words(n).into())
                 }
@@ -479,10 +486,10 @@ impl Browser {
             };
             let ends = field == 3 || field == 6 || compact;
             let content = match field {
-                BRANCH => self.branch_cell(&e.path, ends, soft),
+                BRANCH => self.branch_cell(&e.path, part, ends, soft),
                 CHANGES => {
                     let chosen = (shade == Shade::Chosen).then_some(soft);
-                    self.changes_cell(&e.path, width, ends, chosen)
+                    self.changes_cell(&e.path, part, width, ends, chosen)
                 }
                 _ => text.into_any_element(),
             };
@@ -662,7 +669,10 @@ impl Browser {
                 let m = event.modifiers;
                 app.forced = false;
                 app.pressed = (event.click_count == 1).then(|| pressed.clone());
-                if event.click_count == 2 && !m.shift {
+                if event.click_count == 2 && !m.shift && app.is_heading(i, j) {
+                    // There is more than one place it could lead to.
+                    app.expand(i, j, cx)
+                } else if event.click_count == 2 && !m.shift {
                     app.current().pick();
                     app.open(m.platform, cx)
                 } else if !chosen || !active || m.platform || m.shift {

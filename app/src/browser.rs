@@ -269,8 +269,23 @@ impl Pane {
         };
         let (before, after) = self.rows.split_at(from.min(self.rows.len()));
         let rows = after.iter().chain(before);
+        // A project that is open has two rows for one folder.
+        let mut last = None;
         rows.filter(|e| self.selected.contains(&e.path))
+            .filter(move |e| {
+                !self.find.projects || last.replace(&e.path) != Some(&e.path)
+            })
             .take(self.selected.len())
+    }
+    /// Whether the cursor is on the other row for the same folder: the title of
+    /// a project, or its first place.
+    pub fn is_other(&self, j: usize) -> bool {
+        let Some(at) = self.cursor.filter(|_| self.find.projects && self.selected.len() == 1) else {
+            return false;
+        };
+        at.abs_diff(j) == 1
+            && at.max(j) < self.rows.len()
+            && projects::is_first_place(&self.rows, at.max(j))
     }
     pub fn paths(&self) -> Vec<PathBuf> {
         self.chosen().map(|e| e.path.clone()).collect()
@@ -587,12 +602,13 @@ impl Browser {
             "right" | "left" if p.opts.mode == 1 => {
                 let Some(j) = p.cursor else { return };
                 let Some(e) = p.rows.get(j) else { return };
-                if p.expanded.contains(&e.path) == (key == "left") {
+                let first = p.find.projects && projects::is_first_place(&p.rows, j);
+                if !first && p.expanded.contains(&e.path) == (key == "left") {
                     return self.expand(self.active, j, cx);
                 }
                 // From inside a folder that is open, out to the folder.
                 let project = p.find.projects.then(|| self.projects.index.project_row(&e.path));
-                let project = project.flatten().filter(|row| row.linked);
+                let project = project.flatten().filter(|row| first || row.linked);
                 let above = match &project {
                     Some(row) => Some(row.main.as_path()),
                     None => e.path.parent(),

@@ -546,6 +546,12 @@ impl Browser {
                     p.loading = !done;
                     p.show(rows, &index, cx);
                     p.find.fresh = true;
+                    if done && p.find.projects {
+                        app.measure_projects(ticket, cx)
+                    }
+                    let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) else {
+                        return false;
+                    };
                     // What was chosen or opened meanwhile is not changed.
                     let free = p.cursor.is_none() && p.selected.is_empty();
                     if done
@@ -576,6 +582,58 @@ impl Browser {
             }
         }));
         cx.notify();
+    }
+    /// Add up what is in the projects, as in a folder with sizes.
+    fn measure_projects(&mut self, ticket: u64, cx: &mut Cx) {
+        let projects = self.projects.index.clone();
+        let Some(p) = self.panes.iter_mut().find(|p| p.ticket == ticket) else {
+            return;
+        };
+        let dirs = match p.sizes {
+            settings::FolderSizes::Off => vec![],
+            _ => projects.unmeasured(&p.rows),
+        };
+        if dirs.is_empty() {
+            return;
+        }
+        let quick = p.sizes == settings::FolderSizes::Estimated;
+        p.size_task = Some(cx.spawn(async move |this, cx| {
+            let job = if quick {
+                found_core::size::start_estimated(dirs)
+            } else {
+                found_core::size::start(dirs)
+            };
+            let (notifier, news) = operations::notifier();
+            job.set_notifier(notifier);
+            let mut any = false;
+            while news.recv().await.is_ok() {
+                let done = job.0.is_finished();
+                let current = this.update(cx, |app, cx| {
+                    let i = app.panes.iter().position(|p| p.ticket == ticket)?;
+                    let p = &mut app.panes[i];
+                    let rows = projects.measured(&p.rows);
+                    let same = |(a, b): (&Entry, &Entry)| a.size == b.size;
+                    if !rows.iter().zip(p.rows.iter()).all(same) {
+                        any = true;
+                        let index = load::index(&rows);
+                        p.show(Arc::new(rows), &index, cx);
+                        cx.notify()
+                    }
+                    Some((i, p.find.sorted && p.opts.order().by == SortBy::Size))
+                });
+                let Ok(Some((i, by_size))) = current else {
+                    return;
+                };
+                if done {
+                    // Once more in their order, now that all are known.
+                    if any && by_size {
+                        this.update(cx, |app, cx| app.refresh_search(i, cx)).ok();
+                    }
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_millis(150)).await
+            }
+        }));
     }
     /// Another view or order of a folder whose rows are all here.
     pub fn rearrange(&mut self, i: usize, options: settings::Options, cx: &mut Cx) {

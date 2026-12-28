@@ -222,14 +222,15 @@ task "projects open in the pane and remember the filter" Documents --git wait:15
     run:Projects wait:350 'expect:of 5' 'expect:panel "Find"' type:feature wait:400 'expect:of 1' \
     key:enter wait:350 'expect:* "Projects/orbit"' key:cmd-[ wait:350 'expect:query "feature"' \
     key:cmd-[ wait:300 'expect:* "Documents" of 10' 'expect:query ""'
-task "a project opens to its worktrees and closes again" Documents --git wait:1500 \
-    run:Projects wait:350 click:318,250 wait:350 'expect:of 7' click:318,250 wait:350 'expect:of 5' \
-    click:330,278 key:up key:right wait:350 'expect:of 7' key:down key:down 'expect:cursor "fix-gravity"' \
-    key:left 'expect:cursor "orbit"' key:left wait:350 'expect:of 5'
+task "a project opens to its places and closes again" Documents --git wait:1500 \
+    run:Projects wait:350 click:318,250 wait:350 'expect:of 8' click:318,250 wait:350 'expect:of 5' \
+    click:350,250 key:right wait:350 'expect:of 8' key:down key:down key:down 'expect:cursor "fix-gravity"' \
+    key:left 'expect:cursor "orbit"' key:down key:left key:left wait:350 'expect:of 5' \
+    double:350,250 wait:350 'expect:of 8' 'expect:"Documents"' double:350,250 wait:350 'expect:of 5'
 task "projects stay open on the way back and a worktree is found alone" Documents --git wait:1500 \
-    run:Projects wait:350 click:318,250 wait:350 click:330,278 key:cmd-down wait:400 \
-    'expect:* "Worktrees/orbit/docs"' key:cmd-[ wait:400 'expect:of 7' key:cmd-f type:gravity wait:400 \
-    'expect:of 1'
+    run:Projects wait:350 click:318,250 wait:350 click:330,306 key:cmd-down wait:400 \
+    'expect:* "Worktrees/orbit/docs"' key:cmd-[ wait:400 'expect:of 8' click:330,278 key:cmd-down wait:400 \
+    'expect:* "Projects/orbit"' key:cmd-[ wait:400 key:cmd-f type:gravity wait:400 'expect:of 1'
 map=(--git --size 1240x760 wait:2500 run:Projects wait:400 select:lantern "run:Get Info" wait:900)
 task "the map of a project tells about what is clicked" Documents "${map[@]}" \
     'expect:map Both of 10 nodes 9 edges' click:890,340 wait:600 'expect:picked 6 +5 -0' \

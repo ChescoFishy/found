@@ -7,6 +7,7 @@ mod icon;
 pub mod map;
 mod ui;
 pub mod changed;
+pub use ui::{Part, is_first_place};
 use super::*;
 use git::{Repo, Tree};
 use serde::{Deserialize, Serialize};
