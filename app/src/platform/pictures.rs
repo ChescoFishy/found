@@ -203,8 +203,18 @@ fn lettered(path: &Path, side: f32, svg: &SvgRenderer) -> Option<Picture> {
         return None;
     }
     let text = std::fs::read_to_string(path).ok()?;
-    let elsewhere = ["<image", "<feImage", "<!ENTITY", "<use", ":image", "url(\"", "url('"];
-    if !text.contains("<text") || elsewhere.iter().any(|part| text.contains(part)) {
+    if ["<!ENTITY", "url(\"", "url('"].iter().any(|part| text.contains(part)) {
+        return None;
+    }
+    // By their real names, as a tag can have any prefix. What draws it would
+    // open the files that these name.
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let parts = roxmltree::Document::parse_with_options(&text, options).ok()?;
+    let has = |names: &[&str]| parts.descendants().any(|n| names.contains(&n.tag_name().name()));
+    if !has(&["text"]) || has(&["image", "feImage", "use"]) {
         return None;
     }
     let drawing = svg.parse_svg(text.as_bytes()).ok()?;
@@ -294,8 +304,14 @@ fn huge_pictures_are_no_icons() {
     let inked = rows.filter(|(_, row)| row.chunks(4).any(|p| p[3] > 100)).map(|(n, _)| n);
     let inked: Vec<_> = inked.collect();
     assert!((14..=18).contains(&((inked[0] + inked[inked.len() - 1]) / 2)));
-    std::fs::write(&named, text("<image href=\"/tmp/a.png\"/>")).unwrap();
-    assert!(lettered(&named, 16., &svg).is_none());
+    let space = "xmlns:s=\"http://www.w3.org/2000/svg\" href=\"/tmp/a.png\"";
+    for part in ["image", "feImage", "use", "s:image", "s:feImage", "s:use"] {
+        let inside = format!("<filter id=\"f\"><{part} {space}/></filter>");
+        for more in [format!("<{part} {space}/>"), inside] {
+            std::fs::write(&named, text(&more)).unwrap();
+            assert!(lettered(&named, 16., &svg).is_none(), "{more}");
+        }
+    }
     std::fs::remove_file(icon).unwrap();
     std::fs::remove_file(named).unwrap();
 }
