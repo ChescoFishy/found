@@ -6,7 +6,7 @@
 
 **A native file manager for macOS that does what Finder does, plus the things you kept wishing it did.**
 
-[**Download for Mac**](https://found-web-two.vercel.app/download)&emsp;[Try it in your browser](https://found-web-two.vercel.app)&emsp;[Buy me a coffee](https://buymeacoffee.com/chescofishy)
+[**Download for Mac**](https://found-explorer.vercel.app/download)&emsp;[Try it in your browser](https://found-explorer.vercel.app)&emsp;[Buy me a coffee](https://buymeacoffee.com/chescofishy)
 
 Apple silicon, macOS 14 or later. Windows comes next.
 
@@ -50,7 +50,7 @@ Pick a theme in **Settings > Themes**. **Adjust** changes its accent, tabs and r
 
 ## Install
 
-1. [Download Found](https://found-web-two.vercel.app/download) and open the disk image.
+1. [Download Found](https://found-explorer.vercel.app/download) and open the disk image.
 2. Drag Found to Applications.
 3. Open it once. macOS stops it, because Found is not notarized by Apple yet. Close the warning.
 4. Go to **System Settings > Privacy & Security** and click **Open Anyway** next to Found.
