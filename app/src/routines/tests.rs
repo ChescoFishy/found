@@ -543,7 +543,7 @@ fn what_is_kept_is_little_and_reads_back() {
             moved: vec![(path.clone(), format!("/out/{n}.pdf").into())],
             ..Default::default()
         };
-        all.saved.did(&Errand(vec![(1, path)]), &out)
+        all.saved.did(&Errand(vec![(1, path)]), &out);
     }
     let done = &all.saved.list[0].done;
     assert_eq!((done.len(), &*done[0].name), (DEEDS, "29.pdf"));
@@ -557,4 +557,51 @@ fn what_is_kept_is_little_and_reads_back() {
         serde_json::from_str::<Saved>("{}").unwrap(),
         Saved::default()
     );
+}
+#[::core::prelude::v1::test]
+fn renamed_known_file_stays_and_partial_sidecars_work_with_indexed_known() {
+    let f = Folder::new("known-index");
+    let (from, to) = (f.dir("in"), f.dir("out"));
+    f.file("in/original.pdf", "kept");
+    let mut b = Bench::new(&[("*.pdf", &from, &to)]);
+    // Renaming a known file keeps its inode, so it still stays.
+    std::fs::rename(from.join("original.pdf"), from.join("renamed.pdf")).unwrap();
+    assert!(b.settle().is_empty());
+    assert_eq!(f.names("in"), ["renamed.pdf"]);
+    // A partial sidecar (even as a directory) holds back the matching file.
+    f.file("in/waiting.pdf", "data");
+    f.dir("in/waiting.pdf.PART");
+    assert!(b.settle().is_empty());
+    std::fs::remove_dir(from.join("waiting.pdf.PART")).unwrap();
+    assert_eq!(b.settle().len(), 1);
+    assert_eq!(f.names("out"), ["waiting.pdf"]);
+}
+#[::core::prelude::v1::test]
+fn complete_names_and_count_up_to_skip_incomplete_and_stop_early() {
+    let f = Folder::new("count-up-to");
+    let dir = f.dir("in");
+    f.file("in/doc-1.pdf", "a");
+    f.file("in/doc-2.pdf", "a");
+    f.file("in/doc-10.pdf", "a");
+    f.file("in/doc-empty.pdf", "");
+    f.file("in/doc-dl.pdf", "half");
+    f.file("in/doc-dl.pdf.crdownload", "half");
+    f.file("in/.doc-hidden.pdf", "hidden");
+    let sorted = arrivals::complete_names(&dir).unwrap();
+    assert_eq!(sorted, ["doc-1.pdf", "doc-2.pdf", "doc-10.pdf"]);
+    let pat = Pattern::new("doc-*.pdf");
+    assert_eq!(arrivals::count_up_to(&sorted, &pat, 1), 2);
+    assert_eq!(arrivals::count_up_to(&sorted, &pat, 5), 3);
+}
+#[::core::prelude::v1::test]
+fn saved_mutators_report_whether_anything_changed() {
+    let mut all = Routines::default();
+    all.add("*.pdf".into(), "/a/in".into(), "/a/out".into());
+    let unrelated = Moves::new(&vec![("/z/one".into(), "/z/two".into())], vec![]);
+    assert!(!all.saved.moved(&unrelated));
+    let related = Moves::new(&vec![("/a".into(), "/b".into())], vec![]);
+    assert!(all.saved.moved(&related));
+    assert_eq!(all.saved.list[0].from, Path::new("/b/in"));
+    assert!(!all.saved.prune());
+    assert!(!all.saved.retrace(&vec![("/z/1".into(), "/z/2".into())], true));
 }

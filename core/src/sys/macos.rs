@@ -35,6 +35,7 @@ const DIR_MNTSTATUS_MNTPOINT: u32 = 0x0000_0001;
 const ATTR_FILE_LINKCOUNT: u32 = 0x0000_0001;
 const ATTR_FILE_DATALENGTH: u32 = 0x0000_0200;
 
+const VREG: u32 = 1;
 const VDIR: u32 = 2;
 const VLNK: u32 = 5;
 
@@ -212,6 +213,22 @@ fn timespec_to_millis(ts: Timespec) -> i64 {
 #[inline]
 fn timespec_to_nanos(ts: Timespec) -> i64 {
     ts.tv_sec.wrapping_mul(1_000_000_000).wrapping_add(ts.tv_nsec)
+}
+
+#[inline]
+fn timespec_to_system_time(ts: Timespec) -> Option<std::time::SystemTime> {
+    if ts.tv_nsec < 0 || ts.tv_nsec >= 1_000_000_000 {
+        return None;
+    }
+    if ts.tv_sec >= 0 {
+        UNIX_EPOCH.checked_add(std::time::Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+    } else if ts.tv_nsec == 0 {
+        UNIX_EPOCH.checked_sub(std::time::Duration::new(ts.tv_sec.unsigned_abs(), 0))
+    } else {
+        let secs = (ts.tv_sec + 1).unsigned_abs();
+        let nanos = (1_000_000_000 - ts.tv_nsec) as u32;
+        UNIX_EPOCH.checked_sub(std::time::Duration::new(secs, nanos))
+    }
 }
 
 pub fn system_time_to_millis(t: io::Result<std::time::SystemTime>) -> i64 {
@@ -571,6 +588,211 @@ fn scan_bulk_loop<const IS_SIZE: bool>(
             let hint = std::mem::take(&mut batch_hint);
             if !on_item(&bulk, hint) {
                 return Ok(());
+            }
+        }
+    }
+}
+
+/// Fast bulk directory scan yielding every entry's raw name, along with an
+/// exact [`super::Identity`] (nanosecond `modified`/`created`, `dev`/`ino`,
+/// `len`) for visible regular files. Non-file or hidden entries receive `None`
+/// so callers can still inspect all names (e.g. for partial-download sidecars).
+/// Falls back to `std::fs::read_dir` on volumes without `getattrlistbulk`.
+pub fn read_dir_identities(
+    dir: &Path,
+    mut on_entry: impl FnMut(&[u8], Option<super::Identity>),
+) -> io::Result<()> {
+    let c_dir = c_path(dir)?;
+    let raw_fd = unsafe { open(c_dir.as_ptr(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
+    if raw_fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = Fd(raw_fd);
+    let mut attr_list = AttrList {
+        bitmapcount: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: ATTR_CMN_RETURNED_ATTRS
+            | ATTR_CMN_ERROR
+            | ATTR_CMN_NAME
+            | ATTR_CMN_DEVID
+            | ATTR_CMN_OBJTYPE
+            | ATTR_CMN_CRTIME
+            | ATTR_CMN_MODTIME
+            | ATTR_CMN_FLAGS
+            | ATTR_CMN_FILEID,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: ATTR_FILE_DATALENGTH,
+        forkattr: 0,
+    };
+    let mut stack_buf = std::mem::MaybeUninit::<[u64; WALK_BUF_U64S]>::uninit();
+    let buf_ptr = stack_buf.as_mut_ptr() as *mut u8;
+    let buf_size = std::mem::size_of::<[u64; WALK_BUF_U64S]>();
+    let mut saw_any = false;
+    loop {
+        let count = unsafe {
+            getattrlistbulk(fd.0, &mut attr_list, buf_ptr as *mut c_void, buf_size, 0)
+        };
+        if count < 0 {
+            let err = io::Error::last_os_error();
+            if !saw_any
+                && matches!(err.raw_os_error(), Some(ENOTSUP | EINVAL | EOPNOTSUPP | ENOTTY))
+            {
+                drop(fd);
+                for item in std::fs::read_dir(dir)? {
+                    let item = item?;
+                    let name = item.file_name();
+                    let bytes = name.as_bytes();
+                    let id = item.path().symlink_metadata().ok().and_then(|meta| {
+                        let hidden =
+                            bytes.first() == Some(&b'.') || (meta.st_flags() & UF_HIDDEN != 0);
+                        (meta.is_file() && !hidden).then(|| super::Identity::of(&meta))
+                    });
+                    on_entry(bytes, id);
+                }
+                return Ok(());
+            }
+            return Err(err);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        saw_any = true;
+
+        let mut entry_off = 0usize;
+        for _ in 0..count {
+            if entry_off + 4 > buf_size {
+                break;
+            }
+            let entry_len =
+                unsafe { std::ptr::read_unaligned(buf_ptr.add(entry_off) as *const u32) } as usize;
+            if entry_len < 4 + std::mem::size_of::<AttributeSet>()
+                || entry_off + entry_len > buf_size
+            {
+                break;
+            }
+            let entry_end = entry_off + entry_len;
+            let mut cursor = entry_off + 4;
+            entry_off = entry_end;
+
+            let returned =
+                unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const AttributeSet) };
+            cursor += std::mem::size_of::<AttributeSet>();
+
+            if returned.commonattr & ATTR_CMN_ERROR != 0 {
+                let entry_err =
+                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) };
+                cursor += 4;
+                if entry_err != 0 {
+                    continue;
+                }
+            }
+
+            if returned.commonattr & ATTR_CMN_NAME == 0 {
+                continue;
+            }
+            let name_ref_off = cursor;
+            let name_ref =
+                unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const AttrReference) };
+            cursor += std::mem::size_of::<AttrReference>();
+
+            let name_start = name_ref_off.wrapping_add(name_ref.data_offset as isize as usize);
+            let name_end = name_start.saturating_add(name_ref.length as usize);
+            if name_start > entry_end || name_end > entry_end {
+                continue;
+            }
+            let raw_name = unsafe {
+                std::slice::from_raw_parts(buf_ptr.add(name_start), name_end - name_start)
+            };
+            let mut len = raw_name.len();
+            while len > 0 && raw_name[len - 1] == 0 {
+                len -= 1;
+            }
+            let name = &raw_name[..len];
+            if name.is_empty() || name == b"." || name == b".." {
+                continue;
+            }
+
+            let mut dev = None;
+            if returned.commonattr & ATTR_CMN_DEVID != 0 {
+                let raw_dev =
+                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const i32) };
+                cursor += 4;
+                dev = Some(raw_dev as u64);
+            }
+
+            let mut obj_type = None;
+            if returned.commonattr & ATTR_CMN_OBJTYPE != 0 {
+                obj_type =
+                    Some(unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) });
+                cursor += 4;
+            }
+
+            let mut created = None;
+            if returned.commonattr & ATTR_CMN_CRTIME != 0 {
+                let ts =
+                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
+                cursor += std::mem::size_of::<Timespec>();
+                created = timespec_to_system_time(ts);
+            }
+
+            let mut modified = None;
+            if returned.commonattr & ATTR_CMN_MODTIME != 0 {
+                let ts =
+                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const Timespec) };
+                cursor += std::mem::size_of::<Timespec>();
+                modified = timespec_to_system_time(ts);
+            }
+
+            let mut flags = 0u32;
+            if returned.commonattr & ATTR_CMN_FLAGS != 0 {
+                flags = unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u32) };
+                cursor += 4;
+            }
+
+            let mut ino = None;
+            if returned.commonattr & ATTR_CMN_FILEID != 0 {
+                ino = Some(unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const u64) });
+                cursor += 8;
+            }
+
+            let mut size = None;
+            if returned.fileattr & ATTR_FILE_DATALENGTH != 0 {
+                let raw_size =
+                    unsafe { std::ptr::read_unaligned(buf_ptr.add(cursor) as *const i64) };
+                size = Some(raw_size.max(0) as u64);
+            }
+
+            let is_firmlink = (flags & SF_FIRMLINK) != 0;
+            let is_hidden = name[0] == b'.' || (flags & UF_HIDDEN != 0);
+            let needs_lstat = is_firmlink
+                || obj_type.is_none()
+                || (obj_type == Some(VREG)
+                    && !is_hidden
+                    && (dev.is_none() || ino.is_none() || size.is_none()));
+
+            if needs_lstat {
+                let full = dir.join(OsStr::from_bytes(name));
+                let id = full.symlink_metadata().ok().and_then(|meta| {
+                    let hidden =
+                        name[0] == b'.' || (meta.st_flags() & UF_HIDDEN != 0);
+                    (meta.is_file() && !hidden).then(|| super::Identity::of(&meta))
+                });
+                on_entry(name, id);
+                continue;
+            }
+
+            if obj_type == Some(VREG) && !is_hidden {
+                let id = super::Identity::from_parts(
+                    (dev.unwrap(), ino.unwrap()),
+                    super::EntryKind::File,
+                    size.unwrap(),
+                    modified,
+                    created,
+                );
+                on_entry(name, Some(id));
+            } else {
+                on_entry(name, None);
             }
         }
     }

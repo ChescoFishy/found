@@ -66,6 +66,8 @@ pub struct Table {
     pub rows: Vec<Vec<Cell>>,
     /// Letters across, for each column.
     pub widths: Vec<usize>,
+    /// Whether each column holds only numbers (and empty cells), for right alignment.
+    pub numbers: Vec<bool>,
     /// There are more rows or columns than these.
     pub more: bool,
     /// All the tables of a database, and which of them this is.
@@ -96,48 +98,153 @@ impl Table {
                 cells.chain([long(head)]).max().unwrap_or(0).clamp(4, WIDE)
             })
             .collect();
+        let numbers = (0..heads.len())
+            .map(|n| {
+                let mut some = false;
+                for row in &rows {
+                    match row[n].sort {
+                        Sort::Words => return false,
+                        Sort::Number => some = true,
+                        Sort::Nothing => {}
+                    }
+                }
+                some
+            })
+            .collect();
         Self {
             heads,
             rows,
             widths,
+            numbers,
             more,
             ..Default::default()
         }
     }
 }
+/// Result of attempting to parse a file as a table, keeping already-read bytes
+/// so the inspector can fall back to text decoding without reading twice.
+pub enum Read {
+    Table(Table),
+    Bytes(Vec<u8>, bool),
+    Error(io::Error),
+    None,
+}
 /// Reads the disk: never call it on the main thread. `wanted` is the table of a
 /// database someone chose. Nothing for a file that is no table.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn read(path: &Path, wanted: Option<&str>, stop: &archive::Stop) -> Option<Table> {
-    let kind = platform::extension(&name(path)).to_ascii_lowercase();
-    let head = |most| {
-        if archive::is_within(path) {
-            archive::head(path, most, stop)
-        } else {
-            beginning(path, most)
-        }
-        .ok()
-    };
-    match kind.as_str() {
-        "csv" | "tsv" | "tab" => {
-            let (bytes, cut) = head(BYTES)?;
-            let text = text::decode(&bytes, cut)?;
-            separated(&text, (kind != "csv").then_some('\t'), cut)
-        }
-        "json" => objects(&head(BYTES)?.0),
-        "sqlite" | "sqlite3" | "db" | "db3" => {
-            if !head(16)?.0.starts_with(b"SQLite format 3\0") {
-                return None;
-            }
-            let there = if archive::is_within(path) {
-                let files = vec![path.to_owned()];
-                archive::bring_out(files, PACKED, stop).0.pop()?
-            } else {
-                path.to_owned()
-            };
-            sqlite::read(&there, wanted, stop)
-        }
+    match read_or_bytes(path, wanted, stop) {
+        Read::Table(table) => Some(table),
         _ => None,
     }
+}
+/// Like `read`, but returns already-read `(bytes, cut)` or an archive error so
+/// callers avoid reopening or re-decompressing the file for text fallback.
+pub fn read_or_bytes(path: &Path, wanted: Option<&str>, stop: &archive::Stop) -> Read {
+    let kind = platform::extension(&name(path)).to_ascii_lowercase();
+    let packed = archive::is_within(path);
+    match kind.as_str() {
+        "csv" | "tsv" | "tab" => {
+            let loaded = if packed {
+                archive::head(path, BYTES, stop)
+            } else {
+                beginning(path, BYTES)
+            };
+            let (bytes, cut) = match loaded {
+                Ok(v) => v,
+                Err(e) => return Read::Error(e),
+            };
+            if let Some(text) = text::decode(&bytes, cut)
+                && let Some(table) = separated(&text, (kind != "csv").then_some('\t'), cut)
+            {
+                return Read::Table(table);
+            }
+            Read::Bytes(bytes, cut)
+        }
+        "json" => {
+            let loaded = if packed {
+                archive::head(path, BYTES, stop)
+            } else {
+                read_json_disk(path)
+            };
+            let (bytes, cut) = match loaded {
+                Ok(v) => v,
+                Err(e) => return Read::Error(e),
+            };
+            if let Some(table) = objects(&bytes) {
+                return Read::Table(table);
+            }
+            Read::Bytes(bytes, cut)
+        }
+        "sqlite" | "sqlite3" | "db" | "db3" => {
+            let there = if packed {
+                if let Some(cached) = archive::brought_out(path, stop) {
+                    match beginning(&cached, 16) {
+                        Ok((bytes, _)) if bytes.starts_with(b"SQLite format 3\0") => cached,
+                        _ => return Read::None,
+                    }
+                } else {
+                    match archive::head(path, 16, stop) {
+                        Ok((bytes, _)) if bytes.starts_with(b"SQLite format 3\0") => {
+                            let files = vec![path.to_owned()];
+                            match archive::bring_out(files, PACKED, stop).0.pop() {
+                                Some(path) => path,
+                                // Confirmed binary SQLite header; skip redundant text decompression.
+                                None => return Read::Bytes(bytes, true),
+                            }
+                        }
+                        Ok(_) => return Read::None,
+                        Err(e) => return Read::Error(e),
+                    }
+                }
+            } else {
+                match beginning(path, 16) {
+                    Ok((bytes, _)) if bytes.starts_with(b"SQLite format 3\0") => path.to_owned(),
+                    _ => return Read::None,
+                }
+            };
+            match sqlite::read(&there, wanted, stop) {
+                Some(table) => Read::Table(table),
+                None if packed => Read::Bytes(b"SQLite format 3\0".to_vec(), true),
+                None => Read::None,
+            }
+        }
+        _ => Read::None,
+    }
+}
+/// For on-disk JSON, inspect the first non-whitespace byte (after optional UTF-8 BOM)
+/// within the 64 KiB text-preview window before reading up to 1 MiB.
+fn read_json_disk(path: &Path) -> io::Result<(Vec<u8>, bool)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const PEEK: usize = 64 << 10;
+    let _unnoticed = found_core::sys::Unnoticed::new();
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        // Opening a pipe would wait for its other end.
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = vec![];
+    (&mut file).take(PEEK as u64 + 1).read_to_end(&mut bytes)?;
+    let trimmed = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let starts_array = matches!(
+        trimmed.iter().find(|b| !b.is_ascii_whitespace()),
+        Some(b'[')
+    );
+    if !starts_array {
+        let cut = bytes.len() > PEEK;
+        bytes.truncate(PEEK);
+        return Ok((bytes, cut));
+    }
+    if bytes.len() > PEEK {
+        let more = (BYTES - bytes.len() + 1) as u64;
+        file.take(more).read_to_end(&mut bytes)?;
+    }
+    let cut = bytes.len() > BYTES;
+    bytes.truncate(BYTES);
+    Ok((bytes, cut))
 }
 fn beginning(path: &Path, most: usize) -> io::Result<(Vec<u8>, bool)> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -233,8 +340,44 @@ fn separated(text: &str, sign: Option<char>, cut: bool) -> Option<Table> {
     Some(Table::new(heads, rows, more || cut))
 }
 
-/// An object with its values in the order they are written.
-struct Object(Vec<(String, serde_json::Value)>);
+/// A flat JSON scalar value, converted straight into a `Cell` and rejecting
+/// nested arrays/objects immediately on the first nested token.
+struct Flat(Cell);
+impl<'de> serde::Deserialize<'de> for Flat {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Scalar;
+        impl<'de> serde::de::Visitor<'de> for Scalar {
+            type Value = Flat;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a flat value")
+            }
+            fn visit_unit<E>(self) -> Result<Flat, E> {
+                Ok(Flat(Cell::nothing()))
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Flat, E> {
+                Ok(Flat(Cell::new(
+                    if v { "true" } else { "false" },
+                    Sort::Words,
+                )))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Flat, E> {
+                Ok(Flat(Cell::new(&v.to_string(), Sort::Number)))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Flat, E> {
+                Ok(Flat(Cell::new(&v.to_string(), Sort::Number)))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Flat, E> {
+                Ok(Flat(Cell::new(&v.to_string(), Sort::Number)))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Flat, E> {
+                Ok(Flat(Cell::new(v, Sort::Words)))
+            }
+        }
+        from.deserialize_any(Scalar)
+    }
+}
+/// An object with its flat values in the order they are written.
+struct Object(Vec<(String, Flat)>);
 impl<'de> serde::Deserialize<'de> for Object {
     fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         struct Pairs;
@@ -277,6 +420,9 @@ fn objects(bytes: &[u8]) -> Option<Table> {
     }
     use serde::Deserializer;
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if !matches!(bytes.iter().find(|b| !b.is_ascii_whitespace()), Some(b'[')) {
+        return None;
+    }
     let mut rows = vec![];
     let mut from = serde_json::Deserializer::from_slice(bytes);
     let read = from.deserialize_seq(Rows(&mut rows));
@@ -289,9 +435,7 @@ fn objects(bytes: &[u8]) -> Option<Table> {
         Err(_) if rows.len() > ROWS => true,
         Err(_) => return None,
     };
-    let nested = |v: &serde_json::Value| v.is_array() || v.is_object();
-    let flat = |row: &Object| !row.0.iter().any(|(_, v)| nested(v));
-    if rows.is_empty() || !rows.iter().all(flat) {
+    if rows.is_empty() {
         return None;
     }
     let mut heads: Vec<String> = vec![];
@@ -305,24 +449,36 @@ fn objects(bytes: &[u8]) -> Option<Table> {
     if heads.is_empty() {
         return None;
     }
+    let cols = heads.len().min(COLUMNS);
     let rows = rows
-        .iter()
+        .into_iter()
         .map(|row| {
-            let mut cells = vec![Cell::nothing(); heads.len().min(COLUMNS)];
-            for (key, value) in &row.0 {
-                if let Some(cell) = cells.get_mut(places[key]) {
-                    *cell = match value {
-                        serde_json::Value::Null => Cell::nothing(),
-                        serde_json::Value::String(text) => Cell::new(text, Sort::Words),
-                        serde_json::Value::Number(n) => Cell::new(&n.to_string(), Sort::Number),
-                        other => Cell::new(&other.to_string(), Sort::Words),
-                    }
+            let mut cells = vec![Cell::nothing(); cols];
+            for (key, value) in row.0 {
+                if let Some(cell) = cells.get_mut(places[&key]) {
+                    *cell = value.0;
                 }
             }
             cells
         })
         .collect();
     Some(Table::new(heads, rows, more))
+}
+
+/// Binary-searches the visible column range (with 1-column overscan on each side)
+/// given cumulative column x-offsets `offsets` of length `columns + 1`.
+fn visible_columns(offsets: &[f32], scroll_left: f32, viewport_width: f32) -> std::ops::Range<usize> {
+    let count = offsets.len().saturating_sub(1);
+    if count == 0 {
+        return 0..0;
+    }
+    let scroll_left = scroll_left.max(0.);
+    let scroll_right = scroll_left + viewport_width.max(0.);
+    let first = offsets[1..].partition_point(|&right| right <= scroll_left);
+    let last = offsets[..count].partition_point(|&left| left < scroll_right);
+    let start = first.min(count).saturating_sub(1);
+    let end = (last + 1).min(count);
+    start.min(end)..end
 }
 
 impl Browser {
@@ -348,34 +504,31 @@ impl Browser {
             .iter()
             .map(|n| (*n as f32 * letter).ceil() + gap)
             .collect();
+        let mut offsets = Vec::with_capacity(widths.len() + 1);
+        offsets.push(0.0f32);
+        for &w in &widths {
+            offsets.push(offsets.last().copied().unwrap_or(0.) + w);
+        }
         // Few columns share the room there is.
-        let whole: f32 = widths.iter().sum();
+        let whole = offsets.last().copied().unwrap_or(0.);
         let line_width = whole.max(width - 2.);
         let handle = &self.details[i].scroll;
         let aside = handle.0.borrow().base_handle.offset().x;
-        let cell = {
-            let widths = widths.clone();
-            move |n: usize| {
-                div()
-                    .w(px(widths[n]))
-                    .flex_shrink_0()
-                    .px(px(gap / 2.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-            }
+        let cols = visible_columns(&offsets, -f32::from(aside), width);
+        let leading = offsets.get(cols.start).copied().unwrap_or(0.);
+        let make_cell = move |w: f32| {
+            div()
+                .w(px(w))
+                .flex_shrink_0()
+                .px(px(gap / 2.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
         };
-        let numbers: Vec<_> = (0..table.heads.len())
-            .map(|n| {
-                let mut all = table.rows.iter().map(|row| row[n].sort);
-                let some = table.rows.iter().any(|row| row[n].sort == Sort::Number);
-                some && all.all(|sort| sort != Sort::Words)
-            })
-            .collect();
-        let heads = table.heads.iter().enumerate().map(|(n, head)| {
-            cell(n)
-                .when(numbers[n], |d| d.text_right())
-                .child(head.clone())
+        let heads = cols.clone().map(|n| {
+            make_cell(widths[n])
+                .when(table.numbers[n], |d| d.text_right())
+                .child(table.heads[n].clone())
         });
         let heads = row()
             .absolute()
@@ -384,6 +537,7 @@ impl Browser {
             .h(px(height))
             .w(px(line_width))
             .font_weight(FontWeight::BOLD)
+            .children((leading > 0.).then(|| div().w(px(leading)).flex_shrink_0()))
             .children(heads);
         let count = table.rows.len();
         let end = table.more;
@@ -400,17 +554,19 @@ impl Browser {
                             return line.px(px(gap / 2.)).text_color(t.soft).child("⋯");
                         };
                         let line = line.border_t_1().border_color(t.line);
-                        line.children(cells.iter().enumerate().map(|(n, c)| {
-                            let nothing = c.sort == Sort::Nothing;
-                            cell(n)
-                                .when(numbers[n], |d| d.text_right())
-                                .when(nothing, |d| d.text_color(t.faint))
-                                .child(if nothing {
-                                    "–".into()
-                                } else {
-                                    c.text.clone()
-                                })
-                        }))
+                        line.children((leading > 0.).then(|| div().w(px(leading)).flex_shrink_0()))
+                            .children(cols.clone().map(|n| {
+                                let c = &cells[n];
+                                let nothing = c.sort == Sort::Nothing;
+                                make_cell(widths[n])
+                                    .when(shown.numbers[n], |d| d.text_right())
+                                    .when(nothing, |d| d.text_color(t.faint))
+                                    .child(if nothing {
+                                        "–".into()
+                                    } else {
+                                        c.text.clone()
+                                    })
+                            }))
                     })
                     .collect::<Vec<_>>()
             },
@@ -449,17 +605,20 @@ impl Browser {
                 cx,
             )));
         let names = (table.names.len() > 1).then(|| {
-            let names = table.names.clone();
-            let chosen = table.chosen;
+            let table = table.clone();
             let choices = move |_: &Browser| {
-                let all = names.iter().enumerate();
-                all.map(|(n, name)| {
-                    let to = name.clone();
-                    settings::choice(name.clone(), n == chosen, move |app, _, cx| {
-                        app.pick_table(i, to, cx)
+                let chosen = table.chosen;
+                table
+                    .names
+                    .iter()
+                    .enumerate()
+                    .map(|(n, name)| {
+                        let to = name.clone();
+                        settings::choice(name.clone(), n == chosen, move |app, _, cx| {
+                            app.pick_table(i, to, cx)
+                        })
                     })
-                })
-                .collect()
+                    .collect()
             };
             row()
                 .flex_shrink_0()
@@ -568,5 +727,36 @@ mod tests {
         let many = format!("[{}{{\"a\": 1}}]", "{\"a\": 1},".repeat(ROWS + 5));
         let table = objects(many.as_bytes()).unwrap();
         assert_eq!((table.rows.len(), table.more), (ROWS, true));
+        assert_eq!(table.numbers, [true]);
+    }
+    #[::core::prelude::v1::test]
+    fn visible_columns_and_json_fallback_work() {
+        let offsets = [0., 100., 200., 300., 400., 500.];
+        assert_eq!(visible_columns(&offsets, 0., 150.), 0..3);
+        assert_eq!(visible_columns(&offsets, 200., 150.), 1..5);
+        assert_eq!(visible_columns(&offsets, 450., 150.), 3..5);
+        assert_eq!(visible_columns(&[0.], 0., 100.), 0..0);
+        // Precomputed number-column alignment flags (including JSON null as Nothing).
+        let table = separated("name,score,mix\nAna,10,1\nLuis,20,x\n", None, false).unwrap();
+        assert_eq!(table.numbers, [false, true, false]);
+        let json_tbl =
+            objects(br#"[{"name": "Ana", "score": 10}, {"name": "Luis", "score": null}]"#).unwrap();
+        assert_eq!(json_tbl.numbers, [false, true]);
+        // Non-array on-disk JSON returns Read::Bytes capped at 64 KiB without reading 1 MiB.
+        let dir = std::env::temp_dir().join(format!("found-table-opt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let big_obj = dir.join("obj.json");
+        let payload = format!("{{\"k\": \"{}\"}}", "x".repeat(200 << 10));
+        std::fs::write(&big_obj, &payload).unwrap();
+        match read_or_bytes(&big_obj, None, &archive::Stop::default()) {
+            Read::Bytes(bytes, cut) => {
+                assert!(cut);
+                assert_eq!(bytes.len(), 64 << 10);
+                assert!(text::from_bytes(&bytes, cut, &big_obj, &[]).is_some());
+            }
+            _ => panic!("expected Read::Bytes fallback for non-array JSON"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

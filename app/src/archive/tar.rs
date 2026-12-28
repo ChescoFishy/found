@@ -48,9 +48,9 @@ impl Source {
         file.seek(SeekFrom::Start(0))?;
         let file = BufReader::with_capacity(128 << 10, file);
         let from = match &first[..n] {
-            [0x1F, 0x8B, ..] => From::Packed(Box::new(flate2::read::MultiGzDecoder::new(file))),
+            [0x1F, 0x8B, ..] => From::Packed(Box::new(flate2::bufread::MultiGzDecoder::new(file))),
             [b'B', b'Z', b'h', ..] => {
-                From::Packed(Box::new(bzip2::read::MultiBzDecoder::new(file)))
+                From::Packed(Box::new(bzip2::bufread::MultiBzDecoder::new(file)))
             }
             [0xFD, b'7', b'z', b'X', b'Z', 0] => From::Packed(Box::new(xz(file))),
             _ => From::Plain(file, len),

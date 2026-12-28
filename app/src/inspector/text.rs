@@ -370,6 +370,17 @@ pub fn read(path: &Path, wanted: &[Needle]) -> Option<Text> {
     bytes.truncate(most);
     Text::new(&decode(&bytes, cut)?, cut, &name, wanted)
 }
+/// Decodes already-read bytes as a text preview, trimming to the preview cap.
+pub fn from_bytes(bytes: &[u8], cut: bool, path: &Path, wanted: &[Needle]) -> Option<Text> {
+    let name = crate::name(path).to_lowercase();
+    if name.ends_with(".svg") {
+        return None;
+    }
+    let most = if wanted.is_empty() { BYTES } else { LOOKED };
+    let cut = cut || bytes.len() > most;
+    let bytes = &bytes[..bytes.len().min(most)];
+    Text::new(&decode(bytes, cut)?, cut, &name, wanted)
+}
 /// The same for a file in an archive, or why it can't be read there.
 pub fn read_packed(
     path: &Path,

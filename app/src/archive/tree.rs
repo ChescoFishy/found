@@ -2,6 +2,7 @@
 //! by anyone: its names can lead anywhere and it can say more than there is, so
 //! everything passes through here before it is shown or written.
 use super::{Trouble, tar, zip};
+use smallvec::SmallVec;
 use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
@@ -74,8 +75,8 @@ pub struct Tree {
 }
 /// The steps of a name inside an archive. A slash in front only means the top.
 /// One that leads out of its folder is nobody's idea of a name.
-pub fn steps(name: &str) -> Result<Vec<&str>, Trouble> {
-    let mut out = vec![];
+pub fn steps(name: &str) -> Result<SmallVec<[&str; 8]>, Trouble> {
+    let mut out = SmallVec::new();
     for step in name.split('/') {
         match step {
             "" | "." => {}

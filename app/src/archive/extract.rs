@@ -4,7 +4,8 @@
 //! name in an archive never decides where something is written, and what is
 //! there already is never written over.
 use super::{
-    Archive, Data, Kind, Node, Spot, Stop, Trouble, enter, error_code, find, stem, tar, zip,
+    Archive, Data, Kind, Node, Spot, Stop, Trouble, around, enter, error_code, find, load, stem,
+    tar, zip,
 };
 use crate::{
     operations::{self, Outcome, Pairs, Work},
@@ -17,7 +18,7 @@ use found_core::{
     sys::Identity,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::CString,
     fs::{self, File, Permissions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -92,6 +93,8 @@ struct Taking<'a> {
     folders: Vec<(PathBuf, u32)>,
     /// What macOS noted about where the archive came from.
     mark: io::Result<Option<Vec<u8>>>,
+    /// Reusable copy buffer across all files extracted from this archive.
+    buf: Vec<u8>,
 }
 /// What some nodes take on the disk.
 fn room(archive: &Archive, wants: &[Want]) -> u64 {
@@ -166,6 +169,7 @@ impl<'a> Taking<'a> {
             links: vec![],
             folders: vec![],
             mark: quarantine(&archive.file),
+            buf: Vec::new(),
         }
     }
     fn is_over(&self) -> bool {
@@ -310,7 +314,7 @@ impl<'a> Taking<'a> {
     }
     /// Write one file. An error of the disk it goes to ends everything, one of
     /// the archive only this file.
-    fn write(&self, want: &Want, from: &mut dyn Read) -> io::Result<Option<PathBuf>> {
+    fn write(&mut self, want: &Want, from: &mut dyn Read) -> io::Result<Option<PathBuf>> {
         let node = self.archive.node(want.node);
         let (mut file, path) = match create(&want.to) {
             Ok(made) => made,
@@ -321,22 +325,24 @@ impl<'a> Taking<'a> {
             }
             Err(e) => return Err(e),
         };
-        let mut space = vec![0; HOLE.len()];
+        if self.buf.is_empty() {
+            self.buf.resize(HOLE.len(), 0);
+        }
         let mut long = 0;
         let mut left = node.size;
         let failed = loop {
             if self.is_over() {
                 break Some(Trouble::Stopped.into());
             }
-            match from.read(&mut space) {
+            match from.read(&mut self.buf) {
                 Ok(0) if left > 0 => break Some(Trouble::Broken.into()),
                 // Its last part can be a hole, which only the length tells.
                 Ok(0) => break file.set_len(long).err(),
                 Ok(n) => {
-                    let done = if space[..n] == HOLE {
+                    let done = if self.buf[..n] == HOLE {
                         file.seek(SeekFrom::Current(n as i64)).map(drop)
                     } else {
-                        file.write_all(&space[..n])
+                        file.write_all(&self.buf[..n])
                     };
                     long += n as u64;
                     if let Err(e) = done {
@@ -365,7 +371,8 @@ impl<'a> Taking<'a> {
         }
         Ok(Some(path))
     }
-    fn zip(&self, mut file: File, files: &[Want]) -> io::Result<()> {
+    fn zip(&mut self, file: File, files: &[Want]) -> io::Result<()> {
+        let mut reader = zip::Reader::from_start(128 << 10, file);
         for want in files {
             if self.is_over() {
                 return Ok(());
@@ -373,7 +380,7 @@ impl<'a> Taking<'a> {
             self.begin(want);
             let node = self.archive.node(want.node);
             let opened = match node.data {
-                Data::Zip(place) => zip::open(&mut file, place, node.size),
+                Data::Zip(place) => zip::open(&mut reader, place, node.size, self.stop),
                 Data::Bad(why) => Err(why.into()),
                 _ => Err(Trouble::Broken.into()),
             };
@@ -382,9 +389,9 @@ impl<'a> Taking<'a> {
                 Err(e) => self.fail(&want.from, &e),
             }
         }
-        self.archive.check(&file)
+        self.archive.check(reader.get_ref())
     }
-    fn tar(&self, file: File, files: &[Want]) -> io::Result<()> {
+    fn tar(&mut self, file: File, files: &[Want]) -> io::Result<()> {
         let same = file.try_clone()?;
         let mut from = tar::Source::new(file, self.stop)?;
         let mut last: Option<(u64, PathBuf)> = None;
@@ -524,16 +531,28 @@ fn deliver(
     places.retain(|(at, ..)| at.symlink_metadata().is_ok());
     let pairs = places.iter().map(|(at, to, _)| (at.clone(), to.clone()));
     let moved = operations::transfer(Action::Move, pairs.collect(), Some(policy), approved, tx);
-    let told = |path: PathBuf| {
-        // Nobody knows the scratch folder.
-        let place = places.iter().find_map(|(at, _, from)| {
-            let rest = path.strip_prefix(at).ok()?;
-            Some(from.join(rest))
-        });
-        place.unwrap_or(path)
-    };
-    out.errors
-        .extend(moved.errors.into_iter().map(|(p, why)| (told(p), why)));
+    if !moved.errors.is_empty() {
+        let by_at: HashMap<PathBuf, PathBuf> = places
+            .iter()
+            .map(|(at, _, from)| (at.clone(), from.clone()))
+            .collect();
+        let told = |path: PathBuf| {
+            // Nobody knows the scratch folder.
+            for ancestor in path.ancestors() {
+                if let Some(from) = by_at.get(ancestor) {
+                    let rest = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
+                    return if rest.as_os_str().is_empty() {
+                        from.clone()
+                    } else {
+                        from.join(rest)
+                    };
+                }
+            }
+            path
+        };
+        out.errors
+            .extend(moved.errors.into_iter().map(|(p, why)| (told(p), why)));
+    }
     out.made.extend(moved.made);
     out.cancelled = moved.cancelled;
     // For whoever asked these are copies, and that is what undo takes back.
@@ -565,33 +584,70 @@ pub fn unpack_some(
         return out;
     }
     let found = job(&mut out, tx, move |_, stop| {
-        let find = |(from, to): (PathBuf, PathBuf)| {
-            let spot = find(&from, stop).and_then(|spot| {
-                let mut spot = spot.ok_or_else(gone)?;
-                // Alone, a link leads to nothing, or to something of yours with
-                // that name. What it stands for is what was meant.
-                if let Kind::Link(_) = &spot.archive.node(spot.node).kind {
-                    spot.node = spot.archive.behind(spot.node).ok_or(Trouble::Outside)?
-                }
-                Ok(spot)
-            });
-            (from, to, spot)
+        let mut cached: Option<(PathBuf, Arc<Archive>)> = None;
+        let mut resolve = |from: &Path| -> io::Result<Spot> {
+            stop.check()?;
+            let (archive, rel) = if let Some((file, arch)) = &cached
+                && let Ok(rel) = from.strip_prefix(file)
+            {
+                (arch.clone(), rel)
+            } else {
+                let file = around(from).ok_or_else(gone)?;
+                let arch = load(&file, stop)?;
+                cached = Some((file, arch.clone()));
+                let (file, _) = cached.as_ref().unwrap();
+                let rel = from.strip_prefix(file).unwrap_or(Path::new(""));
+                (arch, rel)
+            };
+            let mut spot = Spot { archive, node: 0 };
+            for step in rel {
+                spot = enter(spot, stop)?;
+                let up = spot.archive.behind(spot.node).ok_or_else(gone)?;
+                spot.node = spot
+                    .archive
+                    .child(up, &step.to_string_lossy())
+                    .ok_or_else(gone)?;
+            }
+            // Alone, a link leads to nothing, or to something of yours with
+            // that name. What it stands for is what was meant.
+            if let Kind::Link(_) = &spot.archive.node(spot.node).kind {
+                spot.node = spot.archive.behind(spot.node).ok_or(Trouble::Outside)?
+            }
+            Ok(spot)
         };
-        items.into_iter().map(find).collect::<Vec<_>>()
+        items
+            .into_iter()
+            .map(|(from, to)| {
+                let spot = resolve(&from);
+                (from, to, spot)
+            })
+            .collect::<Vec<_>>()
     });
-    let mut scratches: HashMap<PathBuf, Scratch> = HashMap::new();
+    let mut scratches: HashMap<PathBuf, (Scratch, HashSet<String>)> = HashMap::new();
     let mut loads: Vec<Load> = vec![];
     let mut places = vec![];
     for (n, (from, to, spot)) in found.into_iter().flatten().enumerate() {
         let ready = spot.and_then(|spot| {
             let place = to.parent().ok_or_else(gone)?;
             if !scratches.contains_key(place) {
-                scratches.insert(place.to_owned(), Scratch::beside(place)?);
+                scratches.insert(place.to_owned(), (Scratch::beside(place)?, HashSet::new()));
             }
-            // Apart, as two archives can have the same names in them.
-            let own = scratches[place].0.join(n.to_string());
-            private(&own)?;
-            Ok((spot, own.join(to.file_name().ok_or_else(gone)?)))
+            let (scratch, used) = scratches.get_mut(place).unwrap();
+            let file_name = to.file_name().ok_or_else(gone)?;
+            let folded = found_core::name::fold(&file_name.to_string_lossy());
+            let at = if used.insert(folded) {
+                scratch.0.join(file_name)
+            } else {
+                // Only create a numbered subdir when names collide case-insensitively.
+                let mut sub = n.to_string();
+                while !used.insert(found_core::name::fold(&sub)) {
+                    sub.push('_');
+                }
+                let own = scratch.0.join(&sub);
+                private(&own)?;
+                own.join(file_name)
+            };
+            Ok((spot, at))
         });
         match ready {
             Ok((spot, at)) => {
@@ -756,6 +812,16 @@ fn take_one(spot: &Spot, stop: &Stop, most: u64) -> io::Result<PathBuf> {
     known.insert(key, to.clone());
     Ok(to)
 }
+/// Where this file in an archive was already taken out, if it is still there.
+pub fn cached(path: &Path, stop: &Stop) -> Option<PathBuf> {
+    let spot = find(path, stop).ok()??;
+    let node = spot.archive.behind(spot.node)?;
+    let key = (spot.archive.file.clone(), spot.archive.stamp(), node);
+    super::held(&OUT)
+        .as_ref()
+        .and_then(|out| out.known.get(&key).cloned())
+        .filter(|p| p.is_file())
+}
 /// The same files, with those in archives taken out so that others can open
 /// them, and what did not work. Folders in an archive stay where they are.
 pub fn bring_out(
@@ -763,22 +829,184 @@ pub fn bring_out(
     most: u64,
     stop: &Stop,
 ) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
-    let (mut there, mut failed) = (vec![], vec![]);
-    for file in files {
-        let found = find(&file, stop).and_then(|spot| match spot {
-            Some(mut spot) if super::is_inside(&file) => {
-                let behind = spot.archive.behind(spot.node);
-                spot.node = behind.ok_or(Trouble::Outside)?;
-                take_one(&spot, stop, most).map(Some)
+    enum Slot {
+        Pending,
+        Ready(PathBuf),
+        Failed(PathBuf, String),
+    }
+    struct Item {
+        slots: Vec<(usize, PathBuf)>,
+        node: u32,
+        key: (PathBuf, i64, u32),
+        own: Scratch,
+        to: PathBuf,
+    }
+    let mut slots: Vec<Slot> = (0..files.len()).map(|_| Slot::Pending).collect();
+    let mut batches: Vec<(Arc<Archive>, Vec<Item>)> = vec![];
+
+    for (idx, file) in files.into_iter().enumerate() {
+        if !super::is_inside(&file) {
+            slots[idx] = Slot::Ready(file);
+            continue;
+        }
+        let spot = match find(&file, stop) {
+            Ok(Some(spot)) => spot,
+            Ok(None) => {
+                slots[idx] = Slot::Ready(file);
+                continue;
             }
-            _ => Ok(None),
+            Err(e) => {
+                slots[idx] = Slot::Failed(file, operations::explain(error_code(&e)));
+                continue;
+            }
+        };
+        let Some(node_id) = spot.archive.behind(spot.node) else {
+            let e: io::Error = Trouble::Outside.into();
+            slots[idx] = Slot::Failed(file, operations::explain(error_code(&e)));
+            continue;
+        };
+        let node = spot.archive.node(node_id);
+        if !matches!(node.kind, Kind::File) {
+            let e = io::Error::from_raw_os_error(libc::EISDIR);
+            slots[idx] = Slot::Failed(file, operations::explain(error_code(&e)));
+            continue;
+        }
+        let key = (spot.archive.file.clone(), spot.archive.stamp(), node_id);
+        let known = super::held(&OUT)
+            .as_ref()
+            .and_then(|out| out.known.get(&key).cloned());
+        if let Some(path) = known.filter(|p| p.is_file()) {
+            slots[idx] = Slot::Ready(path);
+            continue;
+        }
+        if node.size > most {
+            let e: io::Error = Trouble::TooLarge.into();
+            slots[idx] = Slot::Failed(file, operations::explain(error_code(&e)));
+            continue;
+        }
+        // Group uncached spots by Arc<Archive> and deduplicate identical nodes.
+        let batch = match batches
+            .iter_mut()
+            .find(|(a, _)| Arc::ptr_eq(a, &spot.archive))
+        {
+            Some((_, items)) => items,
+            None => {
+                batches.push((spot.archive.clone(), vec![]));
+                &mut batches.last_mut().unwrap().1
+            }
+        };
+        if let Some(existing) = batch.iter_mut().find(|it| it.node == node_id) {
+            existing.slots.push((idx, file));
+            continue;
+        }
+        let own = match out_folder().map(Scratch) {
+            Ok(own) => own,
+            Err(e) => {
+                slots[idx] = Slot::Failed(file, operations::explain(error_code(&e)));
+                continue;
+            }
+        };
+        let to = own.0.join(&*node.name);
+        batch.push(Item {
+            slots: vec![(idx, file)],
+            node: node_id,
+            key,
+            own,
+            to,
         });
-        match found {
-            Ok(Some(out)) => there.push(out),
-            Ok(None) => there.push(file),
-            // An archive on the disk that can't be read is still a file.
-            Err(_) if !super::is_inside(&file) => there.push(file),
-            Err(e) => failed.push((file, operations::explain(error_code(&e)))),
+    }
+
+    for (archive, items) in batches {
+        if items.is_empty() {
+            continue;
+        }
+        let fail_item = |slots: &mut [Slot], item: Item, code: i32| {
+            let why = operations::explain(code);
+            for (idx, file) in item.slots {
+                slots[idx] = Slot::Failed(file, why.clone());
+            }
+            drop(item.own);
+        };
+        if let Err(e) = stop.check() {
+            let code = error_code(&e);
+            for item in items {
+                fail_item(&mut slots, item, code);
+            }
+            continue;
+        }
+        let needed = items
+            .iter()
+            .map(|it| archive.node(it.node).size)
+            .fold(0u64, u64::saturating_add);
+        if !fits(needed, platform::free_space(&items[0].own.0)) {
+            let e = io::Error::from_raw_os_error(libc::ENOSPC);
+            let code = error_code(&e);
+            for item in items {
+                fail_item(&mut slots, item, code);
+            }
+            continue;
+        }
+        let wants: Vec<Want> = items
+            .iter()
+            .map(|it| Want {
+                node: it.node,
+                from: it.to.clone(),
+                to: it.to.clone(),
+            })
+            .collect();
+        let state = State::default();
+        let ok = Taking::new(&archive, &state, stop).take(wants);
+        if let Err(e) = stop.check() {
+            let code = error_code(&e);
+            for item in items {
+                fail_item(&mut slots, item, code);
+            }
+            continue;
+        }
+        let failures = state.failures.lock().unwrap();
+        let last_code = failures.last().map(|f| f.code);
+        let failed_by_path: HashMap<&Path, i32> = failures
+            .iter()
+            .map(|f| (f.path.as_path(), f.code))
+            .collect();
+        let mut ready_keys: Vec<((PathBuf, i64, u32), PathBuf)> = vec![];
+        for item in items {
+            if let Some(&code) = failed_by_path.get(item.to.as_path()) {
+                fail_item(&mut slots, item, code);
+                continue;
+            }
+            if !ok || !item.to.is_file() {
+                let code = last_code.unwrap_or_else(|| Trouble::Broken.code());
+                fail_item(&mut slots, item, code);
+                continue;
+            }
+            if let Err(e) = fs::set_permissions(&item.to, Permissions::from_mode(0o444)) {
+                fail_item(&mut slots, item, error_code(&e));
+                continue;
+            }
+            // It stays from here on.
+            std::mem::forget(item.own);
+            ready_keys.push((item.key, item.to.clone()));
+            for (idx, _) in item.slots {
+                slots[idx] = Slot::Ready(item.to.clone());
+            }
+        }
+        drop(failures);
+        if !ready_keys.is_empty() {
+            let mut out = super::held(&OUT);
+            let known = &mut out.get_or_insert_default().known;
+            for (key, path) in ready_keys {
+                known.insert(key, path);
+            }
+        }
+    }
+
+    let (mut there, mut failed) = (vec![], vec![]);
+    for slot in slots {
+        match slot {
+            Slot::Ready(path) => there.push(path),
+            Slot::Failed(file, why) => failed.push((file, why)),
+            Slot::Pending => {}
         }
     }
     (there, failed)

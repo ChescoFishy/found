@@ -164,7 +164,10 @@ impl Browser {
             cx.observe(field, |app, _, cx| app.changed(cx)).detach();
         }
         cx.observe_window_activation(w, |app, w, cx| {
-            if w.is_window_active() {
+            let active = w.is_window_active();
+            app.front = active || cfg!(feature = "snapshots");
+            routines::window_activated(app.window_id, app.front);
+            if active {
                 app.check_clip(cx);
                 app.scan_places(cx);
             } else if app.hotkeys.is_recording() {
@@ -184,6 +187,9 @@ impl Browser {
         .detach();
         let this = cx.weak_entity();
         cx.global_mut::<jobs::Jobs>().tell(this);
+        if page.is_none() {
+            cx.defer(|cx| routines::window_opened(cx));
+        }
         cx.observe_global::<jobs::Jobs>(|app, cx| {
             let now = undoable(cx);
             if std::mem::replace(&mut app.undoable, now) != now || app.editing_sidebar() {
@@ -193,8 +199,18 @@ impl Browser {
         .detach();
         cx.observe_global::<update::Updates>(|_, cx| cx.notify())
             .detach();
-        cx.observe_global::<routines::Routines>(|_, cx| cx.notify())
-            .detach();
+        let mut seen_offer = routines::offer_number(&cx.weak_entity(), cx);
+        cx.observe_global::<routines::Routines>(move |app, cx| {
+            let now = if app.page.is_none() {
+                routines::offer_number(&cx.weak_entity(), cx)
+            } else {
+                None
+            };
+            if app.page == Some("Routines") || std::mem::replace(&mut seen_offer, now) != now {
+                cx.notify()
+            }
+        })
+        .detach();
         cx.observe_window_bounds(w, |app, w, cx| app.placed(w, cx))
             .detach();
         cx.observe_window_appearance(w, |_, _, cx| {

@@ -4,7 +4,10 @@ use super::{
     Stop, Trouble,
     tree::{Data, Item, Kind, NO_DATE, PATH, Tree},
 };
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+};
 
 /// Where a file begins in the zip and how it is packed.
 #[derive(Clone, Copy)]
@@ -73,6 +76,7 @@ pub fn read(
     let (start, size, shift) = list(file, len)?;
     file.seek(SeekFrom::Start(start))?;
     let mut links = vec![];
+    let mut dates = HashMap::new();
     let mut from = BufReader::with_capacity(64 << 10, (&mut *file).take(size));
     let mut left = size;
     let mut name = vec![];
@@ -93,27 +97,30 @@ pub fn read(
         from.read_exact(&mut name).map_err(super::broken)?;
         from.read_exact(&mut extra).map_err(super::broken)?;
         io::copy(&mut (&mut from).take(note as u64), &mut io::sink())?;
-        add(&head, &name, &extra, shift, tree, &mut links)?
+        add(&head, &name, &extra, shift, tree, &mut links, &mut dates)?
     }
     drop(from);
-    for id in links {
-        stop.check()?;
-        let node = &tree.nodes[id as usize];
-        // A link says where it leads in its contents.
-        let (Data::Zip(place), true) = (&node.data, node.size <= PATH as u64) else {
-            continue;
-        };
-        let to = open(file, *place, node.size).and_then(|mut from| {
-            let mut to = vec![];
-            from.read_to_end(&mut to)?;
-            Ok(to)
-        });
-        match to {
-            Ok(to) => tree.link(id, words(&to, true))?,
-            Err(e) if e.raw_os_error().is_some() => return Err(e),
-            Err(_) => tree.nodes[id as usize].data = Data::Bad(Trouble::Broken),
+    if !links.is_empty() {
+        let mut reader = Reader::new(8 << 10, file);
+        for id in links {
+            stop.check()?;
+            let node = &tree.nodes[id as usize];
+            // A link says where it leads in its contents.
+            let (Data::Zip(place), true) = (&node.data, node.size <= PATH as u64) else {
+                continue;
+            };
+            let to = open(&mut reader, *place, node.size, stop).and_then(|mut from| {
+                let mut to = vec![];
+                from.read_to_end(&mut to)?;
+                Ok(to)
+            });
+            match to {
+                Ok(to) => tree.link(id, words(&to, true))?,
+                Err(e) if super::is_stopped(&e) || e.raw_os_error().is_some() => return Err(e),
+                Err(_) => tree.nodes[id as usize].data = Data::Bad(Trouble::Broken),
+            }
+            tree.nodes[id as usize].size = 0
         }
-        tree.nodes[id as usize].size = 0
     }
     Ok(())
 }
@@ -124,6 +131,7 @@ fn add(
     shift: u64,
     tree: &mut Tree,
     links: &mut Vec<u32>,
+    dates: &mut HashMap<(u16, u8), i64>,
 ) -> io::Result<()> {
     let flags = u16_at(head, 8);
     let host = head[5];
@@ -131,7 +139,7 @@ fn add(
     let mut packed = u64::from(u32_at(head, 20));
     let mut size = u64::from(u32_at(head, 24));
     let mut at = u64::from(u32_at(head, 42));
-    let mut modified = dos_date(u16_at(head, 14), u16_at(head, 12));
+    let mut modified = None;
     let mut told = None;
     let mut rest = extra;
     while let [a, b, c, d, more @ ..] = rest {
@@ -149,7 +157,7 @@ fn add(
                 }
             }
             0x5455 if field.len() >= 5 && field[0] & 1 != 0 => {
-                modified = i64::from(u32_at(field, 1) as i32) * 1000
+                modified = Some(i64::from(u32_at(field, 1) as i32) * 1000)
             }
             // The name again in Unicode, if it is about this one.
             0x7075 if field.len() > 5 && u32_at(field, 1) == crc(name) => {
@@ -159,6 +167,7 @@ fn add(
         }
         rest = after
     }
+    let modified = modified.unwrap_or_else(|| dos_date(u16_at(head, 14), u16_at(head, 12), dates));
     let mut name = told.unwrap_or_else(|| words(name, flags & 0x800 != 0));
     // Some programs for Windows write their own kind of slash.
     if matches!(host, 0 | 10 | 11) && !name.contains('/') && name.contains('\\') {
@@ -194,26 +203,133 @@ fn add(
     }
     Ok(())
 }
+/// A buffered zip file that tracks its position so nearby entries can advance
+/// inside the buffer with `seek_relative` instead of issuing an `lseek` per entry.
+pub struct Reader<R> {
+    inner: BufReader<R>,
+    pos: Option<u64>,
+}
+impl<R: Read + Seek> Reader<R> {
+    pub fn from_start(capacity: usize, file: R) -> Self {
+        Self {
+            inner: BufReader::with_capacity(capacity, file),
+            pos: Some(0),
+        }
+    }
+    pub fn new(capacity: usize, file: R) -> Self {
+        Self {
+            inner: BufReader::with_capacity(capacity, file),
+            pos: None,
+        }
+    }
+    pub fn get_ref(&self) -> &R {
+        self.inner.get_ref()
+    }
+    fn seek_to(&mut self, to: u64) -> io::Result<()> {
+        if let Some(cur) = self.pos
+            && let Ok(delta) = i64::try_from(to as i128 - cur as i128)
+        {
+            if delta == 0 {
+                return Ok(());
+            }
+            self.pos = None;
+            self.inner.seek_relative(delta)?;
+            self.pos = Some(to);
+            return Ok(());
+        }
+        self.pos = None;
+        self.inner.seek(SeekFrom::Start(to))?;
+        self.pos = Some(to);
+        Ok(())
+    }
+    fn skip(&mut self, by: u64) -> io::Result<()> {
+        if by == 0 {
+            return Ok(());
+        }
+        if let Some(cur) = self.pos
+            && let Some(to) = cur.checked_add(by)
+        {
+            return self.seek_to(to);
+        }
+        let delta = i64::try_from(by).map_err(|_| Trouble::Broken)?;
+        self.pos = None;
+        let at = self.inner.seek(SeekFrom::Current(delta))?;
+        self.pos = Some(at);
+        Ok(())
+    }
+}
+impl<R: Read> Read for Reader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = match self.inner.read(buf) {
+            Ok(n) => n,
+            Err(e) => {
+                self.pos = None;
+                return Err(e);
+            }
+        };
+        if let Some(cur) = &mut self.pos {
+            *cur += n as u64;
+        }
+        Ok(n)
+    }
+}
+impl<R: Read> BufRead for Reader<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.inner.fill_buf()
+    }
+    fn consume(&mut self, amt: usize) {
+        self.inner.consume(amt);
+        if let Some(cur) = &mut self.pos {
+            *cur += amt as u64;
+        }
+    }
+}
+/// Checks cancellation on every buffered read so decompressing a large entry
+/// stops promptly when nobody is waiting for it anymore.
+struct StopBuf<R> {
+    inner: R,
+    stop: Stop,
+}
+impl<R: Read> Read for StopBuf<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stop.check()?;
+        self.inner.read(buf)
+    }
+}
+impl<R: BufRead> BufRead for StopBuf<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.stop.check()?;
+        self.inner.fill_buf()
+    }
+    fn consume(&mut self, amt: usize) {
+        self.inner.consume(amt)
+    }
+}
 /// The bytes of one file, unpacked and compared with what the list says.
-pub fn open<'a>(
-    file: &'a mut (impl Read + Seek),
+pub fn open<'a, R: Read + Seek>(
+    file: &'a mut Reader<R>,
     place: Place,
     size: u64,
+    stop: &Stop,
 ) -> io::Result<Box<dyn Read + 'a>> {
-    file.seek(SeekFrom::Start(place.at))?;
+    stop.check()?;
+    file.seek_to(place.at)?;
     let mut head = [0; 30];
     file.read_exact(&mut head).map_err(super::broken)?;
     if !head.starts_with(b"PK\x03\x04") {
         return Err(Trouble::Broken.into());
     }
-    let skip = i64::from(u16_at(&head, 26)) + i64::from(u16_at(&head, 28));
-    file.seek(SeekFrom::Current(skip))?;
-    let packed = file.take(place.packed);
+    let skip = u64::from(u16_at(&head, 26)) + u64::from(u16_at(&head, 28));
+    file.skip(skip)?;
+    let packed = StopBuf {
+        inner: file.take(place.packed),
+        stop: stop.clone(),
+    };
     let inner: Box<dyn Read + 'a> = match place.method {
         0 => Box::new(packed),
-        8 => Box::new(flate2::read::DeflateDecoder::new(packed)),
-        12 => Box::new(bzip2::read::BzDecoder::new(packed)),
-        95 => Box::new(super::tar::xz(BufReader::new(packed))),
+        8 => Box::new(flate2::bufread::DeflateDecoder::new(packed)),
+        12 => Box::new(bzip2::bufread::BzDecoder::new(packed)),
+        95 => Box::new(super::tar::xz(packed)),
         _ => return Err(Trouble::Unsupported.into()),
     };
     Ok(Box::new(Checked {
@@ -222,6 +338,7 @@ pub fn open<'a>(
         crc: flate2::Crc::new(),
         wanted: place.crc,
         done: false,
+        stop: stop.clone(),
     }))
 }
 /// Gives exactly as much as was promised, and fails if there is less, more or
@@ -233,15 +350,23 @@ struct Checked<'a> {
     crc: flate2::Crc,
     wanted: u32,
     done: bool,
+    stop: Stop,
 }
 impl Read for Checked<'_> {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        self.stop.check()?;
         if self.done || to.is_empty() {
             return Ok(0);
         }
         if self.left == 0 {
             self.done = true;
-            let more = self.inner.read(&mut [0]).map_err(super::broken)?;
+            let more = self.inner.read(&mut [0]).map_err(|e| {
+                if self.stop.is_asked() {
+                    Trouble::Stopped.into()
+                } else {
+                    super::broken(e)
+                }
+            })?;
             return if more > 0 || self.crc.sum() != self.wanted {
                 Err(Trouble::Broken.into())
             } else {
@@ -249,7 +374,13 @@ impl Read for Checked<'_> {
             };
         }
         let most = to.len().min(self.left.min(usize::MAX as u64) as usize);
-        let n = self.inner.read(&mut to[..most]).map_err(super::broken)?;
+        let n = self.inner.read(&mut to[..most]).map_err(|e| {
+            if self.stop.is_asked() {
+                Trouble::Stopped.into()
+            } else {
+                super::broken(e)
+            }
+        })?;
         if n == 0 {
             return Err(Trouble::Broken.into());
         }
@@ -266,44 +397,71 @@ fn crc(bytes: &[u8]) -> u32 {
 /// Zips from before Unicode have the letters of the first PCs. Many write UTF-8
 /// without saying so, which is never anything else by chance.
 fn words(bytes: &[u8], unicode: bool) -> String {
-    const HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{A0}";
+    const HIGH: [char; 128] = [
+        'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å',
+        'É', 'æ', 'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ',
+        'á', 'í', 'ó', 'ú', 'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»',
+        '░', '▒', '▓', '│', '┤', '╡', '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐',
+        '└', '┴', '┬', '├', '─', '┼', '╞', '╟', '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧',
+        '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘', '┌', '█', '▄', '▌', '▐', '▀',
+        'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ', '∞', 'φ', 'ε', '∩',
+        '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²', '■', '\u{A0}',
+    ];
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
         Err(_) if unicode => String::from_utf8_lossy(bytes).into_owned(),
-        Err(_) => {
-            let high: Vec<char> = HIGH.chars().collect();
-            let letter = |b: &u8| match b {
+        Err(_) => bytes
+            .iter()
+            .map(|b| match *b {
                 0..0x80 => char::from(*b),
-                _ => high[usize::from(*b) - 0x80],
-            };
-            bytes.iter().map(letter).collect()
-        }
+                b => HIGH[usize::from(b) - 0x80],
+            })
+            .collect(),
     }
 }
 /// The date as MS-DOS wrote it: by the clock on the wall, every two seconds.
-fn dos_date(date: u16, time: u16) -> i64 {
+/// Caches `mktime` per `(date, hour)` to preserve local wall-clock DST rules
+/// without calling into libc for every entry.
+fn dos_date(date: u16, time: u16, cache: &mut HashMap<(u16, u8), i64>) -> i64 {
     let (day, month) = (date & 31, date >> 5 & 15);
     if !(1..=31).contains(&day) || !(1..=12).contains(&month) {
         return NO_DATE;
     }
-    // SAFETY: only numbers, and a structure of numbers is fine as zeros.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = i32::from(date >> 9) + 80;
-    tm.tm_mon = i32::from(month) - 1;
-    tm.tm_mday = i32::from(day);
-    tm.tm_hour = i32::from(time >> 11);
-    tm.tm_min = i32::from(time >> 5 & 63);
-    tm.tm_sec = i32::from(time & 31) * 2;
-    tm.tm_isdst = -1;
-    match unsafe { libc::mktime(&mut tm) } {
-        -1 => NO_DATE,
-        seconds => seconds * 1000,
+    let hour = (time >> 11) as u8;
+    let base = *cache.entry((date, hour)).or_insert_with(|| {
+        // SAFETY: only numbers, and a structure of numbers is fine as zeros.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        tm.tm_year = i32::from(date >> 9) + 80;
+        tm.tm_mon = i32::from(month) - 1;
+        tm.tm_mday = i32::from(day);
+        tm.tm_hour = i32::from(hour);
+        tm.tm_isdst = -1;
+        match unsafe { libc::mktime(&mut tm) } {
+            -1 => NO_DATE,
+            seconds => seconds,
+        }
+    });
+    if base == NO_DATE {
+        return NO_DATE;
     }
+    let min = i64::from(time >> 5 & 63);
+    let sec = i64::from(time & 31) * 2;
+    (base + min * 60 + sec) * 1000
 }
 #[::core::prelude::v1::test]
 fn old_names_have_the_letters_of_the_first_pcs() {
     assert_eq!(words(b"A\xA4o.txt", false), "Año.txt");
     assert_eq!(words(b"\xFF\x80", false), "\u{A0}Ç");
     assert_eq!(words("Año".as_bytes(), false), "Año");
-    assert_eq!(dos_date(0, 0), NO_DATE);
+    let mut cache = HashMap::new();
+    assert_eq!(dos_date(0, 0, &mut cache), NO_DATE);
+    // Same (date, hour) reuses the cached mktime base and offsets min/sec accurately.
+    let d = 44u16 << 9 | 6 << 5 | 15; // 2024-06-15
+    let t0 = 14u16 << 11; // 14:00:00
+    let t1 = (14u16 << 11) | (23 << 5) | 17; // 14:23:34
+    let m0 = dos_date(d, t0, &mut cache);
+    let m1 = dos_date(d, t1, &mut cache);
+    assert_ne!(m0, NO_DATE);
+    assert_eq!(m1 - m0, (23 * 60 + 34) * 1000);
+    assert_eq!(cache.len(), 1);
 }
