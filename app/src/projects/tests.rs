@@ -494,6 +494,12 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
     let all = index.measured(&rows);
     assert!(!all[0].size_estimated && index.unmeasured(&rows).is_empty());
     assert_eq!(all[0].size.unwrap(), all[1].size.unwrap() + all[2].size.unwrap());
+    // What is only in a worktree is still a change of the project.
+    std::fs::remove_file(root.join("large")).unwrap();
+    index.repos = vec![Arc::new(inspect(&root))];
+    index.reindex();
+    assert_eq!(paths(&list(&index, "git:changed", &[])), [root.clone()]);
+    assert!(list(&index, "git:clean", &[]).is_empty());
     let entries = list(&index, "LIBRARY tools feature", &[]);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].path, linked);

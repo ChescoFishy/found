@@ -79,23 +79,23 @@ const STATES: [(&str, &str); 4] = [
     ("To Pull", "git:pull"),
     ("Clean", "git:clean"),
 ];
-/// Whether a checkout is as a word says, if that is one of these.
-fn is_so(t: &Tree, word: &str) -> Option<bool> {
+/// Whether checkouts are together as a word says, if that is one of these.
+fn is_so(sum: &Sum, word: &str) -> Option<bool> {
     let state = word.strip_prefix("git:")?;
     Some(match state {
-        "push" => t.ahead > 0,
-        "pull" => t.behind > 0,
-        "clean" => told(t).is_empty(),
-        _ if state == "changed" || state == tr("changed") => !t.changes.is_empty(),
+        "push" => sum.ahead > 0,
+        "pull" => sum.behind > 0,
+        "clean" => sum.is_empty(),
+        _ if state == "changed" || state == tr("changed") => sum.files > 0,
         _ => return None,
     })
 }
-fn matches_filter_words(p: &Preferences, r: &Repo, t: &Tree, words: &[&str]) -> bool {
-    let states = words.iter().filter_map(|word| is_so(t, word));
+fn matches_filter_words(p: &Preferences, r: &Repo, t: &Tree, sum: &Sum, words: &[&str]) -> bool {
+    let states = words.iter().filter_map(|word| is_so(sum, word));
     if !states.fold(true, |all, so| all && so) {
         return false;
     }
-    let words: Vec<_> = words.iter().filter(|word| is_so(t, word).is_none()).collect();
+    let words: Vec<_> = words.iter().filter(|word| is_so(sum, word).is_none()).collect();
     if words.is_empty() {
         return true;
     }
@@ -319,9 +319,12 @@ impl Index {
             if stop.is_asked() {
                 return rows;
             }
-            let fits = |tree: &Tree| matches_filter_words(&self.prefs, repo, tree, &words);
+            let fits = |tree: &Tree, sum: Sum| {
+                matches_filter_words(&self.prefs, repo, tree, &sum, &words)
+            };
             let read = |tree: &Tree| Entry::read(tree.root.clone());
-            if fits(main) {
+            // The row of a project tells about all of its places.
+            if fits(main, Sum::of(repo.checkouts())) {
                 let Some(mut row) = read(main) else { continue };
                 let places: Vec<_> = repo.checkouts().collect();
                 if places.len() > 1 {
@@ -333,7 +336,7 @@ impl Index {
                 }
                 rows.push(row)
             } else {
-                rows.extend(trees.filter(|t| fits(t)).filter_map(read))
+                rows.extend(trees.filter(|t| fits(t, Sum::of([*t].into_iter()))).filter_map(read))
             }
         }
         if let Some(order) = order {

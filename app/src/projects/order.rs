@@ -51,6 +51,8 @@ fn value(index: &Index, e: &Entry, order: Order) -> Value {
         1 => Value::Number(e.modified),
         2 => Value::Number(e.created),
         3 => Value::Size(match order.items {
+            // There is none on show for several places.
+            Some(_) if repo.is_some_and(|repo| repo.checkouts().count() > 1) => None,
             Some(hidden) => files::count(&e.path, hidden).map(|n| n as u64),
             None => e.size.or_else(|| found_core::size::cached(&e.path)),
         }),

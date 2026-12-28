@@ -494,7 +494,6 @@ impl Browser {
             by,
             items: p.counts_items().then_some(hidden),
         });
-        let measured = p.sizes != settings::FolderSizes::Off;
         // Projects are all at hand, and one that is opened should be so at once.
         let pause = if projects.is_some() { 0 } else { 45 };
         let delay = cx.background_executor().timer(Duration::from_millis(pause));
@@ -529,14 +528,7 @@ impl Browser {
             let (tx, rx) = async_channel::bounded(1);
             let _worker = cx.background_executor().spawn(async move {
                 if let Some(projects) = projects {
-                    let mut rows = projects.entries(&query, &open, order, &stopped);
-                    if measured {
-                        for e in &mut rows {
-                            let known = found_core::size::cached_info(&e.path);
-                            e.size = known.map(|known| known.bytes);
-                            e.size_estimated = known.is_some_and(|known| known.estimated)
-                        }
-                    }
+                    let rows = projects.entries(&query, &open, order, &stopped);
                     let index = load::index(&rows);
                     let _ = tx
                         .send(Snapshot {
@@ -630,7 +622,7 @@ impl Browser {
                         p.show(Arc::new(rows), &index, cx);
                         cx.notify()
                     }
-                    Some((i, p.find.sorted && p.opts.order().by == SortBy::Size))
+                    Some((i, p.project_list.sort.is_some_and(|(field, _)| field == 3)))
                 });
                 let Ok(Some((i, by_size))) = current else {
                     return;
