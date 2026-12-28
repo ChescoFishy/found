@@ -244,6 +244,52 @@ task "the map is moved and zoomed" Documents "${map[@]}" \
     wheel:1000,500,-90 'expect:at 100,150' click:1207,686 'expect:zoom 1.1' click:1163,686 'expect:zoom 0.'
 task "the contents of a project instead of its map" Documents "${map[@]}" \
     click:871,162 wait:300 'expect:!map Both' click:816,162 wait:300 'expect:map Both'
+columns=(--git --size 1240x760 wait:2500 run:Projects wait:400)
+task "a column of projects is made narrower and wider" Documents "${columns[@]}" \
+    'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80' \
+    drag:408,132,448,132 'expect:shows Branch 160, Changes 172, Location 200, Date Modified 160, Size 80' \
+    drag:608,132,588,132 'expect:shows Branch 160, Changes 192, Location 200, Date Modified 160, Size 80' \
+    drag:428,132,100,132 'expect:Changes 192, Location 200, Date Modified 160, Size 80' 'expect:!shows Branch 160' \
+    go:Documents wait:300 'expect:shows Date Modified 160, Size 80, Kind 140' \
+    window:new go:Documents run:Projects wait:400 'expect:Changes 192, Location 200'
+task "columns of projects are dragged in a narrow pane too" Documents "${columns[@]}" key:escape \
+    "run:Two Panes" wait:300 run:Projects wait:400 'expect:shows Branch 113.3, Changes 104 by' \
+    drag:1003,132,1033,132 'expect:shows Branch 83, Changes 104, Location' \
+    drag:1120,132,1000,132 wait:200 'expect:shows Changes 104, Branch 83, Location' 'expect:shows Date Modified 74 by'
+task "a column of projects goes to another place" Documents "${columns[@]}" \
+    drag:640,132,430,132 wait:200 'expect:shows Changes 172, Branch 200, Location 200' \
+    drag:1180,132,430,132 wait:200 'expect:shows Size 80, Changes 172, Branch 200, Location 200' \
+    drag:430,132,1100,132 wait:200 'expect:shows Changes 172, Branch 200, Location 200, Date Modified 160, Size 80' \
+    go:Documents wait:300 'expect:shows Date Modified 160, Size 80, Kind 140'
+task "columns of projects are hidden and shown" Documents "${columns[@]}" \
+    right:640,132 wait:100 pick:Branch wait:200 'expect:shows Changes 172, Location 200' \
+    right:640,132 wait:100 "pick:Date Modified" wait:200 right:640,132 wait:100 pick:Size wait:200 \
+    right:640,132 wait:100 pick:Kind wait:200 'expect:shows Changes 172, Location 200 by' \
+    right:640,132 wait:100 "pick:Most Opened" wait:200 'expect:shows Changes 172, Location 200, Most Opened 90 by' \
+    right:640,132 wait:100 pick:Branch wait:200 'expect:shows Branch 200, Changes 172, Location 200, Most Opened 90 by' \
+    go:Documents wait:300 'expect:shows Date Modified 160, Size 80, Kind 140 by'
+task "projects are sorted by what changed and back" Documents "${columns[@]}" \
+    'expect:projects dotfiles field-notes lantern orbit tide-api' \
+    click:640,132 wait:300 'expect:Size 80 by Some(("Changes", false))' \
+    'expect:projects orbit lantern field-notes dotfiles tide-api' \
+    click:640,132 wait:300 'expect:projects dotfiles tide-api field-notes lantern orbit' \
+    click:250,132 wait:300 'expect:projects dotfiles field-notes lantern orbit tide-api' click:250,132 wait:300 \
+    'expect:projects tide-api orbit lantern field-notes dotfiles' \
+    click:430,132 wait:300 'expect:projects orbit dotfiles' click:1185,132 wait:300 'expect:projects orbit lantern' \
+    "menu:Project Order" wait:300 'expect:Size 80 by None' 'expect:projects dotfiles field-notes lantern' \
+    go:Documents wait:300 'expect:Kind 140 by Some(("Name", true))' 'offered:!Changes' 'offered:Folders First'
+task "worktrees stay below their project in every order" Documents "${columns[@]}" \
+    click:233,250 wait:350 click:640,132 wait:300 'expect:projects orbit docs fix-gravity lantern' \
+    click:640,132 wait:300 'expect:lantern orbit docs fix-gravity'
+task "a folder and the projects are sorted apart" Documents "${columns[@]}" \
+    menu:Changes wait:300 'expect:panel "Find"' 'expect:by Some(("Changes", false))' go:Documents wait:300 \
+    menu:Size wait:300 'expect:by Some(("Size", false))' run:Projects wait:400 \
+    'expect:by Some(("Changes", false))' 'expect:projects orbit lantern'
+task "only projects with something to do" Documents "${columns[@]}" \
+    click:959,101 wait:100 "pick:To Push" wait:400 'expect:query "git:push"' 'expect:projects field-notes' \
+    click:959,101 wait:100 pick:Clean wait:400 'expect:query "git:clean"' 'expect:projects dotfiles' \
+    click:959,101 wait:100 "pick:With Changes" wait:400 'expect:query "git:changed"' 'expect:projects' \
+    click:959,101 wait:100 "pick:With Changes" wait:400 'expect:query ""' 'expect:of 5'
 task "projects can go back while filtering" Documents --git wait:1500 \
     run:Projects type:feature wait:400 key:cmd-[ wait:350 'expect:* "Documents" of 10' 'expect:panel ""'
 task "projects move with their section and independently" Documents --git wait:1500 \

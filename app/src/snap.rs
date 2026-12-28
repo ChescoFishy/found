@@ -906,6 +906,16 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
             p.query,
             p.before.iter().map(|l| top(&l.scroll)).collect::<Vec<_>>(),
         ));
+        if p.opts.mode == 1 {
+            let fields = p.fields.iter().map(|(f, w)| format!("{} {w}", settings::title(*f)));
+            let fields: Vec<_> = fields.collect();
+            let sort = p.sorted_by().map(|(by, up)| (settings::title(by), up));
+            lines.push(format!("  shows {} by {sort:?}", fields.join(", ")))
+        }
+        if p.find.projects {
+            let rows: Vec<_> = p.rows.iter().take(12).map(|e| &*e.name).collect();
+            lines.push(format!("  projects {}", rows.join(" ")))
+        }
         lines.extend(app.map_told(i))
     }
     lines.join("\n  ")

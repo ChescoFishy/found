@@ -11,17 +11,16 @@ impl Browser {
         let compact = p.room() < COMPACT;
         let cells: Vec<_> = titles
             .map(|(field, width)| {
-                let sorted = p.opts.sort.0 == field && !p.shows_best_first();
-                let up = p.opts.sort.1;
+                let sorted = p.sorted_by().is_some_and(|(by, _)| by == field);
+                let up = p.sorted_by().is_some_and(|(_, up)| up);
                 let ends = !table && (field == 3 || field == 6 || compact && field != 0);
                 let title = tr(match field {
-                    settings::LOCATION => "Location",
-                    BRANCH => "Branch",
-                    CHANGES => "Changes",
                     1 if compact => "Modified",
-                    field => FIELDS[field],
+                    field => settings::title(field),
                 });
-                let at = p.opts.columns.iter().position(|c| c.field == field);
+                let at = p.list_columns().iter().position(|c| c.field == field);
+                // The narrow list of a folder has one of its own making.
+                let at = at.filter(|_| !compact || p.find.projects);
                 row()
                     .id(("header", field))
                     .role(Role::ColumnHeader)
@@ -62,34 +61,20 @@ impl Browser {
                             if table { t.tool_ink(true) } else { t.soft },
                         ))
                     })
-                    .when(field < FIELDS.len(), |d| {
+                    .when(field < FIELDS.len() || p.find.projects, |d| {
                         d.on_click(cx.listener(move |app, _, w, cx| {
                             app.activate(i, cx);
-                            app.run(FIELDS[field], w, cx)
+                            app.run(settings::title(field), w, cx)
                         }))
                     })
-                    .when_some(at.filter(|_| !compact), |d, at| {
+                    .when_some(at, |d, at| {
                         d.on_drag(ColumnDrag(field), |d, _, _, cx| cx.new(|_| d.clone()))
                             .drag_over::<ColumnDrag>(move |s, _, _, _| {
                                 s.border_l_2().border_color(accent)
                             })
                             .on_drop(cx.listener(move |app, from: &ColumnDrag, _, cx| {
                                 app.activate(i, cx);
-                                app.change_view(cx, |o| {
-                                    // Split panes can have different column orders.
-                                    let Some(from) =
-                                        o.columns.iter().position(|c| c.field == from.0)
-                                    else {
-                                        return;
-                                    };
-                                    let end = from.max(at);
-                                    let start = from.min(at);
-                                    if from < at {
-                                        o.columns[start..=end].rotate_left(1)
-                                    } else {
-                                        o.columns[start..=end].rotate_right(1)
-                                    }
-                                })
+                                app.change_columns(cx, |all| settings::move_column(all, from.0, at))
                             }))
                             .child(
                                 div()
@@ -117,7 +102,7 @@ impl Browser {
                                             app.grab = Some(Grab::Column(
                                                 at,
                                                 f32::from(e.position.x),
-                                                app.panes[i].opts.columns[at].width,
+                                                app.panes[i].width_of(at),
                                             ))
                                         }),
                                     ),
@@ -162,13 +147,19 @@ impl Browser {
                     cx.stop_propagation();
                     app.activate(i, cx);
                     let mut m = context::Choices::default();
-                    let mut columns = app.pane().opts.columns;
-                    columns.sort_by_key(|c| c.field);
+                    let mut columns = app.pane().list_columns().to_vec();
+                    // What only projects have comes first.
+                    columns.sort_by_key(|c| {
+                        (c.field < FIELDS.len(), c.field == settings::LOCATION, c.field)
+                    });
                     for c in columns {
-                        let title = tr(FIELDS[c.field]);
+                        let title = tr(settings::title(c.field));
                         m.line(title, true, Some(c.on), None, move |app, _, cx| {
-                            app.change_view(cx, |o| o.toggle(c.field))
+                            app.change_columns(cx, |all| settings::toggle(all, c.field))
                         });
+                    }
+                    if app.pane().find.projects {
+                        m.rule().command(app, settings::PROJECT_ORDER);
                     }
                     m.open(w, cx)
                 }),

@@ -986,11 +986,7 @@ impl Browser {
     }
     fn tool_lines(&self, m: &mut Choices, kind: &str) {
         match kind {
-            "Sort By" => {
-                m.commands(self, &context::SORT)
-                    .rule()
-                    .command(self, "Folders First");
-            }
+            "Sort By" => self.sort_lines(m),
             "Tags" => self.tag_lines(m),
             "Shelf" => {
                 m.command(self, "Add to Shelf").rule();

@@ -5,6 +5,7 @@ pub mod clean;
 mod git;
 mod icon;
 pub mod map;
+pub mod order;
 mod ui;
 pub use ui::{BRANCH, PROJECTS, WORKTREES};
 pub mod changed;

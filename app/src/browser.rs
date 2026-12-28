@@ -78,6 +78,10 @@ pub struct Pane {
     pub loading: bool,
     pub columns: usize,
     pub opts: settings::Options,
+    /// In place of what the folder has, if projects are on show.
+    pub project_list: settings::ProjectList,
+    /// The edge of one of its columns is being dragged.
+    pub held: bool,
     pub hidden: listing::Hidden,
     pub watch: Option<platform::Cancellation>,
     /// Let go of when nobody waits for what is being read.

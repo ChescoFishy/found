@@ -114,7 +114,31 @@ pub const SORT: [&str; 7] = [
     "Size",
 ];
 
+/// The same for projects, after their own order.
+pub const SORT_PROJECTS: [&str; 10] = [
+    "Name",
+    "Branch",
+    "Changes",
+    "Location",
+    "Size",
+    "Kind",
+    "Date Modified",
+    "Date Created",
+    "Recently Opened",
+    "Most Opened",
+];
+
 impl Browser {
+    pub fn sort_lines(&self, m: &mut Choices) {
+        if self.lists_projects() {
+            m.command(self, settings::PROJECT_ORDER).rule();
+            m.commands(self, &SORT_PROJECTS);
+        } else {
+            m.commands(self, &SORT)
+                .rule()
+                .command(self, "Folders First");
+        }
+    }
     pub fn paste_title(&self) -> String {
         match (self.clip.files, self.clip.cut) {
             (0, _) => tr("Paste"),
@@ -156,12 +180,12 @@ impl Browser {
             m.command(self, "Initialize Repository…");
         }
         m.sub(tr("Project"), |m| self.run_lines(m, cx));
-        m.sub(tr("Sort By"), |m| {
-            m.commands(self, &SORT)
-                .rule()
-                .command(self, "Folders First");
-        });
-        m.command(self, "View Options for This Folder…");
+        m.sub(tr("Sort By"), |m| self.sort_lines(m));
+        if self.lists_projects() {
+            m.named(self, tr("View Options"), "View Options for This Folder…");
+        } else {
+            m.command(self, "View Options for This Folder…");
+        }
         m.open(w, cx)
     }
     /// The menu of what is selected. Which apps can open it is asked first,

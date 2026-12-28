@@ -618,7 +618,7 @@ impl Browser {
                 Slider::IconSize(None) => {
                     self.page == Some("Views")
                         || self.panel == "View Options"
-                            && self.settings.get(self.pane().base()).mode == 0
+                            && self.view_on_offer() == 0
                 }
                 Slider::IconSize(Some(i)) => {
                     self.page.is_none()
@@ -635,7 +635,7 @@ impl Browser {
                 Slider::Zoom => {
                     self.page == Some("Views")
                         || self.panel == "View Options"
-                            && self.settings.get(self.pane().base()).mode != 0
+                            && self.view_on_offer() != 0
                 }
             };
             if valid {
@@ -649,7 +649,7 @@ impl Browser {
         };
         let target = target.or_else(|| {
             (self.panel == "View Options" && matches!(key, "left" | "right")).then(|| {
-                let slider = if self.settings.get(self.pane().base()).mode == 0 {
+                let slider = if self.view_on_offer() == 0 {
                     Slider::IconSize(None)
                 } else {
                     Slider::Zoom
