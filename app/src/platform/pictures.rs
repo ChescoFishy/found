@@ -16,6 +16,9 @@ use std::cell::RefCell;
 
 /// Every screen Found is likely to be on has two pixels per point.
 const SCALE: f32 = 2.;
+/// The side of a sign of ours for each point of a symbol. It has some empty
+/// space around it, and its lines are then about as thick as those of macOS.
+const SIGN: f32 = 1.2;
 
 /// A picture and the size in points it was drawn for.
 #[derive(Clone)]
@@ -127,6 +130,21 @@ fn render_bitmap(image: &NSImage, wide: usize, high: usize) -> Option<Vec<u8>> {
     Some(unsafe { std::slice::from_raw_parts(data, wide * high * 4) }.to_vec())
 }
 
+/// Gives a shape one color, which replaces any that it has.
+fn dye(bytes: &mut [u8], c: Rgba) {
+    // No need to undo the multiplication or to swap what is thrown away.
+    let [b, g, r] = [c.b, c.g, c.r].map(|v| (v * 255.).round() as u8);
+    if c.a >= 0.999 {
+        for p in bytes.as_chunks_mut::<4>().0 {
+            *p = [b, g, r, p[3]];
+        }
+    } else {
+        for p in bytes.as_chunks_mut::<4>().0 {
+            *p = [b, g, r, (f32::from(p[3]) * c.a).round() as u8];
+        }
+    }
+}
+
 /// Draw into memory of our own. gpui wants blue first and colors that are not
 /// multiplied by their transparency, the opposite of what AppKit produces.
 /// With a tint only the shape of the picture is used, as macOS does with symbols.
@@ -137,17 +155,7 @@ fn pixels(image: &NSImage, width: f32, height: f32, tint: Option<Rgba>) -> Optio
     );
     let mut bytes = render_bitmap(image, wide, high)?;
     if let Some(c) = tint {
-        // Tint replaces RGB completely, so skip RGB unpremultiply and channel swap.
-        let [b, g, r] = [c.b, c.g, c.r].map(|v| (v * 255.).round() as u8);
-        if c.a >= 0.999 {
-            for p in bytes.as_chunks_mut::<4>().0 {
-                *p = [b, g, r, p[3]];
-            }
-        } else {
-            for p in bytes.as_chunks_mut::<4>().0 {
-                *p = [b, g, r, (f32::from(p[3]) * c.a).round() as u8];
-            }
-        }
+        dye(&mut bytes, c)
     } else {
         for p in bytes.as_chunks_mut::<4>().0 {
             let a = p[3];
@@ -541,7 +549,24 @@ fn dimensions_of(path: &Path, index: usize) -> Option<[i64; 2]> {
     Some(if turned { [high, wide] } else { [wide, high] })
 }
 
-/// A system symbol in one color. Main thread; each is drawn once and kept.
+/// One of our own signs, as large and as strong as a symbol of that size.
+fn sign(name: &str, size: f32, color: Rgba) -> Option<Picture> {
+    let data = vector::sign_bytes(name)?;
+    // Whole pixels, or the lines would be blurred by the scaling.
+    let pixels = (size * SIGN * SCALE).round().max(1.);
+    let mut bytes = vector::bitmap(data, pixels as usize, pixels as usize);
+    dye(&mut bytes, color);
+    let image = ::image::RgbaImage::from_raw(pixels as u32, pixels as u32, bytes)?;
+    Some(Picture {
+        image: Arc::new(RenderImage::new(smallvec::smallvec![::image::Frame::new(image)])),
+        width: pixels / SCALE,
+        height: pixels / SCALE,
+        is_page: false,
+    })
+}
+
+/// A system symbol or one of our own signs in one color. Main thread; each is
+/// drawn once and kept.
 pub fn symbol(name: &str, size: f32, color: Rgba) -> Option<Picture> {
     type Variant = (u32, u32, Option<Picture>);
     struct Cache {
@@ -564,6 +589,10 @@ pub fn symbol(name: &str, size: f32, color: Rgba) -> Option<Picture> {
         return known;
     }
     let drawn = autoreleasepool(|_| {
+        let ours = sign(name, size, color);
+        if ours.is_some() {
+            return ours;
+        }
         let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str(name),
             None,
@@ -598,8 +627,11 @@ pub fn symbol(name: &str, size: f32, color: Rgba) -> Option<Picture> {
     });
     drawn
 }
-/// Whether macOS has a symbol of this name.
+/// Whether macOS has a symbol of this name, or Found a sign.
 pub fn has_symbol(name: &str) -> bool {
+    if vector::sign_bytes(name).is_some() {
+        return true;
+    }
     let _ = NSImage::class();
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
         .is_some()
@@ -638,6 +670,30 @@ mod tests {
         assert!(is_blank(&white, 8));
         white[4 * (8 * 4 + 4)] = 90;
         assert!(!is_blank(&white, 8));
+    }
+    /// Whole, in the color asked for, and as large as the symbols beside them.
+    #[::core::prelude::v1::test]
+    fn signs_are_drawn_like_symbols() {
+        let ink = rgb(0x336699);
+        for (name, _) in crate::svg_art::signs() {
+            assert!(has_symbol(name), "{name}");
+            for size in [10., 11., 12., 14., 16.] {
+                let picture = symbol(name, size, ink).unwrap();
+                let bytes = picture.image.as_bytes(0).unwrap();
+                let side = (picture.width * SCALE) as usize;
+                assert_eq!(bytes.len(), side * side * 4, "{name} {size}");
+                let mut strongest = 0;
+                for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                    assert_eq!(p[..3], [0x99, 0x66, 0x33], "{name} {size}");
+                    strongest = strongest.max(p[3]);
+                    let edge = [i % side, i / side].iter().any(|v| [0, side - 1].contains(v));
+                    assert!(!edge || p[3] < 128, "{name} {size} is cut off");
+                }
+                assert!(strongest > 230, "{name} {size}: {strongest}");
+            }
+        }
+        assert!(symbol("no-such-sign", 12., ink).is_none());
+        assert!(!has_symbol("no-such-sign"));
     }
     #[::core::prelude::v1::test]
     fn unpremul_matches_exact_division() {

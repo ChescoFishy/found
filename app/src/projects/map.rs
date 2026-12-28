@@ -7,10 +7,9 @@ use graph::{Card, History, Plan, Scope, Sum, APART, CARD, DOT, TOP};
 use locale::trf;
 use std::{cell::Cell, ops::Range, rc::Rc};
 use theme::look;
-use ui::{brief, counted, told, worktree_name, WORKTREES};
+use ui::{brief, counted, told, worktree_name};
 use view::*;
 
-const BRANCH: &str = "arrow.triangle.branch";
 /// How large it can be drawn, and from where on the names can be read.
 const ZOOM: std::ops::RangeInclusive<f32> = 0.2..=2.;
 const READABLE: f32 = 0.7;
@@ -1132,7 +1131,7 @@ impl Browser {
                     .gap(px(7.))
                     .text_size(px(12.))
                     .font_features(files::even_digits())
-                    .children(part("+", sum(0), t.accent_text))
+                    .children(part("+", sum(0), t.added))
                     .children(part("−", sum(1), t.danger))
                     .when(counting, |d| d.child(div().text_color(t.soft).child("…"))),
             )
@@ -1256,7 +1255,7 @@ impl Browser {
                     .gap(px(5.))
                     .text_size(px(11.))
                     .font_features(files::even_digits())
-                    .children(part("+", added, t.accent_text))
+                    .children(part("+", added, t.added))
                     .children(part("−", removed, t.danger)),
             )
             .tooltip(tip(hint.join("\n")))

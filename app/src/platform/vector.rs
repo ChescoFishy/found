@@ -140,8 +140,19 @@ pub fn named(name: &str, width: u32, height: u32) -> Arc<RenderImage> {
 
 /// Replay a compiled vector command stream into a GPUI `RenderImage`.
 pub fn rasterize_compiled(data: &[u8], width: u32, height: u32) -> Arc<RenderImage> {
-    let w = width.max(1) as usize;
-    let h = height.max(1) as usize;
+    let (width, height) = (width.max(1), height.max(1));
+    let mut buf = bitmap(data, width as usize, height as usize);
+    for pixel in buf.as_chunks_mut::<4>().0 {
+        gpui::swap_rgba_pa_to_bgra(pixel);
+    }
+    let frame = ::image::Frame::new(
+        ::image::RgbaImage::from_raw(width, height, buf).expect("buffer matches dimensions"),
+    );
+    Arc::new(RenderImage::new(smallvec::smallvec![frame]))
+}
+
+/// The same as raw pixels, red first and multiplied by their transparency.
+pub fn bitmap(data: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut buf = vec![0u8; w * h * 4];
     unsafe {
         let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -162,13 +173,7 @@ pub fn rasterize_compiled(data: &[u8], width: u32, height: u32) -> Arc<RenderIma
         }
         CGColorSpaceRelease(space);
     }
-    for pixel in buf.as_chunks_mut::<4>().0 {
-        gpui::swap_rgba_pa_to_bgra(pixel);
-    }
-    let frame = ::image::Frame::new(
-        ::image::RgbaImage::from_raw(w as u32, h as u32, buf).expect("buffer matches dimensions"),
-    );
-    Arc::new(RenderImage::new(smallvec::smallvec![frame]))
+    buf
 }
 
 struct Reader<'a> {

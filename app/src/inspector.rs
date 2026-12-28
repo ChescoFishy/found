@@ -917,7 +917,7 @@ impl Browser {
                         this.text[part.clone()].to_owned().into()
                     };
                     let line = match tone {
-                        Some(Tone::Added) => line.bg(theme::part(t.accent, 0.14)),
+                        Some(Tone::Added) => line.bg(theme::part(t.added, 0.14)),
                         Some(Tone::Removed) => line.bg(theme::part(t.danger, 0.14)),
                         Some(Tone::Place) => line.text_color(t.soft),
                         _ => line,

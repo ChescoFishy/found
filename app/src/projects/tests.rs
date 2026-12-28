@@ -479,3 +479,14 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
         .insert(repo.id.clone());
     assert!(list(&index, "", &[]).is_empty());
 }
+
+#[::core::prelude::v1::test]
+fn changes_are_in_words_where_these_fit() {
+    let fit = |all: &[&str], width| ui::fit(all.iter().copied(), 12., width);
+    // The two widths that the column has without being dragged.
+    assert!(fit(&["6 files", "↑3"], 104.));
+    assert!(fit(&["6 archivos", "+49", "−12"], 172.));
+    assert!(!fit(&["6 archivos", "↑3"], 104.));
+    assert!(!fit(&["12 files", "+1234", "−567", "↑2", "↓1"], 172.));
+    assert!(!fit(&["1 file"], 40.));
+}

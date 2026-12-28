@@ -6,6 +6,7 @@ mod git;
 mod icon;
 pub mod map;
 mod ui;
+pub use ui::{BRANCH, PROJECTS, WORKTREES};
 pub mod changed;
 use super::*;
 use git::{Repo, Tree};

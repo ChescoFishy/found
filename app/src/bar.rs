@@ -199,7 +199,7 @@ impl Browser {
                 .flex_1()
                 .min_w_0()
                 .gap(px(6.))
-                .child(symbol("arrow.triangle.branch", 12., soft))
+                .child(symbol(projects::PROJECTS, 12., soft))
                 .child(div().truncate().child(tr("Projects")))
                 .into_any_element()
         } else {

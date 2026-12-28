@@ -246,6 +246,37 @@ fn edged(page: u32, shapes: &str) -> String {
     )
 }
 
+/// Signs that macOS has no symbol for, drawn by Lucide (see LICENSE-LUCIDE) in
+/// a square of 24. Only their shape counts, `platform::symbol` gives the color.
+/// No symbol of macOS has a hyphen in its name.
+#[allow(dead_code)]
+pub fn signs() -> [(&'static str, String); 4] {
+    [
+        (
+            "folder-git-2",
+            r#"<path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/>"#,
+        ),
+        (
+            "git-branch",
+            r#"<path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>"#,
+        ),
+        (
+            "folder-code",
+            r#"<path d="M10 10.5 8 13l2 2.5"/><path d="m14 10.5 2 2.5-2 2.5"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/>"#,
+        ),
+        (
+            "file-pen",
+            r#"<path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z"/>"#,
+        ),
+    ]
+    .map(|(name, lines)| {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{lines}</svg>"##
+        );
+        (name, svg)
+    })
+}
+
 #[allow(dead_code)]
 pub fn intro_svgs() -> [(&'static str, String); 3] {
     let page = |top: &str, end: &str, fold: &str| {

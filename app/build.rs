@@ -51,6 +51,13 @@ fn main() {
         intro_entries.push((name, off, len));
     }
 
+    let mut sign_entries = Vec::new();
+    for (name, svg) in svg_art::signs() {
+        let bytes = compile_svg(&svg, &opts, name);
+        let (off, len) = intern(&mut blob, &mut dedup, bytes);
+        sign_entries.push((name, off, len));
+    }
+
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     fs::write(out_dir.join("vectors.bin"), &blob).expect("write vectors.bin");
 
@@ -72,7 +79,14 @@ fn main() {
     for (name, off, len) in intro_entries {
         code.push_str(&format!("        {name:?} => ({off}, {len}),\n"));
     }
-    code.push_str("        _ => panic!(\"unknown compiled vector {name}\"),\n    };\n    &BLOB[off..off + len]\n}\n");
+    code.push_str("        _ => panic!(\"unknown compiled vector {name}\"),\n    };\n    &BLOB[off..off + len]\n}\n\n");
+
+    code.push_str("pub fn sign_bytes(name: &str) -> Option<&'static [u8]> {\n");
+    code.push_str("    let (off, len) = match name {\n");
+    for (name, off, len) in sign_entries {
+        code.push_str(&format!("        {name:?} => ({off}, {len}),\n"));
+    }
+    code.push_str("        _ => return None,\n    };\n    Some(&BLOB[off..off + len])\n}\n");
 
     fs::write(out_dir.join("vectors.rs"), code).expect("write vectors.rs");
 }
