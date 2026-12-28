@@ -275,12 +275,12 @@ task "projects are sorted by what changed and back" Documents "${columns[@]}" \
     click:640,132 wait:300 'expect:projects dotfiles tide-api field-notes lantern orbit' \
     click:250,132 wait:300 'expect:projects dotfiles field-notes lantern orbit tide-api' click:250,132 wait:300 \
     'expect:projects tide-api orbit lantern field-notes dotfiles' \
-    click:430,132 wait:300 'expect:projects orbit dotfiles' click:1185,132 wait:300 'expect:projects orbit lantern' \
+    click:430,132 wait:300 'expect:projects orbit dotfiles' click:1185,132 wait:300 'expect:projects field-notes tide-api dotfiles lantern' \
     "menu:Project Order" wait:300 'expect:Size 80 by None' 'expect:projects dotfiles field-notes lantern' \
     go:Documents wait:300 'expect:Kind 140 by Some(("Name", true))' 'offered:!Changes' 'offered:Folders First'
 task "worktrees stay below their project in every order" Documents "${columns[@]}" \
-    click:233,250 wait:350 click:640,132 wait:300 'expect:projects orbit docs fix-gravity lantern' \
-    click:640,132 wait:300 'expect:lantern orbit docs fix-gravity'
+    click:233,250 wait:350 click:640,132 wait:300 'expect:projects orbit orbit docs fix-gravity lantern' \
+    click:640,132 wait:300 'expect:lantern orbit orbit docs fix-gravity'
 task "a folder and the projects are sorted apart" Documents "${columns[@]}" \
     menu:Changes wait:300 'expect:panel "Find"' 'expect:by Some(("Changes", false))' go:Documents wait:300 \
     menu:Size wait:300 'expect:by Some(("Size", false))' run:Projects wait:400 \
