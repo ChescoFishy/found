@@ -1,12 +1,14 @@
 //! Info about a project: its history as a map. It is moved like one, with the
 //! fingers or by dragging, and tells more about what is clicked.
 mod graph;
+mod paint;
 use super::*;
 pub use graph::View;
-use graph::{Card, History, Plan, Scope, Sum, APART, CARD, DOT, TOP};
+use graph::{APART, CARD, Card, DOT, History, Plan, Scope, Sum, TOP};
 use locale::trf;
+use paint::{Palette, Trace};
 use std::{cell::Cell, ops::Range, rc::Rc};
-use theme::look;
+use theme::{look, over, part};
 use ui::{UNCOMMITTED, brief, counted, told, worktree_name};
 use view::*;
 
@@ -16,6 +18,7 @@ const READABLE: f32 = 0.7;
 /// Commits whose changes are added up at a time, until something else is chosen.
 const PART: usize = 60;
 const LINE: f32 = 38.;
+const PULSE: f32 = 0.44;
 
 /// Kept by what they are, since the next plan has others in their places.
 #[derive(Clone, PartialEq, Debug)]
@@ -23,6 +26,35 @@ enum Pick {
     Node(Box<str>),
     Edge(Box<str>, Box<str>),
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Node(usize),
+    Edge(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Camera {
+    at: (f32, f32),
+    zoom: f32,
+}
+impl Camera {
+    // Blend screen coordinates so the anchor of a zoom never drifts.
+    fn toward(self, end: Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let zoom = mix(self.zoom, end.zoom);
+        let axis = |a, b| mix(a * self.zoom, b * end.zoom) / zoom;
+        Self {
+            zoom,
+            at: (axis(self.at.0, end.at.0), axis(self.at.1, end.at.1)),
+        }
+    }
+}
+struct Flight {
+    from: Camera,
+    to: Camera,
+    since: Instant,
+}
+
 #[derive(Default)]
 pub struct Map {
     /// The project, and what its branches were at.
@@ -37,8 +69,9 @@ pub struct Map {
     placed: bool,
     room: Rc<Cell<Bounds<Pixels>>>,
     chosen: Option<Pick>,
-    /// The edge under the pointer.
-    over: Option<usize>,
+    over: Option<Target>,
+    pulse: Option<Instant>,
+    flight: Option<Flight>,
     sums: HashMap<Box<str>, Sum>,
     reading: Option<Task<()>>,
     adding: Option<Task<()>>,
@@ -47,6 +80,64 @@ pub struct Map {
     scroll: UniformListScrollHandle,
 }
 impl Map {
+    fn hover(&mut self, target: Option<Target>, cx: &mut Cx) {
+        if self.over != target {
+            self.over = target;
+            self.pulse = target.map(|_| Instant::now());
+            cx.notify();
+        }
+    }
+    fn camera(&self) -> Camera {
+        Camera {
+            at: self.at,
+            zoom: self.zoom,
+        }
+    }
+    fn jump(&mut self, camera: Camera) {
+        self.at = camera.at;
+        self.zoom = camera.zoom;
+    }
+    fn interrupt(&mut self) {
+        self.flight = None;
+        self.over = None;
+        self.pulse = None;
+    }
+    /// Repeated button presses accumulate, even before the first zoom lands.
+    fn navigate(&mut self, action: impl FnOnce(&mut Self)) {
+        let from = self.camera();
+        if let Some(flight) = self.flight.take() {
+            self.jump(flight.to);
+        }
+        self.over = None;
+        action(self);
+        let to = self.camera();
+        if theme::moves() && from != to {
+            self.flight = Some(Flight {
+                from,
+                to,
+                since: Instant::now(),
+            });
+            self.jump(from);
+        }
+    }
+    fn advance(&mut self) {
+        if let Some(flight) = &self.flight {
+            let t = flight.since.elapsed().as_secs_f32() / 0.27;
+            if t >= 1. || !theme::moves() {
+                self.jump(flight.to);
+                self.flight = None;
+            } else {
+                self.jump(flight.from.toward(flight.to, 1. - (1. - t).powi(3)));
+            }
+        }
+        if !theme::moves()
+            || self
+                .pulse
+                .is_some_and(|p| p.elapsed().as_secs_f32() >= PULSE)
+        {
+            self.pulse = None;
+        }
+    }
     fn size(&self) -> (f32, f32) {
         let room = self.room.get().size;
         (room.width.into(), room.height.into())
@@ -93,7 +184,14 @@ impl Map {
             match size > room {
                 true => (middle - room / 2.).clamp(0., size - room),
                 // Below what floats over it, which does not get smaller.
-                false if start => (TOP - DOT - 39. / self.zoom).min(0.),
+                false if start => {
+                    let top = (TOP - DOT - 39. / self.zoom).min(0.);
+                    if self.fitting() >= self.zoom {
+                        top.min((size - room) / 2.)
+                    } else {
+                        top
+                    }
+                }
                 false => (size - room) / 2.,
             }
         };
@@ -145,7 +243,9 @@ impl Map {
             within(self.at.0, x, room.0, CARD.0 / 2. + 8., CARD.0 / 2. + 8.),
             within(self.at.1, y, room.1, 70., 50.),
         );
-        self.move_to(at.0, at.1)
+        if self.at != at {
+            self.navigate(|map| map.move_to(at.0, at.1))
+        }
     }
     fn hash(&self, commit: u32) -> Box<str> {
         let history = self.history.as_ref();
@@ -172,11 +272,15 @@ impl Map {
         }
     }
     fn chosen_edge(&self) -> Option<usize> {
-        let chosen = self
-            .chosen
-            .as_ref()
-            .filter(|p| matches!(p, Pick::Edge(..)))?;
-        (0..self.plan()?.edges.len()).find(|&n| self.pick_of(n).as_ref() == Some(chosen))
+        let Pick::Edge(from, to) = self.chosen.as_ref()? else {
+            return None;
+        };
+        let plan = self.plan()?;
+        let history = self.history.as_ref()?;
+        let hash = |n: usize| &history.commits[plan.nodes[n].commit as usize].hash;
+        plan.edges
+            .iter()
+            .position(|e| hash(e.to) == to && hash(e.from) == from)
     }
     /// The same history seen another way: what was in the middle stays there.
     fn replan(&mut self, view: View) {
@@ -202,7 +306,7 @@ impl Map {
             }
         }
         self.plan = Some((view, plan));
-        self.over = None;
+        self.interrupt();
         let (x, y) = self.at;
         if self.placed {
             self.move_to(x, y)
@@ -275,6 +379,7 @@ impl Browser {
         }
         if map.root != root {
             map.root = root.clone();
+            map.interrupt();
             map.placed = false
         }
         if map.of.as_ref() != Some(&key) {
@@ -334,6 +439,7 @@ impl Browser {
     fn pick(&mut self, i: usize, what: Option<Pick>, cx: &mut Cx) {
         let map = &mut self.projects.maps[i];
         map.chosen = if map.chosen == what { None } else { what };
+        map.pulse = map.chosen.as_ref().map(|_| Instant::now());
         map.scroll = Default::default();
         self.add_up(i, cx);
         cx.notify()
@@ -374,6 +480,7 @@ impl Browser {
     /// The map follows the pointer that holds it.
     pub fn drag_map(&mut self, i: usize, from: Point<Pixels>, at: (f32, f32), now: Point<Pixels>) {
         let map = &mut self.projects.maps[i];
+        map.interrupt();
         let way = now - from;
         map.move_to(
             at.0 - f32::from(way.x) / map.zoom,
@@ -455,6 +562,8 @@ impl Browser {
             .h(px(20.))
             .px(px(8.))
             .rounded(theme::round(5.))
+            .cursor_pointer()
+            .when(!on, |d| d.hover(|s| s.bg(look().hover)))
             .text_color(if on { t.ink } else { t.soft })
             .when(on, |d| d.bg(t.pressed))
             .child(tr(label))
@@ -484,11 +593,16 @@ impl Browser {
                 map.go_home(&branch, if room.0 < 320. { 0.8 } else { 0.9 })
             }
         }
+        map.advance();
         map.look_after();
+        let moving = map.flight.is_some() || map.pulse.is_some();
         let map = &self.projects.maps[i];
         let (seen, app) = (map.room.clone(), cx.entity());
         let measure = canvas(
             move |b, w, cx| {
+                if moving {
+                    w.request_animation_frame();
+                }
                 if seen.replace(b) != b {
                     w.defer(cx, move |_, cx| app.update(cx, |_, cx| cx.notify()))
                 }
@@ -533,6 +647,7 @@ impl Browser {
             .on_scroll(cx.listener(move |app, e: &ScrollEvent, _, cx| {
                 cx.stop_propagation();
                 let map = &mut app.projects.maps[i];
+                map.interrupt();
                 let way = e.delta.pixel_delta(px(20.));
                 if e.modifiers.platform {
                     map.zoom_to(map.zoom * (f32::from(way.y) / 200.).exp(), e.position)
@@ -546,6 +661,7 @@ impl Browser {
             .on_pinch(cx.listener(move |app, e: &PinchEvent, _, cx| {
                 cx.stop_propagation();
                 let map = &mut app.projects.maps[i];
+                map.interrupt();
                 map.zoom_to(map.zoom * (1. + e.delta).clamp(0.5, 2.), e.position);
                 cx.notify()
             }))
@@ -553,21 +669,22 @@ impl Browser {
                 MouseButton::Left,
                 cx.listener(move |app, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    app.projects.maps[i].flight = None;
                     app.grab = Some(Grab::Map(i, e.position, app.projects.maps[i].at));
                     cx.notify()
                 }),
             )
             .on_mouse_move(cx.listener(move |app, e: &MouseMoveEvent, _, cx| {
                 let map = &mut app.projects.maps[i];
-                let (x, y) = map.under(e.position);
-                let over = map.plan().and_then(|p| p.edge_at(x, y, 7. / map.zoom));
-                if std::mem::replace(&mut map.over, over) != over {
-                    cx.notify()
+                if e.pressed_button.is_none() {
+                    let (x, y) = map.under(e.position);
+                    let over = map.plan().and_then(|p| p.edge_at(x, y, 7. / map.zoom));
+                    map.hover(over.map(Target::Edge), cx);
                 }
             }))
             .on_hover(cx.listener(move |app, on: &bool, _, cx| {
-                if !on && app.projects.maps[i].over.take().is_some() {
-                    cx.notify()
+                if !on {
+                    app.projects.maps[i].hover(None, cx);
                 }
             }))
             .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
@@ -585,7 +702,8 @@ impl Browser {
                 _ => d.cursor_grab(),
             });
         let edge = map.chosen_edge();
-        let lines = self.map_lines(i, &plan, edge);
+        let colors = Palette::new(back);
+        let trace = Trace::new(map, &plan, edge);
         // Only what can be seen is made.
         let (at, zoom) = (map.at, map.zoom);
         let (right, below) = (at.0 + room.0 / zoom, at.1 + room.1 / zoom);
@@ -598,136 +716,94 @@ impl Browser {
                 continue;
             };
             let half = CARD.0 / 2.;
-            if seen(x - half..x + half, y - 40f32..y) {
-                things.push(self.edge_label(i, n, e, edge == Some(n), back, cx))
+            if zoom >= 0.46 && seen(x - half..x + half, y - 40f32..y) {
+                things.push(self.edge_label(i, n, e, &trace, colors, cx))
             }
         }
         for (n, node) in plan.nodes.iter().enumerate() {
             let (x, y) = node.middle;
             let (w, h) = (CARD.0 / 2., node.height / 2.);
             if seen(x - w..x + w + 60., y - h..y + h) {
-                things.push(self.node_view(i, n, node, back, cx))
+                things.push(self.node_view(i, n, node, &trace, colors, cx))
             }
         }
+        let view = self.projects.index.prefs.map;
+        let layout =
+            (view.scope as usize) * 4 + 2 * usize::from(view.trees) + usize::from(view.versions);
+        let drawing = div()
+            .size_full()
+            .child(paint::lines(map, plan.clone(), colors, trace))
+            .children(things);
         let sheet = sheet
-            .child(lines)
-            .children(things)
+            .child(theme::arrive(
+                drawing,
+                ("map-layout", layout),
+                point(0., -6.),
+                t.theme.standard,
+            ))
             .children(self.map_scope(i, cx))
             .child(self.map_tools(i, branch, cx));
         col()
             .size_full()
             .gap(px(8.))
             .child(sheet)
-            .children(self.map_details(i, &plan, cx))
+            .children(self.map_details(i, &plan, cx).map(|details| {
+                theme::arrive(
+                    details,
+                    ("map-details", i),
+                    point(0., 10.),
+                    t.theme.standard,
+                )
+            }))
     }
-    /// All the lines at once, under the cards.
-    fn map_lines(&self, i: usize, plan: &Arc<Plan>, chosen: Option<usize>) -> Canvas<()> {
-        let t = look();
-        let map = &self.projects.maps[i];
-        let (at, zoom, over, plan) = (map.at, map.zoom, map.over, plan.clone());
-        canvas(
-            |_, _, _| {},
-            move |room, _, w, _| {
-                let place = |p: &(f32, f32)| {
-                    room.origin + point(px((p.0 - at.0) * zoom), px((p.1 - at.1) * zoom))
-                };
-                let mut draw = |points: &[(f32, f32)], width: f32, dashes: bool, ink: Rgba| {
-                    let points: Vec<_> = points.iter().map(place).collect();
-                    let (Some(first), Some(last)) = (points.first(), points.last()) else {
-                        return;
-                    };
-                    let (mut low, mut high) = (*first, *first);
-                    for p in &points {
-                        low = low.min(p);
-                        high = high.max(p)
-                    }
-                    if high.x < room.left()
-                        || high.y < room.top()
-                        || low.x > room.right()
-                        || low.y > room.bottom()
-                    {
-                        return;
-                    }
-                    let mut path = PathBuilder::stroke(px(width));
-                    if dashes {
-                        path = path.dash_array(&[px(4.), px(3.)])
-                    }
-                    path.move_to(*first);
-                    for three in points.windows(3) {
-                        let [a, corner, b] = three else { continue };
-                        // Round, but never more than half of the way there.
-                        let near = |to: &Point<Pixels>| {
-                            let way = *to - *corner;
-                            let long = f32::from(way.x).hypot(way.y.into()).max(0.01);
-                            *corner + way * ((9. * zoom).min(long / 2.) / long)
-                        };
-                        path.line_to(near(a));
-                        path.curve_to(near(b), *corner)
-                    }
-                    path.line_to(*last);
-                    if let Ok(path) = path.build() {
-                        w.paint_path(path, ink)
-                    }
-                };
-                let width = (1.5 * zoom).clamp(1., 2.5);
-                for (from, to, points) in &plan.merges {
-                    let lit = chosen.is_none()
-                        && over.is_some_and(|e| [*from, *to].contains(&plan.edges[e].to));
-                    let ink = if lit { t.soft } else { t.faint };
-                    draw(points, width * 0.8, true, ink);
-                    // It says which one has the other.
-                    if let [.., before, end] = points[..] {
-                        let side = if before.0 > end.0 { 5. } else { -5. };
-                        let tip = |x: f32, y: f32| (end.0 + side * x, end.1 + y);
-                        draw(&[tip(1., -4.), end, tip(1., 4.)], width, false, ink)
-                    }
-                }
-                for (n, e) in plan.edges.iter().enumerate() {
-                    if [chosen, over].contains(&Some(n)) {
-                        continue;
-                    }
-                    let ink = match (e.unpushed, e.away) {
-                        (true, _) => t.accent,
-                        (_, true) => theme::part(t.soft, t.soft.a * 0.5),
-                        _ => t.soft,
-                    };
-                    draw(&e.points, width, e.unpushed, ink)
-                }
-                for n in [over, chosen].into_iter().flatten() {
-                    if let Some(e) = plan.edges.get(n) {
-                        draw(&e.points, width + 1.5, false, t.accent)
-                    }
-                }
-            },
-        )
-        .absolute()
-        .size_full()
+    fn map_hover(
+        &self,
+        i: usize,
+        target: Target,
+        cx: &mut Cx,
+    ) -> impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |app, e: &MouseMoveEvent, _, cx| {
+            if e.pressed_button.is_none() {
+                cx.stop_propagation();
+                app.projects.maps[i].hover(Some(target), cx);
+            }
+        })
     }
     fn edge_label(
         &self,
         i: usize,
         n: usize,
         e: &graph::Edge,
-        on: bool,
-        back: Rgba,
+        trace: &Trace,
+        colors: Palette,
         cx: &mut Cx,
     ) -> AnyElement {
         let t = look();
         let map = &self.projects.maps[i];
         let (at, zoom) = (map.at, map.zoom);
         let (x, y) = e.points[e.points.len() - 1];
-        let lit = on || map.over == Some(n);
+        let on = trace.chosen == Some(n);
+        let lit = trace.path.contains(&n);
+        let color = colors.lane(map.plan().unwrap().nodes[e.to].lane);
         let said = commits(e.commits.len());
         let (sign, hint) = match (e.unpushed, e.away) {
             (true, _) => ("↑ ", Some("Not pushed yet")),
             (_, true) => ("↓ ", Some("Only on the remote")),
             _ => ("", None),
         };
-        let ink = match (on, e.unpushed || lit) {
-            (true, _) => t.on_accent,
-            (_, true) => t.accent_text,
-            _ => t.soft,
+        let bg = if on {
+            color
+        } else {
+            over(part(color, if lit { 0.13 } else { 0.035 }), colors.paper)
         };
+        let ink = if on {
+            theme::foreground(color)
+        } else if lit || e.unpushed {
+            theme::readable(color, &[bg], 4.5)
+        } else {
+            t.soft
+        };
+        let compact = zoom < READABLE;
         let hint = hint.map(tr);
         let label = hint
             .iter()
@@ -735,26 +811,37 @@ impl Browser {
         row()
             .absolute()
             .left(px((x - CARD.0 / 2. - at.0) * zoom))
-            .top(px((y - 29. - at.1) * zoom))
+            .top(px((y - 31. - at.1) * zoom))
             .w(px(CARD.0 * zoom))
-            .h(px(17. * zoom))
+            .h(px(20. * zoom))
             .justify_center()
             .child(
                 row()
                     .id(("map-edge", n))
                     .role(Role::Button)
-                    .aria_label(label)
+                    .aria_label(label.clone())
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
                     .h_full()
                     .px(px(6. * zoom))
                     .rounded_full()
                     .whitespace_nowrap()
-                    .bg(if on { t.accent_fill } else { back })
+                    .border_1()
+                    .border_color(if lit || on { color } else { part(color, 0.23) })
+                    .bg(bg)
                     .text_color(ink)
-                    .text_size(px(10.5 * zoom))
+                    .text_size(px((11. * zoom).max(8.)))
+                    .font_weight(FontWeight::MEDIUM)
                     .font_features(files::even_digits())
                     .cursor_pointer()
-                    .child(format!("{sign}{said}"))
-                    .when_some(hint, |d, hint| d.tooltip(tip(hint)))
+                    .child(if compact {
+                        format!("{sign}{}", e.commits.len())
+                    } else {
+                        format!("{sign}{said}")
+                    })
+                    .when_some(if compact { Some(label) } else { hint }, |d, hint| {
+                        d.tooltip(tip(hint))
+                    })
+                    .on_mouse_move(self.map_hover(i, Target::Edge(n), cx))
                     .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         if is_still(e) {
@@ -770,15 +857,26 @@ impl Browser {
         i: usize,
         n: usize,
         node: &graph::Node,
-        back: Rgba,
+        trace: &Trace,
+        colors: Palette,
         cx: &mut Cx,
     ) -> AnyElement {
         let t = look();
         let map = &self.projects.maps[i];
         let (at, zoom) = (map.at, map.zoom);
         let (x, y) = node.middle;
+        let icon_size = |size: f32| (size * zoom * 2.).round() / 2.;
         let hash = map.hash(node.commit);
         let on = map.chosen == Some(Pick::Node(hash.clone()));
+        let color = colors.lane(node.lane);
+        let lit = trace.node == Some(n);
+        let glow = if lit {
+            trace.pulse.map_or(0., |t| (t * std::f32::consts::PI).sin())
+        } else {
+            0.
+        };
+        let halo = BoxShadow::new(px(0.), px(0.), part(color, 0.15 + glow * 0.09).into())
+            .spread_radius(px(3. + 5. * glow));
         let choose = cx.listener(move |app: &mut Browser, e: &ClickEvent, _, cx| {
             cx.stop_propagation();
             if is_still(e) {
@@ -787,31 +885,54 @@ impl Browser {
         });
         let place = col()
             .id(("map-node", n))
+            .role(Role::Button)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .on_mouse_move(self.map_hover(i, Target::Node(n), cx))
             .absolute()
             .top(px((y - node.height / 2. - at.1) * zoom))
             .cursor_pointer()
             .on_click(choose);
         if node.cards.is_empty() {
-            let dot = div()
+            let dot = row()
+                .justify_center()
                 .size(px(DOT * zoom))
                 .rounded_full()
-                .border(px((2. * zoom).max(1.)))
-                .border_color(if on { t.accent } else { t.soft })
-                .bg(if on { t.accent } else { back });
+                .border(px((2.25 * zoom).max(1.)))
+                .border_color(color)
+                .bg(if on { color } else { colors.paper })
+                .child(
+                    div()
+                        .absolute()
+                        .inset(px(-3. - glow * 4.))
+                        .rounded_full()
+                        .bg(part(color, 0.12)),
+                )
+                .when(lit || node.first, |d| {
+                    d.child(div().size(px(4. * zoom)).rounded_full().bg(if on {
+                        colors.paper
+                    } else {
+                        color
+                    }))
+                });
             let cut = map.history.as_ref().is_some_and(|h| h.cut);
-            let first = node.first.then(|| {
+            let first = (node.first && zoom >= READABLE).then(|| {
                 div()
                     .absolute()
                     .left(px((DOT + 7.) * zoom))
-                    .top(px(-1. * zoom))
+                    .top(px(-zoom))
                     .whitespace_nowrap()
-                    .text_size(px(10.5 * zoom))
+                    .text_size(px(11.5 * zoom))
                     .line_height(px(14. * zoom))
                     .text_color(t.soft)
                     .child(tr(if cut { "Older commits" } else { "First commit" }))
             });
             return place
                 .left(px((x - DOT / 2. - at.0) * zoom))
+                .aria_label(
+                    map.history.as_ref().unwrap().commits[node.commit as usize]
+                        .subject
+                        .to_string(),
+                )
                 .child(dot)
                 .children(first)
                 .into_any_element();
@@ -820,16 +941,33 @@ impl Browser {
         let known = index.at(&map.root);
         let here = known.map_or("", |(_, tree)| tree.branch.as_str());
         let remote = map.history.as_ref().is_some_and(|h| h.has_remote);
-        let cards = node.cards.iter().map(|card| {
+        let current = |card: &Card| match card {
+            Card::Branch(name, true, _) => **name == *here,
+            Card::Tree(root) => *root == map.root,
+            _ => false,
+        };
+        let home = node.cards.iter().any(current);
+        let compact = zoom < READABLE;
+        let tag = matches!(node.cards.as_slice(), [Card::Tag(..)]);
+        let corner = theme::round(if tag { 13. } else { 8. }) * zoom;
+        let cards = node.cards.iter().enumerate().map(|(row_index, card)| {
             let (icon, words, ends, ink, hint);
-            let mut mine = false;
+            let mine = current(card);
+            let solid = mine && matches!(card, Card::Branch(..));
+            let glyph = if solid { t.on_accent } else { color };
             match card {
                 Card::Branch(name, local, there) => {
                     icon = BRANCH;
                     words = name.clone();
-                    mine = *local && **name == *here;
                     ink = if *local { t.ink } else { t.soft };
-                    ends = there.then(|| symbol("cloud", 10. * zoom, t.soft).into_any_element());
+                    ends = there.then(|| {
+                        symbol(
+                            "cloud",
+                            icon_size(11.),
+                            if solid { t.on_accent } else { t.soft },
+                        )
+                        .into_any_element()
+                    });
                     let says = match (local, there) {
                         (true, true) => "Here and on the remote",
                         (false, _) => "Only on the remote",
@@ -843,11 +981,10 @@ impl Browser {
                     let main = found.is_some_and(|(repo, _)| repo.root() == root);
                     icon = if main { "folder" } else { WORKTREES };
                     words = index.checkout_name(root).into();
-                    mine = *root == map.root;
                     ink = t.ink;
                     let changes = found.map_or(0, |(_, tree)| tree.changes.len());
                     ends = (changes > 0).then(|| {
-                        let sign = symbol(UNCOMMITTED, 9.5 * zoom, t.accent_text);
+                        let sign = symbol(UNCOMMITTED, icon_size(9.5), t.accent_text);
                         row()
                             .gap(px(3. * zoom))
                             .text_color(t.accent_text)
@@ -874,34 +1011,44 @@ impl Browser {
                     hint = format!("{}: {name}", tr("Tag"))
                 }
             }
-            let quiet = matches!(card, Card::Tag(..));
+            let tag = matches!(card, Card::Tag(..));
+            let height = CARD.1 + if row_index == 0 { 0. } else { APART };
+            let bg = if solid {
+                t.accent_fill
+            } else {
+                let tint = if on {
+                    0.17
+                } else if mine || lit || tag {
+                    0.10
+                } else {
+                    0.
+                };
+                over(part(color, tint), colors.paper)
+            };
             row()
-                .id(SharedString::from(format!("{words}{icon}")))
-                .w(px(CARD.0 * zoom))
-                .h(px(CARD.1 * zoom))
+                .id(("map-card", row_index))
+                .w_full()
+                .flex_shrink_0()
+                .h(px(height * zoom))
                 .px(px(8. * zoom))
                 .gap(px(6. * zoom))
-                .rounded(theme::round(7. * zoom))
-                .border_1()
-                .border_color(match (on, mine) {
-                    (true, _) | (_, true) => t.accent,
-                    _ if quiet => rgba(0),
-                    _ => t.line,
+                .when(row_index == 0, |d| d.rounded_t(corner))
+                .when(row_index + 1 == node.cards.len(), |d| d.rounded_b(corner))
+                .when(row_index > 0, |d| d.border_t_1().border_color(t.line))
+                .bg(bg)
+                .font_weight(if matches!(card, Card::Branch(..)) || mine {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
                 })
-                .bg(theme::over(
-                    if quiet {
-                        theme::part(t.accent, 0.12)
-                    } else {
-                        t.field
-                    },
-                    back,
-                ))
-                .text_color(ink)
-                .child(symbol(
-                    icon,
-                    11. * zoom,
-                    if mine { t.accent_text } else { ink },
-                ))
+                .text_color(if solid {
+                    t.on_accent
+                } else if tag {
+                    theme::readable(color, &[bg], 4.5)
+                } else {
+                    ink
+                })
+                .child(symbol_in(14. * zoom, icon, icon_size(12.), glyph))
                 .child(
                     div()
                         .flex_1()
@@ -911,13 +1058,31 @@ impl Browser {
                         .text_ellipsis_middle()
                         .child(words),
                 )
-                .children(ends.map(|d| div().flex_shrink_0().child(d)))
+                .when(!compact, |d| {
+                    d.children(ends.map(|d| div().flex_shrink_0().child(d)))
+                })
                 .tooltip(tip(hint))
         });
+        let rim = if on || lit || home {
+            color
+        } else {
+            part(color, 0.30)
+        };
+        let mut shadows = vec![
+            BoxShadow::new(px(0.), px(2.), part(rgb(0), 0.085).into()).blur_radius(px(4.)),
+            BoxShadow::new(px(0.), px(0.), rim.into()).spread_radius(px(if on { 2. } else { 1. })),
+        ];
+        if on || lit {
+            shadows.push(halo);
+        }
         place
             .left(px((x - CARD.0 / 2. - at.0) * zoom))
-            .gap(px(APART * zoom))
-            .text_size(px(11.5 * zoom))
+            .w(px(CARD.0 * zoom))
+            .rounded(corner)
+            .shadow(shadows)
+            .overflow_hidden()
+            .bg(colors.paper)
+            .text_size(px((12.5 * zoom).max(8.).min(20. * zoom)))
             .line_height(px(15. * zoom))
             .children(cards)
             .into_any_element()
@@ -1000,24 +1165,45 @@ impl Browser {
             move |app: &mut Browser, _: &ClickEvent, _: &mut Window, cx: &mut Cx| {
                 cx.stop_propagation();
                 let map = &mut app.projects.maps[i];
-                map.zoom_to(map.zoom * by, map.room.get().center());
+                map.navigate(|m| m.zoom_to(m.zoom * by, m.room.get().center()));
                 cx.notify()
             }
         };
         let whole = move |app: &mut Browser, _: &ClickEvent, _: &mut Window, cx: &mut Cx| {
             cx.stop_propagation();
             let map = &mut app.projects.maps[i];
-            map.show(map.fitting(), (0., 0.));
+            map.navigate(|m| m.show(m.fitting(), (0., 0.)));
             cx.notify()
         };
         let home = move |app: &mut Browser, _: &ClickEvent, _: &mut Window, cx: &mut Cx| {
             cx.stop_propagation();
             let map = &mut app.projects.maps[i];
-            map.go_home(&branch, map.zoom.max(0.9));
+            map.navigate(|m| m.go_home(&branch, m.zoom.max(0.9)));
             cx.notify()
         };
         let tool =
             |id: &'static str, icon: &str, says: &str| tool_button(id, icon, tr(says), false);
+        let percent = format!("{:.0}%", self.projects.maps[i].zoom * 100.);
+        let reset = row()
+            .id("map-reset")
+            .role(Role::Button)
+            .aria_label(tr("Reset to Actual Size"))
+            .justify_center()
+            .rounded(theme::round(5.))
+            .h(px(20.))
+            .w(px(40.))
+            .text_size(px(10.5))
+            .font_features(files::even_digits())
+            .text_color(look().soft)
+            .cursor_pointer()
+            .hover(|s| s.bg(look().hover))
+            .child(percent)
+            .tooltip(tip(tr("Reset to Actual Size")))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                app.projects.maps[i].navigate(|m| m.zoom_to(1., m.room.get().center()));
+                cx.notify()
+            }));
         floating()
             .absolute()
             .right(px(6.))
@@ -1031,7 +1217,9 @@ impl Browser {
                 )
                 .on_click(cx.listener(whole)),
             )
+            .child(div().w(px(1.)).h(px(12.)).bg(look().line))
             .child(tool("map-out", "minus", "Zoom Out").on_click(cx.listener(zoom(0.8))))
+            .child(reset)
             .child(tool("map-in", "plus", "Zoom In").on_click(cx.listener(zoom(1.25))))
     }
     /// What is chosen: how much it is, and its commits.
@@ -1276,6 +1464,8 @@ fn floating() -> Div {
         .border_1()
         .border_color(t.line)
         .bg(theme::over(t.panel, t.window))
+        .shadow_sm()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .occlude()
 }
 fn tool_button(id: &'static str, icon: &str, says: String, on: bool) -> Stateful<Div> {
@@ -1287,6 +1477,7 @@ fn tool_button(id: &'static str, icon: &str, says: String, on: bool) -> Stateful
         .aria_label(says.clone())
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .size(px(20.))
+        .cursor_pointer()
         .flex_shrink_0()
         .justify_center()
         .rounded(theme::round(5.))
@@ -1294,4 +1485,21 @@ fn tool_button(id: &'static str, icon: &str, says: String, on: bool) -> Stateful
         .when(on, |d| d.bg(t.pressed))
         .child(symbol(icon, 11., if on { t.accent_text } else { t.ink }))
         .tooltip(tip(says))
+}
+
+#[::core::prelude::v1::test]
+fn a_zoom_keeps_its_anchor_on_every_frame() {
+    let from = Camera {
+        at: (-40., 10.),
+        zoom: 0.5,
+    };
+    let to = Camera {
+        at: (110., 250.),
+        zoom: 2.,
+    };
+    for frame in 0..=20 {
+        let view = from.toward(to, frame as f32 / 20.);
+        assert!(((160. - view.at.0) * view.zoom - 100.).abs() < 0.001);
+        assert!(((330. - view.at.1) * view.zoom - 160.).abs() < 0.001);
+    }
 }

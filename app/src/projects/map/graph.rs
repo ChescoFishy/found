@@ -3,7 +3,7 @@
 //! is all the commits between two of them. What came in with a branch that is
 //! gone belongs to the edge it was merged in, so that every commit is in one.
 use super::*;
-use git::{output, passive, Result};
+use git::{Result, output, passive};
 use std::io::{BufRead, BufReader, Read, Write};
 
 /// More are not read. The oldest ones shown then have others before them.
@@ -169,7 +169,8 @@ pub struct Node {
     pub first: bool,
     pub middle: (f32, f32),
     pub height: f32,
-    lane: usize,
+    pub lane: usize,
+    pub incoming: Option<usize>,
     row: usize,
     line: usize,
 }
@@ -184,12 +185,14 @@ pub struct Edge {
     pub away: bool,
     pub points: Vec<(f32, f32)>,
 }
+type Merge = (usize, usize, Vec<(f32, f32)>);
+
 #[derive(Default, Debug)]
 pub struct Plan {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     /// What was merged from where into where last.
-    pub merges: Vec<(usize, usize, Vec<(f32, f32)>)>,
+    pub merges: Vec<Merge>,
     pub size: (f32, f32),
 }
 pub const CARD: (f32, f32) = (164., 26.);
@@ -363,6 +366,7 @@ impl History {
                 middle: (0., 0.),
                 height,
                 lane: 0,
+                incoming: None,
                 row: 0,
                 line,
             })
@@ -522,15 +526,19 @@ impl Plan {
             2. * MARGIN + CARD.0 + (lanes - 1.) * LANE,
             tops[rows] - GAP + MARGIN,
         );
-        for e in &mut self.edges {
+        for (index, e) in self.edges.iter_mut().enumerate() {
+            self.nodes[e.to].incoming = Some(index);
             let (a, b) = (&self.nodes[e.from], &self.nodes[e.to]);
-            let turn = tops[a.row] + heights[a.row] + 12.;
+            // Give the longer forks a higher track so they do not cover
+            // shorter branches leaving the same commit.
+            let skip = b.lane.saturating_sub(a.lane + 1).min(3);
+            let turn = tops[a.row] + heights[a.row] + 16. - 4. * skip as f32;
             let down = (b.middle.0, b.middle.1 - b.height / 2.);
             let up = (a.middle.0, a.middle.1 + a.height / 2.);
             e.points = if a.lane == b.lane {
                 vec![up, down]
             } else {
-                vec![up, (up.0, turn), (down.0, turn), down]
+                rounded(&[up, (up.0, turn), (down.0, turn), down])
             }
         }
         // Between the lanes and over the row where they arrive, behind no card.
@@ -551,7 +559,7 @@ impl Plan {
             let near = b.middle.0 + into * (LANE / 2. + shift);
             // Next to each other, both sides are the same.
             let near = if (out - near).abs() < 20. { out } else { near };
-            let over = tops[b.row] - 9. + shift;
+            let over = tops[b.row] - 5. + shift * 0.5;
             let mut all = vec![(a.middle.0 + way * half(a), a.middle.1), (out, a.middle.1)];
             if (out - near).abs() > 1. {
                 all.extend([(out, over), (near, over)])
@@ -560,7 +568,7 @@ impl Plan {
                 (near, b.middle.1),
                 (b.middle.0 + into * half(b), b.middle.1),
             ]);
-            *points = all
+            *points = rounded(&all)
         }
     }
     /// The edge that passes here, or nearly.
@@ -568,9 +576,10 @@ impl Plan {
         let off = |e: &Edge| {
             let parts = e.points.windows(2).map(|p| {
                 let (a, b) = (p[0], p[1]);
-                let across = (a.0.min(b.0) - x).max(x - a.0.max(b.0)).max(0.);
-                let along = (a.1.min(b.1) - y).max(y - a.1.max(b.1)).max(0.);
-                across.hypot(along)
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let t = ((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(0.001);
+                let t = t.clamp(0., 1.);
+                (x - a.0 - t * dx).hypot(y - a.1 - t * dy)
             });
             parts.fold(f32::MAX, f32::min)
         };
@@ -578,6 +587,31 @@ impl Plan {
         let nearest = all.min_by(|a, b| a.1.total_cmp(&b.1));
         nearest.filter(|(_, off)| *off <= near).map(|(n, _)| n)
     }
+}
+
+/// Sample each bend once, so paint, hit tests and the moving highlight all
+/// follow exactly the same route. The short ends of merges stay straight.
+fn rounded(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut route = vec![points[0]];
+    for triple in points.windows(3) {
+        let [a, corner, b] = triple else { continue };
+        let toward = |p: &(f32, f32)| {
+            let (dx, dy) = (p.0 - corner.0, p.1 - corner.1);
+            let part = (18. / dx.hypot(dy).max(0.01)).min(0.5);
+            (dx * part, dy * part)
+        };
+        let (start, end) = (toward(a), toward(b));
+        for step in 0..=8 {
+            let t = step as f32 / 8.;
+            let blend = |x, y| (1. - t).powi(2) * x + t * t * y;
+            route.push((
+                corner.0 + blend(start.0, end.0),
+                corner.1 + blend(start.1, end.1),
+            ));
+        }
+    }
+    route.push(points[points.len() - 1]);
+    route
 }
 
 /// Lines that a commit added and removed, and how many files it is about.
@@ -636,7 +670,7 @@ pub fn sums(root: &Path, hashes: &[Box<str>]) -> Result<HashMap<Box<str>, Sum>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projects::tests::{run, Fixture};
+    use crate::projects::tests::{Fixture, run};
 
     fn commit(root: &Path, words: &str) {
         fs::write(root.join(words), "a line\nanother\n").unwrap();
@@ -838,6 +872,13 @@ mod tests {
         let plan = history(&root).plan(only(Scope::Both));
         assert_eq!(plan.edges.len(), 2);
         for (n, e) in plan.edges.iter().enumerate() {
+            assert_eq!(plan.nodes[e.to].incoming, Some(n));
+            // The final bend is unique to this lane. Check the curve too,
+            // where the old right-angled hit area missed the visible stroke.
+            if e.points.len() > 2 {
+                let bend = e.points[e.points.len() - 6];
+                assert_eq!(plan.edge_at(bend.0, bend.1, 0.1), Some(n));
+            }
             let [.., a, b] = e.points[..] else { panic!() };
             assert_eq!(
                 plan.edge_at((a.0 + b.0) / 2. + 3., (a.1 + b.1) / 2., 6.),

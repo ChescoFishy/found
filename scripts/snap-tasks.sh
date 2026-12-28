@@ -241,7 +241,8 @@ task "the map shows what is here, there or both" Documents "${map[@]}" \
     click:1184,201 wait:300 'expect:map Both'
 task "the map is moved and zoomed" Documents "${map[@]}" \
     'expect:at 0,0 zoom 0.90' drag:1150,600,1060,555 'expect:at 100,50' 'expect:picked 0' \
-    wheel:1000,500,-90 'expect:at 100,150' click:1207,686 'expect:zoom 1.1' click:1163,686 'expect:zoom 0.'
+    wheel:1000,500,-90 'expect:at 100,150' click:1207,686 'expect:zoom 1.1' click:1143,686 'expect:zoom 0.90' \
+    click:1118,686 'expect:zoom 0.53' click:1175,686 'expect:zoom 1.00'
 task "the contents of a project instead of its map" Documents "${map[@]}" \
     click:871,162 wait:300 'expect:!map Both' click:816,162 wait:300 'expect:map Both'
 columns=(--git --size 1240x760 wait:2500 run:Projects wait:400)
