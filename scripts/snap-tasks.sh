@@ -58,8 +58,8 @@ task "undo says what it undoes" $orbit select:notes.txt key:cmd-u wait:300 \
     'expect:Duplicated 1 item' key:cmd-z wait:300 'expect:Undone: Duplicate'
 task "undo from another tab" Downloads select:invoice-0093.pdf key:shift-cmd-s go:Documents \
     "run:Move Shelf Here" wait:300 key:cmd-t key:cmd-z wait:300 go:Downloads select:invoice-0093.pdf
-task "nothing behind a sheet" $orbit select:notes.txt "run:About Found" key:cmd-backspace \
-    wait:300 key:cmd-w 'expect:panel ""' 'expect:cursor "notes.txt"' 'expect:of 16'
+task "nothing behind a sheet" $orbit select:notes.txt "run:View Options" key:cmd-backspace \
+    wait:300 key:escape 'expect:panel ""' 'expect:cursor "notes.txt"' 'expect:of 16'
 task "a new name counts" $orbit select:notes.txt key:enter type:zz key:cmd-f wait:300 \
     'expect:cursor "zz.txt"'
 task "space closes quick look" Downloads key:down key:space "expect:preview true" \
@@ -91,6 +91,9 @@ task "a pane leaves what is in the trash" $orbit key:shift-cmd-2 go: select:Proj
     wait:500 'expect:!Projects' key:cmd-z wait:500 'expect:!panel "Error"'
 task "redo leaves the trash" $orbit key:shift-cmd-2 go: select:Projects key:cmd-backspace \
     wait:400 key:cmd-z wait:400 go:$orbit key:shift-cmd-z wait:500 'expect:!.Trash'
+task "what is in the trash is deleted for good" $orbit select:notes.txt key:cmd-backspace wait:500 \
+    go:.Trash wait:300 select:notes.txt key:cmd-backspace wait:300 'expect:panel "Confirm"' \
+    'expect:!Moved 1 item' click:697,372 wait:600 'expect:panel ""' 'expect:* ".Trash" of 0'
 task "a saved column goes with its folder" Projects "menu:as Columns" select:orbit wait:300 key:right \
     wait:300 key:cmd-t go:Projects select:orbit menu:Rename type:sun key:enter wait:500 \
     key:ctrl-tab wait:300 'expect:* "Projects/sun" of 16'
@@ -322,14 +325,14 @@ columns=(--git --size 1240x760 wait:2500 run:Projects wait:400)
 task "a column of projects is made narrower and wider" Documents "${columns[@]}" \
     'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80, Kind 140' \
     drag:390,132,430,132 'expect:shows Branch 160, Changes 172, Location 200, Date Modified 160, Size 80' \
-    drag:550,132,530,132 'expect:shows Branch 160, Changes 192, Location 200, Date Modified 160, Size 80' \
-    drag:370,132,100,132 'expect:shows Branch 430, Changes 192, Location 200, Date Modified 160, Size 80' \
+    drag:590,132,570,132 'expect:shows Branch 160, Changes 192, Location 200, Date Modified 160, Size 80' \
+    drag:410,132,140,132 'expect:shows Branch 430, Changes 192, Location 200, Date Modified 160, Size 80' \
     go:Documents wait:300 'expect:shows Date Modified 160, Size 80, Kind 140' \
     window:new go:Documents run:Projects wait:400 'expect:Changes 192, Location 200'
 task "columns of projects are dragged in a narrow pane too" Documents "${columns[@]}" key:escape \
     "run:Two Panes" wait:300 run:Projects wait:400 'expect:shows Branch 113.3, Changes 104, Location' \
     drag:967,132,997,132 'expect:shows Branch 83, Changes 104, Location' \
-    drag:1100,132,1000,132 wait:200 'expect:shows Changes 104, Branch 83, Location' \
+    drag:1100,132,1020,132 wait:200 'expect:shows Changes 104, Branch 83, Location' \
     'expect:shows Date Modified 160, Size 80, Kind 140 by'
 wide='{"base":{"columns":[{"field":1,"width":160,"on":true},{"field":2,"width":160,"on":true},{"field":5,"width":160,"on":true},{"field":6,"width":90,"on":true},{"field":3,"width":90,"on":true},{"field":4,"width":140,"on":true}]}}'
 task "a list with many columns scrolls to the side" $orbit --size 900x420 --settings "$wide" \
@@ -341,6 +344,13 @@ task "a list with many columns scrolls to the side" $orbit --size 900x420 --sett
 task "a column is dragged where the list is scrolled to" $orbit --size 900x420 --settings "$wide" \
     wheel:600,250,0,-250 wait:100 drag:662,100,622,100 wait:100 'expect:Most Opened 130' \
     'expect:side 290 of 392' drag:622,100,662,100 wait:100 'expect:Most Opened 90' 'expect:side 250 of 352'
+task "an edge of projects stays below the pointer where they need more room" Documents --git --size 1081x662 \
+    wait:2500 run:Projects wait:400 'expect:side 0 of 232' drag:587,132,627,132 \
+    'expect:Changes 132, Location' 'expect:side 0 of 232' drag:627,132,587,132 \
+    'expect:Changes 172, Location' 'expect:side 0 of 232'
+task "reading projects again does not undo a drag" Documents --git --size 1081x662 \
+    wait:2500 run:Projects wait:400 hold:587,132,547,132 'expect:Changes 212, Location' \
+    "+run:Refresh Projects" wait:1500 'expect:Changes 212, Location'
 task "a column of projects goes to another place" Documents "${columns[@]}" \
     drag:640,132,430,132 wait:200 'expect:shows Changes 172, Branch 200, Location 200' \
     drag:1180,132,430,132 wait:200 'expect:shows Size 80, Changes 172, Branch 200, Location 200' \
@@ -380,10 +390,10 @@ task "All clears project filters and keeps the search" Documents "${columns[@]}"
     'type:orbit git:clean' wait:400 'expect:of 0' \
     click:959,101 wait:100 pick:All wait:400 'expect:query "orbit"' 'expect:projects orbit'
 task "the counts over the projects lose their words one by one from the end" Documents "${columns[@]}" \
-    'expect:counts in words 6' size:1020x760 wait:300 'expect:counts in words 5' \
-    size:980x760 wait:300 'expect:counts in words 4' size:920x760 wait:300 'expect:counts in words 3' \
-    size:860x760 wait:300 'expect:counts in words 2' size:800x760 wait:300 'expect:counts in words 1' \
-    size:740x760 wait:300 'expect:counts in words 0' size:1240x760 wait:300 'expect:counts in words 6'
+    'expect:counts in words 6' size:1050x760 wait:300 'expect:counts in words 5' \
+    size:1010x760 wait:300 'expect:counts in words 4' size:950x760 wait:300 'expect:counts in words 3' \
+    size:890x760 wait:300 'expect:counts in words 2' size:830x760 wait:300 'expect:counts in words 1' \
+    size:770x760 wait:300 'expect:counts in words 0' size:1240x760 wait:300 'expect:counts in words 6'
 task "projects can go back while filtering" Documents --git wait:1500 \
     run:Projects type:feature wait:400 key:cmd-[ wait:350 'expect:* "Documents" of 10' 'expect:panel ""'
 task "projects are a place to go back and forward to" Documents --git wait:1500 \

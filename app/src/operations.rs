@@ -9,7 +9,7 @@ use found_core::{
     ops::{self, Action, Conflict},
 };
 use locale::{count, trf};
-use platform::tags;
+use platform::{sound::Sound, tags};
 
 pub type Pairs = Vec<(PathBuf, PathBuf)>;
 use found_core::sys::Identity;
@@ -42,6 +42,24 @@ impl Work {
         match self {
             Self::Guarded(work, _) => work,
             _ => self,
+        }
+    }
+    /// Someone wants to be rid of these. From the Trash they can only go for
+    /// good, which is asked first; among others, what is there already stays.
+    pub fn discard(paths: Vec<PathBuf>) -> Option<Self> {
+        let inside = |p: &PathBuf| p.parent().is_some_and(load::in_trash);
+        let (there, rest): (Vec<_>, Vec<_>) = outermost(paths).into_iter().partition(inside);
+        if !rest.is_empty() {
+            return Some(Self::Trash(rest));
+        }
+        (!there.is_empty()).then_some(Self::ConfirmDelete(there))
+    }
+    /// What it deletes, and how that sounds.
+    pub fn deleted(&self) -> Option<(&[PathBuf], Sound)> {
+        match self.operation() {
+            Self::Trash(paths) => Some((paths, Sound::Trash)),
+            Self::Delete(paths, _) => Some((paths, Sound::Empty)),
+            _ => None,
         }
     }
     fn retain_sources(&mut self, mut keep: impl FnMut(&Path) -> bool) {
@@ -873,6 +891,17 @@ mod tests {
         let done = run(work, false);
         assert!(done.errors.is_empty() && done.inverse.is_none());
         assert_eq!(done.moved, [pair]);
+    }
+    #[::core::prelude::v1::test]
+    fn only_from_the_trash_things_are_deleted_for_good() {
+        let paths = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let discard = |all: &[&str]| Work::discard(paths(all));
+        let binned = ["/Users/me/.Trash/a", "/Volumes/b/.Trashes/501/c"];
+        assert!(matches!(discard(&binned), Some(Work::ConfirmDelete(all)) if all == paths(&binned)));
+        assert!(matches!(discard(&["/a", binned[0]]), Some(Work::Trash(all)) if all == paths(&["/a"])));
+        // The Trash itself is not in it.
+        assert!(matches!(discard(&["/Users/me/.Trash"]), Some(Work::Trash(_))));
+        assert!(discard(&[]).is_none());
     }
     #[::core::prelude::v1::test]
     fn a_question_says_what_it_is_about() {

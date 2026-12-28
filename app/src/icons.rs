@@ -204,8 +204,7 @@ impl Browser {
             let key = own("preview");
             match self.known(key) {
                 Some(Known { text: Some(t), .. }) => {
-                    let sheet = inspector::small_sheet(t, side);
-                    return div().size(px(side)).flex().justify_center().child(sheet);
+                    return sheet(t, side);
                 }
                 Some(k) => {
                     shown = k.picture.clone();
@@ -251,6 +250,41 @@ impl Browser {
             shown = self.shared(ext, size, cx)
         }
         framed(shown, previewed, side)
+    }
+    /// What `picture` shows, as far as it is there, to be drawn at any size.
+    pub fn still(&mut self, e: &Entry, side: f32, cx: &mut Cx) -> Option<Still> {
+        let size = drawn(side);
+        let own = |what: &str| key((what, whole(&e.path), e.changed), size);
+        if side > 32.
+            && !e.is_dir
+            && let Some(known) = self.known(own("preview"))
+        {
+            if let Some(text) = &known.text {
+                return Some(Still::Text(text.clone()));
+            }
+            if let Some(picture) = &known.picture {
+                return Some(Still::Picture(picture.clone(), known.preview));
+            }
+        }
+        let icon = is_own(e).then(|| self.known(own("icon"))).flatten();
+        let icon = icon.and_then(|k| Some((k.picture.clone()?, k.folder)));
+        if e.is_folder()
+            && icon.as_ref().is_none_or(|(_, folder)| *folder != Folder::Own)
+            && let Some(image) = theme::folder(&theme::look(), side)
+        {
+            let art = Picture {
+                image,
+                width: side,
+                height: side,
+                is_page: false,
+            };
+            return Some(Still::Picture(art, false));
+        }
+        if let Some((picture, _)) = icon {
+            return Some(Still::Picture(picture, false));
+        }
+        let ext = if e.is_folder() { "/" } else { platform::extension(&e.name) };
+        Some(Still::Picture(self.shared(ext, size, cx)?, false))
     }
     /// A picture that is itself an icon, without paper around it. Nothing until
     /// it is read, or if it can't be.
@@ -335,6 +369,25 @@ impl Browser {
             None => framed(shown, false, side),
         }
     }
+}
+/// The picture of a file that may no longer be there.
+#[derive(Clone)]
+pub enum Still {
+    /// And whether it is of what is inside.
+    Picture(Picture, bool),
+    Text(Arc<inspector::Start>),
+}
+impl Still {
+    pub fn show(&self, side: f32) -> Div {
+        match self {
+            Self::Picture(picture, previewed) => framed(Some(picture.clone()), *previewed, side),
+            Self::Text(text) => sheet(text, side),
+        }
+    }
+}
+fn sheet(text: &inspector::Start, side: f32) -> Div {
+    let sheet = inspector::small_sheet(text, side);
+    div().size(px(side)).flex().justify_center().child(sheet)
 }
 fn framed(shown: Option<Picture>, previewed: bool, side: f32) -> Div {
     let t = theme::look();

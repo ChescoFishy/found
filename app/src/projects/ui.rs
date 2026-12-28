@@ -30,6 +30,15 @@ fn tool_with_ink(
     action: impl Fn(&mut Browser, &mut Window, &mut Cx) + 'static,
     cx: &mut Cx,
 ) -> Stateful<Div> {
+    tool_around(id, symbol(icon, 12., ink), label, action, cx)
+}
+fn tool_around(
+    id: impl Into<SharedString>,
+    icon: Div,
+    label: String,
+    action: impl Fn(&mut Browser, &mut Window, &mut Cx) + 'static,
+    cx: &mut Cx,
+) -> Stateful<Div> {
     let hover = look().hover;
     row()
         .id(id.into())
@@ -40,7 +49,7 @@ fn tool_with_ink(
         .flex_shrink_0()
         .rounded(theme::round(5.))
         .hover(move |s| s.bg(hover))
-        .child(symbol(icon, 12., ink))
+        .child(icon)
         .tooltip(tip(label))
         .on_click(cx.listener(move |app, _, w, cx| {
             cx.stop_propagation();
@@ -530,7 +539,7 @@ impl Browser {
         } else {
             8. + 23.
         };
-        let room = room - 20. - 8. - 23. - buttons;
+        let room = room - 20. - 2. * (8. + 23.) - buttons;
         let counts = self.projects.index.counts();
         let widths = counts.iter().map(|count| {
             let number = wide(&count.n.to_string(), 11.);
@@ -598,6 +607,7 @@ impl Browser {
                 .children(counts)
         };
         bar.child(line)
+        .child(self.refresh_button(i, cx))
         .child(self.states_button(i, cx))
         .when(p.room() >= WIDE, |d| {
             d.child(button(tr("Add Project…"), "Add Project", cx).h(px(21.)))
@@ -616,6 +626,21 @@ impl Browser {
                 cx,
             ))
         })
+    }
+    /// Look again for projects and for what changed in them.
+    fn refresh_button(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
+        let arrow = theme::Turning {
+            id: ("project-turns", i).into(),
+            busy: self.projects.index.scanning,
+            color: look().ink,
+        };
+        tool_around(
+            format!("project-refresh-{i}"),
+            row().child(arrow),
+            tr("Refresh Projects"),
+            |_, _, cx| refresh(cx),
+            cx,
+        )
     }
     /// Only the projects with something to do. It writes a word into the search,
     /// where one sees it and can take it out again.

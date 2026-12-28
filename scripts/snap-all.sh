@@ -48,7 +48,7 @@ shot empty --folder Documents/Travel "${both[@]}"
 shot small "${orbit[@]}" --size 640x380
 shot large "${orbit[@]}" --size 1700x1000
 shot contrast "${orbit[@]}" --contrast --do select:README.md
-for page in General Views Files Sidebar Routines Shortcuts Themes; do shot "settings-$page" --page "$page" "${both[@]}"; done
+for page in General Views Files Sidebar Routines Shortcuts Themes About; do shot "settings-$page" --page "$page" "${both[@]}"; done
 shot settings-routines-some --page Routines "${both[@]}" --do show:routines
 for step in 0 1 2 3 4 7 8 9; do shot "intro-$step" --page "Welcome:$step" --scale 1; done
 for step in 0 1 2 3 4 5 6 7 8 9 10; do

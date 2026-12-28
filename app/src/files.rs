@@ -32,6 +32,8 @@ const NAME: f32 = 60. + 140.;
 fn name_room(room: f32) -> f32 {
     (NAME + ((900. - room) / 5.).clamp(0., 60.)).min((room * 0.8).max(140.))
 }
+/// The least that dragging a column leaves of the names.
+const NAME_LEAST: f32 = 140.;
 /// Leave room for the date and right-aligned size in a native table.
 fn table_extra(field: usize) -> f32 {
     match field {
@@ -158,12 +160,26 @@ impl Pane {
             None => width,
         }
     }
-    /// The edge of a column is on its left, and the names give or take the rest.
+    /// The settings were read again. An edge that is being dragged is not in
+    /// them yet, so the columns stay as they are until it is let go.
+    pub fn take_view(&mut self, opts: settings::Options, list: &settings::ProjectList) {
+        let held = self.held.then(|| self.list_columns().to_vec());
+        self.opts = opts;
+        self.project_list.clone_from(list);
+        if let Some(held) = held {
+            let columns = self.list_columns_mut();
+            if columns.len() == held.len() {
+                columns.copy_from_slice(&held)
+            }
+        }
+    }
+    /// The edge of a column is on its left, and stays below the pointer: the
+    /// names give or take the rest, and what is after it does not move.
     pub fn resize_column(&mut self, at: usize, width: f32) {
         let Some(field) = self.list_columns().get(at).map(|c| c.field) else {
             return;
         };
-        if self.find.projects && !std::mem::replace(&mut self.held, true) {
+        if !std::mem::replace(&mut self.held, true) && self.find.projects {
             // The others stay as they are, or they would follow the room.
             for at in 0..self.project_list.columns.len() {
                 if self.fields.iter().any(|(f, _)| *f == self.project_list.columns[at].field) {
@@ -175,15 +191,40 @@ impl Pane {
         if let Some(col) = self.list_columns_mut().get_mut(at) {
             col.width = width;
         }
-        // Once the names have no more to give, the list grows at its end. It
-        // scrolls as far, for the edge to stay below the pointer.
-        let before = self.whole;
+        let columns = |pane: &Self| pane.fields.iter().map(|(_, w)| w).sum::<f32>();
+        let before = columns(self);
+        let mut name = self.whole - before;
+        let mut side = -f32::from(self.sideways.offset().x);
         self.fit(self.width);
-        let x = self.sideways.offset().x - px(self.whole - before);
-        self.sideways.set_offset(point(x.min(px(0.)), px(0.)))
+        let wider = columns(self) - before;
+        if wider < 0. {
+            // What is scrolled away comes back first. Then the names take it: a
+            // list that got shorter would slide away below the pointer.
+            let back = side.clamp(0., -wider);
+            side -= back;
+            name -= wider + back
+        } else {
+            // Once the names have no more to give, the list grows and scrolls.
+            let spare = (name - NAME_LEAST).max(0.);
+            let given = if side > 0. { 0. } else { spare.min(wider) };
+            name -= given;
+            side += wider - given
+        }
+        self.name = Some(name);
+        self.fit(self.width);
+        self.sideways.set_offset(point(px(-side), px(0.)))
+    }
+    pub fn let_go_of_column(&mut self) {
+        self.held = false;
+        // Where all of it fits the names have what is left anyway.
+        let usual = name_room(self.room());
+        self.name = self.name.filter(|name| self.is_wide() || *name < usual)
     }
     /// Settle what depends on the width. Called before every drawing.
     pub fn fit(&mut self, width: f32) {
+        if self.width != width {
+            self.name = None
+        }
         if std::mem::replace(&mut self.width, width) > width && !self.before.is_empty() {
             // The columns that no longer fit are those one came through.
             self.across.scroll_to_item(self.before.len())
@@ -205,6 +246,7 @@ impl Pane {
             self.scroll
                 .scroll_to_item(i / self.columns, ScrollStrategy::Nearest)
         }
+        let shown = self.fields.len();
         self.fields.clear();
         self.whole = room;
         if self.opts.mode != 1 {
@@ -221,7 +263,10 @@ impl Pane {
             self.fields.extend(on.map(|c| (c.field, drawn_width(c.field, c.width))))
         }
         let columns: f32 = self.fields.iter().map(|(_, w)| w).sum();
-        self.whole = room.max(name_room(room) + columns)
+        if self.fields.len() != shown {
+            self.name = None
+        }
+        self.whole = room.max(self.name.unwrap_or(name_room(room)) + columns)
     }
     /// Whether there is more of the list than shows, to scroll to.
     fn is_wide(&self) -> bool {
@@ -483,6 +528,12 @@ impl Browser {
             Some(row) => self.project_picture(row, e, icon_size, soft, cx),
             None => self.picture(e, icon_size, cx),
         };
+        // All that can be deleted from here. A project can be from elsewhere.
+        let icon = if chosen || project.is_some() {
+            self.noted(icon, e, icon_size, cx)
+        } else {
+            icon
+        };
         let surface = theme::over(t.list, t.window);
         let dots = self
             .dots(
@@ -618,6 +669,7 @@ impl Browser {
             .px(px(if list { 14. } else { 16. }))
             .when(table && list, |d| d.pl(px(12.)).pr(px(3.)))
             .text_color(ink)
+            .when_some(self.vanish.left_of(&e.path), |d, left| d.opacity(left))
             // In the shape a chosen row has, as in Finder.
             .when_some(back, |d, stripe| d.child(shape(stripe)))
             .when(hovers, |d| {
@@ -1039,6 +1091,62 @@ mod tests {
         pane.fit(480.);
         assert_eq!(shown(&pane), [CHANGES, LOCATION, BRANCH, 1, 3, 4]);
     }
+    /// Where the left edge of each column is seen, and how wide the names are.
+    fn edges(pane: &Pane) -> (Vec<f32>, f32) {
+        let name = pane.whole - columns(pane);
+        let mut x = name + f32::from(pane.sideways.offset().x);
+        let edges = pane.fields.iter().map(|(_, w)| {
+            x += w;
+            x - w
+        });
+        (edges.collect(), name)
+    }
+    #[::core::prelude::v1::test]
+    fn a_dragged_edge_stays_below_the_pointer() {
+        let mut folder = Pane::new(PathBuf::new());
+        folder.opts.mode = 1;
+        for c in &mut folder.opts.columns {
+            c.on = true
+        }
+        folder.fit(871.);
+        // Some need more room than there is, some don't.
+        for mut pane in [projects(871.), projects(1240.), projects(560.), folder] {
+            for n in 0..pane.fields.len() {
+                let field = pane.fields[n].0;
+                let mut all = pane.list_columns().iter();
+                let at = all.position(|c| c.field == field).unwrap();
+                let (from, width) = (edges(&pane).0, pane.width_of(at));
+                let least = settings::narrowest(field);
+                for x in [10., 25., 60., 20., -30., -90., -200., -15., 40., 0.] {
+                    let x = f32::min(x, width - least);
+                    pane.resize_column(at, width - x);
+                    pane.fit(pane.width);
+                    let (now, name) = edges(&pane);
+                    assert!((now[n] - from[n] - x).abs() <= 1., "{field} {x}");
+                    // What is after it does not move, and the names can be read.
+                    assert!(now[n + 1..].iter().zip(&from[n + 1..]).all(|(a, b)| (a - b).abs() < 0.1));
+                    assert!(name >= NAME_LEAST - 0.1 && pane.sideways.offset().x <= px(0.));
+                    let most = pane.whole - pane.room();
+                    assert!(-f32::from(pane.sideways.offset().x) <= most + 0.1, "{field} {x}");
+                }
+                pane.let_go_of_column()
+            }
+        }
+    }
+    #[::core::prelude::v1::test]
+    fn reading_again_does_not_undo_a_drag() {
+        let mut pane = projects(871.);
+        let saved = pane.project_list.clone();
+        pane.resize_column(1, 212.);
+        let held = pane.fields.clone();
+        let opts = pane.opts;
+        pane.take_view(opts, &saved);
+        pane.fit(871.);
+        assert_eq!(pane.fields, held);
+        pane.let_go_of_column();
+        pane.take_view(opts, &saved);
+        assert!(pane.project_list == saved);
+    }
     #[::core::prelude::v1::test]
     fn a_column_of_projects_has_the_width_it_was_given() {
         let mut pane = projects(1000.);
@@ -1070,7 +1178,7 @@ mod tests {
         pane.resize_column(branch, 5000.);
         assert_eq!(width(&pane, BRANCH), Some(600.));
         pane.resize_column(branch, 260.);
-        pane.held = false;
+        pane.let_go_of_column();
         for room in [1000., 1400., 700., 420.] {
             pane.fit(room);
             assert_eq!(width(&pane, BRANCH), Some(260.), "{room}");

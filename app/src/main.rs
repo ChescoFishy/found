@@ -38,6 +38,7 @@ mod svg_art;
 mod swipe;
 mod theme;
 mod update;
+mod vanish;
 mod view;
 use browser::Pane;
 use found_core::listing::{self, Entry, Order, SortBy};
@@ -122,6 +123,8 @@ struct Browser {
     tags: HashMap<PathBuf, (i64, TagDots)>,
     counts: HashMap<PathBuf, files::Count>,
     icons: icons::Icons,
+    vanish: vanish::Vanish,
+    about: settings::about::About,
     /// What Quick Look shows for this window.
     previewed: Vec<PathBuf>,
     leaving: inside::Leaving,
@@ -298,6 +301,8 @@ impl Browser {
             tags: Default::default(),
             counts: Default::default(),
             icons: Default::default(),
+            vanish: Default::default(),
+            about: Default::default(),
             previewed: vec![],
             leaving: Default::default(),
             sidebar: true,

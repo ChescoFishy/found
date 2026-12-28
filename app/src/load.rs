@@ -321,7 +321,7 @@ impl Browser {
             p.before.clear();
             p.after = None
         }
-        p.opts = o;
+        p.take_view(o, &self.settings.project_list);
         let only = p.changes_to_keep(&self.projects.index, o.mode == 1);
         p.hidden = if only.is_some() {
             listing::Hidden::All

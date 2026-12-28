@@ -287,7 +287,9 @@ impl Browser {
             // All the rest would change it, or give others what they can't read.
             return m.open(w, cx);
         }
-        m.rule().command(self, "Move to Trash").rule();
+        let binned = paths.iter().all(|p| p.parent().is_some_and(load::in_trash));
+        let discard = if binned { "Delete Immediately…" } else { "Move to Trash" };
+        m.rule().command(self, discard).rule();
         m.commands(self, &["Rename", "Duplicate", "Compress", "Quick Look"]);
         m.sub(tr("Tags"), |m| self.tag_lines(m));
         m.rule().commands(self, &["Cut", "Copy"]);
@@ -496,8 +498,12 @@ impl Browser {
         });
         m.rule();
         let trash = path.clone();
-        m.add(tr("Move to Trash"), move |app, _, cx| {
-            app.perform(Work::Trash(vec![trash]), Then::default(), cx)
+        let binned = trash.parent().is_some_and(load::in_trash);
+        let discard = if binned { "Delete Immediately…" } else { "Move to Trash" };
+        m.add(tr(discard), move |app, _, cx| {
+            if let Some(work) = Work::discard(vec![trash]) {
+                app.perform(work, Then::default(), cx)
+            }
         });
         m.rule();
         let rename_path = path.clone();

@@ -245,6 +245,11 @@ impl Browser {
             t.hover
         };
         let picture = self.picture(e, side, cx);
+        let picture = if chosen {
+            self.noted(picture, e, side, cx)
+        } else {
+            picture
+        };
         let dots = self.dots(e, dot_bg, cx);
         let mark = self.mark_of(i, &e.path, whole && shade == Shade::Chosen);
         let run = self.run_mark(&e.path, t.soft, cx);
@@ -314,6 +319,7 @@ impl Browser {
             .w(px(g.width))
             .h(px(g.height))
             .items_center()
+            .when_some(self.vanish.left_of(&e.path), |d, left| d.opacity(left))
             .child(if chosen {
                 theme::emphasize(plate, "icon-selection")
             } else {

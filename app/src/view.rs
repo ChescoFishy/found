@@ -288,7 +288,7 @@ impl Browser {
             Some(Grab::Sidebar | Grab::Info | Grab::Zoom(_) | Grab::Level(..)) => self.save(cx),
             Some(Grab::Column(i, projects, ..)) => {
                 if let Some(p) = self.panes.get_mut(i) {
-                    p.held = false;
+                    p.let_go_of_column();
                     if p.find.projects == projects && i == self.active {
                         let columns = p.list_columns().to_vec();
                         self.change_columns(cx, |all| {
@@ -394,6 +394,7 @@ impl Render for Browser {
         // Offscreen it is always the one in front.
         self.front = w.is_window_active() || cfg!(feature = "snapshots");
         self.icons.draw();
+        self.vanish.begin();
         let full = Some(w.is_fullscreen());
         if std::mem::replace(&mut self.full, full) != full {
             platform::pacing::set()
@@ -419,7 +420,7 @@ impl Render for Browser {
         self.keep_renaming();
         let modal_without_input = matches!(
             self.panel,
-            "Confirm" | "Error" | "About Found" | update::PANEL
+            "Confirm" | "Error" | settings::about::LICENSES | update::PANEL
         );
         if (modal_without_input || (self.panel.is_empty() && !typing_filter))
             && !self.focus.is_focused(w)
@@ -596,6 +597,7 @@ impl Render for Browser {
             .children(self.progress(w, cx))
             .children(self.floating(w, cx))
             .children(self.shelf_drop_box(w, cx))
+            .children(self.vanish.view(w))
     }
 }
 impl Browser {

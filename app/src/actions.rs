@@ -357,11 +357,10 @@ impl Browser {
             "Extract Here" => return self.extract_here(cx),
             "Extract To" => return self.extract_to(w, cx),
             "Move to Trash" if some => {
-                let paths = operations::outermost(p.paths());
-                if paths.is_empty() {
+                let Some(work) = Work::discard(p.paths()) else {
                     return;
-                }
-                Work::Trash(paths)
+                };
+                work
             }
             "Compress" if some && p.is_together() => {
                 let paths = p.paths();

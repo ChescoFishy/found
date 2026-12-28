@@ -98,6 +98,22 @@ pub fn start(cx: &mut App) {
     })
     .detach()
 }
+/// What is known about updates, in a few words.
+pub enum Standing {
+    /// One waits for a click.
+    New(String),
+    Newest,
+    Unknown,
+}
+pub fn standing(cx: &App) -> Standing {
+    match &cx.global::<Updates>().state {
+        State::Found(r) => Standing::New(locale::trf("Found %@ is available", &[&r.version])),
+        State::Ready(r, ..) => Standing::New(locale::trf("Found %@ is ready", &[&r.version])),
+        State::Loading(r, _) => Standing::New(locale::trf("Downloading Found %@", &[&r.version])),
+        State::Newest => Standing::Newest,
+        _ => Standing::Unknown,
+    }
+}
 /// Whether what is newest should be offered to someone who did not ask.
 fn is_wanted(release: &Release, skipped: &str, macos: &str, asked: bool) -> bool {
     feed::is_newer(&release.version, VERSION)

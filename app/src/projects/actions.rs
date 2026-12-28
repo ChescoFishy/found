@@ -656,6 +656,10 @@ impl Browser {
                         app.announce(format!("{} • {e}", tr(cmd)), "exclamationmark.triangle", cx)
                     }
                     Ok(to) => {
+                        if cmd == "Remove Worktree" {
+                            platform::sound::play(platform::sound::Sound::Empty);
+                            app.project_left(&base, false, cx)
+                        }
                         if let Some(path) = to {
                             if let Some(editor) = editor {
                                 platform::open_with(editor.into(), vec![path.clone()])

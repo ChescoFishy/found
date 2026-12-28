@@ -29,6 +29,11 @@ pub fn moves() -> bool {
     MOTION.get() == Motion::Full
 }
 
+/// Whether nothing may move or fade.
+pub fn is_still() -> bool {
+    MOTION.get() == Motion::Off
+}
+
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Heading {
     #[default]
@@ -261,6 +266,90 @@ pub fn disclosure(open: f32, color: Rgba) -> Canvas<()> {
     .flex_shrink_0()
 }
 
+/// An arrow going round, to read something again. While `busy` it turns, and it
+/// always ends upright after a whole round, so even a short reading is seen.
+#[derive(IntoElement)]
+pub struct Turning {
+    pub id: ElementId,
+    pub busy: bool,
+    pub color: Rgba,
+}
+const ROUND: f32 = 0.8;
+/// The rounds since it began, and in which one it is to end.
+#[derive(Clone, Copy)]
+struct Turns {
+    since: Instant,
+    last: Option<f32>,
+}
+impl Turns {
+    /// Which part of a round it has gone, or nothing once it is at rest.
+    fn part(&mut self, busy: bool, now: Instant) -> Option<f32> {
+        let rounds = now.duration_since(self.since).as_secs_f32() / ROUND;
+        if busy {
+            self.last = None
+        } else if self.last.is_none() {
+            self.last = Some(rounds.ceil().max(1.))
+        }
+        self.last.is_none_or(|last| rounds < last).then(|| rounds.fract())
+    }
+}
+impl RenderOnce for Turning {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self { id, busy, color } = self;
+        let part = w.with_global_id(id, |id, w| {
+            w.with_element_state(id, |turns: Option<Option<Turns>>, w| {
+                let now = Instant::now();
+                let begun = || busy.then_some(Turns { since: now, last: None });
+                let mut turns = turns.flatten().or_else(begun).filter(|_| moves());
+                let part = turns.as_mut().and_then(|turns| turns.part(busy, now));
+                if part.is_some() {
+                    w.request_animation_frame()
+                }
+                (part.unwrap_or(0.), turns.filter(|_| part.is_some()))
+            })
+        });
+        arrow_around(part, color)
+    }
+}
+fn arrow_around(part: f32, color: Rgba) -> Canvas<()> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, w, _| {
+            const SIDE: f32 = 4.6;
+            const GAP: f32 = 0.9;
+            let turn = part * std::f32::consts::TAU;
+            let middle = bounds.center();
+            let to = |x: f32, y: f32| {
+                let (sin, cos) = turn.sin_cos();
+                middle + point(px(x * cos - y * sin), px(x * sin + y * cos))
+            };
+            let on = |angle: f32| to(SIDE * angle.cos(), SIDE * angle.sin());
+            // From the upper right, where the arrow is, around to there.
+            let start = -std::f32::consts::FRAC_PI_4;
+            let mut p = PathBuilder::stroke(px(1.2));
+            if let PathStyle::Stroke(line) = &mut p.style {
+                line.line_cap = LineCap::Round;
+                line.line_join = LineJoin::Round;
+            }
+            const STEPS: usize = 32;
+            for n in 0..=STEPS {
+                let along = n as f32 / STEPS as f32 * (std::f32::consts::TAU - GAP);
+                let at = on(start + GAP + along);
+                if n == 0 { p.move_to(at) } else { p.line_to(at) }
+            }
+            let tip = SIDE * std::f32::consts::FRAC_1_SQRT_2;
+            p.move_to(to(tip, -tip - 2.9));
+            p.line_to(to(tip, -tip));
+            p.line_to(to(tip - 2.9, -tip));
+            if let Ok(path) = p.build() {
+                w.paint_path(path, color)
+            }
+        },
+    )
+    .size(px(14.))
+    .flex_shrink_0()
+}
+
 /// Keep hover local to the control so identically named buttons in different
 /// panes are independent. Never move the target under the pointer.
 #[derive(IntoElement)]
@@ -349,6 +438,19 @@ fn reversing_continues_from_the_visible_position_and_stops() {
         assert_eq!(slide.sample(1., at(310), 0, theme.curve), 1.);
         assert_eq!(slide.sample(1., at(311), 200, theme.curve), 1.);
     }
+}
+#[::core::prelude::v1::test]
+fn an_arrow_ends_with_a_whole_round() {
+    let since = Instant::now();
+    let at = |rounds: f32| since + Duration::from_secs_f32(rounds * ROUND);
+    let mut turns = Turns { since, last: None };
+    assert!(turns.part(true, at(0.1)).is_some());
+    // Done at once, and still all the way around.
+    assert!(turns.part(false, at(0.2)).is_some() && turns.part(false, at(0.9)).is_some());
+    // Asked again before that was over.
+    assert!(turns.part(true, at(0.95)).is_some() && turns.part(true, at(2.5)).is_some());
+    assert!(turns.part(false, at(2.6)).is_some() && turns.part(false, at(2.9)).is_some());
+    assert!(turns.part(false, at(3.01)).is_none());
 }
 #[::core::prelude::v1::test]
 fn rows_leave_from_the_top_and_stay_whole_when_open() {

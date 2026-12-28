@@ -240,6 +240,13 @@ impl Browser {
             }
             work => work,
         };
+        self.vanish.show_all();
+        let leaving = work.deleted();
+        let spots = leaving.map_or_default(|(paths, _)| self.vanish.seen(paths));
+        let sound = leaving.map(|(_, sound)| sound).filter(|_| then.routine.is_none());
+        if sound.is_some() {
+            platform::sound::prepare()
+        }
         let jobs = cx.global_mut::<Jobs>();
         jobs.next += 1;
         let id = jobs.next;
@@ -291,6 +298,14 @@ impl Browser {
                 return;
             };
             drop(card);
+            let mut spots = spots;
+            if !spots.is_empty() {
+                let gone: HashSet<_> = out.gone.iter().collect();
+                spots.retain(|path, _| gone.contains(path))
+            }
+            if let Some(sound) = sound.filter(|_| !out.gone.is_empty()) {
+                platform::sound::play(sound)
+            }
             let moves = Moves::new(&out.moved, std::mem::take(&mut out.gone));
             let mut offer = None;
             let shown = cx.update(|cx| {
@@ -331,6 +346,16 @@ impl Browser {
             });
             let next = match this.update(cx, |app, cx| {
                 app.follow_moves(&moves, cx);
+                if !spots.is_empty() {
+                    if shown {
+                        // Whoever waited for it may be elsewhere by now.
+                        let now = app.vanish.seen(spots.keys());
+                        spots.retain(|path, _| now.contains_key(path))
+                    }
+                    let to_bin = sound == Some(platform::sound::Sound::Trash);
+                    let flies = app.deleted_fly();
+                    app.vanish.leave(spots, to_bin, flies, Duration::from_millis(400))
+                }
                 app.finished(&work, step, then, out, offer, cx);
                 let jobs = cx.global_mut::<Jobs>();
                 if step == Step::New {

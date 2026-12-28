@@ -80,8 +80,10 @@ pub struct Pane {
     pub opts: settings::Options,
     /// In place of what the folder has, if projects are on show.
     pub project_list: settings::ProjectList,
-    /// The edge of one of its columns is being dragged.
+    /// The edge of one of the columns is being dragged.
     pub held: bool,
+    /// How wide dragging one left the names, while the pane stays as wide.
+    pub name: Option<f32>,
     pub hidden: listing::Hidden,
     pub watch: Option<platform::Cancellation>,
     /// Let go of when nobody waits for what is being read.
@@ -366,6 +368,7 @@ impl Browser {
         p.scroll = Default::default();
         p.across = Default::default();
         p.sideways = Default::default();
+        p.name = None;
         p.error = None;
         p.unseen = 0;
         p.expanded.clear();
@@ -467,7 +470,7 @@ impl Browser {
             "Hide Found" => cx.hide(),
             "Hide Others" => cx.hide_other_apps(),
             "Show All" => cx.unhide_other_apps(),
-            "About Found" => self.panel = cmd,
+            "About Found" => cx.defer(|cx| Browser::open_settings(settings::about::PAGE, cx)),
             "Back" if p.find.projects => {
                 self.leave_field(w, cx);
                 self.end_search(cx);

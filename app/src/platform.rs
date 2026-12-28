@@ -54,6 +54,7 @@ mod popup;
 #[cfg_attr(feature = "snapshots", allow(dead_code))]
 mod preview;
 mod services;
+pub mod sound;
 pub mod tags;
 pub mod timing;
 mod trackpad;

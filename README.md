@@ -72,7 +72,7 @@ Pick a theme in **Settings > Themes**. **Adjust** changes its accent, tabs and r
 3. Open it once. macOS stops it, because Found is not notarized by Apple yet. Close the warning.
 4. Go to **System Settings > Privacy & Security** and click **Open Anyway** next to Found.
 
-You only do this once. After that, Found looks for a new version once a day and installs it with one click. It checks the signature of every update first, and **Settings > General** turns the daily look off.
+You only do this once. After that, Found looks for a new version once a day and installs it with one click. It checks the signature of every update first, and **Settings > About** turns the daily look off.
 
 Older versions are on the [releases page](https://github.com/ChescoFishy/found/releases).
 

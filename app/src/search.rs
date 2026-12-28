@@ -485,9 +485,9 @@ impl Browser {
             }
         }
         let best = p.best_by();
-        p.opts = self.settings.get(p.path());
-        p.opts.mode = 1;
-        p.project_list.clone_from(&self.settings.project_list);
+        let mut opts = self.settings.get(p.path());
+        opts.mode = 1;
+        p.take_view(opts, &self.settings.project_list);
         p.columns = 1;
         // Nobody would guess that a change is missing because it is hidden.
         p.hidden = if p.find.hidden || p.find.changed {

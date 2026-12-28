@@ -4,7 +4,7 @@ use super::*;
 use locale::trf;
 use view::{button, col, row, symbol};
 
-pub const PAGES: [(&str, &str); 8] = [
+pub const PAGES: [(&str, &str); 9] = [
     ("General", "gearshape"),
     ("Views", "square.grid.2x2"),
     ("Files", "doc"),
@@ -13,6 +13,7 @@ pub const PAGES: [(&str, &str); 8] = [
     ("Routines", "wand.and.stars"),
     ("Shortcuts", "keyboard"),
     ("Themes", "paintpalette"),
+    (about::PAGE, "info.circle"),
 ];
 
 fn sort_direction_words(field: usize) -> [(&'static str, bool); 2] {
@@ -113,9 +114,11 @@ impl Browser {
                 .items_center()
                 .justify_center()
                 .gap(px(3.))
-                .min_w(px(66.))
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .min_w(px(64.))
                 .h(px(48.))
-                .px(px(6.))
+                .px(px(3.))
                 .rounded(theme::round(8.))
                 .text_size(px(11.))
                 .text_color(color)
@@ -133,6 +136,7 @@ impl Browser {
             "Git" => self.git_settings(cx).into_any_element(),
             "Routines" => self.routines_page(cx).into_any_element(),
             "Shortcuts" => self.shortcuts_page(w, cx).into_any_element(),
+            about::PAGE => self.about_page(cx).into_any_element(),
             _ => self.theme_picker(cx).into_any_element(),
         };
         col()
@@ -155,7 +159,7 @@ impl Browser {
                     .role(Role::TabList)
                     .flex_shrink_0()
                     .justify_center()
-                    .gap(px(4.))
+                    .gap(px(2.))
                     .pb(px(8.))
                     .border_b_1()
                     .border_color(t.line)
@@ -235,6 +239,16 @@ impl Browser {
             })
             .into()
         };
+        let deleting = |app: &Browser| {
+            let flies = app.settings.fly;
+            [("Fades away", false), ("Flies to the Trash", true)]
+                .map(|(title, value)| {
+                    choice(tr(title), flies == value, move |app, _, cx| {
+                        app.set(cx, |s| s.fly = value)
+                    })
+                })
+                .into()
+        };
         let own = s.own_views();
         Form::default()
             .section(tr("Startup & Windows"))
@@ -285,39 +299,16 @@ impl Browser {
                 cx,
                 |app, _, cx| app.set(cx, |s| s.still = !s.still),
             )
+            .when(!s.still, |f| {
+                f.row(
+                    tr("What you delete:"),
+                    row().child(menu_button("deleting", deleting, self, cx)),
+                )
+            })
             .row(
                 tr("Toolbar:"),
                 row().child(button(tr("Customize Toolbar…"), "Customize Toolbar…", cx)),
             )
-            .row(
-                tr("Welcome to Found"),
-                row().child(button(tr("Replay Introduction…"), "Welcome to Found", cx)),
-            )
-            .toggle(
-                "developer",
-                tr("Introduction for developers"),
-                s.developer,
-                cx,
-                |app, _, cx| app.set(cx, |s| s.developer = !s.developer),
-            )
-            .section(tr("Updates"))
-            .toggle(
-                "updates",
-                tr("Look for updates every day"),
-                !s.no_updates,
-                cx,
-                |app, _, cx| app.set(cx, |s| s.no_updates = !s.no_updates),
-            )
-            .status(
-                trf("Version %@", &[&update::VERSION]),
-                String::new(),
-                tr("Check for Updates…"),
-                "Check for Updates…",
-                cx,
-            )
-            .note(tr(
-                "Found looks on GitHub. It sends nothing about you or your files.",
-            ))
     }
     fn views_page(&self, cx: &mut Cx) -> Form {
         let rows = |app: &Browser| {
@@ -956,7 +947,10 @@ impl Browser {
     /// Commands while settings are in front. What is about files or a window
     /// with files goes to the one last used.
     pub fn run_in_settings(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
-        if self.update_command(cmd, w, cx) || self.routine_command(cmd, w, cx) {
+        if self.update_command(cmd, w, cx)
+            || self.routine_command(cmd, w, cx)
+            || self.about_command(cmd, w, cx)
+        {
             return;
         }
         match cmd {
@@ -1000,7 +994,7 @@ impl Browser {
             "Hide Others" => cx.hide_other_apps(),
             "Show All" => cx.unhide_other_apps(),
             "Quit Found" => menu::quit(cx),
-            "About Found" => self.panel = cmd,
+            "About Found" => self.show_page(about::PAGE, w, cx),
             "Always Show Tab Bar" => self.set(cx, Settings::toggle_tab_bar),
             "Show Path Bar" => self.set(cx, |s| s.touches.no_bar ^= true),
             "Save Theme" => self.prompt("Save Theme", String::new(), w, cx),

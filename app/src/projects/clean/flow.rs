@@ -597,6 +597,16 @@ fn clean(
                 Ok(record) => {
                     count += 1;
                     freed += record.size;
+                    // What it does on its own is told later, and not heard.
+                    if let Some(who) = &who {
+                        use platform::sound::{Sound, play};
+                        let to_bin = !case.rule.direct;
+                        if count == 1 {
+                            play(if to_bin { Sound::Trash } else { Sound::Empty })
+                        }
+                        who.update(cx, |app, cx| app.project_left(&case.root, to_bin, cx))
+                            .ok();
+                    }
                     let index = Arc::make_mut(&mut cx.global_mut::<Library>().index);
                     index.repos.retain(|r| r.id != case.id);
                     index.reindex();

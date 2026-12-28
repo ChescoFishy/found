@@ -3,6 +3,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
+pub mod about;
 mod form;
 mod pages;
 mod shortcuts;
@@ -354,6 +355,8 @@ pub struct Settings {
     pub sizes: bool,
     pub estimate_sizes: bool,
     pub still: bool,
+    /// The icons of deleted files go to the Trash. Otherwise they just fade.
+    pub fly: bool,
     /// How wide the sidebar is.
     pub side_width: f32,
     /// Even a drag back to the old default width is an explicit choice.
@@ -410,6 +413,7 @@ impl Default for Settings {
             sizes: false,
             estimate_sizes: false,
             still: false,
+            fly: false,
             side_width: DEFAULT_SIDEBAR,
             side_resized: false,
             info_width: view::INSPECTOR,
@@ -923,8 +927,7 @@ impl Browser {
             }
             // What needs no reading shows at once.
             let p = &mut self.panes[i];
-            p.opts = next;
-            p.project_list.clone_from(&self.settings.project_list);
+            p.take_view(next, &self.settings.project_list);
         }
         cx.notify();
     }

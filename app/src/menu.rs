@@ -693,6 +693,7 @@ pub fn install(cx: &mut App) {
         }
         "Settings…" => Browser::open_settings("General", cx),
         "Routines…" => Browser::open_settings("Routines", cx),
+        "About Found" => Browser::open_settings(settings::about::PAGE, cx),
         "Check for Updates…" => {
             let folder = cx.global::<Settings>().first_folder();
             launch_and(Tabs::new(folder), Some(run.0), cx)
@@ -788,6 +789,7 @@ pub fn install(cx: &mut App) {
 /// Update the menu bar when no windows remain open so only app-level commands stay enabled.
 pub fn sync_windowless(cx: &mut App) {
     const WINDOWLESS: &[&str] = &[
+        "About Found",
         "Quit Found",
         "New Window",
         "New Tab",
@@ -1297,7 +1299,7 @@ mod tests {
             "New Folder",
         ];
         let panels = [
-            "About Found",
+            settings::about::LICENSES,
             "Error",
             "Edit Sidebar",
             "Customize Toolbar",

@@ -433,7 +433,7 @@ impl Browser {
                 "Confirm" if self.asks_to_delete() => {}
                 "Confirm" => self.run("Keep Both", w, cx),
                 update::PANEL => self.accept_update(w, cx),
-                "Error" | "About Found" | run::OUTPUT => self.dismiss(w, cx),
+                "Error" | settings::about::LICENSES | run::OUTPUT => self.dismiss(w, cx),
                 _ => self.accept(w, cx),
             },
             "tab" if path => self.complete(w, cx),
@@ -565,13 +565,8 @@ impl Browser {
             "View Options" => div().child(self.view_options(w, cx)).into_any_element(),
             run::SETUP => self.commands_sheet(w, cx).into_any_element(),
             run::OUTPUT => self.output_sheet(w, cx).into_any_element(),
-            _ => {
-                let version = update::VERSION;
-                let words = format!("{}\n{version}", tr("File manager for macOS"));
-                self.message_box("folder.fill", "Found".into(), words)
-                    .child(close(cx))
-                    .into_any_element()
-            }
+            settings::about::LICENSES => self.licenses_sheet(w, cx).into_any_element(),
+            _ => gpui::Empty.into_any_element(),
         }
     }
     /// A symbol, what it is about, and why.

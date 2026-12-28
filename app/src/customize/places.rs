@@ -452,7 +452,11 @@ impl Browser {
             .font_weight(side.weight)
             .text_color(ink)
             .when(chosen, |d| d.child(sidebar_selection()))
-            .child(self.sidebar_icon(place, chosen).relative())
+            .child(
+                self.sidebar_icon(place, chosen)
+                    .relative()
+                    .when(place.path == trash(), |d| d.child(self.vanish.bin())),
+            )
     }
     pub(crate) fn project_cell(
         &self,

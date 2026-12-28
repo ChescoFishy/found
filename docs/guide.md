@@ -28,6 +28,7 @@ The [README](../README.md) is the short version of this page.
 
 - Cut and paste files with ⌘X and ⌘V, or paste with the button that appears next to the path
 - Undo for moves, copies, renames and trash, also with a button right after each
+- What is deleted fades away. **Settings > General > What you delete** can send its icon flying to the Trash instead. In the Trash, ⌘⌫ asks and then deletes for good
 - When a name is taken, Found shows both files with the newer and the larger one marked, and says what each answer does
 - Copy the path of a file (⌥⌘C), or only its name, or the path from your home, the project or the other pane
 - New file (⌥⌘N), open in Terminal (⌥⌘T). Duplicate is ⌘U, not ⌘D as in Finder; any shortcut can be changed in Settings > Shortcuts
