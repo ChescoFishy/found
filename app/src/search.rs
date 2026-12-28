@@ -9,6 +9,8 @@ use std::time::Duration;
 use theme::look;
 use view::*;
 
+mod tips;
+
 /// What a pane knows about its search besides the text. It goes with the search.
 #[derive(Default)]
 pub struct Find {
@@ -271,6 +273,9 @@ impl Browser {
         let text = self.input.read(cx).content.trim().to_owned();
         if self.panel == "Command Palette" {
             return self.rank_palette(text, cx);
+        }
+        if self.edit.search_tips.take().is_some() {
+            cx.notify();
         }
         self.search_for(text, cx);
         let raw = self.input.read(cx).content.to_string();
@@ -593,6 +598,9 @@ impl Browser {
         if self.panel == "Command Palette" {
             return self.palette_key(k, w, cx);
         }
+        if self.tips_key(k, cx) {
+            return;
+        }
         if !k.modifiers.modified() && self.choosing_filter(self.active) {
             let find = &mut self.panes[self.active].find;
             let count = find.choices.len();
@@ -775,6 +783,28 @@ impl Browser {
             return None;
         }
         let t = look();
+        let bar = row()
+            .id(("search-bar", i))
+            .h(px(32.))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(10.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(t.divider)
+            .font_family(t.theme.details)
+            .text_size(px(11.))
+            // The field keeps the keyboard.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(typing, |bar| bar.child(self.tips_button(cx)));
+        if typing && self.edit.search_tips.is_some() {
+            return Some(
+                bar.child(div().flex_1().truncate().child(tr("Search Tips")))
+                    .when(p.room() >= 320., |bar| {
+                        bar.child(key_hint("↑↓", tr("Scroll")))
+                    }),
+            );
+        }
         let text = if typing {
             self.input.read(cx).content.to_string()
         } else {
@@ -894,34 +924,21 @@ impl Browser {
                 }))
         });
         Some(
-            row()
-                .id(("search-bar", i))
-                .h(px(32.))
-                .flex_shrink_0()
-                .w_full()
-                .px(px(10.))
-                .gap(px(8.))
-                .border_b_1()
-                .border_color(t.divider)
-                .font_family(t.theme.details)
-                .text_size(px(11.))
-                // The field keeps the keyboard.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    row()
-                        .flex_1()
-                        .min_w_0()
-                        // Only whole suggestions fit on the first line.
-                        .h(px(20.))
-                        .flex_wrap()
-                        .gap(px(5.))
-                        .overflow_hidden()
-                        .children(chips)
-                        .children(hints.into_iter().flatten())
-                        .children(more),
-                )
-                .children(busy)
-                .children(scopes),
+            bar.child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    // Only whole suggestions fit on the first line.
+                    .h(px(20.))
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .overflow_hidden()
+                    .children(chips)
+                    .children(hints.into_iter().flatten())
+                    .children(more),
+            )
+            .children(busy)
+            .children(scopes),
         )
     }
     /// In place of results when there are none, with what else could be tried.

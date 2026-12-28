@@ -9,6 +9,8 @@ use view::*;
 
 #[derive(Default)]
 pub struct Edit {
+    /// Only while the Find field is showing its reference list.
+    pub search_tips: Option<ScrollHandle>,
     paths: Vec<(PathBuf, bool)>,
     /// The rows that what is renamed was last seen in.
     seen: u64,

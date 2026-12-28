@@ -627,6 +627,9 @@ impl Browser {
     }
     /// What a pane shows, without its bar.
     pub fn body(&mut self, i: usize, cx: &mut Cx) -> Div {
+        if let Some(tips) = self.search_tips(i, cx) {
+            return tips;
+        }
         if self.choosing_filter(i) {
             return self.filter_choices(i, cx);
         }

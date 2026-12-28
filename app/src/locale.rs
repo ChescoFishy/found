@@ -27,6 +27,10 @@ fn parse(text: &str) -> impl Iterator<Item = (String, String)> {
         Some((key.replace("\\\"", "\""), value.replace("\\\"", "\"")))
     })
 }
+#[cfg(test)]
+pub fn spanish() -> HashMap<String, String> {
+    parse(include_str!("es.strings")).collect()
+}
 pub fn tr(key: &str) -> String {
     table()
         .and_then(|t| t.get(key))
@@ -90,7 +94,7 @@ mod tests {
     /// What is written in the code, against what is translated.
     #[::core::prelude::v1::test]
     fn everything_said_can_be_said_in_spanish() {
-        let table: HashMap<_, _> = parse(include_str!("es.strings")).collect();
+        let table = spanish();
         let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         let mut missing = vec![];
         while let Some(folder) = folders.pop() {

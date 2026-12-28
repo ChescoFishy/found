@@ -231,6 +231,39 @@
 "Replacing deletes the existing item and can’t be undone. Merging combines folders and keeps both when files inside clash." = "Al reemplazar se elimina el ítem existente y no se puede deshacer. Al combinar se juntan las carpetas y se conservan ambos archivos si hay nombres repetidos.";
 
 /* Search filters */
+"Search Tips" = "Cómo buscar";
+"Scroll" = "Desplazarse";
+"garden plan" = "plan jardín";
+"Find both words anywhere in a file or folder name, in any order." = "Busca ambas palabras en el nombre de un archivo o carpeta, en cualquier orden.";
+"Name phrase" = "Frase en el nombre";
+"\"garden plan\"" = "\"plan de jardín\"";
+"Keep words together in the name. Quote \"today\" to skip date matching." = "Busca la frase en el nombre. Usa \"hoy\" para buscar por nombre sin filtrar por fecha.";
+"Inside files" = "Dentro de archivos";
+"text:garden" = "texto:jardín";
+"Search plain text in local files up to 64 MiB. Found skips links and files that look binary." = "Busca texto sin formato en archivos locales de hasta 64 MiB. Omite enlaces y archivos que parecen binarios.";
+"Text phrase" = "Frase en el texto";
+"text:\"rose garden\"" = "texto:\"jardín de rosas\"";
+"Find the whole phrase. Only letters A–Z match either case. Repeat text: to require more terms." = "Busca la frase completa. Solo las letras A–Z coinciden en mayúsculas y minúsculas. Repite texto: para exigir más términos.";
+"Combine filters" = "Combinar filtros";
+"text:garden ext:txt" = "texto:jardín ext:txt";
+"Separate filters with spaces to find .txt files containing garden." = "Separa los filtros con espacios para buscar archivos .txt que contengan jardín.";
+"kind:image,video" = "tipo:imagen,video";
+"Use commas for alternatives. Other kinds are audio, document, archive, code and folder." = "Separa las opciones con comas. También puedes usar audio, documento, comprimido, código y carpeta.";
+"Extension" = "Extensión";
+"ext:jpg,png" = "ext:jpg,png";
+"Find JPG or PNG files. Use *.png for PNG files alone." = "Busca archivos JPG o PNG. Usa *.png para buscar solo archivos PNG.";
+"folder:photos" = "carpeta:fotos";
+"Search inside subfolders whose names contain photos. Use folder: alone to find folders." = "Busca en subcarpetas cuyo nombre contenga fotos. Usa carpeta: sin nada más para buscar carpetas.";
+"size:>10mb <1gb" = "tamaño:>10mb <1gb";
+"Files over 10 MB and under 1 GB. Compare with <, <=, =, >= or >. Try >10mb for short." = "Archivos de más de 10 MB y menos de 1 GB. Compara con <, <=, =, >= o >. Puedes abreviar con >10mb.";
+"date:week" = "fecha:semana";
+"Use today, week, month or year for the last 24 hours, 7, 30 or 365 days." = "Usa hoy, semana, mes o año para las últimas 24 horas o los últimos 7, 30 o 365 días.";
+"Date or name" = "Fecha o nombre";
+"Typing today or week by itself also finds names containing that word." = "Si escribes solo hoy o semana, también aparecen nombres que contienen esa palabra.";
+"opened:month" = "abierto:mes";
+"Accessed in the last 30 days. You can also use today, week or year." = "Con acceso en los últimos 30 días. También puedes usar hoy, semana o año.";
+"opens:3" = "aperturas:3";
+"Opened at least 3 times in Found. Use opened:most for at least once." = "Abiertos al menos 3 veces en Found. Usa abierto:más para buscar los abiertos al menos una vez.";
 "Filter with kind:image, ext:pdf, size:>10mb, date:week" = "Filtra con tipo:imagen, ext:pdf, tamaño:>10mb, fecha:semana";
 
 /* Shelf */
