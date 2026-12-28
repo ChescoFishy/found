@@ -7,10 +7,9 @@ use graph::{Card, History, Plan, Scope, Sum, APART, CARD, DOT, TOP};
 use locale::trf;
 use std::{cell::Cell, ops::Range, rc::Rc};
 use theme::look;
-use ui::{brief, counted, told, worktree_name, WORKTREES};
+use ui::{UNCOMMITTED, brief, counted, told, worktree_name};
 use view::*;
 
-const BRANCH: &str = "arrow.triangle.branch";
 /// How large it can be drawn, and from where on the names can be read.
 const ZOOM: std::ops::RangeInclusive<f32> = 0.2..=2.;
 const READABLE: f32 = 0.7;
@@ -848,11 +847,11 @@ impl Browser {
                     ink = t.ink;
                     let changes = found.map_or(0, |(_, tree)| tree.changes.len());
                     ends = (changes > 0).then(|| {
-                        let dot = div().size(px(5. * zoom)).rounded_full().bg(t.accent_text);
+                        let sign = symbol(UNCOMMITTED, 9.5 * zoom, t.accent_text);
                         row()
                             .gap(px(3. * zoom))
                             .text_color(t.accent_text)
-                            .child(dot)
+                            .child(sign)
                             .child(brief(changes))
                             .into_any_element()
                     });
@@ -1132,7 +1131,7 @@ impl Browser {
                     .gap(px(7.))
                     .text_size(px(12.))
                     .font_features(files::even_digits())
-                    .children(part("+", sum(0), t.accent_text))
+                    .children(part("+", sum(0), t.added))
                     .children(part("−", sum(1), t.danger))
                     .when(counting, |d| d.child(div().text_color(t.soft).child("…"))),
             )
@@ -1256,7 +1255,7 @@ impl Browser {
                     .gap(px(5.))
                     .text_size(px(11.))
                     .font_features(files::even_digits())
-                    .children(part("+", added, t.accent_text))
+                    .children(part("+", added, t.added))
                     .children(part("−", removed, t.danger)),
             )
             .tooltip(tip(hint.join("\n")))

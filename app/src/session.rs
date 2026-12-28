@@ -475,7 +475,7 @@ impl Browser {
             let title = paths::titled(named.0, named.1);
             let ink = if on { t.ink } else { t.soft };
             let symbol_of = if projects {
-                "arrow.triangle.branch"
+                projects::PROJECTS
             } else {
                 customize::tab_symbol(path)
             };

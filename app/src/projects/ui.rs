@@ -136,6 +136,17 @@ pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
         trf(many, &[&n])
     }
 }
+/// Between the parts of what changed.
+const PARTS: f32 = 6.;
+/// Whether all parts have room next to each other in a column. Nothing is
+/// measured, so this counts with letters as wide as the widest font has them.
+pub(super) fn fit<'a>(parts: impl Iterator<Item = &'a str>, size: f32, width: f32) -> bool {
+    // Up to 16 points of a column stay empty at its end.
+    let needed: f32 = parts
+        .map(|text| text.chars().count() as f32 * size * 0.64 + PARTS)
+        .sum();
+    needed - PARTS <= width - 16.
+}
 /// What Git has to say about a checkout, a line for each.
 pub(super) fn told(tree: &Tree) -> Vec<String> {
     let mut all = vec![];
@@ -255,7 +266,12 @@ fn state_of_all(repo: &Repo) -> Vec<String> {
     };
     repo.checkouts().map(line).collect()
 }
-pub(super) const WORKTREES: &str = "square.stack.3d.up";
+/// The signs of Git, the same ones everywhere.
+pub const PROJECTS: &str = "folder-code";
+pub const WORKTREES: &str = "folder-git-2";
+pub const BRANCH: &str = "git-branch";
+/// Files with changes that are not committed.
+pub(super) const UNCOMMITTED: &str = "file-pen";
 
 impl Index {
     // Read real directory entries off the UI thread so all file commands
@@ -433,6 +449,8 @@ impl Browser {
                     row()
                         .h(px(20.))
                         .max_w_full()
+                        .gap(px(4.))
+                        .when(!quiet, |d| d.child(symbol(PROJECTS, 11., t.soft)))
                         .child(div().truncate().child(status)),
                 )
                 .children(sums),
@@ -475,11 +493,6 @@ impl Browser {
                 .child(text)
         };
         let sign = |icon: &str| symbol(icon, 11., t.soft).into_any_element();
-        let dot = div()
-            .size(px(6.))
-            .rounded_full()
-            .bg(t.accent_text)
-            .into_any_element();
         let up = div()
             .text_color(t.accent_text)
             .child("↑")
@@ -491,10 +504,10 @@ impl Browser {
         }
         if branches > 0 {
             let text = counted(branches, "1 branch", "%d branches");
-            all.push(sum(sign("arrow.triangle.branch"), text))
+            all.push(sum(sign(BRANCH), text))
         }
         if changes > 0 {
-            all.push(sum(dot, trf("%d uncommitted", &[&changes])))
+            all.push(sum(sign(UNCOMMITTED), trf("%d uncommitted", &[&changes])))
         }
         if ahead > 0 {
             all.push(sum(up, trf("%d to push", &[&ahead])))
@@ -599,7 +612,7 @@ impl Browser {
                         .id("branches")
                         .flex_shrink_0()
                         .gap(px(3.))
-                        .child(symbol("arrow.triangle.branch", 10., ink))
+                        .child(symbol(BRANCH, 10., ink))
                         .child(n.to_string())
                         .tooltip(tip(counted(n, "1 branch", "%d branches"))),
                 )
@@ -625,44 +638,55 @@ impl Browser {
             _ => (Sum::of([tree].into_iter()), told(tree)),
         };
         if sum.is_empty() {
-            return div().child(tr("Clean")).into_any_element();
+            // As the size of nothing, so that what did change stands out.
+            return div()
+                .id("changes")
+                .role(Role::Label)
+                .aria_label(tr("Clean"))
+                .child("–")
+                .tooltip(tip(tr("Clean")))
+                .into_any_element();
         }
+        let files = sum.files;
+        let words = counted(files, "1 file", "%d files");
+        let mut parts = vec![];
+        if width >= 150. && sum.added > 0 {
+            parts.push((format!("+{}", brief(sum.added)), t.added))
+        }
+        if width >= 150. && sum.removed > 0 {
+            parts.push((format!("−{}", brief(sum.removed)), t.danger))
+        }
+        if sum.ahead > 0 {
+            parts.push((format!("↑{}", brief(sum.ahead)), t.ink))
+        }
+        if sum.behind > 0 {
+            parts.push((format!("↓{}", brief(sum.behind)), t.ink))
+        }
+        let size = theme::detail_size(self.settings.zoom);
+        let all = std::iter::once(words.as_str()).chain(parts.iter().map(|(text, _)| text.as_str()));
+        let worded = fit(all, size, width);
         let part = |text: String, color: Rgba| {
             div()
                 .flex_shrink_0()
                 .text_color(chosen.unwrap_or(color))
                 .child(text)
         };
-        let files = sum.files;
         row()
             .id("changes")
             .when(ends, |d| d.justify_end())
-            .gap(px(6.))
-            .when(files > 0, |d| {
-                let dot = div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(chosen.unwrap_or(t.accent_text));
+            .gap(px(PARTS))
+            .when(files > 0 && worded, |d| d.child(part(words, t.ink)))
+            .when(files > 0 && !worded, |d| {
+                let sign = symbol(UNCOMMITTED, size - 1., chosen.unwrap_or(t.soft));
                 d.child(
                     row()
                         .flex_shrink_0()
-                        .gap(px(4.))
-                        .child(dot)
+                        .gap(px(3.))
+                        .child(sign)
                         .child(part(brief(files), t.ink)),
                 )
             })
-            .when(width >= 150. && sum.added > 0, |d| {
-                d.child(part(format!("+{}", brief(sum.added)), t.accent_text))
-            })
-            .when(width >= 150. && sum.removed > 0, |d| {
-                d.child(part(format!("−{}", brief(sum.removed)), t.danger))
-            })
-            .when(sum.ahead > 0, |d| {
-                d.child(part(format!("↑{}", brief(sum.ahead)), t.ink))
-            })
-            .when(sum.behind > 0, |d| {
-                d.child(part(format!("↓{}", brief(sum.behind)), t.ink))
-            })
+            .children(parts.into_iter().map(|(text, color)| part(text, color)))
             .tooltip(tip(lines.join("\n")))
             .into_any_element()
     }
@@ -856,7 +880,7 @@ impl Browser {
                     let line = self
                         .project_cell(
                             SharedString::from(format!("tree-{}", tree.root.display())),
-                            "arrow.triangle.branch",
+                            BRANCH,
                             tree.branch.clone(),
                             h,
                             chosen,
@@ -962,7 +986,7 @@ impl Browser {
                 .w(px(width))
                 .flex_shrink_0()
                 .text_color(t.accent_text)
-                .child(symbol("arrow.triangle.branch", 12., t.accent_text))
+                .child(symbol(BRANCH, 12., t.accent_text))
                 .when(wide, |d| {
                     d.child(div().truncate().child(title.clone())).child(symbol(
                         "chevron.down",
@@ -1109,7 +1133,7 @@ impl Browser {
         let head = row()
             .gap(px(9.))
             .flex_shrink_0()
-            .child(symbol("arrow.triangle.branch", 16., t.accent))
+            .child(symbol(BRANCH, 16., t.accent))
             .child(dialog::heading(tr(title)))
             .child(div().flex_1())
             .when(busy, |d| d.child(note(tr("Working…"))))
@@ -1200,11 +1224,11 @@ impl Browser {
             _ => {
                 if let Some(state) = s.preview_list.clone() {
                     let lines = s.preview.clone();
-                    let (accent, danger, soft, ink) = (t.accent_text, t.danger, t.soft, t.ink);
+                    let (added, danger, soft, ink) = (t.added, t.danger, t.soft, t.ink);
                     let rows = gpui::list(state, move |i, _, _| {
                         let line = &lines[i];
                         let color = match line.as_bytes().first() {
-                            Some(b'+') => accent,
+                            Some(b'+') => added,
                             Some(b'-') => danger,
                             Some(b'@') => soft,
                             _ => ink,

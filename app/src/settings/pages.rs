@@ -9,7 +9,7 @@ pub const PAGES: [(&str, &str); 8] = [
     ("Views", "square.grid.2x2"),
     ("Files", "doc"),
     ("Sidebar", "sidebar.leading"),
-    ("Git", "arrow.triangle.branch"),
+    ("Git", projects::BRANCH),
     ("Routines", "wand.and.stars"),
     ("Shortcuts", "keyboard"),
     ("Themes", "paintpalette"),

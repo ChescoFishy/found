@@ -332,7 +332,7 @@ impl Browser {
         let t = look();
         let wide = |text: &str| bar::text_width(text, size, FontWeight::NORMAL, &t, w).ceil();
         let count = count(tree, p.path());
-        let chip = count.as_ref().map_or(0., |c| wide(c) + 23.);
+        let chip = count.as_ref().map_or(0., |c| wide(c) + 30.);
         let title = title(tree);
         let whole = wide(&title) + 36.;
         let room = if chip > 0. { spare - chip - 2. } else { spare };
@@ -378,7 +378,7 @@ impl Browser {
             .text_color(ink)
             .when(on, |d| d.bg(t.accent_fill))
             .when(!on, |d| d.hover(move |s| s.bg(hover)))
-            .child(div().size(px(5.)).rounded_full().bg(ink))
+            .child(symbol(ui::UNCOMMITTED, 10., ink))
             .child(count)
             .tooltip(tip(format!(
                 "{says}\n{}",

@@ -94,6 +94,30 @@ fn text_can_be_read_in_every_state() {
         }
     }
 }
+/// What Git added is green on whatever it stands on, and never looks removed.
+#[::core::prelude::v1::test]
+fn added_lines_are_green_in_every_theme() {
+    for (id, theme) in all().enumerate() {
+        for t in shown(id) {
+            let window = over(t.window, if t.dark { rgb(0xFFFFFF) } else { rgb(0) });
+            let list = over(t.list, window);
+            for (what, on) in [
+                ("on the page", list),
+                ("under the pointer", over(t.hover, list)),
+                ("without the keyboard", over(t.idle, list)),
+                ("on a stripe", t.stripe.map_or(list, |c| over(c, list))),
+                ("on a card", t.card.map_or(list, |c| over(c, list))),
+                ("in a sheet", t.panel),
+            ] {
+                let what = format!("added {what}");
+                check(theme, &t, &what, contrast(t.added, on), 4.5);
+            }
+            let c = t.added;
+            check(theme, &t, "how green added is", c.g - c.r.max(c.b), 0.1);
+            check(theme, &t, "added next to removed", apart(c, t.danger), 0.1);
+        }
+    }
+}
 /// Chosen, chosen where the keyboard is not, under the pointer, or none of it.
 #[::core::prelude::v1::test]
 fn marks_can_be_told_apart() {

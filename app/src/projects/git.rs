@@ -234,13 +234,12 @@ impl Tree {
     }
     /// What is said about a branch besides its changes.
     pub fn standing(&self) -> String {
-        let rest = self.summary.split("  ").filter(|part| !part.starts_with('●'));
-        rest.collect::<Vec<_>>().join("  ")
+        self.sum_up(false)
     }
     pub fn summary(&self) -> &str {
         &self.summary
     }
-    fn compute_summary(&self) -> String {
+    fn sum_up(&self, changes: bool) -> String {
         if self.missing {
             return tr("Missing");
         }
@@ -254,8 +253,8 @@ impl Tree {
         if self.locked {
             parts.push(tr("Locked"))
         }
-        if !self.changes.is_empty() {
-            parts.push(format!("● {}", self.changes.len()))
+        if changes && !self.changes.is_empty() {
+            parts.push(ui::counted(self.changes.len(), "1 file", "%d files"))
         }
         if self.ahead > 0 {
             parts.push(format!("↑{}", self.ahead))
@@ -267,7 +266,7 @@ impl Tree {
     }
     pub(super) fn finish(&mut self) {
         self.short_root = paths::short(&self.root).into();
-        self.summary = self.compute_summary().into();
+        self.summary = self.sum_up(true).into();
     }
     pub fn available(&self) -> bool {
         !self.missing && !self.bare && self.error.is_none()

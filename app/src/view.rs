@@ -8,7 +8,7 @@ pub fn row() -> Div {
 pub fn col() -> Div {
     div().flex().flex_col()
 }
-/// A system symbol, or an empty place of its size if macOS has none by the name.
+/// A system symbol or a sign of ours, or an empty place if there is none by the name.
 pub fn symbol(name: &str, size: f32, color: Rgba) -> Div {
     symbol_picture(platform::symbol(name, size, color))
 }

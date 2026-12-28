@@ -6,6 +6,7 @@ mod git;
 mod icon;
 pub mod map;
 mod ui;
+pub use ui::{BRANCH, PROJECTS, WORKTREES};
 pub mod changed;
 pub use ui::{Part, is_first_place};
 use super::*;

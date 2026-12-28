@@ -328,7 +328,7 @@ impl Browser {
                 .child(
                     row()
                         .gap(px(7.))
-                        .children(sum("+", added, t.accent_text))
+                        .children(sum("+", added, t.added))
                         .children(sum("−", removed, t.danger)),
                 ),
         )

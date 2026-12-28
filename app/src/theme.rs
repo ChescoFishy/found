@@ -424,6 +424,8 @@ pub struct Look {
     pub accent_fill: Rgba,
     pub on_accent: Rgba,
     pub accent_hover: Rgba,
+    /// Lines that Git says are new. Those that are gone have `danger`.
+    pub added: Rgba,
     pub danger: Rgba,
     pub warning: Rgba,
     pub selection: Rgba,
@@ -522,6 +524,7 @@ fn resolve(id: usize, dark: bool, contrast: bool, touches: Touches) -> Look {
         accent_fill: rgba(c.accent),
         on_accent: rgba(c.ink),
         accent_hover: rgba(c.accent),
+        added: if dark { rgb(0x7FD99A) } else { rgb(0x1A7F37) },
         danger: if dark { rgb(0xFF8989) } else { rgb(0xBA202B) },
         warning: rgb(0xFFB800),
         selection: rgba(c.selection),
@@ -732,6 +735,20 @@ impl Look {
                 over(self.idle, list),
                 bar,
                 over(self.hover, bar),
+            ],
+            4.5,
+        );
+        self.added = readable(
+            self.added,
+            &[
+                list,
+                over(self.hover, list),
+                over(self.idle, list),
+                self.stripe.map_or(list, |c| over(c, list)),
+                self.card.map_or(list, |c| over(c, list)),
+                self.panel,
+                over(self.hover, self.panel),
+                bar,
             ],
             4.5,
         );
