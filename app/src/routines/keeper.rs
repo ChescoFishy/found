@@ -207,7 +207,9 @@ async fn keep(place: Rc<RefCell<PathBuf>>, woken: async_channel::Receiver<()>, c
             })
             .await;
         desk = round.desk.take();
-        let (go, wait) = round.sort();
+        let (mut go, wait) = round.sort();
+        // Someone may have turned one off while its folder was looked at.
+        cx.update(|cx| cx.global::<Routines>().keep_wanted(&mut go));
         held = wait;
         let watch = round.watch.take();
         let went = !round.moved.is_empty();

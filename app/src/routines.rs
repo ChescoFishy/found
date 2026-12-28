@@ -262,6 +262,14 @@ impl Routines {
         });
         (here().find_map(|r| r.from_id), rules.collect())
     }
+    /// Leave out files that no routine wants any more.
+    fn keep_wanted(&self, ready: &mut Vec<arrivals::Ready>) {
+        ready.retain(|file| {
+            let name = name(&file.path);
+            let mut list = self.saved.list.iter();
+            list.any(|r| r.id == file.routine && !r.off && Pattern::new(&r.pattern).matches(&name))
+        })
+    }
     fn add(&mut self, pattern: String, from: PathBuf, to: PathBuf) {
         self.saved.next += 1;
         self.saved.list.push(Routine {

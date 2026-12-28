@@ -147,6 +147,12 @@ task "an offer goes when the move is undone" Downloads "${hand[@]}" "$offer" key
 task "a routine moves what arrives and undo keeps it" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
     save:Downloads/invoice-0096.pdf save:Downloads/dataset-2.zip "${arrive[@]}" "$one" "run:Undo" wait:300 \
     "${arrive[@]}" 'expect:!A routine' select:invoice-0096.pdf select:dataset-2.zip
+task "nothing moves before a routine is accepted" Downloads "${hand[@]}" "$offer" save:Downloads/invoice-0096.pdf \
+    "${arrive[@]}" "$offer" select:invoice-0096.pdf "run:Not Now" save:Downloads/invoice-0097.pdf \
+    "${arrive[@]}" 'expect:!A routine' select:invoice-0096.pdf,invoice-0097.pdf 'expect:chosen 2'
+task "a routine that is turned off moves nothing" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
+    "run:Routines" wait:300 window:1 'expect:* ""' click:564,295 wait:300 window:0 \
+    save:Downloads/invoice-0096.pdf "${arrive[@]}" 'expect:!A routine' select:invoice-0096.pdf
 task "two windows and one routine" Downloads "${hand[@]}" "run:Create Routine" window:new wait:300 \
     save:Downloads/invoice-0096.pdf "${arrive[@]}" 'expect:!A routine' window:0 "$one" \
     'expect:"Documents/Invoices" of 5'

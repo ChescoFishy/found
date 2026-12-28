@@ -393,6 +393,46 @@ fn a_folder_is_watched_once_and_a_file_given_out_once() {
     assert!(b.all().sources().is_empty());
 }
 
+#[::core::prelude::v1::test]
+fn one_that_is_off_moves_nothing() {
+    let f = Folder::new("off");
+    let (from, to) = (f.dir("in"), f.dir("out"));
+    let mut b = Bench::new(&[("*.pdf", &from, &to)]);
+    f.file("in/a.pdf", "a");
+    let mut ready: Vec<_> = (0..4).flat_map(|_| b.ready(3)).collect();
+    assert_eq!(ready.len(), 1);
+    // Turned off in the last moment, with the file already found.
+    b.saved.list[0].off = true;
+    b.all().keep_wanted(&mut ready);
+    assert!(ready.is_empty());
+    f.file("in/b.pdf", "b");
+    assert!(b.settle().is_empty());
+    // On again, it leaves alone what came in between.
+    b.desks.clear();
+    b.saved.list[0].off = false;
+    assert!(b.settle().is_empty());
+    assert_eq!(f.names("in"), ["a.pdf", "b.pdf"]);
+    f.file("in/c.pdf", "c");
+    assert_eq!(b.settle().len(), 1);
+    assert_eq!(f.names("out"), ["c.pdf"]);
+}
+#[::core::prelude::v1::test]
+fn an_offer_alone_looks_after_no_folder() {
+    let (from, to) = (Path::new("/in"), Path::new("/out"));
+    let mut all = Routines::default();
+    for n in ["invoice-1.pdf", "invoice-2.pdf", "invoice-3.pdf"] {
+        hand(&mut all.saved, from, to, &[n])
+    }
+    all.offer = Some(Offer {
+        what: all.saved.suggest(|_, _| Some(0)).unwrap(),
+        window: WeakEntity::new_invalid(),
+        number: 0,
+    });
+    assert!(all.list().is_empty() && all.sources().is_empty());
+    all.refuse(false);
+    assert!(all.list().is_empty() && all.sources().is_empty());
+}
+
 fn hand(saved: &mut Saved, from: &Path, to: &Path, names: &[&str]) {
     saved.moves.add(Move {
         at: now(),
