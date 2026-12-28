@@ -334,7 +334,7 @@ impl Browser {
         form
     }
 
-    pub fn project_sidebar(&self, h: f32, open: f32, cx: &mut Cx) -> Div {
+    pub fn project_sidebar(&self, h: f32, open: f32, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
         let index = &self.projects.index;
         let current = (!self.pane().find.projects)
@@ -343,6 +343,8 @@ impl Browser {
         let mut rows = Vec::new();
         for (n, r) in index.listed().enumerate() {
             let expanded = self.projects.expanded.contains(&r.id);
+            let trees = SharedString::from(format!("trees-{}", r.id.display()));
+            let unfolded = theme::unfolding(trees.clone(), expanded, w);
             let tree = r
                 .trees
                 .iter()
@@ -367,18 +369,11 @@ impl Browser {
                 .h_full()
                 .justify_center()
                 .child(
-                    symbol(
-                        if expanded {
-                            "chevron.down"
-                        } else {
-                            "chevron.right"
-                        },
-                        9.,
-                        ink,
-                    )
-                    .when(!expanded && r.trees.len() == 1, |d| {
-                        d.invisible().group_hover("place", |s| s.visible())
-                    }),
+                    div()
+                        .child(theme::disclosure(unfolded, ink))
+                        .when(unfolded == 0. && r.trees.len() == 1, |d| {
+                            d.invisible().group_hover("place", |s| s.visible())
+                        }),
                 )
                 .on_click(cx.listener(move |app, _, _, cx| {
                     cx.stop_propagation();
@@ -392,8 +387,10 @@ impl Browser {
                 .aria_expanded(expanded)
                 .child(arrow);
             let line = self.project_link(line, tree, cx);
-            rows.push(self.project_drop(line, Some(r.id.clone()), title, cx));
-            if expanded {
+            let line = self.project_drop(line, Some(r.id.clone()), title, cx);
+            rows.push((h, line.into_any_element()));
+            if unfolded > 0. {
+                let mut lines = Vec::with_capacity(r.trees.len());
                 for tree in &r.trees {
                     let chosen = current.is_some_and(|(_, t)| t.root == tree.root);
                     let line = self
@@ -418,12 +415,18 @@ impl Browser {
                                     .child(tree.summary.clone()),
                             )
                         });
-                    rows.push(self.project_link(line, tree, cx));
+                    lines.push((h, self.project_link(line, tree, cx).into_any_element()));
                 }
+                let height = h * lines.len() as f32 * unfolded;
+                let lines = theme::drawer(trees, unfolded, lines);
+                rows.push((height, lines.into_any_element()))
             }
         }
         for (n, record) in index.clean.missing(index).enumerate() {
-            rows.push(self.cleaned_side_row(n, h, record, cx))
+            rows.push((
+                h,
+                self.cleaned_side_row(n, h, record, cx).into_any_element(),
+            ))
         }
         if rows.is_empty() {
             let title = tr(if index.scanning {
@@ -431,19 +434,15 @@ impl Browser {
             } else {
                 "Add Project…"
             });
-            rows.push(
-                self.project_cell("find-projects", "folder.badge.plus", title, h, false)
-                    .on_click(cx.listener(|a, _, w, cx| a.run("Add Project", w, cx))),
-            );
+            let line = self
+                .project_cell("find-projects", "folder.badge.plus", title, h, false)
+                .on_click(cx.listener(|a, _, w, cx| a.run("Add Project", w, cx)));
+            rows.push((h, line.into_any_element()));
         }
         let end = div().id("projects-end").h(px(7.)).flex_shrink_0();
-        col()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .h(px((h * rows.len() as f32 + 7.) * open))
-            .opacity(open)
-            .children(rows)
-            .child(self.project_drop(end, None, String::new(), cx))
+        let end = self.project_drop(end, None, String::new(), cx);
+        rows.push((7., end.into_any_element()));
+        theme::drawer("projects-list", open, rows)
     }
 
     fn project_link(&self, line: Stateful<Div>, tree: &Tree, cx: &mut Cx) -> Stateful<Div> {
