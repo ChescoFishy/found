@@ -613,7 +613,10 @@ fn the_real_home_is_quick() {
     find::look_through(&home(), &[home().join(".t3/projects")], |news| {
         match news {
             find::News::Looking(_) => folders += 1,
-            find::News::Found(_) => found += 1,
+            find::News::Found(one) => {
+                println!("{}", one.root.display());
+                found += 1
+            }
         }
         true
     });
