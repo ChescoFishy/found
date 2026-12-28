@@ -51,13 +51,18 @@ impl Suggestion {
 impl Habits {
     pub fn add(&mut self, new: Move) {
         self.0.push(new);
-        self.prune()
+        self.prune();
     }
-    pub fn prune(&mut self) {
+    pub fn needs_prune(&self, now: u64) -> bool {
+        self.0.len() > MOST || self.0.iter().any(|m| m.at > now || now - m.at >= AGE)
+    }
+    pub fn prune(&mut self) -> bool {
         let now = now();
+        let before = self.0.len();
         self.0.retain(|m| m.at <= now && now - m.at < AGE);
         let extra = self.0.len().saturating_sub(MOST);
         self.0.drain(..extra);
+        self.0.len() != before
     }
     /// One file came back, so it never went. False if nobody knew it had.
     pub fn forget(&mut self, from: &Path, to: &Path, name: &str) -> bool {
@@ -85,28 +90,80 @@ impl Habits {
         self.0
             .retain(|m| m.from != from || m.to != to || !m.names.iter().all(|n| pattern.matches(n)))
     }
-    pub fn moved(&mut self, moves: &Moves) {
+    pub fn moved(&mut self, moves: &Moves) -> bool {
+        let mut changed = false;
         for m in &mut self.0 {
             for path in [&mut m.from, &mut m.to] {
                 if let Some(now) = moves.place(path) {
-                    *path = now
+                    *path = now;
+                    changed = true;
                 }
             }
         }
+        changed
     }
     /// What the last move and two before it have in common, the best first.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn suggest(&self) -> Vec<Suggestion> {
-        let Some((last, before)) = self.0.split_last() else {
+        let Some(last_idx) = self.0.len().checked_sub(1) else {
             return vec![];
         };
+        self.suggest_at(last_idx)
+    }
+    /// What the move at `index` and two before it have in common, the best first.
+    pub fn suggest_at(&self, index: usize) -> Vec<Suggestion> {
+        let Some(last) = self.0.get(index) else {
+            return vec![];
+        };
+        let before = &self.0[..index];
+        fn parse_move(m: &Move) -> (Vec<pattern::ParsedName<'_>>, Vec<String>) {
+            let names: Vec<_> = m.names.iter().map(|n| pattern::ParsedName::new(n)).collect();
+            let mut ends = Vec::new();
+            for p in &names {
+                if !ends.contains(&p.end) {
+                    ends.push(p.end.clone());
+                }
+            }
+            (names, ends)
+        }
+        let (last_names, last_ends) = parse_move(last);
+        if !pattern::ends_compatible(&last_ends) {
+            return vec![];
+        }
+        let extend_ends = |base: &[String], extra: &[String]| -> Option<Vec<String>> {
+            let mut ends = base.to_vec();
+            for e in extra {
+                if !ends.contains(e) {
+                    ends.push(e.clone());
+                }
+            }
+            pattern::ends_compatible(&ends).then_some(ends)
+        };
         let alike = |m: &&Move| m.from == last.from && m.to == last.to;
-        let before: Vec<_> = before.iter().rev().filter(alike).collect();
+        // Pre-parse and filter out any move whose extensions alone are
+        // incompatible with `last` (adding a third move can never make them compatible).
+        let before: Vec<_> = before
+            .iter()
+            .rev()
+            .filter(alike)
+            .filter_map(|m| {
+                let (names, ends) = parse_move(m);
+                let with_last = extend_ends(&last_ends, &ends)?;
+                Some((names, ends, with_last))
+            })
+            .collect();
         let mut best: Vec<pattern::Read> = vec![];
-        for (i, one) in before.iter().enumerate() {
-            for two in &before[i + 1..] {
-                let names = [last, one, two].into_iter().flat_map(|m| &m.names);
-                let names: Vec<_> = names.map(String::as_str).collect();
-                let found = pattern::read(&names);
+        let mut scratch: Vec<&pattern::ParsedName<'_>> = Vec::new();
+        for (i, (one_names, _, pair_ends)) in before.iter().enumerate() {
+            for (two_names, two_ends, _) in &before[i + 1..] {
+                let Some(triple_ends) = extend_ends(pair_ends, two_ends) else {
+                    continue;
+                };
+                scratch.clear();
+                scratch.extend(last_names.iter());
+                scratch.extend(one_names.iter());
+                scratch.extend(two_names.iter());
+                let found = pattern::read_parsed(&scratch, Some(&triple_ends));
                 let weight = |all: &[pattern::Read]| all.first().map(|r| r.weight);
                 if weight(&found) > weight(&best) {
                     best = found

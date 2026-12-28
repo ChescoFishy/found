@@ -10,9 +10,47 @@ use operations::{Outcome, Work};
 use platform::identity;
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     sync::{LazyLock, mpsc::Sender},
     time::Duration,
 };
+
+thread_local! {
+    /// Signalled whenever a window's active/front state changes, so quiet
+    /// messages pause and resume with zero background wakeups while inactive.
+    static QUIET_WAITERS: RefCell<HashMap<WindowId, async_channel::Sender<bool>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Notify any active quiet status message in `window_id` that its front state
+/// changed.
+pub fn window_activated(window_id: WindowId, active: bool) {
+    QUIET_WAITERS.with(|map| {
+        let mut map = map.borrow_mut();
+        if let Some(tx) = map.get(&window_id)
+            && tx.try_send(active).is_err()
+        {
+            map.remove(&window_id);
+        }
+    });
+}
+
+/// A browser window is now available to execute held routine errands or report
+/// unannounced pauses.
+pub fn window_opened(cx: &App) {
+    if cx.has_global::<Routines>() {
+        keeper::wake_for_window(cx);
+    }
+}
+
+/// The offer number currently shown in `window`, if any.
+pub fn offer_number(window: &WeakEntity<Browser>, cx: &App) -> Option<u64> {
+    cx.try_global::<Routines>()?
+        .offer
+        .as_ref()
+        .filter(|o| o.window == *window)
+        .map(|o| o.number)
+}
 
 mod arrivals;
 mod habits;
@@ -134,11 +172,11 @@ pub fn start(cx: &mut App) {
                 .timer(Duration::from_secs(6 * 60 * 60))
                 .await;
             cx.update(|cx| {
-                let mut saved = cx.global::<Routines>().saved.clone();
-                saved.prune();
-                if saved != cx.global::<Routines>().saved {
-                    cx.global_mut::<Routines>().saved = saved;
-                    cx.global::<Routines>().save()
+                if cx.global::<Routines>().saved.needs_prune(now()) {
+                    let all = cx.global_mut::<Routines>();
+                    if all.saved.prune() {
+                        all.save()
+                    }
                 }
             })
         }
@@ -158,31 +196,67 @@ fn read() -> Saved {
     })
 }
 impl Saved {
-    fn prune(&mut self) {
-        let now = now();
-        self.moves.prune();
-        self.refused.retain(|r| r.until.is_none_or(|t| t > now));
-        for r in &mut self.list {
-            r.done.truncate(DEEDS);
-            r.done.retain(|d| d.at.saturating_add(AGE) > now)
-        }
+    fn needs_prune(&self, now: u64) -> bool {
+        self.moves.needs_prune(now)
+            || self.refused.iter().any(|r| r.until.is_some_and(|t| t <= now))
+            || self.list.iter().any(|r| {
+                r.done.len() > DEEDS
+                    || r.done.iter().any(|d| d.at.saturating_add(AGE) <= now)
+            })
     }
-    fn moved(&mut self, moves: &Moves) {
-        let follow = |path: &mut PathBuf| {
+    fn prune(&mut self) -> bool {
+        let now = now();
+        let mut changed = self.moves.prune();
+        let before = self.refused.len();
+        self.refused.retain(|r| r.until.is_none_or(|t| t > now));
+        changed |= self.refused.len() != before;
+        for r in &mut self.list {
+            let before = r.done.len();
+            r.done.truncate(DEEDS);
+            r.done.retain(|d| d.at.saturating_add(AGE) > now);
+            changed |= r.done.len() != before;
+        }
+        changed
+    }
+    fn moved(&mut self, moves: &Moves) -> bool {
+        let mut changed = false;
+        let mut follow = |path: &mut PathBuf| {
             if let Some(to) = moves.place(path) {
-                *path = to
+                *path = to;
+                changed = true;
             }
         };
         for r in &mut self.list {
-            [&mut r.from, &mut r.to].into_iter().for_each(follow);
-            r.done.iter_mut().for_each(|d| follow(&mut d.path))
+            follow(&mut r.from);
+            follow(&mut r.to);
+            for d in &mut r.done {
+                follow(&mut d.path);
+            }
         }
         for r in &mut self.refused {
-            [&mut r.from, &mut r.to].into_iter().for_each(follow)
+            follow(&mut r.from);
+            follow(&mut r.to);
         }
-        self.moves.moved(moves)
+        changed |= self.moves.moved(moves);
+        changed
+    }
+    /// Pre-compiled patterns for routines/refusals that already settle files
+    /// moving from `from` to `to`.
+    fn settled_patterns(&self, from: &Path, to: &Path) -> Vec<Pattern> {
+        self.list
+            .iter()
+            .filter(|r| r.from == from)
+            .map(|r| Pattern::new(&r.pattern))
+            .chain(
+                self.refused
+                    .iter()
+                    .filter(|r| r.from == from && r.to == to)
+                    .map(|r| Pattern::new(&r.pattern)),
+            )
+            .collect()
     }
     /// Someone said already what should happen with this file, or should not.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn is_settled(&self, from: &Path, to: &Path, name: &str) -> bool {
         let fits = |pattern: &str| Pattern::new(pattern).matches(name);
         let refused = |r: &Refusal| r.from == from && r.to == to && fits(&r.pattern);
@@ -191,15 +265,26 @@ impl Saved {
     }
     /// What to offer after the last move. `there` says how many files a pattern
     /// would take that someone left in the folder.
-    fn suggest(&self, there: impl Fn(&Path, &Pattern) -> Option<usize>) -> Option<Suggestion> {
-        self.moves.suggest().into_iter().find(|s| {
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn suggest(&self, mut there: impl FnMut(&Path, &Pattern) -> Option<usize>) -> Option<Suggestion> {
+        let last = self.moves.0.len().checked_sub(1)?;
+        self.suggest_at_within(last, |dir, pattern, limit| Some(there(dir, pattern)? <= limit))
+    }
+    fn suggest_at_within(
+        &self,
+        index: usize,
+        mut within: impl FnMut(&Path, &Pattern, usize) -> Option<bool>,
+    ) -> Option<Suggestion> {
+        self.moves.suggest_at(index).into_iter().find(|s| {
             // One that brings the same files back would only be confusing.
             let turns = self.list.iter().any(|r| r.from == s.to && r.to == s.from);
-            !turns && there(&s.from, &Pattern::new(&s.pattern)).is_some_and(|n| n <= s.may_leave())
+            !turns
+                && within(&s.from, &Pattern::new(&s.pattern), s.may_leave()).unwrap_or(false)
         })
     }
     /// Files a routine moved were moved again by undo or redo.
-    fn retrace(&mut self, moved: &operations::Pairs, undone: bool) {
+    fn retrace(&mut self, moved: &operations::Pairs, undone: bool) -> bool {
+        let mut changed = false;
         for (from, to) in moved {
             for r in &mut self.list {
                 let deed = r
@@ -207,13 +292,16 @@ impl Saved {
                     .iter_mut()
                     .find(|d| d.error.is_none() && d.undone != undone && d.path == *from);
                 if let Some(deed) = deed {
-                    (deed.path, deed.undone) = (to.clone(), undone)
+                    (deed.path, deed.undone) = (to.clone(), undone);
+                    changed = true;
                 }
             }
         }
+        changed
     }
-    fn did(&mut self, errand: &Errand, out: &Outcome) {
+    fn did(&mut self, errand: &Errand, out: &Outcome) -> bool {
         let at = now();
+        let mut changed = false;
         for (id, path) in &errand.0 {
             let Some(r) = self.list.iter_mut().find(|r| r.id == *id) else {
                 continue;
@@ -234,8 +322,10 @@ impl Saved {
                     undone: false,
                 },
             );
-            r.done.truncate(DEEDS)
+            r.done.truncate(DEEDS);
+            changed = true;
         }
+        changed
     }
 }
 impl Routines {
@@ -264,10 +354,21 @@ impl Routines {
     }
     /// Leave out files that no routine wants any more.
     fn keep_wanted(&self, ready: &mut Vec<arrivals::Ready>) {
+        if ready.is_empty() {
+            return;
+        }
+        let mut compiled: HashMap<u64, Option<Pattern>> = HashMap::new();
         ready.retain(|file| {
-            let name = name(&file.path);
-            let mut list = self.saved.list.iter();
-            list.any(|r| r.id == file.routine && !r.off && Pattern::new(&r.pattern).matches(&name))
+            let pattern = compiled.entry(file.routine).or_insert_with(|| {
+                self.saved
+                    .list
+                    .iter()
+                    .find(|r| r.id == file.routine && !r.off)
+                    .map(|r| Pattern::new(&r.pattern))
+            });
+            pattern
+                .as_ref()
+                .is_some_and(|p| p.matches(&name(&file.path)))
         })
     }
     fn add(&mut self, pattern: String, from: PathBuf, to: PathBuf) {
@@ -326,6 +427,11 @@ pub fn stay(work: &Work, step: Step, by: Option<&Arc<Errand>>, cx: &App) -> Vec<
         vec![]
     }
 }
+/// Whether `a` and `b` overlap (same path, or one is an ancestor of the other).
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
 /// Some work ended: learn from it, or remember what a routine did.
 pub fn done(
     work: &Work,
@@ -340,15 +446,35 @@ pub fn done(
         return;
     }
     let all = cx.global_mut::<Routines>();
-    let (old, before) = (all.saved.clone(), all.sources());
-    if by.is_none() && step != Step::New {
-        all.saved.retrace(&out.moved, step == Step::Undo)
+    let mut changed = false;
+    let mut affected: HashSet<PathBuf> = HashSet::new();
+    let mut sources_changed = false;
+    if !moves.is_empty() {
+        for r in &all.saved.list {
+            if r.off {
+                continue;
+            }
+            let from_moved = moves.place(&r.from);
+            let to_moved = moves.place(&r.to).is_some();
+            let gone = moves.removed(&r.from).is_some() || moves.removed(&r.to).is_some();
+            if from_moved.is_some() {
+                sources_changed = true;
+            }
+            if from_moved.is_some() || to_moved || gone {
+                affected.insert(from_moved.unwrap_or_else(|| r.from.clone()));
+            }
+        }
     }
-    all.saved.moved(moves);
-    all.keepers.iter().for_each(|k| k.moved(moves));
+    if by.is_none() && step != Step::New {
+        changed |= all.saved.retrace(&out.moved, step == Step::Undo);
+    }
+    changed |= all.saved.moved(moves);
+    for k in &all.keepers {
+        k.moved(moves);
+    }
     let mut learned = vec![];
     if let Some(errand) = by {
-        all.saved.did(errand, out)
+        changed |= all.saved.did(errand, out);
     } else if let Work::Transfer(Action::Move, ..) | Work::Replace(Action::Move, ..) =
         work.operation()
         && step != Step::Redo
@@ -359,6 +485,7 @@ pub fn done(
             };
             // Whoever takes a file back did not want it there.
             let back = all.saved.moves.forget(b, a, &file.to_string_lossy());
+            changed |= back;
             if !back && step == Step::New {
                 learned.push((from.clone(), to.clone()))
             }
@@ -366,14 +493,30 @@ pub fn done(
         let moves = &all.saved.moves;
         all.offer = all.offer.take().filter(|o| moves.support(&o.what))
     }
-    if all.saved != old {
+    if changed {
         all.save()
     }
-    // A folder went to the Trash, or came back from there.
-    let gone = |path: &Path| moves.removed(path).is_some();
-    let gone = all.saved.list.iter().any(|r| gone(&r.from) || gone(&r.to));
-    if before != all.sources() || gone || !all.trouble.is_empty() {
-        keeper::tend(cx)
+    // Only wake paused keepers whose source or target could have been affected
+    // by this operation (e.g. recreating or restoring a missing folder).
+    if !all.trouble.is_empty() {
+        let touches = |target: &Path| {
+            out.made.iter().any(|p| paths_overlap(p, target))
+                || out
+                    .moved
+                    .iter()
+                    .any(|(a, b)| paths_overlap(a, target) || paths_overlap(b, target))
+        };
+        for r in &all.saved.list {
+            if !r.off
+                && all.trouble.contains_key(&r.id)
+                && (touches(&r.from) || touches(&r.to))
+            {
+                affected.insert(r.from.clone());
+            }
+        }
+    }
+    if sources_changed || !affected.is_empty() {
+        keeper::tend_where(|dir| affected.contains(dir), cx)
     }
     if !learned.is_empty() {
         learn(learned, window.clone(), cx)
@@ -381,11 +524,37 @@ pub fn done(
 }
 /// Another app renamed or moved folders.
 pub fn moved(moves: &Moves, cx: &mut App) {
+    if moves.is_empty() {
+        return;
+    }
     let all = cx.global_mut::<Routines>();
-    all.saved.moved(moves);
-    all.keepers.iter().for_each(|k| k.moved(moves));
-    all.save();
-    keeper::tend(cx)
+    let mut affected: HashSet<PathBuf> = HashSet::new();
+    let mut sources_changed = false;
+    for r in &all.saved.list {
+        if r.off {
+            continue;
+        }
+        let from_moved = moves.place(&r.from);
+        let to_moved = moves.place(&r.to).is_some();
+        let gone = moves.removed(&r.from).is_some() || moves.removed(&r.to).is_some();
+        if from_moved.is_some() {
+            sources_changed = true;
+        }
+        if from_moved.is_some() || to_moved || gone {
+            affected.insert(from_moved.unwrap_or_else(|| r.from.clone()));
+        }
+    }
+    let saved_changed = all.saved.moved(moves);
+    let mut keeper_moved = false;
+    for k in &all.keepers {
+        keeper_moved |= k.moved(moves);
+    }
+    if saved_changed {
+        all.save();
+    }
+    if sources_changed || keeper_moved || !affected.is_empty() {
+        keeper::tend_where(|dir| affected.contains(dir), cx);
+    }
 }
 /// Remember a move by hand, and see whether it became a habit.
 fn learn(moved: operations::Pairs, window: WeakEntity<Browser>, cx: &mut App) {
@@ -395,30 +564,60 @@ fn learn(moved: operations::Pairs, window: WeakEntity<Browser>, cx: &mut App) {
     }
     let look = cx.background_executor().spawn(async move { files(moved) });
     cx.spawn(async move |cx| {
-        for new in look.await {
-            let saved = cx.update(|cx| {
-                let all = cx.global_mut::<Routines>();
-                let (from, to) = (new.from.clone(), new.to.clone());
-                let mut new = new;
-                let settled = |n: &String| all.saved.is_settled(&from, &to, n);
-                new.names.retain(|n| !settled(n));
-                if new.names.is_empty() || all.saved.silent {
-                    return None;
-                }
-                all.saved.moves.add(new);
-                all.save();
-                Some(all.saved.clone())
-            });
-            let Some(saved) = saved else { continue };
-            let what = cx
-                .background_executor()
-                .spawn(async move {
-                    saved.suggest(|dir, pattern| Some(arrivals::there(dir, pattern).ok()?.len()))
-                })
-                .await;
-            if let Some(what) = what {
-                cx.update(|cx| offer(what, window.clone(), cx))
+        let found = look.await;
+        if found.is_empty() {
+            return;
+        }
+        let batch = cx.update(|cx| {
+            let all = cx.global_mut::<Routines>();
+            if all.saved.silent {
+                return None;
             }
+            let mut added = 0usize;
+            for mut new in found {
+                let patterns = all.saved.settled_patterns(&new.from, &new.to);
+                if !patterns.is_empty() {
+                    new.names.retain(|n| !patterns.iter().any(|p| p.matches(n)));
+                }
+                if !new.names.is_empty() {
+                    all.saved.moves.add(new);
+                    added += 1;
+                }
+            }
+            if added == 0 {
+                return None;
+            }
+            all.save();
+            Some((all.saved.clone(), added))
+        });
+        let Some((saved, added)) = batch else { return };
+        let what = cx
+            .background_executor()
+            .spawn(async move {
+                let len = saved.moves.0.len();
+                let start = len.saturating_sub(added);
+                let mut cached: Option<(PathBuf, Option<Vec<String>>)> = None;
+                for idx in (start..len).rev() {
+                    let found = saved.suggest_at_within(idx, |dir, pattern, limit| {
+                        let names = match &cached {
+                            Some((p, names)) if p == dir => names.as_deref(),
+                            _ => {
+                                let loaded = arrivals::complete_names_unsorted(dir).ok();
+                                cached = Some((dir.to_owned(), loaded));
+                                cached.as_ref().and_then(|(_, n)| n.as_deref())
+                            }
+                        }?;
+                        Some(arrivals::count_up_to(names, pattern, limit) <= limit)
+                    });
+                    if found.is_some() {
+                        return found;
+                    }
+                }
+                None
+            })
+            .await;
+        if let Some(what) = what {
+            cx.update(|cx| offer(what, window.clone(), cx))
         }
     })
     .detach()
@@ -516,27 +715,42 @@ fn heard(dir: &Path, round: keeper::Round, cx: &mut App) {
             .find(|(p, _)| p == path)
             .map(|(_, id)| *id)
     };
-    let mut list = all.saved.list.clone();
-    for r in &mut list {
-        r.from_id = id(&r.from).or(r.from_id);
-        r.to_id = id(&r.to).or(r.to_id)
-    }
-    if list != all.saved.list {
+    let ids_changed = !round.known.is_empty()
+        && all.saved.list.iter().any(|r| {
+            id(&r.from).is_some_and(|now| r.from_id != Some(now))
+                || id(&r.to).is_some_and(|now| r.to_id != Some(now))
+        });
+    if ids_changed {
         let all = cx.global_mut::<Routines>();
-        all.saved.list = list;
-        all.save()
+        for r in &mut all.saved.list {
+            r.from_id = id(&r.from).or(r.from_id);
+            r.to_id = id(&r.to).or(r.to_id);
+        }
+        all.save();
     }
     let all = cx.global::<Routines>();
-    let mut trouble = all.trouble.clone();
-    // Of the others only what is about a routine that is still on.
-    let other = |id: &u64| {
-        let mut list = all.saved.list.iter();
-        list.any(|r| r.id == *id && r.from != dir && !r.off)
+    let keep_other = |id: u64| {
+        all.saved
+            .list
+            .iter()
+            .any(|r| r.id == id && r.from != dir && !r.off)
     };
-    trouble.retain(|id, _| other(id));
-    trouble.extend(round.trouble.iter().cloned());
-    if trouble != all.trouble {
-        cx.global_mut::<Routines>().trouble = trouble
+    let trouble_changed = all.trouble.iter().any(|(&id, t)| {
+        if keep_other(id) {
+            round.trouble.iter().any(|(rid, rt)| *rid == id && rt != t)
+        } else {
+            !round.trouble.iter().any(|(rid, rt)| *rid == id && rt == t)
+        }
+    }) || round
+        .trouble
+        .iter()
+        .any(|(id, t)| all.trouble.get(id) != Some(t));
+    if trouble_changed {
+        let all = cx.global_mut::<Routines>();
+        let list = &all.saved.list;
+        all.trouble
+            .retain(|&id, _| list.iter().any(|r| r.id == id && r.from != dir && !r.off));
+        all.trouble.extend(round.trouble.iter().cloned());
     }
     // Without a window it is said once there is one.
     let Some(window) = keeper::speaker(cx) else {
@@ -676,6 +890,32 @@ pub fn pretend(cx: &mut App) {
     all.saved.list[1].off = true;
     keeper::tend(cx)
 }
+/// Whether a pane's visible folder, expanded tree folders, column view, or
+/// active search root intersects any source or destination in `moved`.
+fn pane_affected(p: &Pane, moved: &operations::Pairs) -> bool {
+    if moved.is_empty() {
+        return false;
+    }
+    if !p.query.is_empty() {
+        let root = if p.find.ways()[0] {
+            home()
+        } else {
+            p.path().to_owned()
+        };
+        return moved
+            .iter()
+            .any(|(from, to)| from.starts_with(&root) || to.starts_with(&root));
+    }
+    let shows = |dir: &Path| {
+        dir == p.path()
+            || p.expanded.contains(dir)
+            || p.before.iter().any(|l| l.path == dir)
+            || p.after.as_ref().is_some_and(|l| l.path == dir)
+    };
+    moved
+        .iter()
+        .any(|(from, to)| from.parent().is_some_and(shows) || to.parent().is_some_and(shows))
+}
 impl Browser {
     /// Say something nobody waits for. It stays until it could be seen here for
     /// a while, as whoever saves a file from another app looks at that one.
@@ -683,26 +923,66 @@ impl Browser {
         platform::say(&text);
         self.news += 1;
         let news = self.news;
+        let window_id = self.window_id;
+        let mut active = self.front;
         self.message = Some((text, symbol));
         self.offer = offer;
+        let (tx, rx) = async_channel::unbounded::<bool>();
+        QUIET_WAITERS.with(|map| {
+            let mut map = map.borrow_mut();
+            map.retain(|_, sender| !sender.is_closed());
+            map.insert(window_id, tx);
+        });
         cx.spawn(async move |this, cx| {
-            let mut left = 7;
-            while left > 0 {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let front = this.update(cx, |app, _| (app.news == news).then_some(app.front));
-                match front {
-                    Ok(Some(true)) => left -= 1,
-                    Ok(Some(false)) => {}
-                    _ => return,
+            let mut remaining = Duration::from_secs(7);
+            loop {
+                if active {
+                    let started = Instant::now();
+                    let timer = cx.background_executor().timer(remaining);
+                    match keeper::either(timer, rx.recv()).await {
+                        keeper::Either::Left(()) => {
+                            let _ = this.update(cx, |app, cx| {
+                                if app.news == news {
+                                    (app.message, app.offer) = (None, None);
+                                    cx.notify();
+                                }
+                            });
+                            break;
+                        }
+                        keeper::Either::Right(Ok(mut now_active)) => {
+                            while let Ok(v) = rx.try_recv() {
+                                now_active = v;
+                            }
+                            remaining = remaining.saturating_sub(started.elapsed());
+                            active = now_active;
+                            if remaining.is_zero() {
+                                let _ = this.update(cx, |app, cx| {
+                                    if app.news == news {
+                                        (app.message, app.offer) = (None, None);
+                                        cx.notify();
+                                    }
+                                });
+                                break;
+                            }
+                        }
+                        keeper::Either::Right(Err(_)) => break,
+                    }
+                } else {
+                    match rx.recv().await {
+                        Ok(mut now_active) => {
+                            while let Ok(v) = rx.try_recv() {
+                                now_active = v;
+                            }
+                            active = now_active;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let still = this.update(cx, |app, _| app.news == news).unwrap_or(false);
+                if !still {
+                    break;
                 }
             }
-            this.update(cx, |app, cx| {
-                if app.news == news {
-                    (app.message, app.offer) = (None, None);
-                    cx.notify()
-                }
-            })
-            .ok();
         })
         .detach();
         cx.notify()
@@ -716,6 +996,9 @@ impl Browser {
         offer: Option<u64>,
         cx: &mut Cx,
     ) {
+        if self.page.is_some() {
+            return;
+        }
         self.settings = cx.global::<Settings>().clone();
         if self.offer.is_some() && !self.offers_undo(cx) {
             (self.message, self.offer) = (None, None)
@@ -724,7 +1007,9 @@ impl Browser {
             self.say_quietly(text, symbol, offer, cx)
         }
         for i in 0..self.panes.len() {
-            self.load(i, cx)
+            if pane_affected(&self.panes[i], &out.moved) {
+                self.load(i, cx)
+            }
         }
         cx.notify()
     }
@@ -742,11 +1027,12 @@ impl Browser {
             "Create Routine" => {
                 let all = cx.global_mut::<Routines>();
                 if let Some(what) = all.settle() {
+                    let from = what.from.clone();
                     let to = paths::shown(&what.to);
                     let text = trf("From now on %1$@ goes to “%2$@”", &[&what.pattern, &to]);
                     all.add(what.pattern, what.from, what.to);
                     all.save();
-                    keeper::tend(cx);
+                    keeper::tend_where(|d| d == from, cx);
                     self.say_quietly(text, "checkmark.circle", None, cx)
                 }
             }

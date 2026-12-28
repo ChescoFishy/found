@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui::{App, AsyncApp, BorrowAppContext, Entity, Task};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     future::{Future, poll_fn},
     path::{Path, PathBuf},
@@ -36,19 +36,21 @@ pub enum Trouble {
 const AGAIN: Duration = Duration::from_secs(30);
 /// Nothing tells when another app takes the folder where files should go.
 const NOW_AND_THEN: Duration = Duration::from_secs(5 * 60);
-/// When there is no window to move files with, and to say so.
-const NO_WINDOW: Duration = Duration::from_secs(2);
 
 pub struct Keeper {
     place: Rc<RefCell<PathBuf>>,
     wake: async_channel::Sender<()>,
+    has_held: Rc<Cell<bool>>,
     _task: Task<()>,
 }
 impl Keeper {
-    pub fn moved(&self, moves: &Moves) {
+    pub fn moved(&self, moves: &Moves) -> bool {
         let to = moves.place(&self.place.borrow());
         if let Some(to) = to {
-            *self.place.borrow_mut() = to
+            *self.place.borrow_mut() = to;
+            true
+        } else {
+            false
         }
     }
     pub fn wake(&self) {
@@ -56,7 +58,8 @@ impl Keeper {
     }
 }
 /// Begin with folders that have a routine now, end with those that have none.
-pub fn tend(cx: &mut App) {
+/// Wakes only retained keepers whose folder matches `wake`.
+pub fn tend_where(wake: impl Fn(&Path) -> bool, cx: &mut App) {
     let wanted = cx.global::<Routines>().sources();
     cx.update_global(|all: &mut Routines, cx| {
         let on: HashSet<_> = all.list().iter().filter(|r| !r.off).map(|r| r.id).collect();
@@ -64,27 +67,68 @@ pub fn tend(cx: &mut App) {
         all.said.retain(|id, _| on.contains(id));
         let mut kept = HashSet::new();
         all.keepers.retain(|k| {
-            k.wake();
             let dir = k.place.borrow().clone();
-            wanted.contains(&dir) && kept.insert(dir)
+            let keep = wanted.contains(&dir) && kept.insert(dir.clone());
+            if keep && wake(&dir) {
+                k.wake();
+            }
+            keep
         });
         for dir in wanted {
-            if all.keepers.iter().any(|k| *k.place.borrow() == dir) {
+            if kept.contains(&dir) {
                 continue;
             }
             let place = Rc::new(RefCell::new(dir));
             let (wake, woken) = async_channel::bounded(1);
+            let has_held = Rc::new(Cell::new(false));
             let task = cx.spawn({
                 let place = place.clone();
-                async move |cx| keep(place, woken, cx).await
+                let has_held = has_held.clone();
+                async move |cx| keep(place, woken, has_held, cx).await
             });
             all.keepers.push(Keeper {
                 place,
                 wake,
+                has_held,
                 _task: task,
             })
         }
     })
+}
+/// Begin with folders that have a routine now, end with those that have none,
+/// without waking unrelated existing keepers.
+pub fn tend(cx: &mut App) {
+    tend_where(|_| false, cx)
+}
+/// Wake keepers that held ready files (or unannounced trouble) while no
+/// browser window was open.
+pub fn wake_for_window(cx: &App) {
+    let all = cx.global::<Routines>();
+    let unannounced = !all.trouble.is_empty() && all.said != all.trouble;
+    for k in &all.keepers {
+        if k.has_held.get() {
+            k.wake();
+        } else if unannounced {
+            let dir = k.place.borrow();
+            let has_trouble = all
+                .list()
+                .iter()
+                .any(|r| !r.off && r.from == *dir && all.trouble.contains_key(&r.id));
+            if has_trouble {
+                k.wake();
+            }
+        }
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+struct WatchSpec {
+    root: PathBuf,
+    others: HashSet<PathBuf>,
+}
+struct LiveWatch {
+    spec: WatchSpec,
+    news: async_channel::Receiver<Option<PathBuf>>,
+    _stop: Cancellation,
 }
 /// What one look at a folder found out.
 #[derive(Default)]
@@ -95,7 +139,10 @@ pub(super) struct Round {
     /// Folders that another app renamed or moved.
     pub moved: Pairs,
     pub known: Vec<(PathBuf, identity::Identity)>,
-    watch: Option<(Watch, Cancellation)>,
+    watch: Option<(Watch, Cancellation, WatchSpec)>,
+    /// True when the caller's live watch still covers the exact same folders
+    /// and source identity and can be kept without re-arming.
+    keep_watch: bool,
 }
 impl Round {
     /// Of the files that are ready, those that can go and those that wait for
@@ -123,12 +170,23 @@ fn missing(path: &Path, else_: Trouble) -> Trouble {
 }
 /// Look at the folders of some routines, which all have the same source, and
 /// then for files. Never makes a folder. Runs in the background.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn look(
     dir: &Path,
     before: Option<identity::Identity>,
     rules: &[Rule],
     desk: Option<Desk>,
     now: Instant,
+) -> Round {
+    look_with(dir, before, rules, desk, now, None)
+}
+fn look_with(
+    dir: &Path,
+    before: Option<identity::Identity>,
+    rules: &[Rule],
+    desk: Option<Desk>,
+    now: Instant,
+    reuse: Option<WatchSpec>,
 ) -> Round {
     let mut round = Round::default();
     let all = |t: Trouble| rules.iter().map(|r| (r.id, t.clone())).collect();
@@ -146,7 +204,25 @@ pub(super) fn look(
         }
         Err(None) => {
             round.trouble = all(missing(dir, Trouble::NoSource));
-            round.watch = around(dir).and_then(|p| Watch::new(&p, []).ok());
+            if let Some(p) = around(dir) {
+                if reuse
+                    .as_ref()
+                    .is_some_and(|w| w.root == p && w.others.is_empty())
+                {
+                    round.keep_watch = true;
+                } else {
+                    round.watch = Watch::new(&p, []).ok().map(|(w, s)| {
+                        (
+                            w,
+                            s,
+                            WatchSpec {
+                                root: p,
+                                others: HashSet::new(),
+                            },
+                        )
+                    });
+                }
+            }
             return round;
         }
     };
@@ -169,10 +245,28 @@ pub(super) fn look(
         round.desk = desk;
         return round;
     }
-    // Before looking, so nothing falls in between.
-    round.watch = Watch::new(dir, lost).ok();
     // Another folder in its place has files of its own, which stay.
     let same = before.is_none_or(|b| b == source);
+    // Reuse the live watch when nothing about what we watch changed; otherwise
+    // arm a new watch before looking so nothing falls in between.
+    if same
+        && reuse
+            .as_ref()
+            .is_some_and(|w| w.root == dir && w.others == lost)
+    {
+        round.keep_watch = true;
+    } else {
+        round.watch = Watch::new(dir, lost.iter().cloned()).ok().map(|(w, s)| {
+            (
+                w,
+                s,
+                WatchSpec {
+                    root: dir.to_owned(),
+                    others: lost,
+                },
+            )
+        });
+    }
     let looked = match desk.filter(|_| same) {
         None => Desk::begin(dir).map(|desk| (desk, vec![])),
         Some(mut desk) => desk.look(dir, rules, now).map(|ready| (desk, ready)),
@@ -183,15 +277,29 @@ pub(super) fn look(
     }
     round
 }
-async fn keep(place: Rc<RefCell<PathBuf>>, woken: async_channel::Receiver<()>, cx: &mut AsyncApp) {
+async fn keep(
+    place: Rc<RefCell<PathBuf>>,
+    woken: async_channel::Receiver<()>,
+    has_held: Rc<Cell<bool>>,
+    cx: &mut AsyncApp,
+) {
     let mut desk = None;
     // Complete, but what is to be done with them has to wait.
     let mut held: Vec<Ready> = vec![];
+    // Kept live across timer-only wakeups so we don't respawn kqueue + OS thread.
+    let mut live: Option<LiveWatch> = None;
     loop {
+        if live
+            .as_ref()
+            .is_some_and(|l| !l.news.is_empty() || l.news.is_closed())
+        {
+            live = None;
+        }
         let dir = place.borrow().clone();
         let (before, rules) = cx.update(|cx| cx.global::<Routines>().rules(&dir));
         let now = cx.background_executor().now();
         let here = dir.clone();
+        let reuse = live.as_ref().map(|l| l.spec.clone());
         let mut round = cx
             .background_executor()
             .spawn(async move {
@@ -200,7 +308,7 @@ async fn keep(place: Rc<RefCell<PathBuf>>, woken: async_channel::Receiver<()>, c
                     rules.iter().any(|rule| rule.id == r.routine)
                         && now.is_ok_and(|now| r.id.same_document(&now))
                 });
-                let mut round = look(&dir, before, &rules, desk, now);
+                let mut round = look_with(&dir, before, &rules, desk, now, reuse);
                 held.append(&mut round.ready);
                 round.ready = held;
                 round
@@ -211,12 +319,19 @@ async fn keep(place: Rc<RefCell<PathBuf>>, woken: async_channel::Receiver<()>, c
         // Someone may have turned one off while its folder was looked at.
         cx.update(|cx| cx.global::<Routines>().keep_wanted(&mut go));
         held = wait;
-        let watch = round.watch.take();
+        if !round.keep_watch {
+            live = round.watch.take().map(|(watch, stop, spec)| LiveWatch {
+                spec,
+                news: watch.wait(),
+                _stop: stop,
+            });
+        }
         let went = !round.moved.is_empty();
         let paused = !round.trouble.is_empty();
         cx.update(|cx| super::heard(&here, round, cx));
         if went {
             held.extend(go);
+            has_held.set(!held.is_empty());
             // A moment, in case it goes on moving.
             cx.background_executor()
                 .timer(Duration::from_millis(100))
@@ -225,46 +340,73 @@ async fn keep(place: Rc<RefCell<PathBuf>>, woken: async_channel::Receiver<()>, c
         }
         let pause = desk.as_ref().and_then(|d: &Desk| d.pause(now));
         let mut pause = pause.unwrap_or(NOW_AND_THEN);
-        if paused || watch.is_none() {
+        if paused || live.is_none() {
             pause = pause.min(AGAIN)
         }
         if !go.is_empty() {
             let window = cx.update(|cx| speaker(cx));
             match window {
                 Some(window) => cx.update(|cx| set_off(&go, window, cx)),
-                None => {
-                    held.extend(go);
-                    pause = NO_WINDOW
-                }
+                None => held.extend(go),
             }
         }
-        // Kept until something happens; letting go of it ends the watching.
-        let (news, _stop) = match watch {
-            Some((watch, stop)) => (Some(watch.wait()), Some(stop)),
-            None => (None, None),
-        };
+        has_held.set(!held.is_empty());
         let news = async {
-            match news {
-                Some(news) => drop(news.recv().await),
+            match &live {
+                Some(l) => drop(l.news.recv().await),
                 None => std::future::pending().await,
             }
         };
         let timer = cx.background_executor().timer(pause);
-        first(news, timer, async { _ = woken.recv().await }).await
+        let wake = first(news, timer, async { _ = woken.recv().await }).await;
+        if matches!(wake, Wake::News) {
+            live = None;
+        }
     }
+}
+enum Wake {
+    News,
+    Timer,
+    Woken,
 }
 /// Wait for whichever comes first.
 async fn first(
     a: impl Future<Output = ()>,
     b: impl Future<Output = ()>,
     c: impl Future<Output = ()>,
-) {
+) -> Wake {
     let (mut a, mut b, mut c) = (pin!(a), pin!(b), pin!(c));
     poll_fn(|cx| {
-        let done = a.as_mut().poll(cx).is_ready()
-            || b.as_mut().poll(cx).is_ready()
-            || c.as_mut().poll(cx).is_ready();
-        if done { Poll::Ready(()) } else { Poll::Pending }
+        if a.as_mut().poll(cx).is_ready() {
+            Poll::Ready(Wake::News)
+        } else if b.as_mut().poll(cx).is_ready() {
+            Poll::Ready(Wake::Timer)
+        } else if c.as_mut().poll(cx).is_ready() {
+            Poll::Ready(Wake::Woken)
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+pub(super) enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
+/// Wait for whichever of two futures resolves first.
+pub(super) async fn either<L, R>(
+    a: impl Future<Output = L>,
+    b: impl Future<Output = R>,
+) -> Either<L, R> {
+    let (mut a, mut b) = (pin!(a), pin!(b));
+    poll_fn(|cx| {
+        if let Poll::Ready(l) = a.as_mut().poll(cx) {
+            Poll::Ready(Either::Left(l))
+        } else if let Poll::Ready(r) = b.as_mut().poll(cx) {
+            Poll::Ready(Either::Right(r))
+        } else {
+            Poll::Pending
+        }
     })
     .await
 }

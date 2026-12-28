@@ -27,12 +27,6 @@ enum Packed {
     /// Some of what is in one.
     Some(Vec<PathBuf>),
 }
-impl Pane {
-    /// Whether any of what is selected is in an archive.
-    fn has_packed(&self) -> bool {
-        self.selected.iter().any(|p| is_inside(p))
-    }
-}
 impl Browser {
     /// Whether this command would write to an archive, or needs files that are
     /// only in one. The same names as in the menus.
@@ -93,14 +87,13 @@ impl Browser {
             .all(|e| archive::is_archive(e) && !is_inside(&e.path));
         archives.then(|| Packed::All(all.iter().map(|e| e.path.clone()).collect()))
     }
-    /// Called while drawing, so it stops at the first that is no archive.
+    /// Called while drawing, so it reads the cached selection facts.
     pub fn can_extract(&self) -> bool {
         let p = self.pane();
         if p.selected.is_empty() {
             return covers(p.path());
         }
-        let is = |path: &PathBuf| is_inside(path) || archive::is_file(path);
-        p.selected.iter().all(is)
+        p.all_extractable()
     }
     /// The folder Extract Here is about: the one the archive is in.
     fn beside_archive(&self) -> Option<PathBuf> {

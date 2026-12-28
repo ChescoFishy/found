@@ -1006,3 +1006,116 @@ fn files_with_holes_have_them_again() {
     assert_eq!(f.read("out/b/last"), "last");
     assert_eq!(fs::read(to.join("good")).unwrap().len(), 10);
 }
+#[::core::prelude::v1::test]
+fn streaming_search_count_and_batched_bring_out_work() {
+    let f = Folder::new("opt");
+    // Construct a file larger than 128 KiB with needles straddling the boundary.
+    let mut big = "a".repeat((128 << 10) - 3);
+    big.push_str("Alpha");
+    big.push_str(&"b".repeat(1000));
+    big.push_str("Omega");
+    let z = f.write(
+        "s.zip",
+        &zip(&[
+            Zipped {
+                packed: true,
+                ..file("big.txt", &big)
+            },
+            Zipped {
+                packed: true,
+                ..file("bin.dat", "\x00Alpha Omega")
+            },
+            Zipped {
+                packed: true,
+                ..file("only_one.txt", "Alpha only")
+            },
+            file(".dot.txt", "Alpha Omega"),
+            file("__MACOSX/meta.txt", "Alpha Omega"),
+        ]),
+    );
+    let find_hits = |root: &Path, query: &str, hidden: listing::Hidden| {
+        let mut names = vec![];
+        search(root, query, hidden, &Stop::default(), |batch| {
+            names.extend(batch.into_iter().map(|e| e.name));
+            true
+        })
+        .unwrap();
+        names.sort();
+        names
+    };
+    // Single needle & multi-needle across chunk boundary, rejecting NUL binary.
+    assert_eq!(
+        find_hits(&z, "text:alpha", listing::Hidden::None),
+        ["big.txt", "only_one.txt"]
+    );
+    assert_eq!(
+        find_hits(&z, "text:alpha text:omega", listing::Hidden::None),
+        ["big.txt"]
+    );
+    assert_eq!(
+        find_hits(&z, "text:alpha text:omega", listing::Hidden::Dotfiles),
+        [".dot.txt", "big.txt"]
+    );
+    assert_eq!(
+        find_hits(&z, "text:alpha text:omega", listing::Hidden::All),
+        [".dot.txt", "big.txt", "meta.txt"]
+    );
+    // `count` matches `list` across every hidden mode.
+    let order = settings::Options::default().order();
+    for hidden in [
+        listing::Hidden::None,
+        listing::Hidden::Dotfiles,
+        listing::Hidden::All,
+    ] {
+        let listed = list(&z, hidden, order, &Stop::default()).unwrap().len();
+        assert_eq!(count(&z, hidden), Some(listed), "{hidden:?}");
+    }
+    // Batched bring_out on a .tar.gz extracts multiple files in one pass,
+    // preserves order, deduplicates, caches in OUT, and sets 0o444.
+    let pages = [
+        page(b"one.txt", b'0', "", b"first"),
+        page(b"two.txt", b'0', "", b"second"),
+        page(b"big.txt", b'0', "", big.as_bytes()),
+    ];
+    let tgz = f.write("b.tar.gz", &gz(&tar(&pages)));
+    assert_eq!(
+        find_hits(&tgz, "text:alpha text:omega", listing::Hidden::None),
+        ["big.txt"]
+    );
+    let disk = f.write("disk.txt", b"on disk");
+    let wanted = vec![
+        tgz.join("two.txt"),
+        disk.clone(),
+        tgz.join("one.txt"),
+        tgz.join("missing.txt"),
+        tgz.join("two.txt"),
+    ];
+    let (there, failed) = bring_out(wanted, u64::MAX, &Stop::default());
+    assert_eq!(failed.len(), 1);
+    assert_eq!(there.len(), 4);
+    assert_eq!(fs::read(&there[0]).unwrap(), b"second");
+    assert_eq!(there[1], disk);
+    assert_eq!(fs::read(&there[2]).unwrap(), b"first");
+    assert_eq!(there[3], there[0]);
+    assert_eq!(brought_out(&tgz.join("one.txt"), &Stop::default()), Some(there[2].clone()));
+    // unpack_some with case-insensitive collision copies both files cleanly.
+    let coll = f.write(
+        "coll.zip",
+        &zip(&[
+            file("Case.txt", "upper"),
+            file("case.txt", "lower"),
+            file("plain.txt", "plain"),
+        ]),
+    );
+    let out = copy(
+        vec![
+            (coll.join("Case.txt"), f.out().join("Case.txt")),
+            (coll.join("case.txt"), f.out().join("case.txt")),
+            (coll.join("plain.txt"), f.out().join("plain.txt")),
+        ],
+        Some(Conflict::KeepBoth),
+    );
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(out.made.len(), 3);
+    assert_eq!(f.read("out/plain.txt"), "plain");
+}

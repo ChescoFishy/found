@@ -20,6 +20,8 @@ pub struct Sheet {
     preview: Option<Result<Vec<(PathBuf, found_core::sys::Identity)>, String>>,
     /// Goes up with every question to the disk; only the last answer counts.
     turn: u64,
+    /// Active background scan for the open sheet; assigning cancels the previous one.
+    task: Option<Task<()>>,
 }
 #[derive(Default)]
 struct Draft {
@@ -29,6 +31,21 @@ struct Draft {
     to: Option<PathBuf>,
     /// What there is now that would fit.
     fits: Option<(usize, String)>,
+    /// Cached complete filenames of `from` (sorted), so typing filters in-memory.
+    cached: Option<(PathBuf, Option<Vec<String>>)>,
+    /// Folder currently being scanned by `Sheet::task`, if any.
+    loading: Option<PathBuf>,
+}
+
+fn fits_from(names: &[String], pattern: &Pattern) -> (usize, String) {
+    let matched: Vec<&Path> = names
+        .iter()
+        .filter(|n| pattern.matches(n))
+        .map(|n| Path::new(n.as_str()))
+        .collect();
+    let count = matched.len();
+    let listed = operations::listed(matched.into_iter());
+    (count, listed)
 }
 
 /// Offers what was noticed, without getting in the way.
@@ -139,7 +156,7 @@ impl Browser {
         let all = cx.global::<Routines>();
         let silent = all.saved.silent;
         let refused = all.saved.refused.len();
-        let ids: Vec<_> = all.list().iter().map(|r| r.id).collect();
+        let count = all.list().len();
         let mut form = Form::default()
             .section(tr("Suggestions"))
             .toggle(
@@ -164,11 +181,11 @@ impl Browser {
             form = form.status(text, String::new(), tr("Allow Again"), "Allow Again", cx)
         }
         form = form.section(tr("Routines"));
-        for id in &ids {
-            let item = self.routine_row(*id, cx);
+        for index in 0..count {
+            let item = self.routine_row(index, cx);
             form = form.item(item)
         }
-        if ids.is_empty() {
+        if count == 0 {
             form = form.item(
                 div()
                     .px(px(12.))
@@ -194,50 +211,93 @@ impl Browser {
                 .px(px(12.)),
             )
     }
-    fn routine_row(&self, id: u64, cx: &mut Cx) -> AnyElement {
+    fn routine_row(&self, index: usize, cx: &mut Cx) -> AnyElement {
         let t = theme::look();
-        let all = cx.global::<Routines>();
-        let Some(r) = all.list().iter().find(|r| r.id == id).cloned() else {
-            return div().into_any_element();
-        };
-        let open = all.sheet.open == Some(id);
-        let trouble = all.trouble.get(&id).filter(|_| !r.off);
-        let paused = trouble.map(|t| trf("Paused. %@", &[&reason(t, &r)]));
         let dates = self.settings.dates;
         let date = move |d: &Deed| platform::date(d.at as i64 * 1000, dates).to_string();
-        let last = r.done.first().map(|d| match (&d.error, d.undone) {
-            (Some(_), _) => trf("Left “%1$@” in place · %2$@", &[&d.name, &date(d)]),
-            (_, true) => trf("Moved “%1$@” · Undone", &[&d.name]),
-            _ => trf("Moved “%1$@” · %2$@", &[&d.name, &date(d)]),
-        });
-        let status = match (paused, last) {
-            (Some(why), _) => small(why).text_color(t.danger),
-            (_, Some(last)) if !open => small(last).truncate(),
-            (_, None) if !open => small(tr("Nothing arrived yet")),
-            _ => div(),
+        let (id, off, open, pattern, way_el, status, title, deeds) = {
+            let all = cx.global::<Routines>();
+            let Some(r) = all.list().get(index) else {
+                return div().into_any_element();
+            };
+            let id = r.id;
+            let open = all.sheet.open == Some(id);
+            let trouble = all.trouble.get(&id).filter(|_| !r.off);
+            let paused = trouble.map(|t| trf("Paused. %@", &[&reason(t, r)]));
+            let last = (!open).then(|| {
+                r.done.first().map(|d| match (&d.error, d.undone) {
+                    (Some(_), _) => trf("Left “%1$@” in place · %2$@", &[&d.name, &date(d)]),
+                    (_, true) => trf("Moved “%1$@” · Undone", &[&d.name]),
+                    _ => trf("Moved “%1$@” · %2$@", &[&d.name, &date(d)]),
+                })
+            });
+            let status = match (paused, last.flatten()) {
+                (Some(why), _) => small(why).text_color(t.danger),
+                (_, Some(last)) if !open => small(last).truncate(),
+                (_, None) if !open => small(tr("Nothing arrived yet")),
+                _ => div(),
+            };
+            let title = trf(
+                "%1$@ from “%2$@” to “%3$@”",
+                &[&r.pattern, &paths::shown(&r.from), &paths::shown(&r.to)],
+            );
+            let deeds = open.then(|| {
+                r.done
+                    .iter()
+                    .map(|d| {
+                        let (icon, color, what) = match (&d.error, d.undone) {
+                            (Some(why), _) => ("exclamationmark.triangle", t.danger, why.clone()),
+                            (_, true) => ("arrow.uturn.backward", t.soft, tr("Undone")),
+                            _ => ("checkmark", t.soft, String::new()),
+                        };
+                        // It can have got another name, or have gone on since.
+                        let now = name(&d.path);
+                        let title = if now == d.name {
+                            now
+                        } else {
+                            format!("{} → {now}", d.name)
+                        };
+                        row()
+                            .gap(px(7.))
+                            .text_size(px(12.))
+                            .child(view::symbol_in(14., icon, 10., color))
+                            .child(div().min_w_0().truncate().child(title))
+                            .child(small(what).flex_1().min_w(px(20.)).truncate())
+                            .child(small(date(d)).flex_shrink_0())
+                    })
+                    .collect::<Vec<_>>()
+            });
+            (
+                id,
+                r.off,
+                open,
+                r.pattern.clone(),
+                way(r),
+                status,
+                title,
+                deeds,
+            )
         };
-        let title = trf(
-            "%1$@ from “%2$@” to “%3$@”",
-            &[&r.pattern, &paths::shown(&r.from), &paths::shown(&r.to)],
-        );
         let switch = div()
             .id(("routine-on", id as usize))
             .role(Role::CheckBox)
             .aria_label(title.clone())
-            .aria_toggled(if r.off { Toggled::False } else { Toggled::True })
+            .aria_toggled(if off { Toggled::False } else { Toggled::True })
             .flex_shrink_0()
-            .child(Switch(!r.off))
+            .child(Switch(!off))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |_, _, _, cx| {
                 let all = cx.global_mut::<Routines>();
-                if let Some(r) = all.saved.list.iter_mut().find(|r| r.id == id) {
-                    r.off = !r.off
-                }
+                let from = all.saved.list.iter_mut().find(|r| r.id == id).map(|r| {
+                    r.off = !r.off;
+                    r.from.clone()
+                });
                 all.trouble.remove(&id);
                 all.save();
-                keeper::tend(cx);
+                keeper::tend_where(|d| from.as_deref() == Some(d), cx);
                 cx.stop_propagation()
             }));
+        let soft = t.soft;
         let head = row()
             .id(("routine", id as usize))
             .role(Role::Button)
@@ -255,7 +315,7 @@ impl Browser {
                         "chevron.right"
                     },
                     10.,
-                    theme::look().soft,
+                    soft,
                 )
                 .w(px(12.)),
             )
@@ -264,14 +324,14 @@ impl Browser {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .when(r.off, |d| d.opacity(0.6))
+                    .when(off, |d| d.opacity(0.6))
                     .child(
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(r.pattern.clone()),
+                            .child(pattern),
                     )
-                    .child(way(&r))
+                    .child(way_el)
                     .child(status),
             )
             .child(switch)
@@ -279,30 +339,7 @@ impl Browser {
                 let sheet = &mut cx.global_mut::<Routines>().sheet;
                 sheet.open = (sheet.open != Some(id)).then_some(id)
             }));
-        let t = theme::look();
-        let deeds = r.done.iter().map(|d| {
-            let (icon, color, what) = match (&d.error, d.undone) {
-                (Some(why), _) => ("exclamationmark.triangle", t.danger, why.clone()),
-                (_, true) => ("arrow.uturn.backward", t.soft, tr("Undone")),
-                _ => ("checkmark", t.soft, String::new()),
-            };
-            // It can have got another name, or have gone on since.
-            let now = name(&d.path);
-            let title = if now == d.name {
-                now
-            } else {
-                format!("{} → {now}", d.name)
-            };
-            row()
-                .gap(px(7.))
-                .text_size(px(12.))
-                .child(view::symbol_in(14., icon, 10., color))
-                .child(div().min_w_0().truncate().child(title))
-                .child(small(what).flex_1().min_w(px(20.)).truncate())
-                .child(small(date(d)).flex_shrink_0())
-        });
-        let deeds: Vec<_> = deeds.collect();
-        let more = open.then(|| {
+        let more = deeds.map(|deeds| {
             col()
                 .pl(px(34.))
                 .pr(px(12.))
@@ -352,7 +389,9 @@ impl Browser {
         match cmd {
             "New Routine" => {
                 let downloads = home().join("Downloads");
-                cx.global_mut::<Routines>().sheet.draft = Draft {
+                let sheet = &mut cx.global_mut::<Routines>().sheet;
+                sheet.task = None;
+                sheet.draft = Draft {
                     from: Some(downloads),
                     ..Default::default()
                 };
@@ -360,11 +399,13 @@ impl Browser {
             }
             EDIT => {
                 if let Some(r) = self.open_routine(cx) {
-                    cx.global_mut::<Routines>().sheet.draft = Draft {
+                    let sheet = &mut cx.global_mut::<Routines>().sheet;
+                    sheet.task = None;
+                    sheet.draft = Draft {
                         id: Some(r.id),
                         from: Some(r.from),
                         to: Some(r.to),
-                        fits: None,
+                        ..Default::default()
                     };
                     self.prompt(EDIT, r.pattern, w, cx)
                 }
@@ -378,7 +419,9 @@ impl Browser {
                 }
             }
             "Move These Files" if self.panel == APPLY => {
-                let files = cx.global_mut::<Routines>().sheet.preview.take();
+                let sheet = &mut cx.global_mut::<Routines>().sheet;
+                sheet.task = None;
+                let files = sheet.preview.take();
                 self.dismiss(w, cx);
                 if let (Some(r), Some(Ok(files))) = (self.open_routine(cx), files) {
                     let ready = files.into_iter().map(|(path, id)| arrivals::Ready {
@@ -404,9 +447,15 @@ impl Browser {
             "Delete This Routine" if self.panel == DELETE => {
                 let all = cx.global_mut::<Routines>();
                 let open = all.sheet.open.take();
+                let from = all
+                    .saved
+                    .list
+                    .iter()
+                    .find(|r| Some(r.id) == open)
+                    .map(|r| r.from.clone());
                 all.saved.list.retain(|r| Some(r.id) != open);
                 all.save();
-                keeper::tend(cx);
+                keeper::tend_where(|d| from.as_deref() == Some(d), cx);
                 self.dismiss(w, cx)
             }
             "Allow Again" => {
@@ -445,12 +494,15 @@ impl Browser {
         }
         let pattern = self.input.read(cx).content.trim().to_owned();
         let all = cx.global_mut::<Routines>();
+        all.sheet.task = None;
         let d = std::mem::take(&mut all.sheet.draft);
         let (Some(from), Some(to)) = (d.from, d.to) else {
             return;
         };
-        match all.saved.list.iter_mut().find(|r| Some(r.id) == d.id) {
+        let new_from = from.clone();
+        let old_from = match all.saved.list.iter_mut().find(|r| Some(r.id) == d.id) {
             Some(r) => {
+                let prev = r.from.clone();
                 if r.from != from {
                     r.from_id = None
                 }
@@ -459,14 +511,19 @@ impl Browser {
                 }
                 (r.pattern, r.from, r.to) = (pattern, from, to);
                 all.trouble.remove(&d.id.unwrap_or_default());
+                Some(prev)
             }
             None => {
                 all.add(pattern, from, to);
-                all.sheet.open = all.list().last().map(|r| r.id)
+                all.sheet.open = all.list().last().map(|r| r.id);
+                None
             }
-        }
+        };
         all.save();
-        keeper::tend(cx);
+        keeper::tend_where(
+            |dir| dir == new_from || old_from.as_deref() == Some(dir),
+            cx,
+        );
         self.dismiss(w, cx)
     }
     /// Something about the routine being edited changed: count what fits.
@@ -476,31 +533,65 @@ impl Browser {
         }
         let pattern = Pattern::new(&self.input.read(cx).content);
         let sheet = &mut cx.global_mut::<Routines>().sheet;
-        sheet.turn += 1;
-        let turn = sheet.turn;
-        let Some(from) = sheet.draft.from.clone().filter(|_| !pattern.is_empty()) else {
+        let Some(from) = sheet.draft.from.clone() else {
             sheet.draft.fits = None;
+            sheet.draft.loading = None;
+            sheet.task = None;
             return;
         };
-        let look = cx.background_executor().spawn(async move {
-            let there = arrivals::there(&from, &pattern).ok()?;
-            let names = operations::listed(there.iter().map(|(p, _)| p.as_path()));
-            Some((there.len(), names))
-        });
-        cx.spawn(async move |_, cx| {
-            let fits = look.await;
-            cx.update(|cx| {
-                if cx.global::<Routines>().sheet.turn == turn {
-                    cx.global_mut::<Routines>().sheet.draft.fits = fits
+        if pattern.is_empty() {
+            sheet.draft.fits = None;
+            return;
+        }
+        if let Some((cached_from, cached_names)) = &sheet.draft.cached
+            && cached_from == &from
+        {
+            sheet.draft.fits = cached_names.as_deref().map(|n| fits_from(n, &pattern));
+            sheet.draft.loading = None;
+            sheet.task = None;
+            return;
+        }
+        if sheet.draft.loading.as_ref() == Some(&from) {
+            // Scan for this folder is already in flight; when it finishes it
+            // will filter against the latest pattern in `self.input`.
+            return;
+        }
+        sheet.turn += 1;
+        let turn = sheet.turn;
+        sheet.draft.loading = Some(from.clone());
+        sheet.draft.fits = None;
+        let scan_from = from.clone();
+        let look = cx
+            .background_executor()
+            .spawn(async move { arrivals::complete_names(&scan_from).ok() });
+        let task = cx.spawn(async move |this, cx| {
+            let names = look.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.panel != EDIT {
+                    return;
                 }
-            })
-        })
-        .detach()
+                let current = Pattern::new(&app.input.read(cx).content);
+                let sheet = &mut cx.global_mut::<Routines>().sheet;
+                if sheet.turn != turn || sheet.draft.from.as_ref() != Some(&from) {
+                    return;
+                }
+                sheet.draft.loading = None;
+                sheet.draft.fits = if current.is_empty() {
+                    None
+                } else {
+                    names.as_deref().map(|n| fits_from(n, &current))
+                };
+                sheet.draft.cached = Some((from, names));
+                cx.notify();
+            });
+        });
+        cx.global_mut::<Routines>().sheet.task = Some(task);
     }
     fn preview_routine(&mut self, r: Routine, cx: &mut Cx) {
         let sheet = &mut cx.global_mut::<Routines>().sheet;
         sheet.turn += 1;
         sheet.preview = None;
+        sheet.draft.loading = None;
         let turn = sheet.turn;
         let look = cx.background_executor().spawn(async move {
             let trouble = if !r.from.is_dir() {
@@ -518,15 +609,15 @@ impl Browser {
             arrivals::there(&r.from, &Pattern::new(&r.pattern))
                 .map_err(|_| reason(&Trouble::Closed, &r))
         });
-        cx.spawn(async move |_, cx| {
+        let task = cx.spawn(async move |_, cx| {
             let files = look.await;
             cx.update(|cx| {
                 if cx.global::<Routines>().sheet.turn == turn {
                     cx.global_mut::<Routines>().sheet.preview = Some(files)
                 }
             })
-        })
-        .detach()
+        });
+        cx.global_mut::<Routines>().sheet.task = Some(task);
     }
     pub fn routine_sheet(&self, cx: &mut Cx) -> AnyElement {
         match self.panel {
@@ -629,23 +720,25 @@ impl Browser {
         let r = self.open_routine(cx);
         let to = r.map(|r| paths::shown(&r.to)).unwrap_or_default();
         let preview = &cx.global::<Routines>().sheet.preview;
-        let (title, detail, files) = match preview {
-            None => (tr("Looking for files…"), String::new(), vec![]),
-            Some(Err(why)) => (tr("Nothing can be moved now"), why.clone(), vec![]),
-            Some(Ok(files)) if files.is_empty() => (tr("No file here fits"), String::new(), vec![]),
+        let (title, detail, total, lines) = match preview {
+            None => (tr("Looking for files…"), String::new(), 0, vec![]),
+            Some(Err(why)) => (tr("Nothing can be moved now"), why.clone(), 0, vec![]),
+            Some(Ok(files)) if files.is_empty() => {
+                (tr("No file here fits"), String::new(), 0, vec![])
+            }
             Some(Ok(files)) => (
                 trf("Move %1$@ to “%2$@”?", &[&count(files.len()), &to]),
                 tr("Nothing is replaced. A file whose name is taken gets a new one."),
-                files.iter().map(|(p, _)| name(p)).collect(),
+                files.len(),
+                files
+                    .iter()
+                    .take(SHOWN)
+                    .map(|(p, _)| div().truncate().child(name(p)))
+                    .collect(),
             ),
         };
-        let more = files.len().saturating_sub(SHOWN);
-        let ready = !files.is_empty();
-        let lines = files
-            .into_iter()
-            .take(SHOWN)
-            .map(|n| div().truncate().child(n));
-        let lines: Vec<_> = lines.collect();
+        let more = total.saturating_sub(SHOWN);
+        let ready = total > 0;
         dialog::sheet(430.)
             .child(dialog::heading(title))
             .when(!detail.is_empty(), |d| {

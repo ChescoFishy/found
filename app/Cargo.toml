@@ -71,6 +71,21 @@ strip = "symbols"
 # Keep the file engine at full speed; it is ~80 KB and does all listing/search/sizing.
 [profile.release.package.found-core]
 opt-level = 3
+# Keep pure-Rust decompression, CRC, and JSON parsing at full speed in release builds.
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.bzip2]
+opt-level = 3
+[profile.release.package.libbz2-rs-sys]
+opt-level = 3
+[profile.release.package.lzma-rust2]
+opt-level = 3
+[profile.release.package.serde_json]
+opt-level = 3
 
 [lints.clippy]
 # Colors are written 0xRRGGBB_AA.

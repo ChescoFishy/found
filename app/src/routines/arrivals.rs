@@ -10,10 +10,10 @@ use found_core::{
     sys::{self, Identity},
 };
 use std::{
-    collections::HashMap,
-    ffi::OsString,
-    fs::Metadata,
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     io,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -147,102 +147,172 @@ struct Waiting {
     empty: bool,
     ripe: bool,
 }
+/// Files that stay, indexed for O(1) lookup by name or `(dev, ino)` with a
+/// small fallback list only for synthetic FAT/exFAT inodes.
+#[derive(Debug, Default)]
+struct Known {
+    names: HashSet<OsString>,
+    ids: HashSet<(u64, u64)>,
+    synthetic: Vec<Identity>,
+}
+impl Known {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            names: HashSet::with_capacity(cap),
+            ids: HashSet::with_capacity(cap),
+            synthetic: Vec::new(),
+        }
+    }
+    fn insert(&mut self, name: OsString, id: Identity) {
+        self.names.insert(name);
+        self.ids.insert(id.file_id());
+        if id.is_synthetic() {
+            self.synthetic.push(id);
+        }
+    }
+    fn contains(&self, name: &OsStr, id: &Identity) -> bool {
+        self.names.contains(name)
+            || self.ids.contains(&id.file_id())
+            || (id.is_synthetic() && self.synthetic.iter().any(|k| k.same_item(id)))
+    }
+}
 /// All the files of a folder, by what is to be done about them.
 #[derive(Debug, Default)]
 pub struct Desk {
-    /// Those that stay, by name.
-    known: HashMap<OsString, Identity>,
+    /// Those that stay.
+    known: Known,
     waiting: HashMap<OsString, Waiting>,
 }
 pub fn is_partial(name: &str) -> bool {
     let end = name.rsplit_once('.').map_or("", |(_, end)| end);
     PARTIAL.iter().any(|p| end.eq_ignore_ascii_case(p))
 }
-/// The files of a folder that show, with all names there are.
-type Files = Vec<(OsString, Metadata)>;
-fn files(dir: &Path) -> io::Result<(Files, Vec<OsString>)> {
-    let (mut files, mut names) = (vec![], vec![]);
-    for item in std::fs::read_dir(dir)? {
-        let item = item?;
-        let name = item.file_name();
-        names.push(name.clone());
-        // It can be gone by now.
-        let Ok(meta) = item.path().symlink_metadata() else {
-            continue;
-        };
-        if meta.is_file() && !sys::is_hidden(&name.to_string_lossy(), &meta) {
-            files.push((name, meta))
+/// If `name` is `<base>.<partial_ext>`, return `<base>`.
+fn partial_base(name: &[u8]) -> Option<&[u8]> {
+    let dot = name.iter().rposition(|&b| b == b'.')?;
+    let end = &name[dot + 1..];
+    PARTIAL
+        .iter()
+        .any(|p| end.eq_ignore_ascii_case(p.as_bytes()))
+        .then_some(&name[..dot])
+}
+/// The visible regular files of a folder, along with the set of base names
+/// that have a partial-download sidecar next to them (empty when none exist).
+type Files = Vec<(OsString, Identity)>;
+fn files(dir: &Path) -> io::Result<(Files, HashSet<OsString>)> {
+    let mut files = Vec::new();
+    let mut partials = HashSet::new();
+    sys::read_dir_identities(dir, |raw_name, id| {
+        if let Some(base) = partial_base(raw_name) {
+            partials.insert(OsStr::from_bytes(base).to_os_string());
+        }
+        if let Some(id) = id {
+            files.push((OsStr::from_bytes(raw_name).to_os_string(), id));
+        }
+    })?;
+    Ok((files, partials))
+}
+/// Complete visible filenames in `dir` (unsorted, without `PathBuf` or
+/// `Identity` allocation), for lightweight counting in `learn()`.
+pub fn complete_names_unsorted(dir: &Path) -> io::Result<Vec<String>> {
+    let (files, partials) = files(dir)?;
+    let names = files
+        .into_iter()
+        .filter_map(|(name, id)| {
+            if id.is_empty() || (!partials.is_empty() && partials.contains(name.as_os_str())) {
+                return None;
+            }
+            let text = name.to_string_lossy();
+            (!is_partial(&text)).then(|| text.into_owned())
+        })
+        .collect();
+    Ok(names)
+}
+/// Complete visible filenames in `dir`, sorted in display order for cached
+/// pattern previews.
+pub fn complete_names(dir: &Path) -> io::Result<Vec<String>> {
+    let mut names = complete_names_unsorted(dir)?;
+    names.sort_by_cached_key(|n| found_core::name::sort_key(n));
+    Ok(names)
+}
+/// Count names matching `pattern`, stopping as soon as the count exceeds `limit`.
+pub fn count_up_to(names: &[String], pattern: &Pattern, limit: usize) -> usize {
+    let mut count = 0;
+    for name in names {
+        if pattern.matches(name) {
+            count += 1;
+            if count > limit {
+                break;
+            }
         }
     }
-    Ok((files, names))
-}
-/// Whether next to a file lies what it is still being made from.
-fn has_partial(name: &str, all: &[OsString]) -> bool {
-    all.iter().any(|other| {
-        let other = other.to_string_lossy();
-        let rest = other.strip_prefix(name).and_then(|r| r.strip_prefix('.'));
-        rest.is_some_and(|end| PARTIAL.iter().any(|p| end.eq_ignore_ascii_case(p)))
-    })
+    count
 }
 /// Files in a folder that a pattern has and that are complete, to say how many
 /// there are or to move them because someone asks for it.
 pub fn there(dir: &Path, pattern: &Pattern) -> io::Result<Vec<(PathBuf, Identity)>> {
-    let (files, names) = files(dir)?;
+    let (files, partials) = files(dir)?;
     let mut found: Vec<_> = files
         .into_iter()
-        .filter_map(|(name, meta)| {
+        .filter_map(|(name, id)| {
+            if id.is_empty() || (!partials.is_empty() && partials.contains(name.as_os_str())) {
+                return None;
+            }
             let text = name.to_string_lossy();
-            let whole = pattern.matches(&text)
-                && meta.len() > 0
-                && !is_partial(&text)
-                && !has_partial(&text, &names);
-            whole.then(|| (dir.join(&name), Identity::of(&meta)))
+            let whole = !is_partial(&text) && pattern.matches(&text);
+            whole.then(|| (dir.join(&name), id))
         })
         .collect();
-    found.sort_by_key(|(p, _)| {
+    found.sort_by_cached_key(|(p, _)| {
         found_core::name::sort_key(&p.file_name().unwrap_or_default().to_string_lossy())
-            .as_slice()
-            .to_vec()
     });
     Ok(found)
 }
 impl Desk {
     /// All that is there now is left alone, but for downloads that go on.
     pub fn begin(dir: &Path) -> io::Result<Self> {
-        let (files, names) = files(dir)?;
+        let (files, partials) = files(dir)?;
         marks().retain(|p, _| p.parent() != Some(dir));
-        let known = files.into_iter().filter(|(name, meta)| {
-            let name = name.to_string_lossy();
-            meta.len() > 0 && !is_partial(&name) && !has_partial(&name, &names)
-        });
+        let mut known = Known::with_capacity(files.len());
+        for (name, id) in files {
+            if id.is_empty() || (!partials.is_empty() && partials.contains(name.as_os_str())) {
+                continue;
+            }
+            if !is_partial(&name.to_string_lossy()) {
+                known.insert(name, id);
+            }
+        }
         Ok(Self {
-            known: known.map(|(n, m)| (n, Identity::of(&m))).collect(),
+            known,
             waiting: HashMap::new(),
         })
     }
     /// What is complete and should go now. It is given out once: whatever
     /// happens to it, it is not asked for again.
     pub fn look(&mut self, dir: &Path, rules: &[Rule], now: Instant) -> io::Result<Vec<Ready>> {
-        let (files, names) = files(dir)?;
-        let mut known = HashMap::with_capacity(files.len());
+        let (files, partials) = files(dir)?;
+        let has_marks = {
+            let m = marks();
+            !m.is_empty() && m.keys().any(|p| p.parent() == Some(dir))
+        };
+        let mut known = Known::with_capacity(files.len());
         let mut waiting = HashMap::new();
-        for (name, meta) in files {
-            let id = Identity::of(&meta);
+        let mut ripe_targets = Vec::new();
+        for (name, id) in files {
             let text = name.to_string_lossy();
             if is_partial(&text) {
                 continue;
             }
             // The same name is the same file, saved again. Another name for
             // the same file is one that someone gave it.
-            if self.known.contains_key(&name)
-                || self.known.values().any(|k| k.same_item(&id))
-                || is_marked(&dir.join(&name), &id)
-                || meta.len() > 0 && !rules.iter().any(|r| r.pattern.matches(&text))
+            if self.known.contains(&name, &id)
+                || (has_marks && is_marked(&dir.join(&name), &id))
+                || !id.is_empty() && !rules.iter().any(|r| r.pattern.matches(&text))
             {
                 known.insert(name, id);
                 continue;
             }
-            let empty = meta.len() == 0;
+            let empty = id.is_empty();
             let mut w = self.waiting.remove(&name).unwrap_or(Waiting {
                 was: id,
                 first: now,
@@ -251,15 +321,30 @@ impl Desk {
                 ripe: false,
             });
             let same = w.was.same_item(&id) && w.was.unchanged(&id);
-            if !same || empty || has_partial(&text, &names) {
+            let has_part = !partials.is_empty() && partials.contains(name.as_os_str());
+            if !same || empty || has_part {
                 w.since = now
             }
             (w.was, w.empty) = (id, empty);
             w.ripe = now - w.since >= SETTLE;
-            if w.ripe && writers::is_written(&dir.join(&name)) {
-                (w.since, w.ripe) = (now, false)
+            if w.ripe {
+                let (dev, ino) = id.file_id();
+                ripe_targets.push((dev as u32, ino));
             }
             waiting.insert(name, w);
+        }
+        if !ripe_targets.is_empty() {
+            let open = writers::written(&ripe_targets);
+            if !open.is_empty() {
+                for w in waiting.values_mut() {
+                    if w.ripe {
+                        let (dev, ino) = w.was.file_id();
+                        if open.contains(&(dev as u32, ino)) {
+                            (w.since, w.ripe) = (now, false);
+                        }
+                    }
+                }
+            }
         }
         (self.known, self.waiting) = (known, waiting);
         let ripe = || self.waiting.values().filter(|w| w.ripe);

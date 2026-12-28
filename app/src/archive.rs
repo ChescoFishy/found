@@ -23,7 +23,7 @@ mod tar;
 mod tests;
 mod tree;
 mod zip;
-pub use extract::{bring_out, clean_up, tidy_up, unpack_all, unpack_some};
+pub use extract::{bring_out, cached as brought_out, clean_up, tidy_up, unpack_all, unpack_some};
 pub use search::search;
 use tree::{Data, Kind, NO_DATE, Node, Tree};
 
@@ -297,6 +297,7 @@ pub fn around(path: &Path) -> Option<PathBuf> {
 pub struct Archive {
     pub file: PathBuf,
     id: Identity,
+    stamp: i64,
     is_zip: bool,
     nodes: Vec<Node>,
     /// It ends before it should; this is what came before that.
@@ -325,9 +326,17 @@ impl Archive {
             tar::read(file, &mut tree, stop)?
         }
         tree.finish();
+        let id = Identity::of(&about);
+        let stamp = {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            format!("{id:?}").hash(&mut h);
+            h.finish() as i64
+        };
         Ok(Self {
             file: path.to_owned(),
-            id: Identity::of(&about),
+            id,
+            stamp,
             is_zip,
             nodes: tree.nodes,
             cut: tree.cut,
@@ -415,14 +424,14 @@ impl Archive {
         e
     }
     fn stamp(&self) -> i64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        format!("{:?}", self.id).hash(&mut h);
-        h.finish() as i64
+        self.stamp
     }
 }
 /// What Finder adds to a zip for programs that know what it means.
 const NOTES: &str = "__MACOSX";
+fn is_node_hidden(node: &Node) -> bool {
+    node.name.starts_with('.') || *node.name == *NOTES
+}
 fn open_file(path: &Path) -> io::Result<File> {
     std::fs::OpenOptions::new()
         .read(true)
@@ -533,12 +542,16 @@ pub fn list(
     if !node.is_folder() {
         return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
-    let all = node.inside.iter().map(|id| {
-        let path = dir.join(&*archive.node(*id).name);
-        archive.entry(*id, path)
-    });
-    let mut all: Vec<_> = all
-        .filter(|e| hidden.shows(e.name.as_bytes(), e.is_hidden))
+    let mut all: Vec<_> = node
+        .inside
+        .iter()
+        .filter_map(|id| {
+            let child = archive.node(*id);
+            if !hidden.shows(child.name.as_bytes(), is_node_hidden(child)) {
+                return None;
+            }
+            Some(archive.entry(*id, dir.join(&*child.name)))
+        })
         .collect();
     listing::sort(&mut all, order);
     Ok(all)
@@ -592,8 +605,29 @@ pub fn is_place(path: &Path) -> bool {
 }
 /// How many items a place in an archive has.
 pub fn count(dir: &Path, hidden: listing::Hidden) -> Option<usize> {
-    let order = settings::Options::default().order();
-    Some(list(dir, hidden, order, &Stop::default()).ok()?.len())
+    let stop = Stop::default();
+    let Some(spot) = find(dir, &stop).ok()? else {
+        let order = settings::Options::default().order();
+        let rows = listing::list_with_hidden(dir, hidden, order).ok()?;
+        note(&rows);
+        return Some(rows.len());
+    };
+    let spot = enter(spot, &stop).ok()?;
+    let archive = &spot.archive;
+    let id = archive.behind(spot.node)?;
+    let node = archive.node(id);
+    if !node.is_folder() {
+        return None;
+    }
+    Some(
+        node.inside
+            .iter()
+            .filter(|id| {
+                let child = archive.node(**id);
+                hidden.shows(child.name.as_bytes(), is_node_hidden(child))
+            })
+            .count(),
+    )
 }
 /// After a change: the place itself if its archive is still there. What it was
 /// replaced with may not have that folder, so then the nearest that it has.
@@ -648,11 +682,14 @@ impl Archive {
         stop: &Stop,
         read: impl FnOnce(&mut dyn Read) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut file = self.reopen()?;
+        let file = self.reopen()?;
         match node.data {
             Data::None => Ok(()),
             Data::Bad(why) => Err(why.into()),
-            Data::Zip(place) => read(&mut *zip::open(&mut file, place, node.size)?),
+            Data::Zip(place) => {
+                let mut reader = zip::Reader::from_start(64 << 10, file);
+                read(&mut *zip::open(&mut reader, place, node.size, stop)?)
+            }
             Data::Tar(place) => {
                 let mut from = tar::Source::new(file, stop)?;
                 from.go(place.at)?;

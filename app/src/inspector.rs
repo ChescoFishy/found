@@ -97,11 +97,6 @@ fn read(
     if !packed {
         out.tags = platform::tags::read(path).unwrap_or_default()
     }
-    // Where something was looked for, the lines with it say more.
-    let table = || {
-        let plain = wanted.is_empty();
-        plain.then(|| table::read(path, picked, stop)).flatten()
-    };
     if folder || archive::is_file(path) {
         match archive::peek(path, hidden, order, stop) {
             Ok(inside) => {
@@ -125,18 +120,33 @@ fn read(
             Err(_) => {}
         }
     } else if packed {
-        out.table = table();
-        if out.table.is_none() {
-            match text::read_packed(path, wanted, stop) {
-                Ok(text) => out.text = text,
-                Err(e) => out.note = operations::explain(archive::error_code(&e)),
-            }
-        }
-        if out.table.is_none() && out.text.is_none() && is_small_picture(path) {
-            let files = vec![path.to_owned()];
-            out.file = archive::bring_out(files, PICTURE, stop).0.pop();
+        if is_small_picture(path) {
+            let (mut files, failed) = archive::bring_out(vec![path.to_owned()], PICTURE, stop);
+            out.file = files.pop();
             if let Some([wide, high]) = out.file.as_deref().and_then(platform::dimensions) {
                 out.note = format!("{wide} × {high}")
+            } else if out.file.is_none()
+                && let Some((_, why)) = failed.into_iter().next()
+                && why != archive::Trouble::TooLarge.words()
+            {
+                out.note = why;
+            }
+        } else {
+            let table_read = if wanted.is_empty() {
+                table::read_or_bytes(path, picked, stop)
+            } else {
+                table::Read::None
+            };
+            match table_read {
+                table::Read::Table(t) => out.table = Some(t),
+                table::Read::Bytes(bytes, cut) => {
+                    out.text = text::from_bytes(&bytes, cut, path, wanted)
+                }
+                table::Read::Error(e) => out.note = operations::explain(archive::error_code(&e)),
+                table::Read::None => match text::read_packed(path, wanted, stop) {
+                    Ok(text) => out.text = text,
+                    Err(e) => out.note = operations::explain(archive::error_code(&e)),
+                },
             }
         }
     } else {
@@ -147,9 +157,17 @@ fn read(
             out.diff = edit
                 .and_then(|edit| edit.read_with_stop(stop))
                 .and_then(|raw| diff::parse_diff(&raw, &name(path).to_lowercase()));
-            out.table = table();
-            if out.table.is_none() {
-                out.text = text::read(path, wanted)
+            let table_read = if wanted.is_empty() {
+                table::read_or_bytes(path, picked, stop)
+            } else {
+                table::Read::None
+            };
+            match table_read {
+                table::Read::Table(t) => out.table = Some(t),
+                table::Read::Bytes(bytes, cut) => {
+                    out.text = text::from_bytes(&bytes, cut, path, wanted)
+                }
+                table::Read::Error(_) | table::Read::None => out.text = text::read(path, wanted),
             }
             if out.table.is_none()
                 && out.text.is_none()

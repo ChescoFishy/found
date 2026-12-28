@@ -48,6 +48,10 @@ pub struct Picked {
     pub estimated: bool,
     /// All of them are in the same folder.
     pub together: bool,
+    /// Whether any selected item is inside an archive.
+    pub has_packed: bool,
+    /// Whether every selected item is inside an archive or is an archive file.
+    pub all_extractable: bool,
 }
 #[derive(Default)]
 pub struct Pane {
@@ -186,6 +190,22 @@ impl Pane {
         let first = folders.next();
         folders.all(|f| Some(f) == first)
     }
+    /// Whether any of what is selected is in an archive.
+    pub fn has_packed(&self) -> bool {
+        if self.picked.stamp == self.stamp() {
+            return self.picked.has_packed;
+        }
+        self.selected.iter().any(|p| archive::is_inside(p))
+    }
+    /// Whether every selected item is inside an archive or is an archive file.
+    pub fn all_extractable(&self) -> bool {
+        if self.picked.stamp == self.stamp() {
+            return self.picked.all_extractable;
+        }
+        self.selected
+            .iter()
+            .all(|p| archive::is_inside(p) || archive::is_file(p))
+    }
     /// Called before drawing. A walk through the rows, but only after a change.
     pub fn pick(&mut self) {
         let stamp = self.stamp();
@@ -195,6 +215,7 @@ impl Pane {
         let mut p = Picked {
             stamp,
             together: true,
+            all_extractable: true,
             ..Default::default()
         };
         let show_sizes = self.sizes != settings::FolderSizes::Off;
@@ -202,6 +223,9 @@ impl Pane {
         for e in self.chosen() {
             p.folders += usize::from(e.is_folder());
             p.ways += usize::from(archive::leads_in(e));
+            let inside = archive::is_inside(&e.path);
+            p.has_packed |= inside;
+            p.all_extractable &= inside || archive::is_archive(e);
             // A folder's own size without what is in it would only mislead.
             match e.size.filter(|_| !e.is_dir || show_sizes) {
                 Some(size) => p.bytes += size,
@@ -209,6 +233,13 @@ impl Pane {
             }
             p.estimated |= e.is_dir && show_sizes && e.size_estimated;
             files.push((e.path.clone(), e.is_dir));
+        }
+        if files.len() < self.selected.len() {
+            p.has_packed = self.selected.iter().any(|path| archive::is_inside(path));
+            p.all_extractable = self
+                .selected
+                .iter()
+                .all(|path| archive::is_inside(path) || archive::is_file(path));
         }
         if files.is_empty() {
             p.together = false;

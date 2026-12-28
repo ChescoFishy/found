@@ -32,13 +32,96 @@ impl Pattern {
         self.0.iter().all(Vec::is_empty)
     }
     pub fn matches(&self, name: &str) -> bool {
-        let name: Vec<char> = plain(name).chars().collect();
-        self.0.iter().any(|p| !p.is_empty() && fits(p, &name))
+        if self.0.is_empty() {
+            return false;
+        }
+        let mut stack = ['\0'; 256];
+        let mut len = 0usize;
+        let mut heap: Option<Vec<char>> = None;
+        fold_plain_chars(name, |c| {
+            if let Some(ref mut v) = heap {
+                v.push(c);
+            } else if len < stack.len() {
+                stack[len] = c;
+                len += 1;
+            } else {
+                let mut v = Vec::with_capacity(name.len());
+                v.extend_from_slice(&stack);
+                v.push(c);
+                heap = Some(v);
+            }
+        });
+        let chars = match &heap {
+            Some(v) => v.as_slice(),
+            None => &stack[..len],
+        };
+        self.0.iter().any(|p| !p.is_empty() && fits(p, chars))
     }
 }
 /// Names have a colon on the disk where macOS shows a slash.
 fn plain(text: &str) -> String {
     fold(text).replace(':', "/")
+}
+/// Fold `text` (matching `found_core::name::fold`) and map `:` to `/` inline,
+/// emitting chars into `push` with zero heap allocation.
+#[inline]
+fn fold_plain_chars(text: &str, mut push: impl FnMut(char)) {
+    if text.is_ascii() {
+        for &b in text.as_bytes() {
+            push(if b == b':' {
+                '/'
+            } else {
+                b.to_ascii_lowercase() as char
+            });
+        }
+        return;
+    }
+    for c in text.chars() {
+        if c.is_ascii() {
+            push(if c == ':' {
+                '/'
+            } else {
+                c.to_ascii_lowercase()
+            });
+            continue;
+        }
+        if ('\u{300}'..='\u{36f}').contains(&c) {
+            continue;
+        }
+        for lower in c.to_lowercase() {
+            match lower {
+                'à'..='å' | 'ā' | 'ă' | 'ą' => push('a'),
+                'æ' => {
+                    push('a');
+                    push('e');
+                }
+                'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => push('c'),
+                'ď' | 'đ' => push('d'),
+                'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => push('e'),
+                'ĝ' | 'ğ' | 'ġ' | 'ģ' => push('g'),
+                'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => push('i'),
+                'ĺ' | 'ļ' | 'ľ' | 'ł' => push('l'),
+                'ñ' | 'ń' | 'ņ' | 'ň' => push('n'),
+                'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => push('o'),
+                'œ' => {
+                    push('o');
+                    push('e');
+                }
+                'ŕ' | 'ŗ' | 'ř' => push('r'),
+                'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => push('s'),
+                'ß' => {
+                    push('s');
+                    push('s');
+                }
+                'ţ' | 'ť' | 'ț' => push('t'),
+                'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => push('u'),
+                'ý' | 'ÿ' => push('y'),
+                'ź' | 'ż' | 'ž' => push('z'),
+                '\u{300}'..='\u{36f}' => {}
+                other => push(other),
+            }
+        }
+    }
 }
 /// What the choices in braces stand for, each written out.
 fn spread(text: &[char], out: &mut Vec<Vec<char>>) {
@@ -180,26 +263,70 @@ fn weight(words: &[&str]) -> usize {
     let all = words.iter().flat_map(|w| w.chars());
     all.filter(|c| c.is_alphanumeric()).count()
 }
+/// Pre-tokenized and pre-folded file name, so `Habits::suggest` does not
+/// repeat splitting, tokenizing, and folding across every triple.
+pub struct ParsedName<'a> {
+    pub raw: &'a str,
+    pub stem: &'a str,
+    pub stem_folded: String,
+    pub end: String,
+    pub words: Vec<(&'a str, String)>,
+}
+
+impl<'a> ParsedName<'a> {
+    pub fn new(raw: &'a str) -> Self {
+        let (stem, end) = split_extension(raw);
+        let words = words(stem).into_iter().map(|w| (w, fold(w))).collect();
+        Self {
+            raw,
+            stem,
+            stem_folded: fold(stem),
+            end: fold(end.trim_start_matches('.')),
+            words,
+        }
+    }
+}
+
+/// Whether a set of folded extensions can form a single pattern.
+pub fn ends_compatible(ends: &[String]) -> bool {
+    ends.len() <= 4 && (ends.len() <= 1 || !ends.iter().any(String::is_empty))
+}
+
 /// The narrowest pattern that has all of these names, the first of which says
 /// how it is written. A narrower one can follow for when the first turns out
 /// to be too wide. None if they have nothing in common.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn read(names: &[&str]) -> Vec<Read> {
-    let parts: Vec<_> = names.iter().map(|n| split_extension(n)).collect();
-    let Some(&(stem, _)) = parts.first() else {
+    let parsed: Vec<_> = names.iter().map(|n| ParsedName::new(n)).collect();
+    let refs: Vec<_> = parsed.iter().collect();
+    read_parsed(&refs, None)
+}
+
+/// Same as [`read`], using pre-parsed names and optionally pre-collected
+/// folded extensions.
+pub fn read_parsed(parsed: &[&ParsedName<'_>], pre_ends: Option<&[String]>) -> Vec<Read> {
+    let Some(&first) = parsed.first() else {
         return vec![];
     };
-    let mut ends: Vec<String> = vec![];
-    for (_, end) in &parts {
-        let end = fold(end.trim_start_matches('.'));
-        if !ends.contains(&end) {
-            ends.push(end)
+    let owned_ends;
+    let ends: &[String] = match pre_ends {
+        Some(e) => e,
+        None => {
+            let mut ends: Vec<String> = vec![];
+            for p in parsed {
+                if !ends.contains(&p.end) {
+                    ends.push(p.end.clone());
+                }
+            }
+            owned_ends = ends;
+            &owned_ends
         }
-    }
+    };
     // Some with an extension and some without are not of a kind.
-    if ends.len() > 4 || ends.len() > 1 && ends.iter().any(String::is_empty) {
+    if !ends_compatible(ends) {
         return vec![];
     }
-    let end = match &ends[..] {
+    let end = match ends {
         [one] if one.is_empty() => String::new(),
         [one] => format!(".{}", escape(one)),
         several => {
@@ -210,7 +337,7 @@ pub fn read(names: &[&str]) -> Vec<Read> {
             format!(".{{{}}}", several.join(","))
         }
     };
-    let found = stems(&parts.iter().map(|(stem, _)| *stem).collect::<Vec<_>>());
+    let found = stems_parsed(parsed);
     let mut out: Vec<_> = found
         .into_iter()
         .map(|(text, weight)| Read {
@@ -218,7 +345,7 @@ pub fn read(names: &[&str]) -> Vec<Read> {
             weight,
         })
         .collect();
-    if out.is_empty() && !end.is_empty() && (ends.len() == 1 || of_a_kind(&ends)) {
+    if out.is_empty() && !end.is_empty() && (ends.len() == 1 || of_a_kind(ends)) {
         out.push(Read {
             text: format!("*{end}"),
             weight: 0,
@@ -227,7 +354,7 @@ pub fn read(names: &[&str]) -> Vec<Read> {
     out.retain(|r| {
         let pattern = Pattern::new(&r.text);
         // What the first name was made of has to lead back to all of them.
-        !stem.is_empty() && names.iter().all(|n| pattern.matches(n))
+        !first.stem.is_empty() && parsed.iter().all(|p| pattern.matches(p.raw))
     });
     out
 }
@@ -240,26 +367,25 @@ fn of_a_kind(ends: &[String]) -> bool {
                 .all(|e| kind.matches(false, &format!("a.{e}"), e))
         })
 }
-fn stems(stems: &[&str]) -> Vec<(String, usize)> {
-    let first = stems[0];
-    if stems.iter().all(|s| fold(s) == fold(first)) {
+fn stems_parsed(parsed: &[&ParsedName<'_>]) -> Vec<(String, usize)> {
+    let first = parsed[0];
+    if parsed.iter().all(|p| p.stem_folded == first.stem_folded) {
         // Always the same file, such as a report that is made anew every week.
-        return vec![(escape(first), 1000 + first.len())];
+        return vec![(escape(first.stem), 1000 + first.stem.len())];
     }
-    let all: Vec<Vec<&str>> = stems.iter().map(|s| words(s)).collect();
-    let mine = &all[0];
-    let same = |a: &str, b: &str| fold(a) == fold(b);
-    let shortest = all.iter().map(Vec::len).min().unwrap_or(0);
+    let mine = &first.words;
+    let shortest = parsed.iter().map(|p| p.words.len()).min().unwrap_or(0);
     let start = (0..shortest)
-        .take_while(|&i| all.iter().all(|w| same(w[i], mine[i])))
+        .take_while(|&i| parsed.iter().all(|p| p.words[i].1 == mine[i].1))
         .count();
     let end = (1..=shortest - start)
         .take_while(|&i| {
-            all.iter()
-                .all(|w| same(w[w.len() - i], mine[mine.len() - i]))
+            let target = &mine[mine.len() - i].1;
+            parsed.iter().all(|p| p.words[p.words.len() - i].1 == *target)
         })
         .count();
-    let (head, tail) = (&mine[..start], &mine[mine.len() - end..]);
+    let head_words: Vec<&str> = mine[..start].iter().map(|(w, _)| *w).collect();
+    let tail_words: Vec<&str> = mine[mine.len() - end..].iter().map(|(w, _)| *w).collect();
     let build = |head: &[&str], tail: &[&str]| {
         let text = format!("{}*{}", escape(&head.concat()), escape(&tail.concat()));
         (text, weight(head) + weight(tail))
@@ -267,30 +393,33 @@ fn stems(stems: &[&str]) -> Vec<(String, usize)> {
     let mut out = vec![];
     // The year says when it was and not what it is: with it the routine would
     // end in January. A number that belongs to a name stays.
-    let undated = head.iter().position(|w| is_date(w)).unwrap_or(start);
-    let undated_tail = if tail.iter().any(|w| is_date(w)) {
-        let after = tail.iter().rposition(|w| is_number(w));
+    let undated = head_words.iter().position(|w| is_date(w)).unwrap_or(start);
+    let undated_tail = if tail_words.iter().any(|w| is_date(w)) {
+        let after = tail_words.iter().rposition(|w| is_number(w));
         after.map_or(0, |i| i + 1)
     } else {
         0
     };
-    let plain = build(&head[..undated], &tail[undated_tail..]);
+    let plain = build(&head_words[..undated], &tail_words[undated_tail..]);
     let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count();
     if letters(&plain.0) >= 3 {
         out.push(plain)
     }
-    let full = build(head, tail);
+    let full = build(&head_words, &tail_words);
     if full.1 > 0 && !out.contains(&full) {
         out.push(full)
     }
     if out.is_empty() {
         // A word all of them have somewhere.
-        let common = mine.iter().filter(|w| {
-            letters(w) >= 4 && all.iter().all(|words| words.iter().any(|o| same(o, w)))
+        let common = mine.iter().filter(|(w, wf)| {
+            letters(w) >= 4
+                && parsed
+                    .iter()
+                    .all(|p| p.words.iter().any(|(_, o)| o == wf))
         });
         // The first of the longest.
-        let longest = common.rev().max_by_key(|w| w.chars().count());
-        out.extend(longest.map(|w| (format!("*{}*", escape(w)), weight(&[w]))))
+        let longest = common.rev().max_by_key(|(w, _)| w.chars().count());
+        out.extend(longest.map(|(w, _)| (format!("*{}*", escape(w)), weight(&[w]))))
     }
     out
 }
@@ -388,5 +517,24 @@ mod tests {
         // With a name in common they can be of any kind.
         let bill = ["bill-1.pdf", "bill-1.xml", "bill-2.pdf"];
         assert_eq!(first(&bill).as_deref(), Some("bill-*.{pdf,xml}"));
+    }
+    #[::core::prelude::v1::test]
+    fn fold_plain_chars_matches_plain_and_long_names() {
+        let samples = [
+            "Invoice-0093.PDF",
+            "a:b:c.txt",
+            "Résume\u{301} Æther Œuvre Straße.pdf",
+            "ÁRBOL_ñ_č_ł_ø.TXT",
+            "",
+        ];
+        for s in samples {
+            let mut got = String::new();
+            fold_plain_chars(s, |c| got.push(c));
+            assert_eq!(got, plain(s), "mismatch for {s:?}");
+        }
+        // Longer than the 256-char stack buffer hits the heap fallback cleanly.
+        let long = format!("{}-end.pdf", "a".repeat(300));
+        assert!(has("a*-end.pdf", &long));
+        assert!(!has("a*-other.pdf", &long));
     }
 }
