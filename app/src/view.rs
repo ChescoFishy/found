@@ -139,6 +139,8 @@ pub enum Grab {
     Map(usize, Point<Pixels>, (f32, f32)),
     /// The thumb of a scroll bar and how far from its top it was grabbed.
     Scroll(UniformListScrollHandle, f32),
+    /// The bar below the list of a pane, and where in it.
+    Sideways(usize, f32),
 }
 
 const SIDEBAR: std::ops::RangeInclusive<f32> = 150.0..=340.;
@@ -264,6 +266,11 @@ impl Browser {
             Grab::IconSize(_) | Grab::Zoom(_) | Grab::Level(..) => {}
             Grab::Map(i, from, at) => self.drag_map(i, from, at, e.position),
             Grab::Scroll(list, from) => files::scroll_to(&list, e.position.y, from),
+            Grab::Sideways(i, from) => {
+                if let Some(p) = self.panes.get(i) {
+                    p.scroll_sideways(e.position.x, from)
+                }
+            }
         }
         cx.notify()
     }

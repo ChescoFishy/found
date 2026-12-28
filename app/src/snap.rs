@@ -920,7 +920,10 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
             let fields = p.fields.iter().map(|(f, w)| format!("{} {w}", settings::title(*f)));
             let fields: Vec<_> = fields.collect();
             let sort = p.sorted_by().map(|(by, up)| (settings::title(by), up));
-            lines.push(format!("  shows {} by {sort:?}", fields.join(", ")))
+            let side = [p.sideways.offset().x, p.sideways.max_offset().x];
+            let side = side.map(|x| f32::from(x).abs());
+            let side = format!("side {:.0} of {:.0}", side[0], side[1]);
+            lines.push(format!("  shows {} by {sort:?} {side}", fields.join(", ")))
         }
         if p.find.projects {
             let rows: Vec<_> = p.rows.iter().take(12).map(|e| &*e.name).collect();

@@ -1201,7 +1201,9 @@ impl Browser {
                 self.enabled_with(cmd, in_repo, has_remote)
             }
             "Zoom" | "New Window" | "Close" => self.enabled_with(cmd, in_repo, has_remote),
-            "Back" if self.panel == "Find" && self.pane().find.projects => true,
+            "Back" | "Forward" if self.panel == "Find" && self.pane().find.projects => {
+                self.enabled_with(cmd, in_repo, has_remote)
+            }
             // The list of projects opens with the keyboard in its search.
             _ if self.panel == "Find"
                 && self.pane().find.projects

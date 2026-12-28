@@ -90,8 +90,12 @@ pub struct Pane {
     pub sizes: settings::FolderSizes,
     pub width: f32,
     pub grid: files::Grid,
-    /// The columns of the list that fit, by field, and how wide they are.
+    /// The columns of the list, by field, and how wide they are.
     pub fields: Vec<(usize, f32)>,
+    /// How wide the list is with all of them, which can be more than shows.
+    pub whole: f32,
+    /// How far it is scrolled to the side, and its titles with it.
+    pub sideways: ScrollHandle,
     /// Goes up with every folder shown, for it to come in from its side.
     pub arrival: u64,
     pub heading: theme::Heading,
@@ -361,6 +365,7 @@ impl Browser {
         p.anchor = None;
         p.scroll = Default::default();
         p.across = Default::default();
+        p.sideways = Default::default();
         p.error = None;
         p.unseen = 0;
         p.expanded.clear();
@@ -368,7 +373,7 @@ impl Browser {
         if let Some(seen) = seen {
             p.come_back(seen, self.settings.get(&path).mode)
         }
-        if new {
+        if new && !p.find.projects {
             self.settings.layout.visit(&path);
             settings::record_access(std::slice::from_ref(&path));
         }

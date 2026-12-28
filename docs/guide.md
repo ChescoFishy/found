@@ -15,6 +15,7 @@ The [README](../README.md) is the short version of this page.
 - Code and text to read beside the list, in the details (⌘I) or as the last column, with light coloring from the theme. For a file that Git says has changed they show the diff, and a switch above it goes to the contents and back
 - Tables in the same place: the first 500 rows of a `.csv` or `.tsv`, of a `.json` with a list of flat objects, and of a SQLite database, with a menu to choose the table. Databases are only read, and nothing is ever written next to them. What an app has not yet moved from the `-wal` file into the database is not shown
 - Item counts or folder sizes in the list (View menu)
+- When the columns of a list need more room than there is, scroll to the side to see the rest. A swipe goes back or forward once there is nothing more to scroll to that way
 - View, order, icon size and list columns for all folders in Settings (⌘,) or for one folder and those inside it (⌘J)
 - Icons that resize with a pinch, ⌘+ and ⌘−, or the slider
 
@@ -78,6 +79,7 @@ Found looks in `~/Developer`, `~/Projects` and `~/.t3/projects` by default. **Se
 
 Found can also remember repositories as you browse. Project names, groups, pins and paths are stored locally in `projects.json` alongside the other settings.
 
+- Projects is a place like any folder: Back leaves it for where you were, and Forward returns to it with the same search.
 - The titles over the list work as in a folder: drag the line before one to change its width, drag a title to another place, right-click to choose what is shown, and click to sort. **Branch**, **Changes** and **Location** are columns like the others. Changes adds up all worktrees of a project: first files that are not committed, then lines, then commits to push and to pull. Worktrees stay below their project in every order. **Project Order**, in the same menu and in **View → Sort By**, goes back to the order of the sidebar. All of this is kept for Projects alone and changes no folder.
 - The button before **Add Project…** shows only what has changes, is to push, is to pull or is clean. It writes `git:changed`, `git:push`, `git:pull` or `git:clean` into the search, where you can also type them.
 - The number next to a project's name is how many linked worktrees it has. Click it or the arrow (or press →, or double-click the project) to see all the places of the project below it, the main folder first, each with its branch. The project itself is then their title: it has no branch, and its changes and size are those of all of them together. The number has the accent color when one of the worktrees has something uncommitted or not pushed. ← goes back to the project and closes it.

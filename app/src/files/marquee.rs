@@ -81,7 +81,11 @@ impl Browser {
             return None;
         }
         let t = look();
-        let offset = self.panes[i].scroll.0.borrow().base_handle.offset();
+        let p = &self.panes[i];
+        let mut offset = p.scroll.0.borrow().base_handle.offset();
+        if p.opts.mode == 1 {
+            offset.x = p.sideways.offset().x
+        }
         let fill = Rgba {
             a: 0.12,
             ..t.accent
@@ -89,7 +93,7 @@ impl Browser {
         Some(
             div()
                 .absolute()
-                .left(m.from.x.min(m.to.x))
+                .left(m.from.x.min(m.to.x) + offset.x)
                 .top(m.from.y.min(m.to.y) + offset.y)
                 .w((m.from.x - m.to.x).abs())
                 .h((m.from.y - m.to.y).abs())
