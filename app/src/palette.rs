@@ -926,14 +926,15 @@ impl Browser {
         let nothing = count == 0 && f.ranking.is_none();
         let typed = self.input.read(cx).content.clone();
         let key = |key, does: &str| search::key_hint(key, tr(does));
-        let keys = match f.chosen().map(|m| &m.candidate.target) {
+        let target = f.chosen().map(|m| &m.candidate.target);
+        let choose = target.is_some() && !matches!(target, Some(Target::Theme(_)));
+        let keys = match target {
             Some(Target::Folder(_)) => vec![key("↩", "Open"), key("⌘↩", "Open in New Tab")],
             Some(Target::File(_)) => vec![key("↩", "Open"), key("⌘↩", "Show in Its Folder")],
             Some(Target::Command(_)) => vec![key("↩", "Run")],
             Some(Target::Theme(_)) => vec![
                 key("↑↓", "Preview"),
                 key("↩", "Use This Theme"),
-                key("⎋", "Go Back"),
             ],
             Some(Target::Search(_)) => vec![key("↩", "Search")],
             None => vec![],
@@ -963,7 +964,24 @@ impl Browser {
                     .font_family(t.theme.family)
                     .font_weight(FontWeight::LIGHT)
                     .child(symbol("magnifyingglass", 15., t.soft))
-                    .child(div().flex_1().min_w_0().child(self.input.clone())),
+                    .child(div().flex_1().min_w_0().child(self.input.clone()))
+                    .child(
+                        row()
+                            .id("close-palette")
+                            .role(Role::Button)
+                            .aria_label(tr("Close Command Palette"))
+                            .tooltip(tip(tr("Close Command Palette")))
+                            .flex_shrink_0()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(theme::round(6.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(12.))
+                            .text_color(t.soft)
+                            .child("esc")
+                            .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx)))
+                            .highlight(t.button, t.pressed, false),
+                    ),
             )
             .child(
                 div()
@@ -996,6 +1014,7 @@ impl Browser {
                     .border_color(t.line)
                     .text_size(px(11.))
                     .overflow_hidden()
+                    .when(choose && room.width >= px(440.), |d| d.child(key("↑↓", "Choose")))
                     .children(keys),
             )
     }

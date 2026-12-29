@@ -1364,3 +1364,32 @@
 "Pin Projects" = "Fijar proyectos";
 "Unpin Projects" = "Desfijar proyectos";
 "Hide Projects" = "Ocultar proyectos";
+
+/* Toolbar, selection and search controls */
+"Automatic" = "Automático";
+"More toolbar actions" = "Más acciones de la barra";
+"Show Sidebar" = "Mostrar barra lateral";
+"Hide Sidebar" = "Ocultar barra lateral";
+"Open Second Pane" = "Abrir segundo panel";
+"Close Other Pane" = "Cerrar el otro panel";
+"Hide Info" = "Ocultar información";
+"Show Info" = "Mostrar información";
+"Return to a folder to create items." = "Vuelve a una carpeta para crear ítems.";
+"Select an item first." = "Selecciona un ítem primero.";
+"Clear Project Filters" = "Quitar filtros de proyectos";
+"Close Projects" = "Cerrar proyectos";
+"End Search" = "Finalizar búsqueda";
+"Last 7 Days" = "Últimos 7 días";
+"Over 10 MB" = "Más de 10 MB";
+"Search in" = "Buscar en";
+"Actions" = "Acciones";
+"Actions for Selected Items" = "Acciones para los ítems seleccionados";
+"Sort by %@" = "Ordenar por %@";
+"%@, ascending. Click to reverse." = "%@, orden ascendente. Haz clic para invertirlo.";
+"%@, descending. Click to reverse." = "%@, orden descendente. Haz clic para invertirlo.";
+"Choose columns to show" = "Elegir columnas visibles";
+"Add Filter" = "Agregar filtro";
+"Edit Search" = "Editar búsqueda";
+"Include Hidden" = "Incluir ocultos";
+"Search Home" = "Buscar en Inicio";
+"Close Command Palette" = "Cerrar paleta de comandos";

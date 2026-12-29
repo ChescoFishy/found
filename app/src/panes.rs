@@ -203,8 +203,11 @@ impl Browser {
             .map(|(path, _)| path)
     }
     pub fn has_differences(&self) -> bool {
-        let [only, newer, _, other] = self.counts(self.active);
-        self.is_compared() && self.compares(self.active) && only + newer + other > 0
+        self.has_differences_in(self.active)
+    }
+    pub fn has_differences_in(&self, i: usize) -> bool {
+        let [only, newer, _, other] = self.counts(i);
+        self.is_compared() && self.compares(i) && only + newer + other > 0
     }
     pub fn mark_of(&self, i: usize, path: &Path, chosen: bool) -> Option<Stateful<Div>> {
         if !self.compares(i) {

@@ -123,6 +123,9 @@ impl Browser {
         let undo = (message && !editing && self.offers_undo(cx)).then(|| tr("Undo"));
         // For a moment the path makes room for what a narrow pane has to say.
         let alone = message && !stacked && !editing && p.width < NARROW;
+        let actions =
+            !editing && !message && !p.selected.is_empty() && matches!(self.panel, "" | "Find");
+        let label = tr("Actions");
         let status = if editing { None } else { Some(self.status(i)) };
         let status = status.map(|(text, symbol)| (text, if alone { "" } else { symbol }));
         let words = status.as_ref().map_or(0., |(text, symbol)| {
@@ -170,10 +173,28 @@ impl Browser {
             + tools_width
             + if stacked { 0. } else { undo_width }
             + if slider { 100. } else { 0. };
+        // The menu belongs to the selection in this pane. Preserve the path
+        // and count first, then fit the label or just the menu symbol.
+        let spare = if stacked {
+            inner - if slider { 200. } else { 0. }
+        } else {
+            inner - fixed
+        };
+        let full = text_width(&label, b.size, FontWeight::NORMAL, &t, w) + 42.;
+        let actions_width = if !actions || spare < 160. {
+            0.
+        } else if spare >= 240. + full {
+            full
+        } else {
+            36.
+        };
+        let fixed = fixed + if stacked { 0. } else { actions_width };
         let available = inner - fixed - 12.;
         let words = if stacked {
             let sides = if slider { 200. } else { 0. };
-            words.min(inner - sides - undo_width).max(0.)
+            words
+                .min(inner - sides - undo_width - actions_width)
+                .max(0.)
         } else {
             words
                 .min(available * if alone { 1. } else { 0.6 })
@@ -271,6 +292,34 @@ impl Browser {
                     t.theme.quick,
                 ))
             });
+        let actions = (actions_width > 0.).then(|| {
+            let help = tr("Actions for Selected Items");
+            let pressed = t.pressed;
+            row()
+                .id(("selection-actions", i))
+                .role(Role::Button)
+                .aria_label(help.clone())
+                .tooltip(tip(help))
+                .flex_shrink_0()
+                .w(px(actions_width - 10.))
+                .h(px(if stacked { 17. } else { 22. }))
+                .justify_center()
+                .gap(px(5.))
+                .rounded(theme::pill())
+                .bg(t.button)
+                .text_color(t.ink)
+                .hover(move |s| s.bg(pressed))
+                .when_else(
+                    actions_width == full,
+                    |d| d.child(label).child(symbol("chevron.down", 9., t.ink)),
+                    |d| d.child(symbol("ellipsis", 12., t.ink)),
+                )
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    app.leave_field(w, cx);
+                    app.activate(i, cx);
+                    app.file_menu(w, cx)
+                }))
+        });
         let status = status.map(|(text, icon)| {
             let status = row()
                 .id("status")
@@ -283,7 +332,16 @@ impl Browser {
                     }
                     let said = self.compared_words(i);
                     let said = if said.is_empty() { text.clone() } else { said };
-                    d.tooltip(tip(said))
+                    let d = d.tooltip(tip(said));
+                    if !self.has_differences_in(i) {
+                        return d;
+                    }
+                    let hover = t.hover;
+                    d.role(Role::Button)
+                        .aria_label(format!("{} · {text}", tr("Select Differences")))
+                        .text_color(t.accent_text)
+                        .rounded(theme::round(4.))
+                        .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             app.activate(i, cx);
                             app.run("Select Differences", w, cx)
@@ -360,6 +418,7 @@ impl Browser {
                     })
                     .gap(px(8.))
                     .children(status)
+                    .children(actions)
                     .children(undo)
                     .when_some(slider, |d, slider| {
                         d.child(div().absolute().right(px(12.)).child(slider))
@@ -367,6 +426,7 @@ impl Browser {
             )
         } else {
             bar.children(status)
+                .children(actions)
                 .children(undo)
                 .when(!alone, |d| d.child(options))
                 .children(slider)

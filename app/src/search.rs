@@ -241,6 +241,41 @@ fn suggestions(text: &str, git: bool) -> Vec<String> {
     .filter_map(|(s, used)| (!used).then_some(s))
     .collect()
 }
+/// Use the parser's literal spelling only when inserting the filter.
+fn suggestion_label(pick: &str) -> String {
+    if pick == tr("kind:") {
+        tr("Kind")
+    } else if pick == "ext:" {
+        tr("Extension")
+    } else if pick == tr("text:") {
+        tr("Inside files")
+    } else if pick == tr("folder:") {
+        tr("Folder")
+    } else if pick == tr("today") {
+        tr("Today")
+    } else if pick == tr("week") {
+        tr("Last 7 Days")
+    } else if pick == ">10mb" {
+        tr("Over 10 MB")
+    } else if pick.starts_with("git:") {
+        tr("Changed")
+    } else {
+        // When completing e.g. kind:im the prefix is already in the field.
+        pick.rsplit(':').next().unwrap_or(pick).to_owned()
+    }
+}
+/// Removing one chip must preserve whitespace inside quoted names and text.
+fn without_filter(text: &str, range: std::ops::Range<usize>) -> Option<String> {
+    text.get(range.clone())?;
+    let left = text[..range.start].trim_end();
+    let right = text[range.end..].trim_start();
+    let gap = if left.is_empty() || right.is_empty() {
+        ""
+    } else {
+        " "
+    };
+    Some(format!("{left}{gap}{right}"))
+}
 /// The text with a suggestion in it, in place of its own beginning.
 fn suggested(text: &str, pick: &str) -> String {
     let last = tail(text);
@@ -375,9 +410,11 @@ impl Browser {
         if text.is_empty() && !projects {
             return self.end_search(cx);
         }
+        let home = self.panel == "Find" && !projects && self.edit.search_home;
         let p = self.current();
         if !p.searching() {
             p.find = Find {
+                home,
                 projects,
                 before: Some(p.seen()),
                 ..Default::default()
@@ -706,21 +743,48 @@ impl Browser {
         })
         .detach()
     }
+    pub fn begin_search_edit(&mut self) {
+        self.edit.search_home = self.pane().find.home;
+    }
+
+    pub fn search_label(&self) -> String {
+        let p = self.pane();
+        if p.find.projects {
+            tr("Search projects…")
+        } else if p.find.home || (!p.searching() && self.panel == "Find" && self.edit.search_home) {
+            tr("Search Home")
+        } else {
+            tr("Search this folder")
+        }
+    }
+
+    /// A filter belongs to Projects. Clearing it should leave the list open.
+    pub fn clear_project_filter(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        self.activate(i, cx);
+        self.retype(String::new(), w, cx);
+        if self.panel != "Find" {
+            self.run("Find", w, cx);
+        }
+    }
+
     /// Where the words to look for go: a field, or a button if it is too
     /// narrow for one, which then opens the strip below the toolbar.
     pub fn search_field(&self, width: f32, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
         let p = self.pane();
         let typing = self.panel == "Find";
-        let label = if p.find.projects {
-            "Search projects…"
-        } else {
-            "Search this folder"
-        };
+        let label = self.search_label();
+        let hover = t.hover;
+        let filtered = p.find.projects && !p.query.is_empty();
+        let clear = tr(match (p.find.projects, filtered) {
+            (_, true) => "Clear Project Filters",
+            (true, false) => "Close Projects",
+            _ => "End Search",
+        });
         theme::tool_field(row())
             .id("find")
             .role(Role::SearchInput)
-            .aria_label(tr(label))
+            .aria_label(label.clone())
             .w(px(width))
             .h(px(t.tool_height()))
             .flex_shrink_0()
@@ -732,13 +796,13 @@ impl Browser {
             .gap(px(7.))
             .when(typing, |d| d.border_color(t.accent))
             .cursor_text()
-            .tooltip(tip(tr(label)))
+            .tooltip(tip(self.tool_hint("Find", label.clone())))
             .child(symbol("magnifyingglass", 13., t.soft))
             .child(if typing {
                 div().flex_1().min_w_0().child(self.input.clone())
             } else {
                 let (text, ink) = if p.query.is_empty() {
-                    (tr(label), t.soft)
+                    (label, t.soft)
                 } else {
                     (p.query.clone(), t.ink)
                 };
@@ -751,15 +815,27 @@ impl Browser {
             })
             .when(p.searching(), |d| {
                 d.child(
-                    symbol("xmark.circle.fill", 13., t.soft)
+                    row()
                         .id("end-search")
                         .role(Role::Button)
-                        .aria_label(tr("Cancel"))
+                        .aria_label(clear.clone())
+                        .tooltip(tip(clear))
+                        .size(px(22.))
+                        .mr(px(-4.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .justify_center()
+                        .hover(move |s| s.bg(hover))
                         .cursor_default()
-                        .on_click(cx.listener(|app, _, w, cx| {
+                        .child(symbol("xmark.circle.fill", 13., t.soft))
+                        .on_click(cx.listener(move |app, _, w, cx| {
                             cx.stop_propagation();
-                            app.dismiss(w, cx);
-                            app.end_search(cx)
+                            if filtered {
+                                app.clear_project_filter(app.active, w, cx)
+                            } else {
+                                app.dismiss(w, cx);
+                                app.end_search(cx)
+                            }
                         })),
                 )
             })
@@ -892,12 +968,29 @@ impl Browser {
     }
     /// What the strip and the empty list offer. Says whether it was one of those.
     pub fn search_command(&mut self, cmd: &str, cx: &mut Cx) -> bool {
+        let scope = matches!(cmd, "Search Home Folder" | "Search Only Here");
+        if scope && self.panel == "Find" {
+            self.edit.search_home = cmd == "Search Home Folder";
+            let label = if self.edit.search_home {
+                "Search Home"
+            } else {
+                "Search this folder"
+            };
+            self.input.update(cx, |input, _| input.hint(tr(label)));
+            cx.notify();
+        }
         let p = &mut self.panes[self.active];
         if !p.searching() {
-            return false;
+            return scope && self.panel == "Find";
         }
         match cmd {
-            "Search Home Folder" | "Search Only Here" => p.find.home = cmd == "Search Home Folder",
+            _ if scope => {
+                let home = cmd == "Search Home Folder";
+                if home == p.find.home {
+                    return true;
+                }
+                p.find.home = home;
+            }
             "Include Hidden Files" => p.find.hidden = true,
             // The first click on a column asks for its order, not the reverse.
             _ if settings::FIELDS.contains(&cmd) && p.shows_best_first() => {
@@ -1056,25 +1149,56 @@ impl Browser {
                 .child(symbol("xmark", 7.5, t.soft))
                 .on_click(cx.listener(move |app, _, w, cx| {
                     app.activate(i, cx);
-                    let mut text = app.pane().query.clone();
-                    if text.get(range.clone()).is_some() {
-                        text.replace_range(range.clone(), "");
-                        let words: Vec<_> = text.split_whitespace().collect();
-                        app.retype(words.join(" "), w, cx)
+                    let query = &app.pane().query;
+                    if let Some(text) = without_filter(query, range.clone()) {
+                        app.retype(text, w, cx)
                     }
                 }))
                 .hover(move |s| s.bg(pressed))
         });
-        let more = more.into_iter().enumerate().map(|(n, pick)| {
+        // Always offer the whole set, even if the first suggestion won't fit.
+        let filters = (!more.is_empty() && p.room() >= 212.).then(|| {
+            let title = tr("Add Filter");
+            small()
+                .id(("search-filters", i))
+                .role(Role::Button)
+                .aria_label(title.clone())
+                .tooltip(tip(title.clone()))
+                .bg(t.button)
+                .hover(move |s| s.bg(pressed))
+                .child(symbol("line.3.horizontal.decrease.circle", 12., t.ink))
+                .when(p.room() >= 470., |d| d.child(title))
+                .child(symbol("chevron.down", 8., t.soft))
+                .on_click(cx.listener(|app, _, w, cx| {
+                    let text = app.input.read(cx).content.to_string();
+                    let mut choices = context::Choices::default();
+                    for pick in suggestions(&text, app.in_repo()) {
+                        choices.add(suggestion_label(&pick), move |app, w, cx| {
+                            if app.panel == "Find" {
+                                let text = app.input.read(cx).content.to_string();
+                                app.retype(suggested(&text, &pick), w, cx);
+                            }
+                        });
+                    }
+                    choices.open(w, cx);
+                }))
+        });
+        // In a narrow pane the menu is enough. Leave the scope visible.
+        let inline = if p.room() >= 410. { 3 } else { 0 };
+        let more = more.into_iter().take(inline).enumerate().map(|(n, pick)| {
+            let label = suggestion_label(&pick);
+            let help = trf("Add filter %@", &[&pick]);
             small()
                 .id(("suggested-filter", n))
                 .role(Role::Button)
-                .aria_label(trf("Add filter %@", &[&pick]))
+                .aria_label(label.clone())
+                .tooltip(tip(help))
                 .border_1()
                 .border_color(t.line)
                 .text_color(t.soft)
                 .hover(move |s| s.bg(hover))
-                .child(pick.clone())
+                .when(pick.ends_with(':'), |d| d.child(symbol("plus", 8., t.soft)))
+                .child(label)
                 .on_click(cx.listener(move |app, _, w, cx| {
                     let text = app.input.read(cx).content.to_string();
                     app.retype(suggested(&text, &pick), w, cx)
@@ -1114,24 +1238,33 @@ impl Browser {
         });
         let scopes = self.has_wider(i).then(|| {
             let here = paths::shown(p.path());
-            let limit = (p.width - 190.).clamp(32., 140.);
+            let limit = (p.room() - 266.).clamp(32., 140.);
+            let home = if p.searching() {
+                p.find.home
+            } else {
+                self.edit.search_home
+            };
             let all = [
-                (here, "Search Only Here", !p.find.home),
-                (tr("Home"), "Search Home Folder", p.find.home),
+                (here, "Search Only Here", !home),
+                (tr("Home"), "Search Home Folder", home),
             ];
             row()
                 .flex_shrink_0()
                 .id("scopes")
                 .role(Role::RadioGroup)
                 .aria_label(tr("Where to search"))
+                .when(p.room() >= 520., |d| {
+                    d.child(div().mr(px(6.)).text_color(t.soft).child(tr("Search in")))
+                })
                 .children(all.into_iter().map(|(name, cmd, on)| {
                     small()
                         .id(cmd)
                         .role(Role::RadioButton)
                         .aria_label(name.clone())
                         .aria_selected(on)
-                        .text_color(if on { t.ink } else { t.soft })
-                        .when(on, |d| d.bg(t.button))
+                        .tooltip(tip(name.clone()))
+                        .text_color(if on { t.on_accent } else { t.ink })
+                        .when(on, |d| d.bg(t.accent_fill))
                         .when(!on, |d| d.hover(move |s| s.bg(hover)))
                         .child(div().max_w(px(limit)).truncate().child(name))
                         .on_click(cx.listener(move |app, _, _, cx| {
@@ -1141,21 +1274,22 @@ impl Browser {
                 }))
         });
         Some(
-            bar.child(
-                row()
-                    .flex_1()
-                    .min_w_0()
-                    // Only whole suggestions fit on the first line.
-                    .h(px(20.))
-                    .flex_wrap()
-                    .gap(px(5.))
-                    .overflow_hidden()
-                    .children(chips)
-                    .children(hints.into_iter().flatten())
-                    .children(more),
-            )
-            .children(busy)
-            .children(scopes),
+            bar.children(filters)
+                .child(
+                    row()
+                        .flex_1()
+                        .min_w_0()
+                        // Only whole suggestions fit on the first line.
+                        .h(px(20.))
+                        .flex_wrap()
+                        .gap(px(5.))
+                        .overflow_hidden()
+                        .children(chips)
+                        .children(hints.into_iter().flatten())
+                        .children(more),
+                )
+                .children(busy)
+                .children(scopes),
         )
     }
     /// In place of results when there are none, with what else could be tried.
@@ -1191,24 +1325,32 @@ impl Browser {
             trf("Looked in “%@” and everything inside it.", &[&place])
         };
         let wider = !p.find.home && self.has_wider(i);
-        col()
-            .size_full()
+        let compact = p.room() < 470.;
+        let notice = col()
+            .min_h(relative(1.))
+            .py(px(8.))
             .items_center()
             .justify_center()
-            .gap(px(8.))
-            .px(px(24.))
+            .gap(px(if compact { 4. } else { 8. }))
+            .px(px(if compact { 8. } else { 24. }))
             .text_center()
-            .child(symbol("magnifyingglass", 34., t.faint))
+            .when(!compact, |d| {
+                d.child(symbol("magnifyingglass", 34., t.faint))
+            })
             .child(
                 div()
-                    .text_size(px(15.))
+                    .max_w_full()
+                    .truncate()
+                    .text_size(px(if compact { 13. } else { 15. }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink)
                     .child(trf("No results for “%@”", &[&p.query])),
             )
             .child(
                 div()
+                    .w_full()
                     .max_w(px(360.))
+                    .line_clamp(3)
                     .text_size(px(12.))
                     .text_color(t.soft)
                     .child(detail),
@@ -1220,14 +1362,32 @@ impl Browser {
                     .flex_wrap()
                     .justify_center()
                     .when(wider, |d| {
-                        let title = tr("Search Home Folder");
+                        let title = tr(if compact {
+                            "Search Home"
+                        } else {
+                            "Search Home Folder"
+                        });
                         d.child(main_button(title, "Search Home Folder", cx))
                     })
                     .when(hidden, |d| {
-                        let title = tr("Include Hidden Files");
+                        let title = tr(if compact {
+                            "Include Hidden"
+                        } else {
+                            "Include Hidden Files"
+                        });
                         d.child(button(title, "Include Hidden Files", cx))
+                    })
+                    .when(!hidden && !wider, |d| {
+                        d.child(button(tr("Edit Search"), "Find", cx))
                     }),
-            )
+            );
+        div().size_full().child(
+            div()
+                .id(("no-results", i))
+                .size_full()
+                .overflow_y_scroll()
+                .child(notice),
+        )
     }
 }
 /// While results are on show, what happens in the folder does not start the
@@ -1308,6 +1468,21 @@ async fn attend(this: WeakEntity<Browser>, watch: Watch, ticket: u64, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn removing_a_filter_preserves_the_other_terms() {
+        let query = r#"text:"a  b"  ext:rs  "un  día""#;
+        let part = engine::parts(query)
+            .into_iter()
+            .find(|p| &query[p.range.clone()] == "ext:rs")
+            .unwrap();
+        assert_eq!(
+            without_filter(query, part.range).unwrap(),
+            r#"text:"a  b" "un  día""#
+        );
+        assert_eq!(without_filter("ext:rs  x", 0..6).unwrap(), "x");
+        assert_eq!(without_filter("x   ext:rs", 4..10).unwrap(), "x");
+        assert!(without_filter("á", 1..2).is_none());
+    }
     #[::core::prelude::v1::test]
     fn every_suggestion_is_a_filter() {
         // As in the Spanish table.

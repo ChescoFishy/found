@@ -5,6 +5,7 @@ The [README](../README.md) is the short version of this page.
 ## Finding things
 
 - A command palette (⌥⌘K) for folders, files, themes and every menu command. It opens with the places and commands you are likely to want, and ⌘Return shows a file in its folder
+- In **Find** (⌘F), choose the current folder or **Home** before or after you type. **Add Filter** offers filters by name, including **Inside files**. It inserts the filter into the search field so you can finish it or change it. Click the × on a filter to remove just that filter.
 - Search as you type that ignores accents and word order, marks what it matched and puts the best match first. It also understands `*.rs`, `>10mb`, `today`, `kind:image`, `folder:src`, `git:changed` and `text:orbit`, which looks inside files up to 64 MB and marks what it found in Info. Click **Search Tips** (or press ⌘/) inside Find to browse filter examples without clearing your query
 - Type in a folder to go to a file: every match is underlined, and ⌘A selects them all
 - Go to Folder (⇧⌘G, or click the path) with Tab completion and a few letters of each step, as in `~/p/or/s`. A copied path can be pasted there. ⌘Return opens it in a new tab
@@ -26,6 +27,7 @@ The [README](../README.md) is the short version of this page.
 
 ## Working with files
 
+- Select files and click **Actions** beside the selection count in the path bar to open their right-click menu. In a narrow pane, look for **…**. Each pane acts on its own selection.
 - Cut and paste files with ⌘X and ⌘V, or paste with the button that appears next to the path
 - Undo for moves, copies, renames and trash, also with a button right after each
 - What is deleted fades away. **Settings > General > What you delete** can send its icon flying to the Trash instead. In the Trash, ⌘⌫ asks and then deletes for good
@@ -66,14 +68,15 @@ Dragging from an archive to another app does not work yet. Take the file out fir
 ## The window
 
 - Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T). Each keeps its selection and place, and windows and tabs come back at the next launch
-- A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
+- Choose buttons, folders and labels in **View > Customize Toolbar…**. **Automatic** shows names beside icons as space permits, starting with **Two Panes** and **Shelf**. Right-click the toolbar to switch styles. Your existing choice stays in effect until you change it.
+- Click the table icon beside **Name** to choose visible columns. Click a column heading to sort, then click again to reverse the order.
 - Choose several rows of the sidebar with ⌘-click, or all between two with ⇧-click, and right-click one of them to open them in tabs, copy their paths, color them, move them to another section or take them out. Projects can be pinned and hidden together. Places that are chosen are dragged together. Esc or a click lets go of them
 - Customize the sidebar in Settings > Sidebar or View > Edit Sidebar. Drag folders and sections or use the arrows to reorder them. Choose icon style, size, row spacing and how many folders appear in Most Used. Select a folder to change its sidebar name, symbol or color
 - Trackpad gestures: swipe with two fingers to go back and forward (or three, as set in System Settings > Trackpad > More Gestures), force click a file for Quick Look. The side buttons of a mouse go back and forward too
 
 ## Git projects and worktrees
 
-Open **Git → Projects** (⇧⌘P) or point at the **Projects** heading in the sidebar and click **All Projects**. The current pane lists your projects, one row each, with the project's own icon if it has one: an app icon, `icon`, `logo` or favicon in a usual place such as `assets` or `public`. Search by project, group, path, branch, detected language, remote or status. Press Return to open the first match. Back takes you to the filtered list. Escape leaves the list and restores the original folder. The command palette (⌥⌘K) also finds worktrees by project and branch.
+Open **Git → Projects** (⇧⌘P) or point at the **Projects** heading in the sidebar and click **All Projects**. The current pane lists your projects, one row each, with the project's own icon if it has one: an app icon, `icon`, `logo` or favicon in a usual place such as `assets` or `public`. Search by project, group, path, branch, detected language, remote or status. Press Return to open the first match. Back takes you to the filtered list. Click the × in the search field to clear your filters and stay in Projects. With no filters, the × closes Projects. Escape leaves the list and restores the original folder. The command palette (⌥⌘K) also finds worktrees by project and branch.
 
 Found looks in `~/Developer`, `~/Projects` and `~/.t3/projects` by default. **Settings → Git** (also **Git → Developer Settings**) lets you change the scan folders, editor, terminal, default destinations and Git decorations. Scans stop at a repository, skip symlinks, hidden subfolders and common build directories, and cover up to six levels and 20,000 entries. Add a more specific scan folder for a deeper checkout.
 

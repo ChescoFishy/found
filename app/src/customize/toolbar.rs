@@ -83,6 +83,14 @@ const MENUS: &[(&str, &str)] = &[
     ("Shelf", "tray.full"),
     ("Other Pane", "arrow.left.arrow.right"),
 ];
+// Keep the three saved presentation values, including an explicit Icon Only.
+const AUTOMATIC: u8 = 3;
+const PRESENTATIONS: [(u8, &str); 4] = [
+    (AUTOMATIC, "Automatic"),
+    (1, "Icon and Text"),
+    (0, "Icon Only"),
+    (2, "Text Only"),
+];
 const MODES: [(&str, &str, &str); 3] = [
     ("as Icons", "square.grid.2x2", "Icons"),
     ("as List", "list.bullet", "List"),
@@ -137,6 +145,16 @@ impl Tool {
     /// Neighbors of this sort share one plate, as they do in other apps.
     fn joins(&self) -> bool {
         matches!(self, Command(_) | Menu(_) | Share | Folder(_))
+    }
+    // Explain the two less familiar tools first, without moving buttons.
+    fn caption_priority(&self) -> Option<usize> {
+        match self {
+            Menu(c) if c == "Shelf" => Some(0),
+            Command(c) if c == "Two Panes" => Some(0),
+            Command(c) if c == "New Folder" => Some(1),
+            Command(c) if c == "Get Info" => Some(2),
+            _ => None,
+        }
     }
     fn repeats(&self) -> bool {
         matches!(self, Space | Flexible)
@@ -195,7 +213,7 @@ impl Default for Toolbar {
                 Search,
                 command("Get Info"),
             ],
-            labels: 0,
+            labels: AUTOMATIC,
             hidden: false,
         }
     }
@@ -214,7 +232,9 @@ impl Toolbar {
             seen.push(tool.clone());
             keep
         });
-        self.labels = self.labels.min(2)
+        if self.labels > AUTOMATIC {
+            self.labels = 2
+        }
     }
     /// Put something in front of the item at `to`, or take it away with none.
     fn drop_at(&mut self, tool: Tool, from: Option<usize>, to: Option<usize>) {
@@ -232,13 +252,15 @@ impl Toolbar {
         }
     }
 }
-/// How many of the items fit, and how wide the search field can be; zero if
-/// there is only room for its button.
+const MIN_SEARCH: f32 = 180.;
+const MORE_WIDTH: f32 = 60.;
+const MAGNIFIER_WIDTH: f32 = 48.;
+/// How many items fit, and how wide the search field can be. Zero means a button.
 fn fit(widths: &[f32], search: Option<usize>, room: f32) -> (usize, f32) {
     let all: f32 = widths.iter().sum();
-    if search.is_none() || all + 200. <= room {
+    if search.is_none() || all + MIN_SEARCH <= room {
         let field = if search.is_some() {
-            (room - all).clamp(200., 220.)
+            (room - all).clamp(MIN_SEARCH, 220.)
         } else {
             0.
         };
@@ -246,17 +268,56 @@ fn fit(widths: &[f32], search: Option<usize>, room: f32) -> (usize, f32) {
             return (widths.len(), field);
         }
     }
-    if all + 36. <= room {
+    if all + 40. <= room {
         return (widths.len(), 0.);
     }
     // Room for the button that opens a menu of the rest.
-    let mut left = room - 60.;
+    let mut left = room - MORE_WIDTH;
     let fits = widths.iter().enumerate().take_while(|(i, width)| {
-        left -= **width + if Some(*i) == search { 36. } else { 0. };
+        left -= **width + if Some(*i) == search { 40. } else { 0. };
         left >= 0.
     });
     (fits.count(), 0.)
 }
+#[derive(Clone, Copy)]
+struct Placement {
+    count: usize,
+    search: f32,
+    captions: usize,
+    // Keep a magnifier beside More even if the field fell into the menu.
+    magnifier: bool,
+}
+
+fn caption_width(text: f32, menu: bool) -> f32 {
+    // Two insets, a fixed symbol slot, and the gap before the label.
+    20. + 22. + 4. + text.ceil() + if menu { 14. } else { 0. }
+}
+
+fn place(widths: &[f32], search: Option<usize>, mut room: f32, extra: [f32; 3]) -> Placement {
+    let minimum = widths.iter().sum::<f32>() + if search.is_some() { MIN_SEARCH } else { 0. };
+    let mut captions = 0;
+    for (priority, cost) in extra.into_iter().enumerate() {
+        if minimum + cost > room {
+            break;
+        }
+        room -= cost;
+        if cost > 0. {
+            captions = priority + 1;
+        }
+    }
+    let (mut count, field) = fit(widths, search, room);
+    let magnifier = search.is_some_and(|at| at >= count) && room >= MORE_WIDTH + MAGNIFIER_WIDTH;
+    if magnifier {
+        count = fit(widths, search, room - MAGNIFIER_WIDTH).0;
+    }
+    Placement {
+        count,
+        search: field,
+        captions,
+        magnifier,
+    }
+}
+
 #[derive(Clone)]
 struct ToolDrag(Tool, Option<usize>);
 impl Render for ToolDrag {
@@ -350,7 +411,23 @@ impl Browser {
     /// Searching has a place of its own when the toolbar has none to give.
     pub fn needs_strip(&self, w: &Window) -> bool {
         let wanted = self.panel == "Find" || self.pane().searching();
-        wanted && (self.settings.layout.toolbar.hidden || self.layout_tools(w).1 == 0.)
+        wanted && (self.settings.layout.toolbar.hidden || self.layout_tools(w).search == 0.)
+    }
+    pub fn tool_hint(&self, cmd: &str, title: String) -> String {
+        let key = menu::shortcut(
+            match cmd {
+                "Go to Folder" => "Go to Folder…",
+                "Command Palette" => "Command Palette…",
+                "Empty Trash" => "Empty Trash…",
+                _ => cmd,
+            },
+            &self.settings.shortcuts,
+        );
+        if key.is_empty() {
+            title
+        } else {
+            format!("{title}  {key}")
+        }
     }
     /// Stands on the sidebar while there is one, whose color can be far from
     /// the rest of the window.
@@ -367,15 +444,20 @@ impl Browser {
             (_, true) => (rgba(0), wash(0.1)),
             (_, false) => (rgba(0), t.hover),
         };
+        let action = tr(if self.side_open > 0.5 {
+            "Hide Sidebar"
+        } else {
+            "Show Sidebar"
+        });
         let button = theme::tool_shape(row())
             .id("toggle-sidebar")
             .role(Role::Button)
-            .aria_label(tr("Toggle Sidebar"))
+            .aria_label(action.clone())
             .size(px(t.tool_height()))
             .flex_shrink_0()
             .justify_center()
             .child(symbol("sidebar.leading", 16., ink))
-            .tooltip(tip(tr("Toggle Sidebar")))
+            .tooltip(tip(self.tool_hint("Toggle Sidebar", action)))
             // A press here is not one on the title bar, which moves the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|app, _, w, cx| app.run("Toggle Sidebar", w, cx)))
@@ -400,14 +482,14 @@ impl Browser {
             Space => 16.,
             Flexible | Search => 0.,
             Navigation if labels == 2 => text(&tr("Back"), 13.) + text(&tr("Forward"), 13.) + 40.,
-            Navigation if labels == 0 && t.capsules() => 73.,
+            Navigation if matches!(labels, 0 | AUTOMATIC) && t.capsules() => 73.,
             Navigation if labels == 1 => under(&tr("Back")) + under(&tr("Forward")),
             Navigation => 2. * one,
             Modes if labels == 2 => {
                 let all = MODES.iter().map(|m| text(&tr(m.2), 13.) + 20.);
                 all.sum()
             }
-            Modes if labels == 0 && t.capsules() => 172.,
+            Modes if matches!(labels, 0 | AUTOMATIC) && t.capsules() => 172.,
             Modes if labels == 1 => MODES.iter().map(|m| under(&tr(m.2))).sum(),
             Modes => 3. * one,
             tool if labels == 2 => text(&tool.label(), 13.) + 22.,
@@ -416,7 +498,7 @@ impl Browser {
         }
     }
     /// How many items there is room for, and the width of the search field.
-    fn layout_tools(&self, w: &Window) -> (usize, f32) {
+    fn layout_tools(&self, w: &Window) -> Placement {
         let items = &self.settings.layout.toolbar.items;
         let mut before: Option<&Tool> = None;
         let widths: Vec<_> = items
@@ -434,13 +516,34 @@ impl Browser {
         let search = items.iter().position(|t| *t == Search);
         let title = self.pane().display_title();
         let title = bar::text_width(&title, 15., FontWeight::SEMIBOLD, &look(), w);
-        let room = self.toolbar_width(w) - title.min(180.) - 20.;
-        let (count, width) = fit(&widths, search, room);
+        // Truncate a long title before dropping the last way to find a file.
+        let toolbar = self.toolbar_width(w) - 20.;
+        let reserve = if search.is_some() {
+            MORE_WIDTH + MAGNIFIER_WIDTH
+        } else {
+            MORE_WIDTH
+        };
+        let room = toolbar - title.min((toolbar - reserve).clamp(0., 180.));
+        let t = look();
+        let mut extra = [0.; 3];
+        if self.settings.layout.toolbar.labels == AUTOMATIC {
+            for tool in items {
+                if let Some(priority) = tool.caption_priority() {
+                    let text = bar::text_width(&tool.label(), 12., FontWeight::NORMAL, &t, w);
+                    extra[priority] +=
+                        caption_width(text, matches!(tool, Menu(_))) - t.tool_width();
+                }
+            }
+        }
+        let mut layout = place(&widths, search, room, extra);
         let collapsed = look().theme.chrome.glass_tools
             && self.panel != "Find"
             && !self.pane().searching()
             && !self.customizing();
-        (count, if collapsed { 0. } else { width })
+        if collapsed {
+            layout.search = 0.;
+        }
+        layout
     }
     fn toolbar_width(&self, w: &Window) -> f32 {
         f32::from(w.viewport_size().width) - self.side_width() - self.lead(w) - 12.
@@ -486,23 +589,24 @@ impl Browser {
                 .child(title.text_center().text_size(px(13.)))
                 .into_any_element();
         }
-        let (count, search) = self.layout_tools(w);
+        let layout = self.layout_tools(w);
+        let count = layout.count;
         let mut items = bar.items[..count].iter().enumerate().peekable();
         let mut line = line;
         let mut titled = false;
-        if !matches!(bar.items.first(), Some(Navigation)) {
+        if count == 0 || !matches!(bar.items.first(), Some(Navigation)) {
             line = line.child(title.flex_initial());
             titled = true
         }
         while let Some((i, tool)) = items.next() {
             if tool.joins() {
-                let mut group = vec![self.tool(i, tool, search, w, cx)];
+                let mut group = vec![self.tool(i, tool, layout, cx)];
                 while let Some((i, tool)) = items.next_if(|(_, tool)| tool.joins()) {
-                    group.push(self.tool(i, tool, search, w, cx))
+                    group.push(self.tool(i, tool, layout, cx))
                 }
                 line = line.child(self.plate().children(group))
             } else {
-                line = line.child(self.tool(i, tool, search, w, cx))
+                line = line.child(self.tool(i, tool, layout, cx))
             }
             if !titled {
                 // The name of the folder stands after the way back.
@@ -521,9 +625,14 @@ impl Browser {
             }
         }
         if count < bar.items.len() {
-            line = line.child(div().flex_1()).child(
+            line = line.child(div().flex_1());
+            if layout.magnifier && !self.customizing() {
+                line = line.child(self.tool(count, &Search, layout, cx));
+            }
+            line = line.child(
                 self.plate().child(
-                    self.press("more", tr("More"), "chevron.right.2", true, false, w, cx)
+                    self.press("more", tr("More"), "chevron.right.2", true, false, false)
+                        .tooltip(tip(tr("More toolbar actions")))
                         .on_click(cx.listener(move |app, _, w, cx| app.rest_menu(count, w, cx))),
                 ),
             )
@@ -544,7 +653,6 @@ impl Browser {
         theme::tool_plate(row().h(px(look().tool_height())).flex_shrink_0())
     }
     /// One button of a group, without what it does.
-    #[allow(clippy::too_many_arguments)]
     fn press(
         &self,
         id: impl Into<ElementId>,
@@ -552,12 +660,15 @@ impl Browser {
         icon: &str,
         enabled: bool,
         on: bool,
-        _w: &Window,
-        _: &mut Cx,
+        caption: bool,
     ) -> Stateful<Div> {
         let t = look();
-        let labels = self.settings.layout.toolbar.labels;
-        let ink = if labels == 0 {
+        let labels = match self.settings.layout.toolbar.labels {
+            // A collapsed search and the overflow control have a fixed budget.
+            2 if icon == "magnifyingglass" || icon == "chevron.right.2" => 0,
+            value => value,
+        };
+        let ink = if labels == 0 || labels == AUTOMATIC {
             t.tool_ink(enabled)
         } else if enabled {
             t.ink
@@ -586,16 +697,30 @@ impl Browser {
                         .child(div().relative().child(label.clone()))
                 },
                 |d| {
+                    let d = d.when(caption, |d| d.px(px(10.)).gap(px(4.)));
                     if icon == "tray.full" {
                         d.child(ShelfIcon {
                             open: self.shelf_preview.is_some(),
                             ink,
                         })
                     } else {
-                        d.child(symbol(icon, 16., ink).relative())
+                        d.child(
+                            symbol(icon, 16., ink)
+                                .relative()
+                                .when(caption, |d| d.w(px(22.))),
+                        )
                     }
                 },
             )
+            .when(caption, |d| {
+                d.font_family(t.theme.details)
+                    .text_size(px(12.))
+                    .whitespace_nowrap()
+                    .child(div().relative().child(label.clone()))
+                    .when(icon == "tray.full", |d| {
+                        d.child(symbol("chevron.down", 9., ink).w(px(10.)))
+                    })
+            })
             .when(labels == 1, |d| {
                 // Below the plate. The button is as wide as its name, so that two
                 // of them never touch.
@@ -691,10 +816,12 @@ impl Browser {
             );
         Some(session::shelf_receiver(target.child(face), cx))
     }
-    fn tool(&self, i: usize, tool: &Tool, search: f32, w: &Window, cx: &mut Cx) -> AnyElement {
+    fn tool(&self, i: usize, tool: &Tool, layout: Placement, cx: &mut Cx) -> AnyElement {
         let t = look();
         let labels = self.settings.layout.toolbar.labels;
         let editing = self.customizing();
+        let caption = tool.caption_priority().is_some_and(|n| n < layout.captions);
+        let search = layout.search;
         let cell = match tool {
             Flexible => row().id(("space", i)).flex_1().h_full(),
             Space => row().id(("space", i)).w(px(16.)).flex_shrink_0().h_full(),
@@ -707,9 +834,11 @@ impl Browser {
                     .id("navigation")
                     .children(sides.map(|(cmd, icon, forward)| {
                         let way = self
-                            .press(cmd, tr(cmd), icon, self.enabled(cmd), false, w, cx)
-                            .when(t.capsules() && labels == 0, |d| d.min_w(px(35.5)));
-                        way.tooltip(tip(tr(cmd)))
+                            .press(cmd, tr(cmd), icon, self.enabled(cmd), false, false)
+                            .when(t.capsules() && matches!(labels, 0 | AUTOMATIC), |d| {
+                                d.min_w(px(35.5))
+                            });
+                        way.tooltip(tip(self.tool_hint(cmd, tr(cmd))))
                             .when(!editing, |d| {
                                 d.on_mouse_down(
                                     MouseButton::Left,
@@ -762,7 +891,7 @@ impl Browser {
             Modes => {
                 let shown = self.settings.get(self.pane().base()).mode;
                 // Keep direct access to each view even with separate capsules.
-                let separate = t.capsules() && labels == 0;
+                let separate = t.capsules() && matches!(labels, 0 | AUTOMATIC);
                 let group = if separate {
                     row().flex_shrink_0().gap(px(8.))
                 } else {
@@ -771,9 +900,10 @@ impl Browser {
                 group.id("modes").children(MODES.iter().enumerate().map(
                     |(n, (cmd, icon, label))| {
                         let button = self
-                            .press(*cmd, tr(label), icon, true, !separate && shown == n, w, cx)
+                            .press(*cmd, tr(label), icon, true, !separate && shown == n, false)
                             .when(separate, |d| d.w_full())
-                            .tooltip(tip(tr(cmd)))
+                            .aria_selected(shown == n)
+                            .tooltip(tip(self.tool_hint(cmd, tr(cmd))))
                             .when(!editing, |d| {
                                 d.on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
                             })
@@ -798,10 +928,30 @@ impl Browser {
                 let active = self.is_on(cmd);
                 let icon = if active && !lit.is_empty() { lit } else { icon };
                 let enabled = self.enabled(cmd);
-                // The inspector shows by itself whether it is open.
-                // In text-only mode there is no filled symbol, so show the active pill.
-                let pill = active && cmd != "Get Info" && (lit.is_empty() || labels == 2);
-                self.press(cmd, tool.label(), icon, enabled || editing, pill, w, cx)
+                let action = match (cmd, active) {
+                    ("Two Panes", true) => tr("Close Other Pane"),
+                    ("Two Panes", false) => tr("Open Second Pane"),
+                    ("Get Info", true) => tr("Hide Info"),
+                    ("Get Info", false) => tr("Show Info"),
+                    _ => tool.title(),
+                };
+                let mut hint = self.tool_hint(cmd, action.clone());
+                if !enabled {
+                    let reason = match cmd {
+                        _ if self.is_sealed(cmd) => tr("Archives can only be read here"),
+                        "New Folder" | "New File" => tr("Return to a folder to create items."),
+                        "Cut" | "Copy" | "Rename" | "Move to Trash" | "Quick Look"
+                            if self.pane().selected.is_empty() =>
+                        {
+                            tr("Select an item first.")
+                        }
+                        _ => tr("Unavailable"),
+                    };
+                    hint.push_str(&format!("\n{reason}"));
+                }
+                let pill = active && (lit.is_empty() || labels == 2 || caption);
+                self.press(cmd, tool.label(), icon, enabled || editing, pill, caption)
+                    .aria_label(action)
                     .when(!lit.is_empty() || cmd == "Get Info", |d| {
                         d.aria_toggled(if active {
                             Toggled::True
@@ -809,7 +959,7 @@ impl Browser {
                             Toggled::False
                         })
                     })
-                    .tooltip(tip(tool.title()))
+                    .tooltip(tip(hint))
                     .when(!editing, |d| {
                         d.on_click(cx.listener(move |app, _, w, cx| {
                             if app.enabled(cmd) {
@@ -833,9 +983,9 @@ impl Browser {
                 } else {
                     tool.title()
                 };
-                self.press(kind, tool.label(), icon, useful || editing, false, w, cx)
+                self.press(kind, tool.label(), icon, useful || editing, false, caption)
                     .tooltip(tip(if shelf && self.shelf == 0 {
-                        tr("Drop files here to add them.")
+                        format!("{}\n{}", tr("Shelf"), tr("Drop files here to add them."))
                     } else {
                         title.clone()
                     }))
@@ -889,8 +1039,7 @@ impl Browser {
                     &tool.symbol(),
                     useful || editing,
                     false,
-                    w,
-                    cx,
+                    false,
                 )
                 .tooltip(tip(tool.title()))
                 .when(useful && !editing, |d| {
@@ -901,7 +1050,7 @@ impl Browser {
                 let [open, tab, options] = [path.clone(), path.clone(), path.clone()];
                 let id = SharedString::from(format!("folder {}", path.display()));
                 let cell = self
-                    .press(id, tool.label(), &tool.symbol(), true, false, w, cx)
+                    .press(id, tool.label(), &tool.symbol(), true, false, false)
                     .tooltip(tip(paths::short(path)));
                 if editing {
                     cell
@@ -930,9 +1079,11 @@ impl Browser {
             }
             Search if search > 0. => div().id("search").child(self.search_field(search, cx)),
             Search => self.plate().id("search").child(
-                self.press("Find", tool.label(), "magnifyingglass", true, false, w, cx)
-                    .when(t.capsules() && labels == 0, |d| d.min_w(px(34.)))
-                    .tooltip(tip(tr("Search this folder")))
+                self.press("Find", tool.label(), "magnifyingglass", true, false, false)
+                    .when(t.capsules() && matches!(labels, 0 | AUTOMATIC), |d| {
+                        d.min_w(px(34.))
+                    })
+                    .tooltip(tip(self.tool_hint("Find", self.search_label())))
                     .on_click(cx.listener(|app, _, w, cx| app.run("Find", w, cx))),
             ),
         };
@@ -1123,7 +1274,7 @@ impl Browser {
     }
     fn label_lines(&self, m: &mut Choices) {
         let now = self.settings.layout.toolbar.labels;
-        for (labels, title) in [(1, "Icon and Text"), (0, "Icon Only"), (2, "Text Only")] {
+        for (labels, title) in PRESENTATIONS {
             m.line(
                 tr(title),
                 true,
@@ -1220,7 +1371,7 @@ impl Browser {
         });
         let words = |app: &Browser| {
             let now = app.settings.layout.toolbar.labels;
-            [(1, "Icon and Text"), (0, "Icon Only"), (2, "Text Only")]
+            PRESENTATIONS
                 .map(|(labels, title)| {
                     settings::choice(tr(title), labels == now, move |app, _, cx| {
                         app.layout_edit(cx, |l| l.toolbar.labels = labels)
@@ -1297,6 +1448,31 @@ mod tests {
         assert_eq!(fit(&widths, Some(2), 260.), (2, 0.));
         assert_eq!(fit(&widths, None, 250.), (4, 0.));
         assert_eq!(fit(&[], None, 0.), (0, 0.));
+    }
+    #[::core::prelude::v1::test]
+    fn automatic_labels_yield_to_search_and_overflow() {
+        let widths = [88., 8., 128., 48., 40., 40., 8., 48.];
+        let layout = |room| place(&widths, Some(6), room, [100., 70., 42.]);
+        assert_eq!(layout(800.).captions, 3);
+        assert_eq!(layout(700.).captions, 1);
+        assert_eq!(layout(600.).captions, 0);
+        assert!(layout(600.).search >= MIN_SEARCH);
+        assert!(!layout(480.).magnifier);
+        assert!(layout(350.).magnifier);
+        assert!(!place(&widths, None, 350., [0.; 3]).magnifier);
+        for room in 110..1000 {
+            let plan = layout(room as f32);
+            assert!(plan.count > 6 || plan.magnifier);
+            let occupied = widths[..plan.count].iter().sum::<f32>()
+                + [0., 100., 170., 212.][plan.captions]
+                + if plan.count < widths.len() { 60. } else { 0. }
+                + if plan.magnifier {
+                    48.
+                } else {
+                    plan.search.max(40.)
+                };
+            assert!(occupied <= room as f32);
+        }
     }
     #[::core::prelude::v1::test]
     fn every_command_is_one_the_menus_have() {

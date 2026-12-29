@@ -37,6 +37,23 @@ task() {
 orbit=Projects/orbit
 task "copied path with a line number" Projects 'clip:orbit/src/main.rs:42:7' \
     "run:Go to Copied Path" wait:80 'expect:cursor "main.rs"'
+task "palette close button returns the keyboard to the files" $orbit \
+    "run:Command Palette" type:theme click:796,101 'expect:panel ""' 'expect:keys files'
+task "toolbar search stays visible beside overflow" $orbit --size 640x380 \
+    click:556,26 'expect:panel "Find"' type:main wait:400 'expect:of 1 '
+task "actions menu renames the selected file" $orbit select:notes.txt \
+    click:995,644 wait:300 pick:Rename 'expect:panel "Rename"' key:escape 'expect:cursor "notes.txt"'
+task "column button changes the list without sorting" $orbit click:224,101 pick:Size \
+    'expect:!Size 80' 'expect:by Some(("Name", true))'
+task "search scope can be set before typing" $orbit key:cmd-f click:1047,101 \
+    type:invoice-0093.pdf wait:600 'expect:of 1 ' key:escape key:cmd-f type:invoice-0093.pdf \
+    wait:500 'expect:of 0 '
+task "filter menu inserts a query and keeps typing" $orbit --size 640x380 key:cmd-f \
+    click:348,139 "pick:Inside files" 'expect:keys field 0 "text:"' type:gravity 'expect:query "text:gravity"'
+task "projects clear the filter before leaving the list" Documents --git wait:1500 \
+    run:Projects wait:350 type:no_such_project wait:400 'expect:of 0 ' \
+    click:641,424 wait:400 'expect:projects dotfiles field-notes lantern orbit tide-api' 'expect:query ""' 'expect:keys field 0 ""' \
+    type:lantern wait:350 'expect:of 1 ' click:998,26 wait:400 'expect:of 5 ' 'expect:query ""'
 task "search keeps what was chosen" $orbit select:notes.txt key:cmd-f type:main \
     'expect:query "main"' key:escape 'expect:cursor "notes.txt"'
 task "search tips keep the query and filter choice" $orbit --size 640x380 key:cmd-f type:kind: \
