@@ -8,6 +8,8 @@ use view::{button, col, main_button, row, symbol};
 pub const PAGE: &str = "About";
 /// The sheet, as `panel` calls it.
 pub const LICENSES: &str = "Licenses";
+const FOUND_LICENSE: &str = "Found License";
+const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
 const WEBSITE: &str = "https://found-explorer.vercel.app";
 const SOURCE: &str = "https://github.com/ChescoFishy/found";
 const ISSUES: &str = "https://github.com/ChescoFishy/found/issues";
@@ -67,8 +69,8 @@ fn folded(line: &str) -> Vec<SharedString> {
 pub struct About {
     icon: Option<Arc<RenderImage>>,
     licenses: Option<Arc<Licenses>>,
-    /// The library whose license is open.
-    open: Option<(usize, Arc<Vec<SharedString>>)>,
+    /// The license that is open: `None` is Found's own GPL-3.0 text.
+    open: Option<(Option<usize>, Arc<Vec<SharedString>>)>,
     list: UniformListScrollHandle,
     text: UniformListScrollHandle,
 }
@@ -148,6 +150,7 @@ impl Browser {
             .section(tr("More"))
             .row(tr("Website"), link("Open", "Open Website", cx))
             .row(tr("Source code"), link("Open on GitHub", "Open Source Code", cx))
+            .row(tr("License"), link("GPL-3.0-only", FOUND_LICENSE, cx))
             .row(
                 tr("Something wrong or missing?"),
                 link("Report a Problem", "Report a Problem", cx),
@@ -172,6 +175,16 @@ impl Browser {
                 self.panel = LICENSES;
                 w.focus(&self.focus, cx)
             }
+            FOUND_LICENSE => {
+                if self.about.licenses.is_none() {
+                    self.about.licenses = Licenses::read().map(Arc::new)
+                }
+                let lines = LICENSE_TEXT.lines().flat_map(folded).collect();
+                self.about.open = Some((None, Arc::new(lines)));
+                self.about.text = Default::default();
+                self.panel = LICENSES;
+                w.focus(&self.focus, cx)
+            }
             "All Licenses" => self.about.open = None,
             _ => return false,
         }
@@ -183,7 +196,7 @@ impl Browser {
             return;
         };
         let lines = all.libraries.get(n).map(|library| all.lines(library));
-        self.about.open = lines.map(|lines| (n, Arc::new(lines)));
+        self.about.open = lines.map(|lines| (Some(n), Arc::new(lines)));
         self.about.text = Default::default();
         cx.notify()
     }
@@ -201,9 +214,22 @@ impl Browser {
             return sheet(560.).child(row().justify_end().child(close));
         };
         let sheet = sheet(560.);
-        if let Some((n, lines)) = &self.about.open
-            && let Some(library) = all.libraries.get(*n)
-        {
+        if let Some((which, lines)) = &self.about.open {
+            let (name, detail) = match which {
+                Some(n) => {
+                    let Some(library) = all.libraries.get(*n) else {
+                        return sheet.child(row().justify_end().child(close));
+                    };
+                    (
+                        library.name.clone(),
+                        format!("{} {}", library.version, library.license),
+                    )
+                }
+                None => (
+                    "Found".to_owned(),
+                    format!("{} GPL-3.0-only", update::VERSION),
+                ),
+            };
             let lines = lines.clone();
             let list = uniform_list("license", lines.len(), move |range, _, _| {
                 range
@@ -222,12 +248,12 @@ impl Browser {
             .size_full();
             let list = self.scrolled("license-bar", list, &self.about.text, cx);
             return sheet
-                .child(col().gap(px(3.)).child(heading(library.name.clone())).child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(t.soft)
-                        .child(format!("{} {}", library.version, library.license)),
-                ))
+                .child(
+                    col()
+                        .gap(px(3.))
+                        .child(heading(name))
+                        .child(div().text_size(px(12.)).text_color(t.soft).child(detail)),
+                )
                 .child(
                     place
                         .font_family(theme::MONO)
@@ -334,5 +360,11 @@ mod tests {
         assert_eq!(folded(&line), ["a".repeat(60), "b".repeat(60)]);
         assert_eq!(folded(&"é".repeat(WIDE + 5)), ["é".repeat(WIDE), "é".repeat(5)]);
         assert_eq!(folded(""), [""]);
+    }
+    #[::core::prelude::v1::test]
+    fn found_license_folds_to_sheet_width() {
+        let lines: Vec<_> = LICENSE_TEXT.lines().flat_map(folded).collect();
+        assert!(lines.iter().any(|l| l.contains("GNU GENERAL PUBLIC LICENSE")));
+        assert!(lines.iter().all(|l| l.chars().count() <= WIDE));
     }
 }

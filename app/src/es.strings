@@ -603,6 +603,8 @@
 "Introduction" = "Presentación";
 "Website" = "Sitio web";
 "Source code" = "Código fuente";
+"License" = "Licencia";
+"GPL-3.0-only" = "GPL-3.0-only";
 "Open on GitHub" = "Abrir en GitHub";
 "Something wrong or missing?" = "¿Algo anda mal o falta?";
 "Report a Problem" = "Informar de un problema";
