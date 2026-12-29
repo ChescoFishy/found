@@ -149,7 +149,7 @@ Its first page asks **Are you a developer?** Click there and it turns into the i
 
 ## Settings and tabs
 
-Settings are saved in `~/Library/Application Support/app.found.Found.gpui`, never in your folders. The open windows and tabs come back at the next launch. Closed tabs can be reopened as long as their window is open.
+Settings are saved in `~/Library/Application Support/app.found`, never in your folders. The open windows and tabs come back at the next launch. Closed tabs can be reopened as long as their window is open.
 
 ## Updates
 

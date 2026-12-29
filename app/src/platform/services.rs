@@ -94,12 +94,12 @@ pub fn error(code: i32) -> String {
 fn pasteboard() -> Retained<NSPasteboard> {
     #[cfg(feature = "snapshots")]
     return NSPasteboard::pasteboardWithName(&NSString::from_str(&format!(
-        "app.found.Found.gpui.snap.{}",
+        "app.found.snap.{}",
         std::process::id()
     )));
     #[cfg(not(feature = "snapshots"))]
-    if cfg!(test) || std::env::var_os("FOUND_GPUI_DATA").is_some() {
-        NSPasteboard::pasteboardWithName(&NSString::from_str("app.found.Found.gpui.test"))
+    if cfg!(test) || std::env::var_os("FOUND_DATA").is_some() {
+        NSPasteboard::pasteboardWithName(&NSString::from_str("app.found.test"))
     } else {
         NSPasteboard::generalPasteboard()
     }

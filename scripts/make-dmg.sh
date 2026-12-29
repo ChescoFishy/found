@@ -11,7 +11,7 @@ if [[ "${1:-}" == --app ]]; then
     app=$2
 else
     rm -rf build/dmg
-    FOUND_BUNDLE="$app" scripts/build-gpui.sh
+    FOUND_BUNDLE="$app" scripts/build.sh
 fi
 version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
 dmg="build/Found-$version.dmg"

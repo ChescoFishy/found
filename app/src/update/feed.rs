@@ -255,7 +255,7 @@ fn is_signed(file: &Path, name: &str, how: &[&std::ffi::OsStr]) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 fn is_genuine(app: &Path) -> bool {
-    is_signed(app, "app.found.Found.gpui", &["--deep".as_ref()])
+    is_signed(app, "app.found", &["--deep".as_ref()])
 }
 /// The archive has a signature of its own, so that nothing opens one that
 /// somebody else made.
@@ -263,7 +263,7 @@ fn authenticate(zip: &Path, signature: &[u8]) -> Result<(), Trouble> {
     let beside = zip.with_extension("signature");
     std::fs::write(&beside, signature).map_err(|e| Refused(e.to_string()))?;
     let how = ["--detached".as_ref(), beside.as_os_str()];
-    if is_signed(zip, "app.found.Found.update", &how) {
+    if is_signed(zip, "app.found.update", &how) {
         Ok(())
     } else {
         Err(Fake)
@@ -326,8 +326,8 @@ while kill -0 "$1" 2>/dev/null; do
     [ $n -gt 600 ] && exit
     sleep 0.1
 done
-if [ -n "$FOUND_GPUI_DATA" ]; then
-    /usr/bin/open --env FOUND_GPUI_DATA="$FOUND_GPUI_DATA" "$2"
+if [ -n "$FOUND_DATA" ]; then
+    /usr/bin/open --env FOUND_DATA="$FOUND_DATA" "$2"
 else
     /usr/bin/open "$2"
 fi
@@ -363,7 +363,7 @@ mod tests {
     }
     fn app(at: &Path, version: &str) {
         std::fs::create_dir_all(at.join("Contents/MacOS")).unwrap();
-        std::fs::copy("/usr/bin/true", at.join("Contents/MacOS/FoundGpui")).unwrap();
+        std::fs::copy("/usr/bin/true", at.join("Contents/MacOS/Found")).unwrap();
         let plist = include_str!("../../resources/Info.plist").replace(VERSION, version);
         std::fs::write(at.join("Contents/Info.plist"), plist).unwrap();
     }
@@ -434,7 +434,7 @@ mod tests {
         let (zip, signature) = (dir.join("Found.zip"), dir.join("other"));
         std::fs::write(&zip, b"not really an archive").unwrap();
         let signed = Command::new("/usr/bin/codesign")
-            .args(["--sign", "-", "-i", "app.found.Found.update", "--detached"])
+            .args(["--sign", "-", "-i", "app.found.update", "--detached"])
             .args([&signature, &zip])
             .output()
             .unwrap();

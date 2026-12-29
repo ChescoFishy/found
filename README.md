@@ -105,7 +105,7 @@ Something broken or missing? [Open an issue](https://github.com/ChescoFishy/foun
 Found is written in Rust and drawn with [gpui](https://www.gpui.rs). With Xcode and Rust 1.100.0 installed:
 
 ```sh
-scripts/build-gpui.sh --run
+scripts/build.sh --run
 ```
 
 [Building and releasing Found](docs/development.md) covers the tests, the installer and how releases are made.

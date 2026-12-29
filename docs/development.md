@@ -18,9 +18,9 @@ An earlier version of the app was written in Swift and AppKit over the same engi
 Needs Xcode and Rust 1.100.0, installed through rustup.
 
 ```sh
-scripts/build-gpui.sh --run          # builds build/FoundGpui.app and opens it
-scripts/build-gpui.sh --debug --run  # the same, faster to build and slower to run
-cargo test                           # tests the engine
+scripts/build.sh --run          # builds build/Found.app and opens it
+scripts/build.sh --debug --run  # the same, faster to build and slower to run
+cargo test                      # tests the engine
 cd app && cargo test && cargo clippy --all-targets   # tests the app
 ```
 

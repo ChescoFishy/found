@@ -79,7 +79,7 @@ fn aside<T: Send + 'static>(
 /// Look once a day for as long as Found is open.
 pub fn start(cx: &mut App) {
     // Neither a test nor an app that is only being built should ask GitHub.
-    let apart = std::env::var_os("FOUND_GPUI_DATA").is_some() && feed::elsewhere().is_none();
+    let apart = std::env::var_os("FOUND_DATA").is_some() && feed::elsewhere().is_none();
     if apart || feed::bundle().is_err() {
         return;
     }

@@ -25,7 +25,7 @@ if [[ -z "${FOUND_SNAP_BUILT:-}" ]]; then
         exit 1
     }
 fi
-if [[ "${1:-}" == --compare ]]; then exec "$root/app/target/snap/FoundGpui" "$@"; fi
+if [[ "${1:-}" == --compare ]]; then exec "$root/app/target/snap/Found" "$@"; fi
 stage="$root/build/snap-stage"
 mkdir -p "$stage"
 # Made once, then cloned for every run, dates included.
@@ -40,7 +40,7 @@ run="$(mktemp -d "$stage/run.XXXXXX")"
 # Some of what --check makes there can't be written to.
 trap 'chmod -R u+rwx "$run" 2>/dev/null; rm -rf "$run"' EXIT
 cp -cpR "$model/home" "$run/home"
-export HOME="$run/home" FOUND_GPUI_DATA="$run/data"
+export HOME="$run/home" FOUND_DATA="$run/data"
 # What it takes out of archives goes away with the rest.
 export TMPDIR="$run/data/tmp"
 mkdir -p "$TMPDIR"
@@ -53,4 +53,4 @@ while (($#)); do
         *) args+=("$1"); shift ;;
     esac
 done
-"$root/app/target/snap/FoundGpui" ${args[@]+"${args[@]}"}
+"$root/app/target/snap/Found" ${args[@]+"${args[@]}"}

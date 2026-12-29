@@ -7,7 +7,7 @@ pub fn import_settings() -> Settings {
     use objc2::AnyThread;
     use objc2_foundation::NSUserDefaults;
     let mut s = Settings::default();
-    if std::env::var_os("FOUND_GPUI_DATA").is_some() {
+    if std::env::var_os("FOUND_DATA").is_some() {
         return s;
     }
     objc2::rc::autoreleasepool(|_| {

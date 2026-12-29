@@ -10,10 +10,10 @@ if [[ $profile == release ]]; then
 fi
 (cd app && cargo build --locked --profile "$profile")
 # Elsewhere for the disk image, so an app that is open keeps its files.
-bundle="${FOUND_BUNDLE:-build/FoundGpui.app}"
+bundle="${FOUND_BUNDLE:-build/Found.app}"
 dest="$bundle/Contents"
 mkdir -p "$dest/MacOS" "$dest/Resources"
-cp "app/target/${profile/dev/debug}/FoundGpui" "$dest/MacOS/"
+cp "app/target/${profile/dev/debug}/Found" "$dest/MacOS/"
 cp app/resources/AppIcon.icns "$dest/Resources/"
 cp app/resources/Info.plist "$dest/"
 cp app/LICENSE-GPUI app/LICENSE-LUCIDE "$dest/Resources/"

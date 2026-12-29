@@ -782,9 +782,13 @@ impl Settings {
     }
 }
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("FOUND_GPUI_DATA")
+    // Never what the one who runs the tests has saved.
+    #[cfg(test)]
+    return PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-data"));
+    #[cfg(not(test))]
+    std::env::var_os("FOUND_DATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home().join("Library/Application Support/app.found.Found.gpui"))
+        .unwrap_or_else(|| home().join("Library/Application Support/app.found"))
 }
 // One writer so rapid changes cannot land out of order. Coalesce pending saves.
 pub fn writer<T: Serialize + Send + 'static>(file: &'static str) -> std::sync::mpsc::Sender<T> {

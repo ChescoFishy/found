@@ -158,7 +158,7 @@ pub fn outside<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<&'a Path
     // The settings are made up too, right beside the home. Without them this
     // is a real home.
     let real = |p: &Path| p.canonicalize().ok();
-    let stage = std::env::var_os("FOUND_GPUI_DATA").map(PathBuf::from);
+    let stage = std::env::var_os("FOUND_DATA").map(PathBuf::from);
     let stage = stage.and_then(|p| real(p.parent()?));
     let home = real(&home()).filter(|h| h.parent() == stage.as_deref());
     let trash = customize::trash();
@@ -194,7 +194,7 @@ struct Shot {
     time: usize,
 }
 const HELP: &str = "\
-FoundGpui (built with --features snapshots) --out FILE.png [options]
+Found (built with --features snapshots) --out FILE.png [options]
   --out -                    no picture, only what tell and expect say
   --theme NAME[,NAME…]|all   which themes (default Found)
   --dark | --light | --both  appearance (default light)
@@ -231,7 +231,7 @@ FoundGpui (built with --features snapshots) --out FILE.png [options]
   --git                      with real repositories, whose GitHub is a folder
   --check                    after each step, look whether all is as it has to
                              be; says BROKEN and ends with 4 if it is not
-FoundGpui --compare BEFORE AFTER   two pictures, or two folders of them:
+Found --compare BEFORE AFTER   two pictures, or two folders of them:
   how much of each is different; it ends with 1 if anything is";
 
 fn parse() -> Result<Shot, String> {
@@ -372,8 +372,8 @@ pub fn main() {
     };
     // Everything is written below these, never in the real ones.
     assert!(
-        std::env::var_os("FOUND_GPUI_DATA").is_some(),
-        "FOUND_GPUI_DATA has to say where settings go; use scripts/snap.sh"
+        std::env::var_os("FOUND_DATA").is_some(),
+        "FOUND_DATA has to say where settings go; use scripts/snap.sh"
     );
     locale::init();
     let mut all = vec![];

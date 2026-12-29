@@ -44,16 +44,16 @@ out="build/release/$version"
 rm -rf "$out"
 mkdir -p "$out"
 app="$out/Found.app"
-FOUND_BUNDLE="$app" scripts/build-gpui.sh
+FOUND_BUNDLE="$app" scripts/build.sh
 [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]] ||
     fail "Info.plist has another version"
 sign --force --options runtime "$app"
-is_ours app.found.Found.gpui "$app" --deep
+is_ours app.found "$app" --deep
 
 zip="$out/Found-$version.zip"
 ditto -c -k --keepParent --norsrc --noextattr "$app" "$zip"
-sign -i app.found.Found.update --detached "$out/signature" "$zip"
-is_ours app.found.Found.update "$zip" --detached "$out/signature"
+sign -i app.found.update --detached "$out/signature" "$zip"
+is_ours app.found.update "$zip" --detached "$out/signature"
 python3 - "$version" "$macos" "$zip" "https://github.com/$repo/releases/download/$tag" \
     "$out/signature" > "$out/update.json" <<'END'
 import hashlib, json, os, sys

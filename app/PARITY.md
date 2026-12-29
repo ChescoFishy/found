@@ -1,7 +1,7 @@
-# FoundGpui compared with Found
+# Found compared with the Swift version
 
-Found is the Swift app on the `swift` branch, FoundGpui the one here in
-`app/`. State of 26 December 2026. Three groups: what was tried in the running
+Found is the app here in `app/`, compared with the earlier Swift version on the
+`swift` branch. State of 26 December 2026. Three groups: what was tried in the running
 app, what only tests or the code speak for, and what is missing or different.
 
 ## Tried in the running app (30)
@@ -20,7 +20,7 @@ with what the window said, always on throwaway copies.
 8. Copy, cut, paste, Paste Into.
 9. Conflicts: Replace, Keep Both, Merge, Cancel.
 10. Move to Trash, Delete Immediately and its question.
-11. Undo and redo. Replacing and deleting for good have none, as in Found.
+11. Undo and redo. Replacing and deleting for good have none, as in the Swift version.
 12. Dragging within the app: move, copy with Option, into folders, the path bar
     and empty space. A folder can't be dropped into itself.
 13. Every Trash shortcut, in the sidebar and the toolbar, with undo.
@@ -38,8 +38,8 @@ with what the window said, always on throwaway copies.
 24. Shortcuts, visits and views follow a folder that was renamed or moved
     elsewhere, also while the app was closed.
 25. Customizing the toolbar by dragging.
-26. The ten themes shared with the Swift app. All were looked at; Drift and Cyanotype were compared with
-    Found side by side, light and dark.
+26. The ten themes shared with the Swift version. All were looked at; Drift and Cyanotype were compared with
+    the Swift version side by side, light and dark.
 27. Settings and view options.
 28. Menus with their shortcuts, checkmarks and unavailable commands.
 29. Spanish in the windows that were opened.
@@ -85,9 +85,9 @@ not on a trackpad.
    longer does.
 9. Memory is higher: 79 MB after launch, 33 MB of it window buffers, and about
     240 MB in a folder of 1,200 photos at the largest size, where it stays.
-    Found was measured at 62 to 80 MB, without such a folder.
+    The Swift version was measured at 62 to 80 MB, without such a folder.
 11. Apps that hide `.app` in a name with letters that look alike are shown with
-    the ending. Found does not check this.
-12. Quitting during a job stops it without a question. Found does the same.
+    the ending. The Swift version does not check this.
+12. Quitting during a job stops it without a question. The Swift version does the same.
 13. Replace, Delete Immediately, undo and redo check that what is there is still
-    what the question or the earlier step was about. Found goes by the path.
+    what the question or the earlier step was about. The Swift version goes by the path.

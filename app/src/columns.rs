@@ -415,7 +415,7 @@ mod tests {
     }
     #[::core::prelude::v1::test]
     fn columns_lead_in_and_back_out() {
-        let rows = folder("found-gpui-columns");
+        let rows = folder("found-columns");
         let root = rows[0].path.parent().unwrap().to_owned();
         let mut p = Pane::new(root.clone());
         p.opts.mode = 2;
@@ -443,7 +443,7 @@ mod tests {
     }
     #[::core::prelude::v1::test]
     fn a_file_gets_the_room_that_is_left() {
-        let dir = std::env::temp_dir().join("found-gpui-sheet");
+        let dir = std::env::temp_dir().join("found-sheet");
         std::fs::create_dir_all(dir.join("in")).unwrap();
         std::fs::write(dir.join("one.txt"), "1").unwrap();
         let o = settings::Options::default();
