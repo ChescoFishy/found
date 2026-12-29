@@ -2,12 +2,49 @@
 use super::*;
 use objc2::rc::Retained;
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSArray, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSString};
+use std::sync::OnceLock;
+
+/// The bundle identifier of the running `.app`, if any (`app.found` for releases,
+/// `app.found.dev` for local Developer builds, `None` for bare binaries and tests).
+pub fn bundle_id() -> Option<&'static str> {
+    static ID: OnceLock<Option<String>> = OnceLock::new();
+    ID.get_or_init(|| {
+        objc2::rc::autoreleasepool(|_| {
+            NSBundle::mainBundle()
+                .bundleIdentifier()
+                .map(|id| id.to_string())
+                .filter(|id| !id.is_empty())
+        })
+    })
+    .as_deref()
+}
+fn is_developer_bundle_id(id: Option<&str>) -> bool {
+    id.is_some_and(|id| id.ends_with(".dev"))
+}
+/// True for local `Found (Developer).app` builds (`CFBundleIdentifier` ends in `.dev`).
+pub fn is_developer_build() -> bool {
+    is_developer_bundle_id(bundle_id())
+}
+/// Source commit and build timestamp stamped into `Info.plist` by `scripts/build.sh --dev`.
+pub fn build_commit() -> Option<&'static str> {
+    static COMMIT: OnceLock<Option<String>> = OnceLock::new();
+    COMMIT
+        .get_or_init(|| {
+            objc2::rc::autoreleasepool(|_| {
+                let value = NSBundle::mainBundle()
+                    .objectForInfoDictionaryKey(&NSString::from_str("FoundBuildCommit"))?;
+                let text = value.downcast_ref::<NSString>()?.to_string();
+                (!text.is_empty()).then_some(text)
+            })
+        })
+        .as_deref()
+}
 pub fn import_settings() -> Settings {
     use objc2::AnyThread;
     use objc2_foundation::NSUserDefaults;
     let mut s = Settings::default();
-    if std::env::var_os("FOUND_DATA").is_some() {
+    if std::env::var_os("FOUND_DATA").is_some() || is_developer_build() {
         return s;
     }
     objc2::rc::autoreleasepool(|_| {
@@ -74,3 +111,15 @@ pub use snap::{end_preview, preview, previewing};
 pub use trackpad::*;
 pub use words::*;
 pub type Cancellation = std::os::unix::net::UnixStream;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn developer_builds_are_identified_by_bundle_suffix() {
+        assert!(is_developer_bundle_id(Some("app.found.dev")));
+        assert!(!is_developer_bundle_id(Some("app.found")));
+        assert!(!is_developer_bundle_id(Some("app.found.developer")));
+        assert!(!is_developer_bundle_id(None));
+    }
+}

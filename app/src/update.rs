@@ -23,6 +23,8 @@ enum State {
     Asking,
     /// There is nothing newer.
     Newest,
+    /// Local developer build: never auto-updates over itself.
+    Developer,
     Found(Release),
     /// How many bytes are here.
     Loading(Release, u64),
@@ -76,10 +78,17 @@ fn aside<T: Send + 'static>(
     std::thread::spawn(move || drop(tx.try_send(objc2::rc::autoreleasepool(|_| work()))));
     rx
 }
+/// Developer builds never install release updates over themselves unless an
+/// explicit local feed (`FOUND_UPDATE_FEED` in debug builds) is configured.
+pub fn is_disabled() -> bool {
+    platform::is_developer_build() && feed::elsewhere().is_none()
+}
 /// Look once a day for as long as Found is open.
 pub fn start(cx: &mut App) {
-    // Neither a test nor an app that is only being built should ask GitHub.
-    let apart = std::env::var_os("FOUND_DATA").is_some() && feed::elsewhere().is_none();
+    // Neither a test, a developer build, nor an app that is only being built
+    // should ask GitHub.
+    let apart = (std::env::var_os("FOUND_DATA").is_some() || platform::is_developer_build())
+        && feed::elsewhere().is_none();
     if apart || feed::bundle().is_err() {
         return;
     }
@@ -121,6 +130,13 @@ fn is_wanted(release: &Release, skipped: &str, macos: &str, asked: bool) -> bool
         && (asked || release.version != skipped)
 }
 fn check(asked: bool, cx: &mut App) {
+    if is_disabled() {
+        let all = cx.global_mut::<Updates>();
+        all.asked = asked;
+        all.card = false;
+        all.state = if asked { State::Developer } else { State::Idle };
+        return;
+    }
     let all = cx.global_mut::<Updates>();
     all.asked |= asked;
     match all.state {
@@ -172,6 +188,9 @@ fn check(asked: bool, cx: &mut App) {
 }
 /// Fetch the release that was found.
 fn fetch(cx: &mut App) {
+    if is_disabled() {
+        return;
+    }
     let app = feed::bundle();
     let all = cx.global_mut::<Updates>();
     let release = match &all.state {
@@ -242,7 +261,7 @@ fn is_busy(cx: &mut App) -> bool {
 }
 /// Put the new app in the place of this one, quit, and open it.
 fn install(cx: &mut App) {
-    if is_busy(cx) {
+    if is_disabled() || is_busy(cx) {
         return;
     }
     let all = cx.global_mut::<Updates>();

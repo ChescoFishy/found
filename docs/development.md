@@ -15,9 +15,9 @@ An earlier Swift/AppKit version over the same engine lives on the archived `swif
 
 ### Bundle identity and user data
 
-- App name: **Found** (`build/Found.app`)
-- Bundle identifier: **`app.found`** (`app/resources/Info.plist`)
-- User settings, projects library, routines, and cleaned-repo backups: `~/Library/Application Support/app.found` (override with `FOUND_DATA`)
+- App name: **Found** (`build/Found.app`) — or **Found (Developer)** (`build/Found (Developer).app`) with `scripts/build.sh --dev`
+- Bundle identifier: **`app.found`** (`app/resources/Info.plist`), or **`app.found.dev`** for `--dev` builds
+- User settings, projects library, routines, and cleaned-repo backups: `~/Library/Application Support/<bundle-id>` (`app.found` for official builds, `app.found.dev` for Developer builds; override with `FOUND_DATA`)
 - Cached GitHub commit avatars: `~/Library/Caches/Found/avatars`
 
 > Releases before `v0.5.0` used `app.found.Found.gpui` and legacy names (`Found gpui` / `Found dev`). Do not reintroduce those names. Existing pre-`0.5.0` installs cannot auto-update to `0.5.0` because of the identifier change; users download `0.5.0` once by hand. `app/src/platform.rs` only reads `app.found.Found` on first launch to migrate basic settings from the old Swift app.
@@ -29,6 +29,9 @@ Needs Xcode (or Command Line Tools) and Rust installed through rustup (`app/rust
 ```sh
 scripts/build.sh --run                               # release build build/Found.app and open it
 scripts/build.sh --debug --run                       # faster dev compile, slower runtime
+scripts/build.sh --dev --run                         # separate Found (Developer).app (app.found.dev)
+scripts/build.sh --dev --install --run               # install /Applications/Found (Developer).app and open it
+scripts/build.sh --dev --debug --install --run       # fast debug compile of Found (Developer).app
 cargo test                                           # test found-core (66 active, 2 ignored)
 cd app && cargo test --locked                        # test the app (430+ tests)
 cd app && cargo test --locked --features snapshots   # include snapshot harness tests
@@ -42,9 +45,9 @@ Cross-volume `found-core` tests are ignored by default and require a second disk
 FOUND_TEST_VOLUME=/Volumes/YourDisk cargo test -- --ignored
 ```
 
-Ad-hoc local signing may cause macOS to re-prompt for folder permissions after a rebuild. Set `FOUND_SIGN_IDENTITY` to a signing certificate to avoid that. Opening the Trash requires Full Disk Access.
+Ad-hoc local signing may cause macOS to re-prompt for folder permissions after a rebuild. Set `FOUND_SIGN_IDENTITY` to a signing certificate to avoid that; `--dev` and `--install` automatically reuse the `Found Signing` keychain when present. Opening the Trash requires Full Disk Access.
 
-To run a dev copy side by side without touching your real settings:
+`scripts/build.sh --dev` builds **Found (Developer).app** (`app.found.dev`, executable `FoundDeveloper`), which runs alongside the official `Found.app`, stores its data in `~/Library/Application Support/app.found.dev`, disables automatic updates, and stamps the git commit and build timestamp into **About**. To run another isolated copy without touching saved settings:
 
 ```sh
 open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" build/Found.app

@@ -788,7 +788,14 @@ pub fn data_dir() -> PathBuf {
     #[cfg(not(test))]
     std::env::var_os("FOUND_DATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home().join("Library/Application Support/app.found"))
+        .unwrap_or_else(|| data_dir_for(home(), platform::bundle_id()))
+}
+#[cfg_attr(test, allow(dead_code))]
+fn data_dir_for(home: PathBuf, bundle_id: Option<&str>) -> PathBuf {
+    let folder = bundle_id
+        .filter(|id| !id.is_empty() && !id.contains('/') && !id.contains('\0'))
+        .unwrap_or("app.found");
+    home.join("Library/Application Support").join(folder)
 }
 // One writer so rapid changes cannot land out of order. Coalesce pending saves.
 pub fn writer<T: Serialize + Send + 'static>(file: &'static str) -> std::sync::mpsc::Sender<T> {
@@ -1597,5 +1604,25 @@ mod tests {
         assert!(!loaded.shortcuts.contains_key("Rename"));
         loaded.reset_shortcuts();
         assert!(loaded.shortcuts.is_empty());
+    }
+    #[::core::prelude::v1::test]
+    fn developer_builds_keep_their_own_data_directory() {
+        let base = PathBuf::from("/Users/test");
+        assert_eq!(
+            data_dir_for(base.clone(), Some("app.found")),
+            PathBuf::from("/Users/test/Library/Application Support/app.found")
+        );
+        assert_eq!(
+            data_dir_for(base.clone(), Some("app.found.dev")),
+            PathBuf::from("/Users/test/Library/Application Support/app.found.dev")
+        );
+        assert_eq!(
+            data_dir_for(base.clone(), None),
+            PathBuf::from("/Users/test/Library/Application Support/app.found")
+        );
+        assert_eq!(
+            data_dir_for(base, Some("../bad")),
+            PathBuf::from("/Users/test/Library/Application Support/app.found")
+        );
     }
 }
