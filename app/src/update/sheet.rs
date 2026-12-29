@@ -71,6 +71,13 @@ impl Browser {
                     trf("Version %@ is the newest one.", &[&VERSION]),
                 )
                 .child(buttons().child(main_button(tr("Close"), "Dismiss", cx))),
+            State::Developer => self
+                .message_box(
+                    icon,
+                    tr("Developer build"),
+                    tr("Developer builds do not install updates automatically."),
+                )
+                .child(buttons().child(main_button(tr("Close"), "Dismiss", cx))),
             State::Found(r) => {
                 let size = platform::bytes(Some(r.size));
                 let detail = trf(
@@ -179,7 +186,7 @@ impl Browser {
         let cmd = match &cx.global::<Updates>().state {
             State::Found(_) => "Install and Relaunch",
             State::Ready(..) if !busy => "Relaunch Now",
-            State::Newest => "Dismiss",
+            State::Newest | State::Developer => "Dismiss",
             State::Failed(_, Some(_)) => "Install and Relaunch",
             State::Failed(_, None) => "Check for Updates…",
             _ => return,

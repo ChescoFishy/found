@@ -612,6 +612,8 @@
 "All Licenses" = "Todas las licencias";
 "Found is built with the work of others: %d libraries, all of them open source." = "Found está hecho con el trabajo de otros: %d bibliotecas, todas de código abierto.";
 "Look for updates every day" = "Buscar actualizaciones cada día";
+"Developer build" = "Compilación de desarrollo";
+"Developer builds do not install updates automatically." = "Las compilaciones de desarrollo no instalan actualizaciones automáticamente.";
 "Version %@" = "Versión %@";
 "Found looks on GitHub. It sends nothing about you or your files." = "Found mira en GitHub. No envía nada sobre ti ni tus archivos.";
 "Looking for updates…" = "Buscando actualizaciones…";
