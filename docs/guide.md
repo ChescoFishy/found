@@ -5,7 +5,7 @@ The [README](../README.md) is the short version of this page.
 ## Finding things
 
 - A command palette (⌥⌘K) for folders, files, themes and every menu command. It opens with the places and commands you are likely to want, and ⌘Return shows a file in its folder
-- Search as you type that ignores accents and word order, marks what it matched and puts the best match first. It also understands `*.rs`, `>10mb`, `today`, `kind:image`, `folder:src`, `git:changed` and `text:orbit`, which looks inside files up to 64 MB and marks what it found in Info
+- Search as you type that ignores accents and word order, marks what it matched and puts the best match first. It also understands `*.rs`, `>10mb`, `today`, `kind:image`, `folder:src`, `git:changed` and `text:orbit`, which looks inside files up to 64 MB and marks what it found in Info. Click **Search Tips** (or press ⌘/) inside Find to browse filter examples without clearing your query
 - Type in a folder to go to a file: every match is underlined, and ⌘A selects them all
 - Go to Folder (⇧⌘G, or click the path) with Tab completion and a few letters of each step, as in `~/p/or/s`. A copied path can be pasted there. ⌘Return opens it in a new tab
 - Each arrow in the path lists the folders next to that one (⌥⌘↑), and holding Back or Forward lists where you were
@@ -143,9 +143,9 @@ You can also adjust the shape of tabs and toolbar groups, path bar visibility (a
 
 ## The first launch
 
-The first time Found opens, a short animated introduction shows four things it does differently from Finder, then sets up the theme, how folders look and Full Disk Access. The theme is Finder-like, Found or Custom, which opens every theme and the colors to mix with it. It can be skipped at any point, and Settings > General > Replay Introduction… plays it again. It never shows by itself to someone who already has settings. If Found quits halfway, as macOS asks after giving Full Disk Access, the introduction goes on from the same page.
+The first time Found opens, a short animated introduction shows four things it does differently from Finder, then sets up the theme, how folders look and Full Disk Access. The theme is Finder-like, Found or Custom, which opens every theme and the colors to mix with it. It can be skipped at any point, and **Settings > About > Replay Introduction…** plays it again. It never shows by itself to someone who already has settings. If Found quits halfway, as macOS asks after giving Full Disk Access, the introduction goes on from the same page.
 
-Its first page asks **Are you a developer?** Click there and it turns into the introduction for developers. That one also shows worktrees under their project and the map of a project's history, has its steps listed at the left, and ends by looking for the projects in your home folder. **Go back** on the same page returns to the other one. Found remembers the answer, and **Settings → General → Introduction for developers** changes it. Every feature is there either way.
+Its first page asks **Are you a developer?** Click there and it turns into the introduction for developers. That one also shows worktrees under their project and the map of a project's history, has its steps listed at the left, and ends by looking for the projects in your home folder. **Go back** on the same page returns to the other one. Found remembers the answer, and **Settings → About → Introduction for developers** changes it. Every feature is there either way.
 
 ## Settings and tabs
 
@@ -153,6 +153,6 @@ Settings are saved in `~/Library/Application Support/app.found`, never in your f
 
 ## Updates
 
-Once a day Found looks for a new release on GitHub and says so in the corner of its windows. Found > Check for Updates… asks right away, and Settings > General turns the daily look off. Installing takes one click: Found downloads the release, checks it, takes its own place on the disk and opens again with the same windows.
+Once a day Found looks for a new release on GitHub and says so in the corner of its windows. Found > Check for Updates… asks right away, and **Settings > About** turns the daily look off. Installing takes one click: Found downloads the release, checks it, takes its own place on the disk and opens again with the same windows.
 
 Found does not open an archive before its signature, size and SHA-256 are right, and only takes an app that is newer than the one that runs.

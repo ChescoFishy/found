@@ -120,4 +120,4 @@ Found is written in Rust and drawn with [gpui](https://www.gpui.rs). With Xcode 
 scripts/build.sh --run
 ```
 
-[Building and releasing Found](docs/development.md) covers the tests, the installer and how releases are made.
+[Contributing to Found](CONTRIBUTING.md) covers setup, conventions, and how to send changes. [Building and releasing Found](docs/development.md) covers the architecture, tests, snapshots, the installer, and how releases are made.

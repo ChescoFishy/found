@@ -4,6 +4,8 @@ Found is the app here in `app/`, compared with the earlier Swift version on the
 `swift` branch. State of 26 December 2026. Three groups: what was tried in the running
 app, what only tests or the code speak for, and what is missing or different.
 
+> **Note:** This checklist records the initial Rust/gpui port baseline on **26 December 2026** (before `v0.3.0`–`v0.5.0` added 24 themes, `text:` content search, archives, table previews, routines, Run/Build, Git projects/map/history, inline editing, Trash permanent delete, sidebar multi-select, and About/licenses). For the current codebase overview and open work, see [docs/development.md](../docs/development.md) and [CONTRIBUTING.md](../CONTRIBUTING.md).
+
 ## Tried in the running app (30)
 
 Through posted keys, clicks and drags. After file work the disk was compared
@@ -86,8 +88,8 @@ not on a trackpad.
 9. Memory is higher: 79 MB after launch, 33 MB of it window buffers, and about
     240 MB in a folder of 1,200 photos at the largest size, where it stays.
     The Swift version was measured at 62 to 80 MB, without such a folder.
-11. Apps that hide `.app` in a name with letters that look alike are shown with
+10. Apps that hide `.app` in a name with letters that look alike are shown with
     the ending. The Swift version does not check this.
-12. Quitting during a job stops it without a question. The Swift version does the same.
-13. Replace, Delete Immediately, undo and redo check that what is there is still
+11. Quitting during a job stops it without a question. The Swift version does the same.
+12. Replace, Delete Immediately, undo and redo check that what is there is still
     what the question or the earlier step was about. The Swift version goes by the path.
