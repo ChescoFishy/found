@@ -2,6 +2,7 @@
 name = "found"
 version = "0.5.0"
 edition = "2024"
+license = "GPL-3.0-only"
 [dependencies]
 core-graphics = "0.24"
 core-foundation = "0.10"
@@ -16,7 +17,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "block2", "bitflags", "objc2-core-foundation", "objc2-uniform-type-identifiers", "NSAccessibility", "NSAccessibilityConstants", "NSAppearance", "NSApplication", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSCursor", "NSBitmapImageRep", "NSCell", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSFontDescriptor",
-    "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "libc", "NSRunningApplication", "NSResponder", "NSSharingService",
+    "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "libc", "NSRunningApplication", "NSResponder", "NSScreen", "NSSharingService",
     "NSView", "NSWindow", "NSWorkspace",
 ] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "CFCGTypes", "CFRunLoop"] }

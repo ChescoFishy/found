@@ -2,7 +2,7 @@
 
 Thanks for helping build Found. This page covers how to get set up, the rules the repository follows, and where things live. For architecture, module maps, snapshots, signing, and releases, see [docs/development.md](docs/development.md). For what Found does from a user's point of view, see [docs/guide.md](docs/guide.md).
 
-> **Licensing note:** The repository is public so anyone can inspect the code and installed apps can update from GitHub Releases, but no `LICENSE` file is published yet. Please check with the maintainer before reusing code outside this repository.
+> **License:** Found's source code is licensed under [GPL-3.0-only](LICENSE). By submitting a pull request, you agree that your contribution is licensed under the same terms. The **Found** name and app icon are reserved for official releases — forks and derivative apps should use distinct branding.
 
 ## Setup
 

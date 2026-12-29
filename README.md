@@ -121,3 +121,11 @@ scripts/build.sh --run
 ```
 
 [Contributing to Found](CONTRIBUTING.md) covers setup, conventions, and how to send changes. [Building and releasing Found](docs/development.md) covers the architecture, tests, snapshots, the installer, and how releases are made.
+
+## License
+
+Found is licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). You are free to study, modify, and redistribute the code under the same license.
+
+The **Found** name and app icon (`assets/icon.svg`, `app/resources/AppIcon.icns`) are not licensed for forks or unofficial distributions — if you publish a modified version, please give it a distinct name and icon and make it clear it is not official.
+
+Third-party notices are included in `app/LICENSE-GPUI` (Apache-2.0), `app/LICENSE-LUCIDE` (ISC), and **Settings > About > View Licenses…**.

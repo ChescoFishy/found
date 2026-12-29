@@ -98,10 +98,11 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 | `settings.rs`, `settings/` | Global & per-folder settings (`settings.json`), `pages.rs` (9 tabs), `form.rs`, `shortcuts.rs`, `about.rs` (updates, intro, licenses) |
 | `theme.rs`, `theme/` | 24 built-in themes (`table.rs`, `sets/{bold,code,quiet}.rs`), `options.rs`, `adjust.rs`, `custom.rs`, `share.rs`, `picker.rs`, `sample.rs`, `shapes.rs`, `folders.rs`, `motion.rs`, `checks.rs` |
 | `intro.rs`, `intro/` | Standard & developer onboarding, animated `turn.rs` transition, commit `rail.rs`, `scenes.rs`, `art.rs`, `look.rs`, `portrait.rs`, `setup.rs`, `seek.rs` |
-| `vanish.rs`, `update.rs`, `update/` | Delete fade/fly animations, auto-updater (`feed.rs`, `sheet.rs`) |
+| `tear.rs` | Tabs dragged out of their window, into a new or another one |
+| `vanish.rs`, `update.rs`, `update/` | Fades of deleted, moved and added files, auto-updater (`feed.rs`, `sheet.rs`) |
 | `locale.rs`, `es.strings` | Localization (`tr`/`trf`); English is the key, Spanish table in `es.strings` |
 | `svg_art.rs`, `app/build.rs`, `platform/vector.rs` | Build-time SVG compilation (`usvg` → `vectors.bin`) replayed via CoreGraphics |
-| `platform.rs`, `platform/` | macOS bridge: native file/app drags, `pictures.rs` (`platform::paint`), `menubar.rs`, `popup.rs`, `preview.rs` (Quick Look), `watch.rs`, `writers.rs`, `kinds.rs`, `tags.rs`, `sound.rs`, `pacing.rs`, `timing.rs`, `trackpad.rs`, `identity.rs`, `services.rs`, `words.rs` |
+| `platform.rs`, `platform/` | macOS bridge: native file/app drags, `pictures.rs` (`platform::paint`), `menubar.rs`, `popup.rs`, `preview.rs` (Quick Look), `watch.rs`, `windows.rs` (places on the screen), `writers.rs`, `kinds.rs`, `tags.rs`, `sound.rs`, `pacing.rs`, `timing.rs`, `trackpad.rs`, `identity.rs`, `services.rs`, `words.rs` |
 | `snap.rs`, `snap/random.rs` | Offscreen snapshot & invariant-fuzz harness behind `--features snapshots` |
 
 ### Key scripts (`scripts/`)
@@ -197,7 +198,6 @@ scripts/release.sh             # creates a draft release, uploads all assets, th
 
 ## Known limitations and open work
 
-- **No license file** in the public repository yet.
 - **No Apple Developer ID notarization** or GitHub Actions CI yet.
 - **Windows port** not started (`core/src/sys/` + `app/src/platform/`).
 - **Archives:** dragging directly from an archive to another app and password-protected archives are not supported yet.
