@@ -67,6 +67,8 @@ fn text_can_be_read_in_every_state() {
             let window = over(t.window, if t.dark { rgb(0xFFFFFF) } else { rgb(0) });
             let (list, side) = (over(t.list, window), over(t.sidebar, window));
             for (what, ink, on) in [
+                ("a Git arrow", t.git_arrow, list),
+                ("a Git arrow under the pointer", t.git_arrow, over(t.hover, list)),
                 ("a match", t.accent_text, list),
                 (
                     "a match under the pointer",

@@ -158,6 +158,8 @@ pub enum ScanMode {
     Search,
     /// Names, types, device/inode, link counts and sizes (for folder sizing).
     Size,
+    /// Folder sizing with modification times for checkout summaries.
+    Checkout,
 }
 
 /// One entry yielded by [`read_dir_bulk`]. `is_dir` reflects the entry itself
@@ -360,7 +362,7 @@ pub fn read_dir_bulk_batched(
             let buf_size = size_of::<[u64; WALK_BUF_U64S]>();
             scan_bulk_loop::<false>(dir, fd, &mut attr_list, buf_ptr, buf_size, on_item)
         }
-        ScanMode::Size => {
+        ScanMode::Size | ScanMode::Checkout => {
             let mut attr_list = AttrList {
                 bitmapcount: ATTR_BIT_MAP_COUNT,
                 reserved: 0,
@@ -370,7 +372,8 @@ pub fn read_dir_bulk_batched(
                     | ATTR_CMN_DEVID
                     | ATTR_CMN_OBJTYPE
                     | ATTR_CMN_FLAGS
-                    | ATTR_CMN_FILEID,
+                    | ATTR_CMN_FILEID
+                    | if mode == ScanMode::Checkout { ATTR_CMN_MODTIME } else { 0 },
                 volattr: 0,
                 dirattr: ATTR_DIR_MOUNTSTATUS,
                 fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_DATALENGTH,
@@ -490,7 +493,7 @@ fn scan_bulk_loop<const IS_SIZE: bool>(
             }
 
             let mut modified = 0i64;
-            if !IS_SIZE && returned.commonattr & ATTR_CMN_MODTIME != 0 {
+            if returned.commonattr & ATTR_CMN_MODTIME != 0 {
                 modified = timespec_to_millis(read_field!(Timespec));
             }
 

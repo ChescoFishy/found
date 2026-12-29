@@ -505,10 +505,7 @@ impl Browser {
             .find
             .changed
             .then(|| self.projects.index.changed().among());
-        let order = p.project_list.sort.map(|by| projects::order::Order {
-            by,
-            items: p.counts_items().then_some(hidden),
-        });
+        let order = p.project_list.sort;
         // Projects are all at hand, and one that is opened should be so at once.
         let pause = if projects.is_some() { 0 } else { 45 };
         let delay = cx.background_executor().timer(Duration::from_millis(pause));
@@ -601,26 +598,21 @@ impl Browser {
         }));
         cx.notify();
     }
-    /// Add up what is in the projects, as in a folder with sizes.
+    /// Finish dates and sizes for the checkouts in this view.
     fn measure_projects(&mut self, ticket: u64, cx: &mut Cx) {
         let projects = self.projects.index.clone();
         let Some(p) = self.panes.iter_mut().find(|p| p.ticket == ticket) else {
             return;
         };
-        let dirs = match p.sizes {
-            settings::FolderSizes::Off => vec![],
-            _ => projects.unmeasured(&p.rows),
-        };
-        if dirs.is_empty() {
+        let dirs = projects.unmeasured(&p.rows);
+        // Another pane can finish measuring between building the rows and showing them.
+        if dirs.is_empty() && p.rows.iter().all(|row| row.size.is_some() && !row.size_estimated) {
             return;
         }
-        let quick = p.sizes == settings::FolderSizes::Estimated;
+        let local_only = p.sizes != settings::FolderSizes::Exact;
         p.size_task = Some(cx.spawn(async move |this, cx| {
-            let job = if quick {
-                found_core::size::start_estimated(dirs)
-            } else {
-                found_core::size::start(dirs)
-            };
+            let index = projects.clone();
+            let job = found_core::job::Job::start(move |job| index.measure(&dirs, local_only, job));
             let (notifier, news) = operations::notifier();
             job.set_notifier(notifier);
             let mut any = false;
@@ -630,21 +622,23 @@ impl Browser {
                     let i = app.panes.iter().position(|p| p.ticket == ticket)?;
                     let p = &mut app.panes[i];
                     let rows = projects.measured(&p.rows);
-                    let same = |(a, b): (&Entry, &Entry)| a.size == b.size;
+                    let same = |(a, b): (&Entry, &Entry)| {
+                        a.size == b.size && a.size_estimated == b.size_estimated && a.modified == b.modified
+                    };
                     if !rows.iter().zip(p.rows.iter()).all(same) {
                         any = true;
                         let index = load::index(&rows);
                         p.show(Arc::new(rows), &index, cx);
                         cx.notify()
                     }
-                    Some((i, p.project_list.sort.is_some_and(|(field, _)| field == 3)))
+                    Some((i, p.project_list.sort.is_some_and(|(field, _)| matches!(field, 1 | 3))))
                 });
-                let Ok(Some((i, by_size))) = current else {
+                let Ok(Some((i, resort))) = current else {
                     return;
                 };
                 if done {
                     // Once more in their order, now that all are known.
-                    if any && by_size {
+                    if any && resort {
                         this.update(cx, |app, cx| app.refresh_search(i, cx)).ok();
                     }
                     return;
@@ -935,9 +929,7 @@ impl Browser {
     ) -> Option<StyledText> {
         let words = &self.panes[i].find.words;
         let text = if self.panes[i].find.projects {
-            self.projects
-                .index
-                .project_title(&e.path, nested, self.panes[i].room() < 340.)?
+            self.projects.index.project_title(&e.path, nested)?
         } else if words.is_empty() {
             return None;
         } else {

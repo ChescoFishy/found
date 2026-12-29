@@ -8,12 +8,15 @@ impl Browser {
         let accent = t.accent;
         let table = t.theme.chrome.table;
         let titles = std::iter::once((0, 0.)).chain(p.fields.iter().copied());
+        let mut last = None;
         let cells: Vec<_> = titles
             .map(|(field, width)| {
+                let before = last.replace(field);
                 let sorted = p.sorted_by().is_some_and(|(by, _)| by == field);
                 let up = p.sorted_by().is_some_and(|(_, up)| up);
                 let ends = !table && (field == 3 || field == 6);
                 let title = tr(settings::title(field));
+                let compact = field == CHANGES && width < 45.;
                 let at = p.list_columns().iter().position(|c| c.field == field);
                 row()
                     .id(("header", field))
@@ -41,12 +44,18 @@ impl Browser {
                     .when(!table && !sorted, |d| d.text_color(t.soft))
                     // Before a title that ends its column, to leave it there.
                     .when(ends, |d| d.flex_row_reverse())
-                    .child(
-                        div()
-                            .when(table && (field == 0 || !ends), |d| d.flex_1())
-                            .min_w_0()
-                            .truncate()
-                            .child(theme::heading(title, t.theme.family)),
+                    .when_else(
+                        compact,
+                        |d| d.tooltip(tip(title.clone())).when(!sorted, |d| {
+                            d.child(symbol(projects::UNCOMMITTED, 10., t.soft))
+                        }),
+                        |d| d.child(
+                            div()
+                                .when(table && (field == 0 || !ends), |d| d.flex_1())
+                                .min_w_0()
+                                .truncate()
+                                .child(theme::heading(title.clone(), t.theme.family)),
+                        ),
                     )
                     .when(sorted, |d| {
                         d.child(symbol(
@@ -70,40 +79,8 @@ impl Browser {
                                 app.activate(i, cx);
                                 app.change_columns(cx, |all| settings::move_column(all, from.0, at))
                             }))
-                            .child(
-                                div()
-                                    .id("edge")
-                                    .absolute()
-                                    .left(px(if table { -6. } else { -9. }))
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(px(9.))
-                                    .cursor_ew_resize()
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left(px(if table { 6. } else { 3. }))
-                                            .top(px(if table { 6. } else { 7. }))
-                                            .bottom(px(if table { 5. } else { 7. }))
-                                            .w(px(1.))
-                                            .bg(t.divider),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |app, e: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            app.activate(i, cx);
-                                            app.grab = Some(Grab::Column(
-                                                i,
-                                                app.panes[i].find.projects,
-                                                at,
-                                                f32::from(e.position.x),
-                                                app.panes[i].width_of(at),
-                                            ))
-                                        }),
-                                    ),
-                            )
                     })
+                    .children(before.map(|before| self.edge(i, before, cx)))
             })
             .collect();
         let titles = row()
@@ -115,16 +92,11 @@ impl Browser {
             .pr(px(14.))
             .when(table, |d| d.pt(px(1.)).pl(px(49.)).pr(px(11.)))
             .children(cells)
-            .when(table, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .right(px(10.))
-                        .w(px(1.))
-                        .h(px(16.))
-                        .bg(t.divider),
-                )
-            });
+            // The last column ends somewhere too, with nothing or a gap after it.
+            .children(last.filter(|field| *field != 0).map(|field| {
+                div().relative().h_full().flex_shrink_0().child(self.edge(i, field, cx))
+            }))
+            .child(div().w(px(p.spare)).flex_shrink_0());
         row()
             .id("headers")
             .h(px(30.))
@@ -166,6 +138,39 @@ impl Browser {
                         m.rule().command(app, settings::PROJECT_ORDER);
                     }
                     m.open(w, cx)
+                }),
+            )
+    }
+    /// The line where the column of `field` ends. It takes that column along
+    /// and no other: those after it move over as wide as they are.
+    fn edge(&self, i: usize, field: usize, cx: &mut Cx) -> impl IntoElement {
+        let t = look();
+        let table = t.theme.chrome.table;
+        div()
+            .id(("edge", field))
+            .absolute()
+            .left(px(if table { -6. } else { -9. }))
+            .top_0()
+            .bottom_0()
+            .w(px(9.))
+            .cursor_ew_resize()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(if table { 6. } else { 3. }))
+                    .top(px(if table { 6. } else { 7. }))
+                    .bottom(px(if table { 5. } else { 7. }))
+                    .w(px(1.))
+                    .bg(t.divider),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    app.activate(i, cx);
+                    let p = &app.panes[i];
+                    let (from, width) = (f32::from(e.position.x), p.width_of(field));
+                    app.grab = Some(Grab::Column(i, p.find.projects, field, from, width))
                 }),
             )
     }

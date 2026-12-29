@@ -781,8 +781,10 @@ impl Browser {
             std::iter::once(own).chain(rest).collect()
         };
         let usual = ProjectList::beside(&Options::default().columns);
-        let reset_columns = (list.columns != usual.columns).then(|| {
+        let changed = list.columns != usual.columns || list.names != usual.names;
+        let reset_columns = changed.then(|| {
             reset_button("reset-columns", tr("Reset to default"), cx, move |app, _, cx| {
+                app.settings.project_list.names = usual.names;
                 app.change_columns(cx, |all| {
                     if all.len() == usual.columns.len() {
                         all.copy_from_slice(&usual.columns)

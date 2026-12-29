@@ -706,7 +706,6 @@ mod tests {
             branches: vec![],
             remote: None,
             language: "",
-            last: None,
             inspected: Instant::now(),
         };
         let mut index = Index {

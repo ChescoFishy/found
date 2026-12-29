@@ -417,6 +417,16 @@ impl Browser {
         self.tabs.open.push(Tab::new(path));
         self.load_tab(self.tabs.open.len() - 1, cx)
     }
+    /// One for each, with the first of them in front.
+    pub fn new_tabs(&mut self, paths: Vec<PathBuf>, cx: &mut Cx) {
+        if paths.is_empty() {
+            return;
+        }
+        self.snapshot();
+        let first = self.tabs.open.len();
+        self.tabs.open.extend(paths.into_iter().map(Tab::new));
+        self.load_tab(first, cx)
+    }
     /// A tab that waits beside this one.
     pub fn new_tab_behind(&mut self, path: PathBuf, cx: &mut Cx) {
         self.tabs.open.insert(self.tabs.index + 1, Tab::new(path));

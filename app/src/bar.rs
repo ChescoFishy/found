@@ -1400,24 +1400,8 @@ pub fn text_width(text: &str, size: f32, weight: FontWeight, t: &Look, w: &Windo
     }) {
         return width;
     }
-    let run = TextRun {
-        len: text.len(),
-        font: Font {
-            weight,
-            ..font(t.theme.details)
-        },
-        color: t.ink.into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let shaped = SharedString::from(text.replace('\n', " "));
-    let width = f32::from(
-        w.text_system()
-            .shape_line(shaped, px(size), &[run], None)
-            .width,
-    )
-    .ceil();
+    let face = Font { weight, ..font(t.theme.details) };
+    let width = measure_text(text, size, face, t.ink, w);
     WIDTHS.with_borrow_mut(|all| {
         if all.len() >= 1024 {
             all.clear();
@@ -1427,6 +1411,19 @@ pub fn text_width(text: &str, size: f32, weight: FontWeight, t: &Look, w: &Windo
             .push((key.0, key.1, key.2, width));
     });
     width
+}
+
+pub fn measure_text(text: &str, size: f32, face: Font, ink: Rgba, w: &Window) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: face,
+        color: ink.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = SharedString::from(text.replace('\n', " "));
+    f32::from(w.text_system().shape_line(shaped, px(size), &[run], None).width).ceil()
 }
 
 #[cfg(test)]

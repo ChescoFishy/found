@@ -224,6 +224,14 @@ pub enum Part {
     /// One of the places, the first one included.
     Place,
 }
+impl Part {
+    pub fn kind(self) -> String {
+        match self {
+            Self::Alone | Self::Title => tr("Project"),
+            Self::Place => tr("Worktree"),
+        }
+    }
+}
 pub struct ProjectRow {
     /// The folder that stands for the project.
     pub main: PathBuf,
@@ -251,22 +259,30 @@ pub fn is_first_place(rows: &[Entry], j: usize) -> bool {
 }
 /// Of several checkouts together. Those that are in another one count once,
 /// and as long as some are not known it is at least this much.
-fn size_of(places: &[&Tree]) -> (Option<u64>, bool) {
+fn summarize(row: &mut Entry, places: &[&Tree]) {
     let inside = |t: &Tree| {
         let mut others = places.iter().filter(|o| o.root != t.root);
         others.any(|o| t.root.starts_with(&o.root))
     };
     let (mut size, mut estimated) = (None, false);
-    for tree in places.iter().filter(|t| !inside(t)) {
-        match found_core::size::cached_info(&tree.root) {
+    for tree in places {
+        let measured = tree.measurement.get();
+        if let Some(m) = measured {
+            row.modified = row.modified.max(m.modified);
+        }
+        if inside(tree) {
+            continue;
+        }
+        match measured {
             Some(m) => {
                 size = Some(size.unwrap_or(0) + m.bytes);
-                estimated |= m.estimated
+                estimated |= m.estimated;
             }
             None => estimated = true,
         }
     }
-    (size, estimated && size.is_some())
+    row.size = size;
+    row.size_estimated = estimated && size.is_some();
 }
 /// What is to be done in some checkouts together.
 #[derive(Default)]
@@ -283,8 +299,19 @@ pub(super) enum Mark {
     Push(usize),
     Pull(usize),
     Files(usize),
-    /// Added and removed.
-    Lines(usize, usize),
+    Added(usize),
+    Removed(usize),
+}
+impl Mark {
+    fn parts(self) -> (&'static str, usize) {
+        match self {
+            Self::Push(n) => ("↑", n),
+            Self::Pull(n) => ("↓", n),
+            Self::Files(n) => (UNCOMMITTED, n),
+            Self::Added(n) => ("+", n),
+            Self::Removed(n) => ("−", n),
+        }
+    }
 }
 impl Sum {
     fn of<'a>(trees: impl Iterator<Item = &'a Tree>) -> Self {
@@ -299,20 +326,125 @@ impl Sum {
     fn is_empty(&self) -> bool {
         self.files + self.ahead + self.behind == 0
     }
-    /// What there is to say, always in this order. Lines need a wide column.
-    pub fn marks(&self, width: f32) -> Vec<Mark> {
-        let lines = if width >= 150. { self.added + self.removed } else { 0 };
+    fn for_row(repo: &Repo, tree: &Tree, together: bool) -> Self {
+        if together {
+            Self::of(repo.checkouts())
+        } else {
+            Self::of(std::iter::once(tree))
+        }
+    }
+    pub fn marks(&self) -> impl Iterator<Item = Mark> {
         [
-            (self.ahead, Mark::Push(self.ahead)),
-            (self.behind, Mark::Pull(self.behind)),
-            (self.files, Mark::Files(self.files)),
-            (lines, Mark::Lines(self.added, self.removed)),
+            Mark::Push(self.ahead),
+            Mark::Pull(self.behind),
+            Mark::Files(self.files),
+            Mark::Added(self.added),
+            Mark::Removed(self.removed),
         ]
         .into_iter()
-        .filter_map(|(n, mark)| (n > 0).then_some(mark))
-        .collect()
+        .filter(|mark| mark.parts().1 > 0)
     }
 }
+
+const FILE_GAP: f32 = 3.;
+/// The widths needed to keep the first one, two, ... numbers next to all signs.
+#[derive(Default)]
+struct ChangeRow {
+    signs: f32,
+    thresholds: smallvec::SmallVec<[f32; 5]>,
+}
+impl ChangeRow {
+    fn measure(sum: &Sum, mut wide: impl FnMut(&str) -> f32) -> Self {
+        let mut row = Self::default();
+        let mut numbers = 0.;
+        for mark in sum.marks() {
+            let (sign, n) = mark.parts();
+            if !row.thresholds.is_empty() {
+                row.signs += PARTS;
+            }
+            row.signs += wide(sign);
+            if sign == UNCOMMITTED {
+                numbers += FILE_GAP;
+            }
+            numbers += wide(&brief(n));
+            row.thresholds.push(numbers);
+        }
+        row
+    }
+}
+
+/// Measure once per listing, not on each frame of a column drag.
+#[derive(Default)]
+pub struct ChangeLayout {
+    stamp: Option<(u64, u64, usize, f32)>,
+    pub minimum: f32,
+    rows: Vec<ChangeRow>,
+}
+impl ChangeLayout {
+    pub fn numbers(&self, j: usize, room: f32) -> usize {
+        self.rows.get(j).map_or(0, |row| {
+            row.thresholds.partition_point(|&n| row.signs + n <= room)
+        })
+    }
+}
+impl Pane {
+    pub fn measure_changes(&mut self, index: &Index, zoom: f32, w: &Window) {
+        let t = look();
+        let size = theme::detail_size(zoom);
+        let stamp = (self.revision, index.version, t.id, size);
+        if self.changes.stamp == Some(stamp) {
+            return;
+        }
+        let face = Font { features: files::even_digits(), ..font(t.theme.details) };
+        let mut widths = HashMap::new();
+        let mut wide = |text: &str| {
+            if let Some(&width) = widths.get(text) {
+                return width;
+            }
+            let width = if text == UNCOMMITTED {
+                platform::symbol(text, size - 1., t.soft).map_or(size, |p| p.width).ceil()
+            } else {
+                bar::measure_text(text, size, face.clone(), t.ink, w)
+            };
+            widths.insert(text.to_owned(), width);
+            width
+        };
+        let mut minimum = wide("–");
+        self.changes.rows.clear();
+        for (j, entry) in self.rows.iter().enumerate() {
+            let row = index.at(&entry.path).map_or_else(ChangeRow::default, |(repo, tree)| {
+                // An expanded title and its first checkout share a path.
+                let together = !is_first_place(&self.rows, j)
+                    && repo.checkouts().next().is_some_and(|main| main.root == tree.root);
+                ChangeRow::measure(&Sum::for_row(repo, tree, together), &mut wide)
+            });
+            minimum = minimum.max(row.signs);
+            self.changes.rows.push(row);
+        }
+        self.changes.minimum = minimum;
+        self.changes.stamp = Some(stamp);
+    }
+}
+#[::core::prelude::v1::test]
+fn changes_keep_every_sign_and_drop_numbers_from_the_right() {
+    let sum = Sum { ahead: 1, behind: 2, files: 6, added: 49, removed: 2 };
+    let wide = |s: &str| if s == UNCOMMITTED { 12. } else { 8. * s.chars().count() as f32 };
+    let row = ChangeRow::measure(&sum, wide);
+    let bare = 4. * 8. + 12. + 4. * PARTS;
+    assert_eq!(row.signs, bare);
+    let layout = ChangeLayout { rows: vec![row], ..Default::default() };
+    assert_eq!(layout.numbers(0, bare), 0);
+    // Two arrows, the file count with its gap, two digits for +49, one for −2.
+    for (i, extra) in [8., 16., 27., 43., 51.].into_iter().enumerate() {
+        assert_eq!(layout.numbers(0, bare + extra - 1.), i);
+        assert_eq!(layout.numbers(0, bare + extra), i + 1);
+    }
+    let file = Sum { files: 1, ..Default::default() };
+    assert_eq!(ChangeRow::measure(&file, wide).signs, 12.);
+    let arrow = Sum { ahead: 1, ..Default::default() };
+    assert_eq!(ChangeRow::measure(&arrow, wide).signs, 8.);
+}
+
 /// A line for each checkout with what there is to do in it.
 fn state_of_all(repo: &Repo) -> Vec<String> {
     let line = |tree: &Tree| {
@@ -331,7 +463,7 @@ pub const PROJECTS: &str = "folder-code";
 pub const WORKTREES: &str = "folder-git-2";
 pub const BRANCH: &str = "git-branch";
 /// Files with changes that are not committed.
-pub(super) const UNCOMMITTED: &str = "file-pen";
+pub const UNCOMMITTED: &str = "file-pen";
 
 /// A number over the list, for all projects together.
 pub(super) struct Count {
@@ -358,7 +490,7 @@ impl Index {
     pub(super) fn counts(&self) -> Vec<Count> {
         let (mut worktrees, mut branches) = (0, 0);
         for repo in self.listed() {
-            branches += repo.branches.len();
+            branches += repo.active_branches();
             worktrees += repo.checkouts().count().saturating_sub(1);
         }
         let sum = Sum::of(self.listed().flat_map(|repo| repo.checkouts()));
@@ -384,7 +516,7 @@ impl Index {
         &self,
         query: &str,
         open: &HashSet<PathBuf>,
-        order: Option<order::Order>,
+        order: Option<(usize, bool)>,
         stop: &archive::Stop,
     ) -> Vec<Entry> {
         let query = query.to_lowercase();
@@ -400,7 +532,11 @@ impl Index {
             let fits = |tree: &Tree, sum: Sum| {
                 matches_filter_words(&self.prefs, repo, tree, &sum, &words)
             };
-            let read = |tree: &Tree| Entry::read(tree.root.clone());
+            let read = |tree: &Tree| {
+                let mut row = Entry::read(tree.root.clone())?;
+                summarize(&mut row, &[tree]);
+                Some(row)
+            };
             // The row of a project tells about all of its places.
             if fits(main, Sum::of(repo.checkouts())) {
                 let Some(mut row) = read(main) else { continue };
@@ -410,7 +546,7 @@ impl Index {
                         let all = places.iter().filter_map(|t| read(t)).collect();
                         inside.insert(main.root.clone(), all);
                     }
-                    (row.size, row.size_estimated) = size_of(&places)
+                    summarize(&mut row, &places)
                 }
                 rows.push(row)
             } else {
@@ -462,22 +598,38 @@ impl Index {
     }
     /// The places of these projects that were not measured yet.
     pub fn unmeasured(&self, rows: &[Entry]) -> Vec<PathBuf> {
-        let known = |root: &Path| found_core::size::cached_info(root).is_some();
         let mut all: Vec<_> = rows
             .iter()
             .filter_map(|e| Some((e, self.at(&e.path)?)))
             .flat_map(|(e, (repo, tree))| {
                 let main = repo.checkouts().next().is_some_and(|m| m.root == tree.root);
                 let own = move |t: &&Tree| main || t.root == e.path;
-                repo.checkouts().filter(own).map(|t| t.root.clone())
+                repo.checkouts()
+                    .filter(own)
+                    .filter(|t| t.measurement.get().is_none())
+                    .map(|t| t.root.clone())
             })
-            .filter(|root| !known(root))
             .collect();
         all.sort();
         all.dedup();
         all
     }
-    /// The same rows with the sizes that are known by now.
+    /// Collect sizes and dates off the UI thread, even for collapsed projects.
+    pub fn measure(&self, dirs: &[PathBuf], local_only: bool, job: &found_core::job::State) {
+        for path in dirs {
+            if job.is_cancelled() {
+                break;
+            }
+            if let Some((_, tree)) = self.at(path)
+                && tree.measurement.get().is_none()
+                && let Some(m) = found_core::size::measure_checkout(path, job, local_only)
+            {
+                let _ = tree.measurement.set(m);
+                job.notify_throttled(Duration::from_millis(150));
+            }
+        }
+    }
+    /// The same rows with the sizes and dates that are known by now.
     pub fn measured(&self, rows: &[Entry]) -> Vec<Entry> {
         let mut rows = rows.to_vec();
         for j in 0..rows.len() {
@@ -490,12 +642,12 @@ impl Index {
                 true => repo.checkouts().collect(),
                 false => vec![tree],
             };
-            (rows[j].size, rows[j].size_estimated) = size_of(&places)
+            summarize(&mut rows[j], &places)
         }
         rows
     }
     /// The project alone, a worktree under its project, or one by itself.
-    pub fn project_title(&self, path: &Path, nested: bool, include_branch: bool) -> Option<String> {
+    pub fn project_title(&self, path: &Path, nested: bool) -> Option<String> {
         let (repo, tree) = self.at(path)?;
         let mut title = self.prefs.title(repo);
         let main = repo.checkouts().next().is_some_and(|m| m.root == tree.root);
@@ -504,22 +656,12 @@ impl Index {
         } else if !main {
             title = format!("{title}  /  {}", worktree_name(repo, &tree.root))
         }
-        let together = main && !nested && repo.checkouts().count() > 1;
-        Some(if include_branch && !together {
-            format!("{title}  /  {}", tree.branch)
-        } else {
-            title
-        })
+        Some(title)
     }
-    pub fn project_detail(&self, path: &Path) -> Option<String> {
+    pub fn project_group(&self, path: &Path) -> Option<String> {
         let (repo, _) = self.at(path)?;
-        Some(
-            [self.prefs.group(repo), repo.language, &activity(repo.last)]
-                .into_iter()
-                .filter(|v| !v.is_empty())
-                .collect::<Vec<_>>()
-                .join("   ·   "),
-        )
+        let group = self.prefs.group(repo);
+        (!group.is_empty()).then(|| group.to_owned())
     }
 }
 /// From here on the buttons over the list have their words.
@@ -583,7 +725,7 @@ impl Browser {
             let worded = self.counts_in_words(i, w);
             let counts = index.counts().into_iter().enumerate().map(|(n, count)| {
                 let sign = match count.sign {
-                    "↑" | "↓" => div().text_color(t.accent_text).child(count.sign),
+                    "↑" | "↓" => div().child(count.sign),
                     icon => symbol(icon, 11., t.soft),
                 };
                 let words = SharedString::from(count.words);
@@ -748,37 +890,21 @@ impl Browser {
                 ),
         )
     }
-    /// The branch of a checkout and, for a project, how many there are.
-    pub fn branch_cell(&self, path: &Path, part: Part, ends: bool, ink: Rgba) -> AnyElement {
+    /// Only expandable project titles summarize branches. Every checkout shows its name.
+    pub fn branch_cell(&self, path: &Path, part: Part, ink: Rgba) -> AnyElement {
         let Some((repo, tree)) = self.projects.index.at(path) else {
             return div().into_any_element();
         };
-        let branch = match part {
-            Part::Title => String::new(),
-            _ => tree.branch.clone(),
-        };
-        let n = repo.branches.len();
+        if part != Part::Title {
+            return div().truncate().child(tree.branch.clone()).into_any_element();
+        }
+        let n = repo.active_branches();
         row()
-            .gap(px(6.))
-            .when(!ends, |d| d.pr(px(10.)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(branch),
-            )
-            .when(part != Part::Place && n > 0, |d| {
-                d.child(
-                    row()
-                        .id("branches")
-                        .flex_shrink_0()
-                        .gap(px(3.))
-                        .child(symbol(BRANCH, 10., ink))
-                        .child(n.to_string())
-                        .tooltip(tip(counted(n, "1 branch", "%d branches"))),
-                )
-            })
+            .id("branches")
+            .gap(px(3.))
+            .child(symbol(BRANCH, 10., ink))
+            .child(n.to_string())
+            .tooltip(tip(counted(n, "1 branch", "%d branches")))
             .into_any_element()
     }
     /// Files that are not committed, the lines in them, and commits that are
@@ -787,17 +913,17 @@ impl Browser {
         &self,
         path: &Path,
         part: Part,
-        width: f32,
-        ends: bool,
         chosen: Option<Rgba>,
+        numbers: usize,
     ) -> AnyElement {
         let t = look();
         let Some((repo, tree)) = self.projects.index.at(path) else {
             return div().into_any_element();
         };
-        let (sum, lines) = match part {
-            Part::Title => (Sum::of(repo.checkouts()), state_of_all(repo)),
-            _ => (Sum::of([tree].into_iter()), told(tree)),
+        let sum = Sum::for_row(repo, tree, part == Part::Title);
+        let lines = match part {
+            Part::Title => state_of_all(repo),
+            _ => told(tree),
         };
         if sum.is_empty() {
             // As the size of nothing, so that what did change stands out.
@@ -817,30 +943,25 @@ impl Browser {
                 .text_color(chosen.unwrap_or(color))
                 .child(text)
         };
-        let marks = sum.marks(width).into_iter().map(|mark| {
-            let group = row().flex_shrink_0().h(px(line));
-            match mark {
-                Mark::Push(n) => group.child(part(format!("↑{}", brief(n)), t.ink)),
-                Mark::Pull(n) => group.child(part(format!("↓{}", brief(n)), t.ink)),
-                Mark::Files(n) => group
-                    .gap(px(3.))
-                    .child(symbol(UNCOMMITTED, size - 1., chosen.unwrap_or(t.soft)))
-                    .child(part(brief(n), t.ink)),
-                Mark::Lines(added, removed) => group
-                    .gap(px(PARTS))
-                    .when(added > 0, |d| d.child(part(format!("+{}", brief(added)), t.added)))
-                    .when(removed > 0, |d| d.child(part(format!("−{}", brief(removed)), t.danger))),
-            }
+        let marks = sum.marks().enumerate().map(|(i, mark)| {
+            let (sign, n) = mark.parts();
+            let (icon, ink) = match mark {
+                Mark::Push(_) | Mark::Pull(_) => (part(sign.into(), t.git_arrow), t.ink),
+                Mark::Files(_) => (symbol(sign, size - 1., chosen.unwrap_or(t.soft)), t.ink),
+                Mark::Added(_) => (part(sign.into(), t.added), t.added),
+                Mark::Removed(_) => (part(sign.into(), t.danger), t.danger),
+            };
+            row()
+                .flex_shrink_0()
+                .when(sign == UNCOMMITTED, |d| d.gap(px(FILE_GAP)))
+                .child(icon)
+                .when(i < numbers, |d| d.child(part(brief(n), ink)))
         });
         row()
             .id("changes")
             .w_full()
-            // The last ones are left out where not all of them fit whole.
             .h(px(line))
-            .flex_wrap()
-            .overflow_hidden()
-            .when(ends, |d| d.justify_end())
-            .gap_x(px(PARTS))
+            .gap(px(PARTS))
             .role(Role::Label)
             .aria_label(lines.join(", "))
             .children(marks)
@@ -996,6 +1117,8 @@ impl Browser {
                 .find(|t| t.available())
                 .unwrap_or(&r.trees[0]);
             let active = !expanded && current.is_some_and(|(repo, _)| repo.id == r.id);
+            let side = customize::Side::Project(r.id.clone());
+            let active = self.is_lit(&side, active);
             let title = index.prefs.title(r);
             let id = r.id.clone();
             let icon = if index.is_pinned(&id) {
@@ -1031,13 +1154,15 @@ impl Browser {
                 .project_cell(("project", n), icon, title.clone(), h, active)
                 .aria_expanded(expanded)
                 .child(arrow);
-            let line = self.project_link(line, tree, cx);
+            let line = self.project_link(line, tree, side, cx);
             let line = self.project_drop(line, Some(r.id.clone()), title, cx);
             rows.push((h, line.into_any_element()));
             if unfolded > 0. {
                 let mut lines = Vec::with_capacity(r.trees.len());
                 for tree in &r.trees {
+                    let side = customize::Side::Tree(tree.root.clone());
                     let chosen = current.is_some_and(|(_, t)| t.root == tree.root);
+                    let chosen = self.is_lit(&side, chosen);
                     let line = self
                         .project_cell(
                             SharedString::from(format!("tree-{}", tree.root.display())),
@@ -1060,7 +1185,7 @@ impl Browser {
                                     .child(tree.summary.clone()),
                             )
                         });
-                    lines.push((h, self.project_link(line, tree, cx).into_any_element()));
+                    lines.push((h, self.project_link(line, tree, side, cx).into_any_element()));
                 }
                 let height = h * lines.len() as f32 * unfolded;
                 let lines = theme::drawer(trees, unfolded, lines);
@@ -1090,28 +1215,86 @@ impl Browser {
         theme::drawer("projects-list", open, rows)
     }
 
-    fn project_link(&self, line: Stateful<Div>, tree: &Tree, cx: &mut Cx) -> Stateful<Div> {
+    /// The rows of the projects in the sidebar, for choosing several.
+    pub(crate) fn project_rows(&self) -> Vec<customize::Side> {
+        let mut rows = vec![];
+        for r in self.projects.index.listed() {
+            rows.push(customize::Side::Project(r.id.clone()));
+            if self.projects.expanded.contains(&r.id) {
+                rows.extend(r.trees.iter().map(|t| customize::Side::Tree(t.root.clone())))
+            }
+        }
+        rows
+    }
+    /// The one of those rows that the folder on show belongs to.
+    pub(crate) fn current_project(&self) -> Option<customize::Side> {
+        let pane = self.pane();
+        if pane.find.projects {
+            return None;
+        }
+        let (r, t) = self.projects.index.at(pane.path())?;
+        Some(if self.projects.expanded.contains(&r.id) {
+            customize::Side::Tree(t.root.clone())
+        } else {
+            customize::Side::Project(r.id.clone())
+        })
+    }
+    /// The checkout a click on a project leads to.
+    pub(crate) fn project_root(&self, id: &Path) -> Option<PathBuf> {
+        let r = self.projects.index.listed().find(|r| r.id == id)?;
+        r.trees.iter().find(|t| t.available()).map(|t| t.root.clone())
+    }
+    pub(crate) fn project_editor(&self, roots: Vec<PathBuf>) {
+        platform::open_with(self.projects.index.prefs.editor.clone().into(), roots)
+    }
+    /// What can be done to several projects at once.
+    pub(crate) fn marked_projects(&self, m: &mut Choices, ids: Vec<PathBuf>) {
+        let pinned = ids.iter().all(|id| self.projects.index.is_pinned(id));
+        let pins = ids.clone();
+        let title = tr(if pinned { "Unpin Projects" } else { "Pin Projects" });
+        m.add(title, move |a, _, cx| {
+            // The last one pinned is the first of them.
+            a.configure(cx, |p| pins.into_iter().rev().for_each(|id| p.pin(id, !pinned)))
+        });
+        m.add(tr("Hide Projects"), move |a, _, cx| {
+            a.configure(cx, |p| p.excluded.extend(ids))
+        });
+    }
+
+    fn project_link(
+        &self,
+        line: Stateful<Div>,
+        tree: &Tree,
+        side: customize::Side,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let root = tree.root.clone();
+        let several = side.clone();
         let (tab, menu) = (root.clone(), root.clone());
         let hint = format!("{}  {}\n{}", tree.branch, tree.summary, tree.short_root);
         if !tree.available() {
             return line
                 .opacity(0.65)
-                .tooltip(tip(tree.error.clone().unwrap_or(hint)));
+                .tooltip(tip(tree.error.clone().unwrap_or(hint)))
+                .on_click(cx.listener(move |a, e: &ClickEvent, w, cx| {
+                    a.leave_field(w, cx);
+                    a.mark_side(&side, e.modifiers(), cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |a, _, w, cx| {
+                        if a.marks_menu(&several, w, cx) {
+                            cx.stop_propagation()
+                        }
+                    }),
+                );
         }
         line.tooltip(tip(hint))
             .on_click(cx.listener(move |a, e: &ClickEvent, w, cx| {
                 a.leave_field(w, cx);
-                a.open_tree(
-                    root.clone(),
-                    if e.modifiers().platform {
-                        "tab"
-                    } else {
-                        "here"
-                    },
-                    w,
-                    cx,
-                )
+                if !a.mark_side(&side, e.modifiers(), cx) {
+                    a.open_tree(root.clone(), "here", w, cx)
+                }
             }))
             .on_mouse_down(
                 MouseButton::Middle,
@@ -1122,7 +1305,9 @@ impl Browser {
                 cx.listener(move |a, _, w, cx| {
                     cx.stop_propagation();
                     a.leave_field(w, cx);
-                    a.tree_menu(&menu, w, cx)
+                    if !a.marks_menu(&several, w, cx) {
+                        a.tree_menu(&menu, w, cx)
+                    }
                 }),
             )
     }

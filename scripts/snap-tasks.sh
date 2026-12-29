@@ -324,15 +324,18 @@ task "map commits wing opens a commit directly in history" Documents "${map[@]}"
 columns=(--git --size 1240x760 wait:2500 run:Projects wait:400)
 task "a column of projects is made narrower and wider" Documents "${columns[@]}" \
     'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80, Kind 140' \
-    drag:390,132,430,132 'expect:shows Branch 160, Changes 172, Location 200, Date Modified 160, Size 80' \
-    drag:590,132,570,132 'expect:shows Branch 160, Changes 192, Location 200, Date Modified 160, Size 80' \
-    drag:410,132,140,132 'expect:shows Branch 430, Changes 192, Location 200, Date Modified 160, Size 80' \
+    drag:390,132,370,132 'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80' \
+    'expect:name 180' drag:570,132,530,132 'expect:shows Branch 160, Changes 172, Location 200' 'expect:name 180' \
+    drag:702,132,662,132 'expect:shows Branch 160, Changes 132, Location 200, Date Modified 160, Size 80' \
+    drag:530,132,800,132 'expect:shows Branch 430, Changes 132, Location 200, Date Modified 160, Size 80' \
+    'expect:name 180' \
     go:Documents wait:300 'expect:shows Date Modified 160, Size 80, Kind 140' \
-    window:new go:Documents run:Projects wait:400 'expect:Changes 192, Location 200'
+    window:new go:Documents run:Projects wait:400 'expect:Branch 430, Changes 132, Location 200' 'expect:name 180'
 task "columns of projects are dragged in a narrow pane too" Documents "${columns[@]}" key:escape \
     "run:Two Panes" wait:300 run:Projects wait:400 'expect:shows Branch 113.3, Changes 104, Location' \
-    drag:967,132,997,132 'expect:shows Branch 83, Changes 104, Location' \
-    drag:1100,132,1020,132 wait:200 'expect:shows Changes 104, Branch 83, Location' \
+    drag:967,132,997,132 'expect:shows Branch 113.3, Changes 104, Location' 'expect:name 290' \
+    drag:1110,132,1080,132 'expect:shows Branch 83, Changes 104, Location' 'expect:name 290' \
+    drag:1120,132,1020,132 wait:200 'expect:shows Changes 104, Branch 83, Location' \
     'expect:shows Date Modified 160, Size 80, Kind 140 by'
 wide='{"base":{"columns":[{"field":1,"width":160,"on":true},{"field":2,"width":160,"on":true},{"field":5,"width":160,"on":true},{"field":6,"width":90,"on":true},{"field":3,"width":90,"on":true},{"field":4,"width":140,"on":true}]}}'
 task "a list with many columns scrolls to the side" $orbit --size 900x420 --settings "$wide" \
@@ -342,15 +345,36 @@ task "a list with many columns scrolls to the side" $orbit --size 900x420 --sett
     drag:300,382,2000,382 wait:100 'expect:side 352 of 352' 'expect:chosen 0' go:Documents wait:200 \
     'expect:side 0 of' key:cmd-[ wait:200 'expect:side 352 of 352' size:1500x420 wait:100 'expect:side 0 of 0'
 task "a column is dragged where the list is scrolled to" $orbit --size 900x420 --settings "$wide" \
-    wheel:600,250,0,-250 wait:100 drag:662,100,622,100 wait:100 'expect:Most Opened 130' \
-    'expect:side 290 of 392' drag:622,100,662,100 wait:100 'expect:Most Opened 90' 'expect:side 250 of 352'
+    wheel:600,250,0,-250 wait:100 drag:662,100,642,100 wait:100 \
+    'expect:Recently Opened 140, Most Opened 90' 'expect:side 250 of 332' drag:642,100,682,100 wait:100 \
+    'expect:Recently Opened 180, Most Opened 90' 'expect:side 250 of 372'
+task "a column gets narrower at the end of a scrolled list" $orbit --size 900x420 --settings "$wide" \
+    wheel:600,250,0,-500 wait:100 'expect:side 352 of 352' hold:561,100,531,100 'expect:Recently Opened 130' \
+    'expect:side 352 of 352' 'expect:spare 30'
+task "columns of a folder leave room after them and take it back" $orbit --size 1240x760 \
+    drag:841,100,741,100 'expect:Date Modified 160, Size 80, Kind 140' 'expect:side 0 of 0 name 550 spare 100' \
+    drag:901,100,871,100 'expect:Date Modified 130, Size 80, Kind 140' 'expect:name 550 spare 130' \
+    drag:1091,100,1141,100 'expect:Date Modified 130, Size 80, Kind 190' 'expect:name 550 spare 80' \
+    window:new go:$orbit 'expect:Date Modified 130, Size 80, Kind 190' 'expect:spare 80' \
+    size:1140x760 wait:100 'expect:name 450 spare 80' size:1240x760 wait:100 'expect:name 550 spare 80'
+task "the place of what was found has an edge too" $orbit --size 1240x760 key:cmd-f type:o wait:600 \
+    'expect:shows Location 200, Date Modified 160' drag:841,132,811,132 \
+    'expect:shows Location 170, Date Modified 160, Size 80, Kind 140'
 task "an edge of projects stays below the pointer where they need more room" Documents --git --size 1081x662 \
     wait:2500 run:Projects wait:400 'expect:side 0 of 232' drag:587,132,627,132 \
-    'expect:Changes 132, Location' 'expect:side 0 of 232' drag:627,132,587,132 \
-    'expect:Changes 172, Location' 'expect:side 0 of 232'
+    'expect:Branch 231, Changes 172, Location' 'expect:side 0 of 272' drag:627,132,587,132 \
+    'expect:Branch 191, Changes 172, Location' 'expect:side 0 of 232'
+task "the narrowest Changes column follows the signs in filtered projects" Documents --git --size 1410x490 \
+    wait:2500 run:Projects wait:400 drag:810,132,630,132 wait:150 'expect:Changes 83, Location' \
+    type:docs wait:500 'expect:projects docs' 'expect:Changes 20, Location' \
+    key:cmd-a key:backspace wait:500 'expect:Changes 83, Location'
+task "projects scroll sideways over rows, headers and blank space" Documents --git --size 1081x662 \
+    wait:2500 run:Projects wait:400 'expect:side 0 of 232' wheel:600,250,0,-80 wait:100 \
+    'expect:side 80 of 232' wheel:600,132,0,60 wait:100 'expect:side 20 of 232' \
+    wheel:600,500,0,-350 wait:100 'expect:side 232 of 232' wheel:600,250,0,350 wait:100 'expect:side 0 of 232'
 task "reading projects again does not undo a drag" Documents --git --size 1081x662 \
-    wait:2500 run:Projects wait:400 hold:587,132,547,132 'expect:Changes 212, Location' \
-    "+run:Refresh Projects" wait:1500 'expect:Changes 212, Location'
+    wait:2500 run:Projects wait:400 hold:587,132,547,132 'expect:Branch 151, Changes 172, Location' \
+    "+run:Refresh Projects" wait:1500 'expect:Branch 151, Changes 172, Location'
 task "a column of projects goes to another place" Documents "${columns[@]}" \
     drag:640,132,430,132 wait:200 'expect:shows Changes 172, Branch 200, Location 200' \
     drag:1180,132,430,132 wait:200 'expect:shows Size 80, Changes 172, Branch 200, Location 200' \
@@ -370,7 +394,7 @@ task "projects are sorted by what changed and back" Documents "${columns[@]}" \
     click:640,132 wait:300 'expect:projects dotfiles tide-api field-notes lantern orbit' \
     click:250,132 wait:300 'expect:projects dotfiles field-notes lantern orbit tide-api' click:250,132 wait:300 \
     'expect:projects tide-api orbit lantern field-notes dotfiles' \
-    click:430,132 wait:300 'expect:projects orbit dotfiles' click:1185,132 wait:300 'expect:projects field-notes tide-api dotfiles lantern' \
+    click:430,132 wait:300 'expect:projects orbit dotfiles' click:1185,132 wait:300 'expect:projects orbit lantern tide-api field-notes dotfiles' \
     "menu:Project Order" wait:300 'expect:Size 80, Kind 140 by None' 'expect:projects dotfiles field-notes lantern' \
     go:Documents wait:300 'expect:Kind 140 by Some(("Name", true))' 'offered:!Changes' 'offered:Folders First'
 task "worktrees stay below their project in every order" Documents "${columns[@]}" \
@@ -411,6 +435,27 @@ task "the project one is in is opened from projects" Projects/orbit --git wait:1
 task "back from projects shows the search it was opened from" Documents --git wait:1500 \
     key:cmd-f type:pdf wait:400 key:down run:Projects wait:350 'expect:of 5' key:cmd-[ wait:400 \
     'expect:query "pdf"' key:cmd-] wait:350 'expect:projects dotfiles'
+task "shift chooses all rows of the sidebar between two" Documents shift-click:58,228 \
+    'expect:marked Documents, Downloads, Pictures' 'expect:* "Documents" of' shift-click:58,144 \
+    'expect:marked Desktop, Documents' right:58,144 "pick:Copy Paths" wait:100 'expect:Desktop\n' \
+    'expect:/Documents"' key:escape 'expect:!marked' 'expect:* "Documents" of'
+task "command chooses rows of the sidebar that are apart" Documents cmd-click:58,116 cmd-click:58,200 \
+    cmd-click:58,172 'expect:, Downloads' 'expect:!marked Documents' 'expect:!, Documents' 'expect:tab 1/1' \
+    right:58,200 "pick:Remove from Sidebar" wait:300 click:58,116 wait:300 'expect:* "Desktop" of' \
+    click:58,172 wait:300 'expect:* "Pictures" of' key:cmd-z wait:300 click:58,172 wait:300 'expect:* "Documents" of'
+task "several rows of the sidebar open in tabs" Documents cmd-click:58,200 right:58,172 \
+    "pick:Open in New Tabs" wait:300 'expect:tab 2/3' 'expect:* "Documents" of' 'expect:!marked'
+task "a right click beside what is chosen is about that row" Documents cmd-click:58,200 right:58,228 \
+    'expect:!marked' "pick:Open in New Tab" wait:300 'expect:tab 2/2' 'expect:* "Pictures" of'
+task "a click lets go of what is chosen in the sidebar" Documents cmd-click:58,200 'expect:marked' \
+    click:600,500 'expect:!marked' cmd-click:58,200 'expect:marked' click:58,228 wait:300 'expect:!marked' \
+    'expect:* "Pictures" of'
+task "rows chosen in the sidebar are dragged together" Documents cmd-click:58,228 'expect:marked Documents, Pictures' \
+    drag:58,228,58,84 wait:300 click:58,88 wait:300 'expect:* "Documents" of' click:58,116 wait:300 \
+    'expect:* "Pictures" of' key:cmd-z wait:300 click:58,144 wait:300 'expect:* "Desktop" of'
+task "several projects are hidden from the sidebar" Documents --git wait:1500 click:600,600 \
+    key:escape cmd-click:60,416 cmd-click:58,172 cmd-click:60,472 'expect:marked project' \
+    right:60,472 wait:200 "pick:Hide Projects" wait:300 run:Projects wait:300 'expect:projects field-notes orbit tide-api'
 task "projects move with their section and independently" Documents --git wait:1500 \
     drag:45,391,55,268 wait:350 drag:65,376,54,293 wait:350 click:58,293 wait:500 \
     'expect:* "Projects/orbit"'

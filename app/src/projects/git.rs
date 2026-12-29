@@ -180,6 +180,8 @@ pub struct Tally {
 pub struct Tree {
     pub root: PathBuf,
     pub short_root: SharedString,
+    /// Shared by views of this inspection. A refresh gets a fresh measurement.
+    pub measurement: std::sync::OnceLock<found_core::size::Checkout>,
     pub branch: String,
     pub head: String,
     pub locked: bool,
@@ -489,10 +491,17 @@ pub struct Repo {
     pub refs: u64,
     pub remote: Option<String>,
     pub language: &'static str,
-    pub last: Option<u64>,
     pub inspected: Instant,
 }
 impl Repo {
+    /// Branches currently checked out here, including the main checkout.
+    pub fn active_branches(&self) -> usize {
+        self.checkouts()
+            .filter(|t| !t.detached && !t.branch.is_empty())
+            .map(|t| t.branch.as_str())
+            .collect::<HashSet<_>>()
+            .len()
+    }
     pub fn root(&self) -> &Path {
         &self.trees[0].root
     }
@@ -626,7 +635,7 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
     }
     let refs = output(passive(root).args([
         "for-each-ref",
-        "--format=%(refname)%09%(committerdate:unix)%09%(objectname)",
+        "--format=%(refname)%09%(objectname)",
         "refs/heads",
         "refs/remotes",
         "refs/tags",
@@ -637,13 +646,9 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
     std::hash::Hash::hash(&(&refs, places), &mut hasher);
     let numbered = std::hash::Hasher::finish(&hasher);
     let mut branches = vec![];
-    let mut last = None;
     for line in text(&refs).lines() {
-        let mut parts = line.split('\t');
-        let branch = parts.next().and_then(|name| name.strip_prefix("refs/heads/"));
-        if let Some(branch) = branch {
+        if let Some((branch, _)) = line.strip_prefix("refs/heads/").and_then(|s| s.split_once('\t')) {
             branches.push(branch.to_owned());
-            last = last.max(parts.next().and_then(|when| when.parse().ok()));
         }
     }
     // A branch that was never pushed follows nothing, and Git then says nothing
@@ -691,7 +696,6 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
         refs: numbered,
         remote,
         language,
-        last,
         inspected: Instant::now(),
     })
 }

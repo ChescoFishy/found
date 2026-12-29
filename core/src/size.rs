@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
-    AtomicBool, AtomicU64, AtomicUsize,
+    AtomicBool, AtomicI64, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::{Condvar, LazyLock, Mutex, OnceLock, RwLock};
@@ -138,10 +138,11 @@ struct RootAcc {
     path: PathBuf,
     device: u64,
     total: AtomicU64,
+    modified: Option<AtomicI64>,
     pending: AtomicUsize,
     entries: AtomicUsize,
     started: OnceLock<Instant>,
-    budget_hit: AtomicBool,
+    incomplete: AtomicBool,
     budget: Option<Budget>,
     linked: Mutex<HashSet<(u64, u64)>>,
 }
@@ -152,10 +153,11 @@ impl RootAcc {
             path,
             device,
             total: AtomicU64::new(0),
+            modified: None,
             pending: AtomicUsize::new(pending),
             entries: AtomicUsize::new(0),
             started: OnceLock::new(),
-            budget_hit: AtomicBool::new(false),
+            incomplete: AtomicBool::new(false),
             budget,
             linked: Mutex::default(),
         }
@@ -163,19 +165,19 @@ impl RootAcc {
 
     #[inline]
     fn budget_exceeded(&self) -> bool {
-        if self.budget_hit.load(Relaxed) {
-            return true;
-        }
         let Some(budget) = self.budget else {
             return false;
         };
+        if self.incomplete.load(Relaxed) {
+            return true;
+        }
         if self.entries.load(Relaxed) >= budget.max_entries {
-            self.budget_hit.store(true, Relaxed);
+            self.incomplete.store(true, Relaxed);
             return true;
         }
         let start = *self.started.get_or_init(Instant::now);
         if start.elapsed() >= budget.max_duration {
-            self.budget_hit.store(true, Relaxed);
+            self.incomplete.store(true, Relaxed);
             return true;
         }
         false
@@ -271,14 +273,53 @@ fn start_inner(dirs: Vec<PathBuf>, budget: Option<Budget>, local_only: bool) -> 
 /// folders count as empty. Links are not followed, other volumes are not
 /// entered, and a file with several hard links counts once.
 pub fn measure(root: &Path, job: &State) -> Option<u64> {
+    measure_tree(root, job, false, false).map(|m| m.bytes)
+}
+
+/// Size and newest working-tree modification from the same directory walk.
+#[derive(Clone, Copy, Debug)]
+pub struct Checkout {
+    pub bytes: u64,
+    pub modified: i64,
+    pub estimated: bool,
+}
+
+impl RootAcc {
+    fn summary(&self) -> Checkout {
+        Checkout {
+            bytes: self.total.load(Relaxed),
+            modified: self.modified.as_ref().map_or(0, |m| m.load(Relaxed)),
+            estimated: self.incomplete.load(Relaxed),
+        }
+    }
+}
+
+pub fn measure_checkout(root: &Path, job: &State, local_only: bool) -> Option<Checkout> {
+    if local_only {
+        let real = std::fs::canonicalize(root).ok()?;
+        if sys::is_cloud_storage(root) || sys::is_cloud_storage(&real) || !sys::is_local_volume(&real) {
+            return None;
+        }
+    }
+    measure_tree(root, job, true, local_only)
+}
+
+fn measure_tree(root: &Path, job: &State, checkout: bool, local_only: bool) -> Option<Checkout> {
     // A link to a folder shows the size of the folder it leads to.
     let root_meta = std::fs::metadata(root).ok()?;
     if !root_meta.is_dir() {
-        return Some(root_meta.len());
+        return Some(Checkout {
+            bytes: root_meta.len(),
+            modified: sys::system_time_to_millis(root_meta.modified()),
+            estimated: false,
+        });
     }
     let device = sys::device(&root_meta);
 
-    let acc = RootAcc::new(root.to_owned(), device, 0, None);
+    let mut acc = RootAcc::new(root.to_owned(), device, 0, None);
+    if checkout {
+        acc.modified = Some(AtomicI64::new(sys::system_time_to_millis(root_meta.modified())));
+    }
 
     // Scan the top level on this thread first so small/flat folders pay zero
     // thread-spawn overhead.
@@ -286,7 +327,7 @@ pub fn measure(root: &Path, job: &State) -> Option<u64> {
     let mut local_total = 0u64;
     let mut local_linked = Vec::new();
     let mut prefix = Vec::with_capacity(256);
-    scan_one(root, &acc, job, false, &mut prefix, &mut local_total, &mut local_linked, &mut subdirs);
+    scan_one(root, &acc, job, local_only, &mut prefix, &mut local_total, &mut local_linked, &mut subdirs);
     if job.is_cancelled() {
         return None;
     }
@@ -301,7 +342,7 @@ pub fn measure(root: &Path, job: &State) -> Option<u64> {
     }
 
     if subdirs.is_empty() {
-        return Some(acc.total.load(Relaxed));
+        return Some(acc.summary());
     }
 
     let roots = [acc];
@@ -314,12 +355,12 @@ pub fn measure(root: &Path, job: &State) -> Option<u64> {
     let ready = Condvar::new();
 
     if workers <= 1 {
-        run_worker(&roots, &queue, &waiting, &ready, job, false, false);
+        run_worker(&roots, &queue, &waiting, &ready, job, false, local_only);
     } else {
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
-                    run_worker(&roots, &queue, &waiting, &ready, job, false, false);
+                    run_worker(&roots, &queue, &waiting, &ready, job, false, local_only);
                 });
             }
         });
@@ -328,7 +369,7 @@ pub fn measure(root: &Path, job: &State) -> Option<u64> {
     if job.is_cancelled() {
         None
     } else {
-        Some(roots[0].total.load(Relaxed))
+        Some(roots[0].summary())
     }
 }
 
@@ -420,7 +461,7 @@ fn run_worker(
             }
         }
 
-        let capped = root.budget_hit.load(Relaxed);
+        let capped = root.budget.is_some() && root.incomplete.load(Relaxed);
         if capped {
             subdirs.clear();
         }
@@ -435,7 +476,7 @@ fn run_worker(
                 root.path.clone(),
                 Measured {
                     bytes: root.total.load(Relaxed),
-                    estimated: root.budget_hit.load(Relaxed),
+                    estimated: root.incomplete.load(Relaxed),
                 },
             );
             job.items_done.fetch_add(1, Relaxed);
@@ -502,7 +543,13 @@ fn scan_one(
     }
     let has_budget = root.budget.is_some();
     let mut seen_here = 0usize;
-    let _ = sys::read_dir_bulk(dir, sys::ScanMode::Size, |item| {
+    // Git bookkeeping takes space, but refreshing the index must not date the project.
+    let date = root.modified.as_ref().filter(|_| {
+        !dir.strip_prefix(&root.path).unwrap_or(dir).iter().any(|part| part == ".git")
+    });
+    let mode = if date.is_some() { sys::ScanMode::Checkout } else { sys::ScanMode::Size };
+    let mut newest = 0;
+    let result = sys::read_dir_bulk(dir, mode, |item| {
         if job.is_cancelled() {
             return false;
         }
@@ -516,13 +563,16 @@ fn scan_one(
                 }
             }
         }
+        if date.is_some() && item.name != b".git" && item.name != b".DS_Store" {
+            newest = newest.max(item.modified);
+        }
         if item.is_dir {
             if !item.is_mountpoint && item.dev == root.device {
                 let sub = join_bytes(prefix, item.name);
                 if !local_only || !sys::is_cloud_storage(&sub) {
                     subdirs.push(sub);
                 } else {
-                    root.budget_hit.store(true, Relaxed);
+                    root.incomplete.store(true, Relaxed);
                 }
             }
         } else if item.link_count < 2 {
@@ -532,6 +582,12 @@ fn scan_one(
         }
         true
     });
+    if result.is_err() && root.modified.is_some() {
+        root.incomplete.store(true, Relaxed);
+    }
+    if let Some(date) = date {
+        date.fetch_max(newest, Relaxed);
+    }
     if has_budget {
         let rem = seen_here & 63;
         if rem > 0 {
@@ -549,6 +605,25 @@ fn scan_one(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn checkout_dates_follow_nested_edits_but_not_git_bookkeeping() {
+        let dir = sys::test_dir("checkout");
+        fs::create_dir_all(dir.join("src/lib")).unwrap();
+        fs::create_dir_all(dir.join(".git/logs")).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+        for (name, time) in [("src/lib/file", later), (".git/logs/HEAD", later + Duration::from_secs(60))] {
+            let path = dir.join(name);
+            fs::write(&path, [1; 100]).unwrap();
+            fs::File::open(path).unwrap().set_modified(time).unwrap();
+        }
+        fs::hard_link(dir.join("src/lib/file"), dir.join("another")).unwrap();
+        let m = measure_checkout(&dir, &State::default(), true).unwrap();
+        assert_eq!(m.bytes, 200);
+        assert!(!m.estimated);
+        assert_eq!(m.modified, sys::system_time_to_millis(Ok(later)));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn adds_up_nested_files_once() {

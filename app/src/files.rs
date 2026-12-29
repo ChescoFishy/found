@@ -12,7 +12,7 @@ mod marquee;
 pub mod notice;
 mod scroll;
 mod typed;
-pub use counts::{Count, count};
+pub use counts::Count;
 pub use grid::Grid;
 pub use marquee::Marquee;
 pub use scroll::scroll_to;
@@ -32,8 +32,24 @@ const NAME: f32 = 60. + 140.;
 fn name_room(room: f32) -> f32 {
     (NAME + ((900. - room) / 5.).clamp(0., 60.)).min((room * 0.8).max(140.))
 }
-/// The least that dragging a column leaves of the names.
+/// The least that dragging their edge leaves of the names.
 const NAME_LEAST: f32 = 140.;
+/// The most, so that the next column can still be seen.
+fn name_most(room: f32) -> f32 {
+    name_room(room).max(room - 60.)
+}
+/// What the names get next to columns that take `columns`. In a list narrower
+/// than the one they were given their room in, they give way first.
+fn name_beside(columns: f32, room: f32, names: settings::Names) -> f32 {
+    let usual = name_room(room);
+    let least = if names.least > 0. {
+        let gone = (names.room - room).max(0.);
+        (names.least - gone).max(names.least.min(usual))
+    } else {
+        usual
+    };
+    least.max(room - columns - names.rest)
+}
 /// Leave room for the date and right-aligned size in a native table.
 fn table_extra(field: usize) -> f32 {
     match field {
@@ -60,7 +76,7 @@ fn kept_width(field: usize, width: f32) -> f32 {
 }
 /// The columns of projects. Those without a width of their own share the room
 /// there is: first the branch, then what changed, where it is and the rest.
-fn project_fields(columns: &[Column], room: f32) -> Vec<(usize, f32)> {
+fn project_fields(columns: &[Column], room: f32, changes: f32) -> Vec<(usize, f32)> {
     let mut left = room - NAME;
     let mut all: Vec<_> = columns.iter().enumerate().filter(|(_, c)| c.on).collect();
     all.sort_by_key(|(_, c)| match c.field {
@@ -69,33 +85,28 @@ fn project_fields(columns: &[Column], room: f32) -> Vec<(usize, f32)> {
         settings::LOCATION => 2,
         _ => 3,
     });
-    let set = |c: &Column| (c.width > 0.).then(|| drawn_width(c.field, c.width));
+    let set = |c: &Column| {
+        (c.width > 0.).then(|| {
+            let width = drawn_width(c.field, c.width);
+            if c.field == CHANGES { width.max(changes) } else { width }
+        })
+    };
     let mut fields = vec![];
     for (n, &(at, c)) in all.iter().enumerate() {
-        let width = if c.field == BRANCH && room < 340. {
-            // There the branch is next to the name.
-            None
-        } else if let Some(width) = set(c) {
-            Some(width)
-        } else {
+        let width = set(c).unwrap_or_else(|| {
             // What has no width leaves the room to what someone gave one.
             let taken: f32 = all[n + 1..].iter().filter_map(|(_, c)| set(c)).sum();
             let free = left - taken;
             match c.field {
-                BRANCH => Some((room * 0.22).clamp(110., 200.).min(free.max(110.))),
-                // The lines that changed need more room than how many files.
-                CHANGES => {
-                    let lines = left >= 330. && free >= 172.;
-                    Some(if lines { 172. } else { 104. })
-                }
-                settings::LOCATION => Some((left / 2.).min(free).clamp(140., 200.)),
-                field => Some(drawn_width(field, settings::usual_width(field))),
+                BRANCH => (room * 0.22).clamp(110., 200.).min(free.max(110.)),
+                CHANGES if left >= 330. && free >= 172. => changes.max(172.),
+                CHANGES => changes.max(104.),
+                settings::LOCATION => (left / 2.).min(free).clamp(140., 200.),
+                field => drawn_width(field, settings::usual_width(field)),
             }
-        };
-        if let Some(width) = width {
-            left -= width;
-            fields.push((at, c.field, width))
-        }
+        });
+        left -= width;
+        fields.push((at, c.field, width))
     }
     fields.sort_by_key(|(at, ..)| *at);
     fields.into_iter().map(|(_, field, width)| (field, width)).collect()
@@ -145,20 +156,23 @@ impl Pane {
             (!self.shows_best_first()).then_some(self.opts.sort)
         }
     }
+    pub fn shows_sizes(&self) -> bool {
+        self.find.projects || self.sizes != settings::FolderSizes::Off
+    }
     /// Whether the size of a folder is how many items are in it.
     pub fn counts_items(&self) -> bool {
-        self.sizes == settings::FolderSizes::Off && !look().theme.chrome.table
+        !self.shows_sizes() && !look().theme.chrome.table
     }
-    /// How wide a column is where its edge is taken.
-    fn width_of(&self, at: usize) -> f32 {
-        let Some(Column { field, width, .. }) = self.list_columns().get(at).copied() else {
-            return 0.;
-        };
-        let shown = self.fields.iter().find(|(f, _)| *f == field);
-        match shown.filter(|_| self.find.projects) {
-            Some(&(_, shown)) => kept_width(field, shown),
-            None => width,
+    fn names(&self) -> settings::Names {
+        if self.find.projects { self.project_list.names } else { self.opts.names }
+    }
+    /// How wide a column is where its edge is taken. Zero is that of the names.
+    fn width_of(&self, field: usize) -> f32 {
+        if field == 0 {
+            return self.named;
         }
+        let shown = self.fields.iter().find(|(f, _)| *f == field);
+        shown.map_or(0., |&(_, shown)| kept_width(field, shown))
     }
     /// The settings were read again. An edge that is being dragged is not in
     /// them yet, so the columns stay as they are until it is let go.
@@ -173,58 +187,67 @@ impl Pane {
             }
         }
     }
-    /// The edge of a column is on its left, and stays below the pointer: the
-    /// names give or take the rest, and what is after it does not move.
-    pub fn resize_column(&mut self, at: usize, width: f32) {
-        let Some(field) = self.list_columns().get(at).map(|c| c.field) else {
-            return;
-        };
-        if !std::mem::replace(&mut self.held, true) && self.find.projects {
-            // The others stay as they are, or they would follow the room.
-            for at in 0..self.project_list.columns.len() {
-                if self.fields.iter().any(|(f, _)| *f == self.project_list.columns[at].field) {
-                    self.project_list.columns[at].width = self.width_of(at)
+    /// The edge of a column is where it ends, and stays below the pointer. No
+    /// other column gets wider or narrower: what is after it moves along.
+    pub fn resize_column(&mut self, field: usize, width: f32) {
+        if !std::mem::replace(&mut self.held, true) {
+            self.name = Some(self.named);
+            // Those that follow the room stay as they are from now on.
+            for at in 0..if self.find.projects { self.project_list.columns.len() } else { 0 } {
+                let column = self.project_list.columns[at];
+                if column.width == 0. && self.fields.iter().any(|(f, _)| *f == column.field) {
+                    self.project_list.columns[at].width = self.width_of(column.field)
                 }
             }
         }
-        let width = width.clamp(settings::narrowest(field), 600.).floor();
-        if let Some(col) = self.list_columns_mut().get_mut(at) {
-            col.width = width;
-        }
-        let columns = |pane: &Self| pane.fields.iter().map(|(_, w)| w).sum::<f32>();
-        let before = columns(self);
-        let mut name = self.whole - before;
-        let mut side = -f32::from(self.sideways.offset().x);
-        self.fit(self.width);
-        let wider = columns(self) - before;
-        if wider < 0. {
-            // What is scrolled away comes back first. Then the names take it: a
-            // list that got shorter would slide away below the pointer.
-            let back = side.clamp(0., -wider);
-            side -= back;
-            name -= wider + back
+        // Keep a column dragged to its limit at the limit as the filter changes.
+        let kept = if field == CHANGES && width.floor() <= self.minimum_changes() {
+            settings::narrowest(field)
         } else {
-            // Once the names have no more to give, the list grows and scrolls.
-            let spare = (name - NAME_LEAST).max(0.);
-            let given = if side > 0. { 0. } else { spare.min(wider) };
-            name -= given;
-            side += wider - given
+            width.clamp(settings::narrowest(field), 600.).floor()
+        };
+        if field == 0 {
+            self.name = Some(width.clamp(NAME_LEAST, name_most(self.room())).floor())
+        } else if let Some(c) = self.list_columns_mut().iter_mut().find(|c| c.field == field) {
+            c.width = kept
+        } else {
+            self.place = Some(kept)
         }
-        self.name = Some(name);
-        self.fit(self.width);
-        self.sideways.set_offset(point(px(-side), px(0.)))
+        self.fit(self.width)
     }
-    pub fn let_go_of_column(&mut self) {
-        self.held = false;
-        // Where all of it fits the names have what is left anyway.
-        let usual = name_room(self.room());
-        self.name = self.name.filter(|name| self.is_wide() || *name < usual)
+    /// What to remember of the names, if an edge was moved.
+    pub fn let_go_of_column(&mut self) -> Option<settings::Names> {
+        if !std::mem::take(&mut self.held) {
+            return None;
+        }
+        let (room, name) = (self.room(), self.named);
+        let columns: f32 = self.fields.iter().map(|(_, w)| w).sum();
+        let over = name + columns > room + 0.5;
+        let usual = name_room(room);
+        let own = name < usual - 0.5 || over && name > usual + 0.5;
+        let names = settings::Names {
+            least: if own { name } else { 0. },
+            room: if own { room } else { 0. },
+            rest: (room - name - columns).max(0.),
+        };
+        if self.find.projects {
+            self.project_list.names = names
+        } else {
+            self.opts.names = names
+        }
+        self.name = None;
+        self.fit(self.width);
+        // Nothing is left to hold a list that got shorter where it was.
+        let most = px(self.whole - self.room());
+        let x = self.sideways.offset().x.clamp(-most, px(0.));
+        self.sideways.set_offset(point(x, px(0.)));
+        Some(names)
+    }
+    fn minimum_changes(&self) -> f32 {
+        self.changes.minimum + ending(look().theme.chrome.table, false)
     }
     /// Settle what depends on the width. Called before every drawing.
     pub fn fit(&mut self, width: f32) {
-        if self.width != width {
-            self.name = None
-        }
         if std::mem::replace(&mut self.width, width) > width && !self.before.is_empty() {
             // The columns that no longer fit are those one came through.
             self.across.scroll_to_item(self.before.len())
@@ -246,27 +269,31 @@ impl Pane {
             self.scroll
                 .scroll_to_item(i / self.columns, ScrollStrategy::Nearest)
         }
-        let shown = self.fields.len();
         self.fields.clear();
         self.whole = room;
+        self.spare = 0.;
         if self.opts.mode != 1 {
             return;
         }
         if self.find.projects {
-            self.fields = project_fields(&self.project_list.columns, room)
+            self.fields = project_fields(&self.project_list.columns, room, self.minimum_changes())
         } else {
             if self.searching() {
-                let width = ((room - NAME) / 2.).clamp(120., 200.);
+                let width = self.place.unwrap_or(((room - NAME) / 2.).clamp(120., 200.));
                 self.fields.push((settings::LOCATION, width))
             }
             let on = self.opts.columns.iter().filter(|c| c.on);
             self.fields.extend(on.map(|c| (c.field, drawn_width(c.field, c.width))))
         }
         let columns: f32 = self.fields.iter().map(|(_, w)| w).sum();
-        if self.fields.len() != shown {
-            self.name = None
+        self.named = self.name.unwrap_or_else(|| name_beside(columns, room, self.names()));
+        let mut least = room;
+        if self.held {
+            // A list that gets shorter would slide away below the pointer.
+            least -= f32::from(self.sideways.offset().x)
         }
-        self.whole = room.max(self.name.unwrap_or(name_room(room)) + columns)
+        self.whole = least.max(self.named + columns);
+        self.spare = self.whole - self.named - columns
     }
     /// Whether there is more of the list than shows, to scroll to.
     fn is_wide(&self) -> bool {
@@ -497,9 +524,9 @@ impl Browser {
         };
         // Keep the disclosure, icon and a readable name inside their column
         // even when the tree is many levels deep.
-        let name_room = p.whole - fields.iter().map(|(_, w)| *w).sum::<f32>();
+        let (name_room, spare) = (p.named, p.spare);
         let indent = (depth as f32 * 16.).min((name_room - 140.).max(0.));
-        let show_sizes = p.sizes != settings::FolderSizes::Off;
+        let show_sizes = p.shows_sizes();
         let renaming = n == p.before.len() && self.renaming(i, &e.path);
         let zoom = self.settings.zoom;
         let height = theme::row_height_at(self.settings.density, zoom);
@@ -574,7 +601,7 @@ impl Browser {
                     row().flex_1().flex_shrink_0().child(count)
                 }))
                 .when(project.is_some() && part != projects::Part::Place && name_room > 310., |d| {
-                    d.children(self.projects.index.project_detail(&e.path).map(|detail| {
+                    d.children(self.projects.index.project_group(&e.path).map(|detail| {
                         div()
                             .text_size(px(detail_size))
                             .text_color(soft)
@@ -618,16 +645,16 @@ impl Browser {
         let details = fields.into_iter().map(|(field, width)| {
             let text: SharedString = match field {
                 BRANCH | CHANGES => "".into(),
+                settings::LOCATION if part == projects::Part::Title => "".into(),
                 1 => platform::date(e.modified, self.settings.dates),
                 2 => platform::date(e.created, self.settings.dates),
                 3 if e.is_dir && !show_sizes && table => "--".into(),
-                // It is in several folders, so what is in one says little.
-                3 if part == projects::Part::Title && !show_sizes => "–".into(),
                 3 if e.is_dir && !show_sizes => {
                     items.map_or("–".into(), |n| counts::words(n).into())
                 }
                 3 if table && e.size == Some(0) && !e.size_estimated => tr("Zero bytes").into(),
                 3 => platform::size_text(e.size, e.size_estimated),
+                4 if project.is_some() => part.kind().into(),
                 4 => SharedString::from(platform::kind(e)),
                 5 => platform::date(e.accessed, self.settings.dates),
                 6 if e.opens == 0 => "–".into(),
@@ -636,10 +663,11 @@ impl Browser {
             };
             let ends = field == 3 || field == 6;
             let content = match field {
-                BRANCH => self.branch_cell(&e.path, part, ends, soft),
+                BRANCH => self.branch_cell(&e.path, part, soft),
                 CHANGES => {
                     let chosen = (shade == Shade::Chosen).then_some(soft);
-                    self.changes_cell(&e.path, part, width, ends, chosen)
+                    let room = width - ending(table, false);
+                    self.changes_cell(&e.path, part, chosen, self.panes[i].changes.numbers(j, room))
                 }
                 _ => text.into_any_element(),
             };
@@ -732,6 +760,7 @@ impl Browser {
             })
             .child(name_part)
             .children(details)
+            .when(list, |d| d.child(div().w(px(spare)).flex_shrink_0()))
             .when(!list && opens, |d| {
                 let ink = if shade == Shade::Chosen {
                     soft
@@ -1056,7 +1085,7 @@ mod tests {
                 pane.fit(width as f32);
                 let on = pane.opts.columns.iter().filter(|c| c.on).count();
                 assert_eq!(pane.fields.len(), on + usize::from(!query.is_empty()));
-                let name = pane.whole - columns(&pane);
+                let name = pane.named;
                 assert!(name >= name_room(pane.room()) - 0.01, "{width}");
                 // Nothing to scroll to while all of it fits.
                 assert_eq!(pane.is_wide(), name_room(pane.room()) + columns(&pane) > pane.room());
@@ -1078,66 +1107,123 @@ mod tests {
     #[::core::prelude::v1::test]
     fn all_columns_of_projects_are_there_however_narrow() {
         const LOCATION: usize = settings::LOCATION;
-        for width in (350..1600).step_by(10) {
+        for width in (240..1600).step_by(10) {
             let pane = projects(width as f32);
             assert_eq!(shown(&pane), [BRANCH, CHANGES, LOCATION, 1, 3, 4], "{width}");
-            assert!(pane.whole - columns(&pane) >= name_room(pane.room()) - 0.01, "{width}");
+            assert!(pane.named >= name_room(pane.room()) - 0.01, "{width}");
         }
-        // There the branch is next to the name.
-        assert_eq!(shown(&projects(280.)), [CHANGES, LOCATION, 1, 3, 4]);
         let mut pane = projects(480.);
         settings::move_column(&mut pane.project_list.columns, LOCATION, 0);
         settings::move_column(&mut pane.project_list.columns, CHANGES, 0);
         pane.fit(480.);
         assert_eq!(shown(&pane), [CHANGES, LOCATION, BRANCH, 1, 3, 4]);
     }
-    /// Where the left edge of each column is seen, and how wide the names are.
-    fn edges(pane: &Pane) -> (Vec<f32>, f32) {
-        let name = pane.whole - columns(pane);
-        let mut x = name + f32::from(pane.sideways.offset().x);
-        let edges = pane.fields.iter().map(|(_, w)| {
-            x += w;
-            x - w
-        });
-        (edges.collect(), name)
+    /// Where each column is seen to end, the names first.
+    fn ends(pane: &Pane) -> Vec<f32> {
+        let mut x = f32::from(pane.sideways.offset().x);
+        let widths = std::iter::once(pane.named).chain(pane.fields.iter().map(|(_, w)| *w));
+        widths
+            .map(|w| {
+                x += w;
+                x
+            })
+            .collect()
+    }
+    fn close(a: &[f32], b: &[f32], by: f32) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= by)
     }
     #[::core::prelude::v1::test]
-    fn a_dragged_edge_stays_below_the_pointer() {
-        let mut folder = Pane::new(PathBuf::new());
-        folder.opts.mode = 1;
-        for c in &mut folder.opts.columns {
+    fn the_minimum_changes_width_tracks_the_current_rows() {
+        let mut pane = projects(1240.);
+        pane.changes.minimum = 73.;
+        pane.resize_column(CHANGES, pane.minimum_changes());
+        pane.let_go_of_column();
+        assert_eq!(pane.width_of(CHANGES), pane.minimum_changes());
+        pane.changes.minimum = 10.;
+        pane.fit(1240.);
+        assert_eq!(pane.width_of(CHANGES), pane.minimum_changes());
+        assert!(pane.width_of(CHANGES) < 30.);
+        pane.changes.minimum = 73.;
+        pane.fit(1240.);
+        assert_eq!(pane.width_of(CHANGES), pane.minimum_changes());
+    }
+    fn folder(width: f32) -> Pane {
+        let mut pane = Pane::new(PathBuf::new());
+        pane.opts.mode = 1;
+        for c in &mut pane.opts.columns {
             c.on = true
         }
-        folder.fit(871.);
+        pane.fit(width);
+        pane
+    }
+    #[::core::prelude::v1::test]
+    fn an_edge_takes_its_column_along_and_no_other() {
+        let mut found = folder(871.);
+        found.query = "file".into();
+        found.fit(871.);
         // Some need more room than there is, some don't.
-        for mut pane in [projects(871.), projects(1240.), projects(560.), folder] {
-            for n in 0..pane.fields.len() {
-                let field = pane.fields[n].0;
-                let mut all = pane.list_columns().iter();
-                let at = all.position(|c| c.field == field).unwrap();
-                let (from, width) = (edges(&pane).0, pane.width_of(at));
-                let least = settings::narrowest(field);
-                for x in [10., 25., 60., 20., -30., -90., -200., -15., 40., 0.] {
-                    let x = f32::min(x, width - least);
-                    pane.resize_column(at, width - x);
+        for mut pane in [projects(871.), projects(1240.), projects(1600.), projects(560.), folder(871.), folder(1500.), found] {
+            for n in 0..=pane.fields.len() {
+                let field = if n == 0 { 0 } else { pane.fields[n - 1].0 };
+                let (from, width, before) = (ends(&pane), pane.width_of(field), pane.fields.clone());
+                let (named, room) = (pane.named, pane.room());
+                let (least, most) = match field {
+                    0 => (NAME_LEAST, name_most(room)),
+                    CHANGES => (pane.minimum_changes(), 600.),
+                    _ => (settings::narrowest(field), 600.),
+                };
+                for x in [-10., -25., -60., -20., 30., 90., 200., 15., -40., 25., -35.] {
+                    let x = f32::clamp(x, least - width, most - width);
+                    pane.resize_column(field, width + x);
                     pane.fit(pane.width);
-                    let (now, name) = edges(&pane);
-                    assert!((now[n] - from[n] - x).abs() <= 1., "{field} {x}");
-                    // What is after it does not move, and the names can be read.
-                    assert!(now[n + 1..].iter().zip(&from[n + 1..]).all(|(a, b)| (a - b).abs() < 0.1));
-                    assert!(name >= NAME_LEAST - 0.1 && pane.sideways.offset().x <= px(0.));
-                    let most = pane.whole - pane.room();
-                    assert!(-f32::from(pane.sideways.offset().x) <= most + 0.1, "{field} {x}");
+                    let now = ends(&pane);
+                    assert!(close(&now[..n], &from[..n], 0.1), "{field} {x}");
+                    // What is after it moves as far, below the pointer.
+                    let moved: Vec<_> = from[n..].iter().map(|at| at + x).collect();
+                    assert!(close(&now[n..], &moved, 1.1), "{field} {x} {now:?} {from:?}");
+                    let others = pane.fields.iter().zip(&before).all(|(a, b)| a.0 == field || a == b);
+                    assert!(others && (field == 0 || pane.named == named), "{field} {x}");
+                    assert!(pane.spare >= -0.1 && pane.named >= NAME_LEAST);
                 }
-                pane.let_go_of_column()
+                // Letting go changes nothing.
+                let (fields, named) = (pane.fields.clone(), pane.named);
+                pane.let_go_of_column().unwrap();
+                assert_eq!(pane.fields, fields);
+                assert!((pane.named - named).abs() < 0.1, "{field} {} {named}", pane.named);
             }
         }
+    }
+    #[::core::prelude::v1::test]
+    fn what_was_dragged_is_the_same_later_and_follows_the_window() {
+        for (field, by) in [(0, -60.), (0, 200.), (BRANCH, -50.), (CHANGES, 90.), (4, 300.), (0, -400.)] {
+            let mut pane = projects(1240.);
+            let width = pane.width_of(field);
+            pane.resize_column(field, width + by);
+            pane.let_go_of_column();
+            let mut again = projects(1240.);
+            again.project_list = pane.project_list.clone();
+            again.fit(1240.);
+            assert_eq!((&again.fields, again.named), (&pane.fields, pane.named));
+            // Nothing jumps while the window gets another size.
+            let mut last = pane.named;
+            for width in (300..1240).rev().chain(300..2000) {
+                pane.fit(width as f32);
+                assert_eq!(pane.fields, again.fields);
+                let jump = (pane.named - last).abs();
+                assert!(jump <= 1.3 || width == 300, "{field} {width} {jump}");
+                last = pane.named
+            }
+            pane.fit(1240.);
+            assert_eq!(pane.named, again.named);
+        }
+        let mut pane = projects(1240.);
+        assert_eq!(pane.let_go_of_column(), None);
     }
     #[::core::prelude::v1::test]
     fn reading_again_does_not_undo_a_drag() {
         let mut pane = projects(871.);
         let saved = pane.project_list.clone();
-        pane.resize_column(1, 212.);
+        pane.resize_column(CHANGES, 212.);
         let held = pane.fields.clone();
         let opts = pane.opts;
         pane.take_view(opts, &saved);
@@ -1150,34 +1236,13 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_column_of_projects_has_the_width_it_was_given() {
         let mut pane = projects(1000.);
-        let at = |pane: &Pane, field| {
-            let mut all = pane.project_list.columns.iter();
-            all.position(|c| c.field == field).unwrap()
-        };
         let width = |pane: &Pane, field| {
             let found = pane.fields.iter().find(|(f, _)| *f == field);
             found.map(|(_, width)| *width)
         };
-        let before = pane.fields.clone();
-        let branch = at(&pane, BRANCH);
-        assert_eq!(pane.width_of(branch), before[0].1);
-        // The others stay as wide as they are.
-        pane.resize_column(branch, 90.);
-        pane.fit(1000.);
-        assert_eq!(pane.fields[0], (BRANCH, 90.));
-        assert_eq!(pane.fields[1..], before[1..]);
-        // Below the pointer stays its edge: the list scrolls as far as it grows.
-        let edge = |pane: &Pane| {
-            let after: f32 = pane.fields.iter().map(|(_, w)| *w).sum();
-            pane.whole - after + f32::from(pane.sideways.offset().x)
-        };
-        let was = edge(&pane);
-        pane.resize_column(branch, 260.);
-        assert!((edge(&pane) - (was - 170.)).abs() < 0.01);
-        assert_eq!(pane.fields[1..], before[1..]);
-        pane.resize_column(branch, 5000.);
+        pane.resize_column(BRANCH, 5000.);
         assert_eq!(width(&pane, BRANCH), Some(600.));
-        pane.resize_column(branch, 260.);
+        pane.resize_column(BRANCH, 260.);
         pane.let_go_of_column();
         for room in [1000., 1400., 700., 420.] {
             pane.fit(room);

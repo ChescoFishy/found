@@ -87,7 +87,10 @@ fn groups_linked_worktrees_and_distinguishes_other_clones() {
     let root = f.init();
     let linked = f.0.join("linked tree");
     git::add(&root, "feature/one", Some("main"), &linked).unwrap();
+    run(&root, &["branch", "not-in-use"]);
     let repo = inspect(&linked);
+    assert_eq!(repo.branches.len(), 3);
+    assert_eq!(repo.active_branches(), 2);
     assert_eq!(repo.id, git::common(&root).unwrap());
     assert_eq!(repo.trees.len(), 2);
     assert_eq!(repo.trees[1].branch, "feature/one");
@@ -145,6 +148,7 @@ fn removal_checks_current_disk_state_including_ignored_files_and_locks() {
     assert_eq!(inspect(&root).trees[1].root, moved);
     run(&moved, &["switch", "--detach"]);
     assert!(inspect(&root).trees[1].detached);
+    assert_eq!(inspect(&root).active_branches(), 1);
     assert!(git::remove(&moved, &id).is_err());
     fs::remove_dir_all(&moved).unwrap();
     assert!(inspect(&root).trees[1].missing);
@@ -468,10 +472,15 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
         (0..rows.len()).map(|j| (part(j).part, part(j).nested(&rows[..j], &index))).collect::<Vec<_>>()
     };
     assert_eq!(parts(&rows), [(Part::Title, false), (Part::Place, true), (Part::Place, true)]);
+    let kinds: Vec<_> = (0..rows.len())
+        .map(|j| index.row_of(&rows, j).unwrap().part.kind())
+        .collect();
+    assert_eq!(kinds, [tr("Project"), tr("Worktree"), tr("Worktree")]);
+    assert_eq!(Part::Alone.kind(), tr("Project"));
     // One that was looked for has no title above it.
     assert_eq!(parts(&rows[2..]), [(Part::Place, false)]);
     assert_eq!(index.row_of(&rows, 0).unwrap().worktrees, 1);
-    let title = |path, nested| index.project_title(path, nested, false).unwrap();
+    let title = |path, nested| index.project_title(path, nested).unwrap();
     assert_eq!([title(&linked, true), title(&linked, false)], ["linked tree", "Library  /  linked tree"]);
     assert_eq!([title(&root, true), title(&root, false)], [name(&root), "Library".into()]);
     // The size of a project is that of all its places, each measured once.
@@ -482,11 +491,12 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
     places.sort();
     assert_eq!(index.unmeasured(&rows), places);
     let measure = |root: &Path| {
-        let job = found_core::size::start(vec![root.to_owned()]);
-        while !job.0.is_finished() {
-            std::thread::sleep(std::time::Duration::from_millis(2))
-        }
+        index.measure(&[root.to_owned()], true, &found_core::job::State::default());
     };
+    let nested = linked.join("subdir");
+    fs::create_dir(&nested).unwrap();
+    let future = std::time::SystemTime::now() + Duration::from_secs(3600);
+    fs::File::create(nested.join("changed")).unwrap().set_modified(future).unwrap();
     measure(&linked);
     let half = &index.measured(&rows)[0];
     assert!(half.size_estimated && half.size.unwrap() >= 200_000);
@@ -494,6 +504,11 @@ fn project_results_are_real_checkout_folders_and_filter_by_branch_and_alias() {
     let all = index.measured(&rows);
     assert!(!all[0].size_estimated && index.unmeasured(&rows).is_empty());
     assert_eq!(all[0].size.unwrap(), all[1].size.unwrap() + all[2].size.unwrap());
+    assert_eq!(all[0].modified, all[2].modified);
+    assert!(all[1].modified < all[2].modified);
+    let closed = list(&index, "", &[]);
+    assert_eq!(closed[0].modified, all[0].modified);
+    assert_eq!(closed[0].size, all[0].size);
     // What is only in a worktree is still a change of the project.
     std::fs::remove_file(root.join("large")).unwrap();
     index.repos = vec![Arc::new(inspect(&root))];
@@ -582,12 +597,14 @@ fn changes_are_push_pull_files_and_lines_in_this_order() {
         ahead: 3,
         behind: 1,
     };
-    assert_eq!(sum.marks(172.), [Push(3), Pull(1), Files(5), Lines(8, 2)]);
-    // A narrow column has no lines, but the same order.
-    assert_eq!(sum.marks(104.), [Push(3), Pull(1), Files(5)]);
+    assert_eq!(sum.marks().collect::<Vec<_>>(), [Push(3), Pull(1), Files(5), Added(8), Removed(2)]);
     let sum = Sum { ahead: 0, removed: 0, ..sum };
-    assert_eq!(sum.marks(172.), [Pull(1), Files(5), Lines(8, 0)]);
-    assert!(Sum::default().marks(172.).is_empty());
+    assert_eq!(sum.marks().collect::<Vec<_>>(), [Pull(1), Files(5), Added(8)]);
+    assert_eq!(Sum::default().marks().count(), 0);
+    let carrots = Sum { files: 1, removed: 5, ..Default::default() };
+    assert_eq!(carrots.marks().collect::<Vec<_>>(), [Files(1), Removed(5)]);
+    let roblox = Sum { files: 6, added: 49, removed: 2, ..Default::default() };
+    assert_eq!(roblox.marks().collect::<Vec<_>>(), [Files(6), Added(49), Removed(2)]);
 }
 
 #[::core::prelude::v1::test]

@@ -74,11 +74,23 @@ pub struct Column {
     pub width: f32,
     pub on: bool,
 }
+/// What the names in a list keep when someone dragged a column. Without that
+/// they have all the room the columns leave.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Names {
+    /// The least they have, in a list that was `room` wide. Zero is the usual.
+    pub least: f32,
+    pub room: f32,
+    /// What is left empty after the last column.
+    pub rest: f32,
+}
 pub fn narrowest(field: usize) -> f32 {
-    if matches!(field, 1 | 2 | 5) {
-        130.
-    } else {
-        60.
+    match field {
+        1 | 2 | 5 => 130.,
+        // Zero means automatic. The list applies the minimum for its current signs.
+        CHANGES => 1.,
+        _ => 60.,
     }
 }
 /// Show a column or hide it.
@@ -185,6 +197,7 @@ pub struct Options {
     pub size: f32,
     #[serde(deserialize_with = "deserialize_columns")]
     pub columns: [Column; COLUMN_COUNT],
+    pub names: Names,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -195,6 +208,7 @@ impl Default for Options {
             hidden: false,
             size: 72.,
             columns: DEFAULT_COLUMNS,
+            names: Names::default(),
         }
     }
 }
@@ -227,6 +241,7 @@ pub struct ProjectList {
     /// All of them, in the order they have. One without a width has as much as
     /// the pane can spare, until someone drags its edge.
     pub columns: Vec<Column>,
+    pub names: Names,
     /// Without it projects have the order of the sidebar.
     pub sort: Option<(usize, bool)>,
 }
@@ -243,6 +258,7 @@ impl ProjectList {
                     on,
                 })
                 .collect(),
+            names: Names::default(),
             sort: None,
         }
     }
@@ -281,6 +297,7 @@ struct Patch {
     size: Option<f32>,
     #[serde(deserialize_with = "deserialize_opt_columns")]
     columns: Option<[Column; COLUMN_COUNT]>,
+    names: Option<Names>,
     inside: bool,
     reset: bool,
 }
@@ -587,6 +604,7 @@ impl Settings {
                 o.hidden = p.hidden.unwrap_or(o.hidden);
                 o.size = p.size.unwrap_or(o.size);
                 o.columns = p.columns.unwrap_or(o.columns);
+                o.names = p.names.unwrap_or(o.names);
             }
         }
         o
@@ -664,6 +682,7 @@ impl Settings {
         p.first = (o.first != b.first).then_some(o.first);
         p.size = (o.size != b.size).then_some(o.size);
         p.columns = (o.columns != b.columns).then_some(o.columns);
+        p.names = (o.names != b.names).then_some(o.names);
         p.hidden = (o.hidden != b.hidden).then_some(o.hidden);
         if *p == Patch::default() {
             self.folders.remove(&path);
@@ -950,6 +969,24 @@ impl Browser {
             self.save(cx)
         } else {
             self.change_view(cx, |o| change(&mut o.columns))
+        }
+    }
+    /// The edge of a column was let go: keep how wide all of them are now.
+    pub fn keep_columns(&mut self, columns: &[Column], names: Names, cx: &mut Cx) {
+        if self.lists_projects() {
+            let list = &mut self.settings.project_list;
+            if list.columns.len() == columns.len() {
+                list.columns.copy_from_slice(columns);
+                list.names = names
+            }
+            self.save(cx)
+        } else {
+            self.change_view(cx, |o| {
+                if o.columns.len() == columns.len() {
+                    o.columns.copy_from_slice(columns);
+                    o.names = names
+                }
+            })
         }
     }
     /// Without anything to sort by, projects are as in the sidebar.

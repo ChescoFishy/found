@@ -351,6 +351,18 @@ impl Browser {
         used.map(|p| l.item(p).cloned().unwrap_or_else(|| Place::new(p.clone())))
             .collect()
     }
+    /// Those of them that are on show, if the section is open.
+    pub(super) fn shown_in(&self, s: &Section) -> Vec<Place> {
+        let mut places = self.places_in(s);
+        places.retain(|p| {
+            (s.id == MOST_USED || !p.hidden) && !self.custom.missing.contains(&p.path)
+        });
+        places
+    }
+    fn is_lit_place(&self, path: &Path) -> bool {
+        let current = !self.pane().find.projects && path == self.pane().base();
+        self.is_lit(&Side::Place(path.to_owned()), current)
+    }
     // A distinct type of drag: a shortcut can change its place in the
     // sidebar, never move its real folder into another one.
     pub(super) fn shortcut(
@@ -360,7 +372,12 @@ impl Browser {
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let accent = look().accent;
-        let title = selection.title(&self.settings.layout, &self.custom.disks);
+        let along = selection.path.as_ref().map_or(0, |path| self.dragged_along(path));
+        let title = if along > 1 {
+            locale::count(along)
+        } else {
+            selection.title(&self.settings.layout, &self.custom.disks)
+        };
         let cell = cell.on_drag(Shortcut(selection.clone(), title), |drag, _, _, cx| {
             cx.new(|_| drag.clone())
         });
@@ -375,7 +392,12 @@ impl Browser {
         .on_drop(cx.listener(move |app, drag: &Shortcut, _, cx| {
             cx.stop_propagation();
             if !fixed || drag.0.path.is_none() {
-                app.layout_edit(cx, |l| l.drop_at(&drag.0, &selection));
+                let before = selection.path.as_deref();
+                let several = (drag.0.path.as_ref())
+                    .is_some_and(|path| app.drop_marked(path, selection.section, before, cx));
+                if !several {
+                    app.layout_edit(cx, |l| l.drop_at(&drag.0, &selection));
+                }
                 if app.editing_sidebar() {
                     app.custom.selection = drag.0.clone();
                     app.reveal_edit();
@@ -514,10 +536,12 @@ impl Browser {
         let disks = &self.custom.disks;
         let title = place.title(disks);
         let path = place.path.clone();
-        let chosen = !self.pane().find.projects && path == self.pane().base();
+        let side_row = Side::Place(path.clone());
+        let chosen = self.is_lit_place(&path);
         let naming = self.is_naming(&selection, false);
         let ink = if chosen { t.side_chosen } else { t.side_ink };
         let (menu, tab, eject) = (selection.clone(), path.clone(), path.clone());
+        let clicked = side_row.clone();
         let room = self.custom.room.get(&path).copied();
         let free = room.map(|(free, _)| platform::bytes(Some(free)));
         let available = free.as_ref().map(|free| trf("%@ available", &[free]));
@@ -600,7 +624,9 @@ impl Browser {
                     cx.stop_propagation();
                     app.leave_field(w, cx);
                     app.custom.at = e.position;
-                    app.place_menu(menu.clone(), w, cx)
+                    if !app.marks_menu(&side_row, w, cx) {
+                        app.place_menu(menu.clone(), w, cx)
+                    }
                 }),
             )
             .on_mouse_down(
@@ -609,9 +635,7 @@ impl Browser {
             )
             .on_click(cx.listener(move |app, event: &ClickEvent, w, cx| {
                 app.leave_field(w, cx);
-                if event.modifiers().platform {
-                    app.new_tab(path.clone(), cx)
-                } else {
+                if !app.mark_side(&clicked, event.modifiers(), cx) {
                     app.go(path.clone(), cx)
                 }
             }));
@@ -786,10 +810,7 @@ impl Browser {
             .pb(px(12.));
         let mut first = true;
         for s in l.sections.iter().filter(|s| !s.hidden) {
-            let mut places = self.places_in(s);
-            places.retain(|p| {
-                (s.id == MOST_USED || !p.hidden) && !self.custom.missing.contains(&p.path)
-            });
+            let places = self.shown_in(s);
             if s.id == MOST_USED && places.is_empty() {
                 continue;
             }
@@ -810,7 +831,7 @@ impl Browser {
                     .rounded(sidebar_corner())
                     .highlight(
                         rgba(0),
-                        if !self.pane().find.projects && p.path == self.pane().base() {
+                        if self.is_lit_place(&p.path) {
                             rgba(0)
                         } else {
                             t.hover
@@ -835,7 +856,9 @@ impl Browser {
                     })
                     .on_drop(cx.listener(move |app, drag: &Shortcut, _, cx| {
                         cx.stop_propagation();
-                        if drag.0.path.is_some() {
+                        if let Some(path) = &drag.0.path
+                            && !app.drop_marked(path, id, None, cx)
+                        {
                             app.layout_edit(cx, |l| l.drop_at(&drag.0, &Selection::header(id)))
                         }
                     }));
@@ -849,6 +872,9 @@ impl Browser {
                 .id("sections-end")
                 .min_h(px(12.))
                 .flex_1()
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.forget_marks(cx);
+                }))
                 .drag_over::<Shortcut>(move |s, drag, _, _| {
                     if drag.0.path.is_none() {
                         s.border_t_2().border_color(accent)
@@ -881,6 +907,9 @@ impl Browser {
                     cx.notify()
                 }
             }))
+            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                    app.forget_marks(cx);
+                }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|app, _, w, cx| {

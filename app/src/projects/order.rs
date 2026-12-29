@@ -4,13 +4,6 @@ use super::*;
 use found_core::name::{sort_key, SortKey};
 use std::cmp::Ordering;
 
-#[derive(Clone, Copy)]
-pub struct Order {
-    /// The column, and whether the lowest comes first.
-    pub by: (usize, bool),
-    /// With this the sizes on show are how many items there are.
-    pub items: Option<listing::Hidden>,
-}
 /// What a project has in the column.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Value {
@@ -35,9 +28,9 @@ fn changes(repo: &Repo) -> [usize; 4] {
             ]
         })
 }
-fn value(index: &Index, e: &Entry, order: Order) -> Value {
+fn value(index: &Index, e: &Entry, field: usize) -> Value {
     let repo = index.at(&e.path).map(|(repo, _)| repo);
-    match order.by.0 {
+    match field {
         settings::BRANCH => {
             let main = repo.and_then(|repo| repo.checkouts().next());
             Value::Text(sort_key(main.map_or("", |tree| &tree.branch)))
@@ -50,28 +43,26 @@ fn value(index: &Index, e: &Entry, order: Order) -> Value {
         }
         1 => Value::Number(e.modified),
         2 => Value::Number(e.created),
-        3 => Value::Size(match order.items {
-            // There is none on show for several places.
-            Some(_) if repo.is_some_and(|repo| repo.checkouts().count() > 1) => None,
-            Some(hidden) => files::count(&e.path, hidden).map(|n| n as u64),
-            None => e.size.or_else(|| found_core::size::cached(&e.path)),
-        }),
+        3 => Value::Size(e.size),
+        // A search can return a worktree on its own. Expanded children stay
+        // with their project and are inserted after sorting.
+        4 => index.project_row(&e.path)
+            .map(|row| Value::Text(sort_key(&row.part.kind())))
+            .unwrap_or(Value::Nothing),
         5 => Value::Number(e.accessed),
         6 => Value::Number(e.opens.into()),
-        // Each is a folder, so their kind says nothing.
         _ => Value::Nothing,
     }
 }
-pub fn sort(index: &Index, rows: &mut Vec<Entry>, order: Order) {
+pub fn sort(index: &Index, rows: &mut Vec<Entry>, (field, up): (usize, bool)) {
     let title = |e: &Entry| {
-        let title = index.project_title(&e.path, false, false);
+        let title = index.project_title(&e.path, false);
         sort_key(title.as_deref().unwrap_or(&e.name))
     };
     let all = rows.drain(..);
     let mut all: Vec<_> = all
-        .map(|e| (value(index, &e, order), title(&e), e))
+        .map(|e| (value(index, &e, field), title(&e), e))
         .collect();
-    let (field, up) = order.by;
     let turned = |order: Ordering| if up { order } else { order.reverse() };
     all.sort_by(|(a, a_title, a_row), (b, b_title, b_row)| {
         let by_title = a_title
@@ -129,7 +120,6 @@ mod tests {
             refs: 0,
             remote: None,
             language: "",
-            last: None,
             inspected: Instant::now(),
         })
     }
@@ -146,7 +136,7 @@ mod tests {
     }
     fn sorted(index: &Index, rows: &[Entry], by: (usize, bool)) -> Vec<String> {
         let mut rows = rows.to_vec();
-        sort(index, &mut rows, Order { by, items: None });
+        sort(index, &mut rows, by);
         rows.iter().map(|e| e.name.clone()).collect()
     }
     fn library() -> (Index, Vec<Entry>) {
@@ -203,8 +193,18 @@ mod tests {
         let place = settings::LOCATION;
         assert_eq!(by(place, true), ["fig9", "fig10", "lime", "pear", "apple"]);
         assert_eq!(by(place, false), ["apple", "lime", "pear", "fig9", "fig10"]);
-        // All of them are folders.
+        // All of these rows are projects.
         assert_eq!(by(4, false), by(0, true));
+    }
+    #[::core::prelude::v1::test]
+    fn kind_distinguishes_a_worktree_found_on_its_own() {
+        let (index, mut rows) = library();
+        let linked = &index.repos[1].trees[1].root;
+        rows.push(row(linked.to_str().unwrap(), None));
+        let worktree = name(linked);
+        let projects_first = sort_key(&tr("Project")) < sort_key(&tr("Worktree"));
+        assert_eq!(sorted(&index, &rows, (4, projects_first)).last(), Some(&worktree));
+        assert_eq!(sorted(&index, &rows, (4, !projects_first)).first(), Some(&worktree));
     }
     #[::core::prelude::v1::test]
     fn an_unknown_size_is_last_both_ways() {

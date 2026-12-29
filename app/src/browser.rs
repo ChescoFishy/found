@@ -80,10 +80,16 @@ pub struct Pane {
     pub opts: settings::Options,
     /// In place of what the folder has, if projects are on show.
     pub project_list: settings::ProjectList,
+    pub changes: projects::ChangeLayout,
     /// The edge of one of the columns is being dragged.
     pub held: bool,
-    /// How wide dragging one left the names, while the pane stays as wide.
+    /// How wide the names are meanwhile, or nothing if that follows the room.
     pub name: Option<f32>,
+    /// How wide the names are on show, and what is empty after the last column.
+    pub named: f32,
+    pub spare: f32,
+    /// How wide someone made the place of what a search finds.
+    pub place: Option<f32>,
     pub hidden: listing::Hidden,
     pub watch: Option<platform::Cancellation>,
     /// Let go of when nobody waits for what is being read.
@@ -228,7 +234,7 @@ impl Pane {
             all_extractable: true,
             ..Default::default()
         };
-        let show_sizes = self.sizes != settings::FolderSizes::Off;
+        let show_sizes = self.shows_sizes();
         let mut files = Vec::with_capacity(self.selected.len());
         for e in self.chosen() {
             p.folders += usize::from(e.is_folder());
@@ -369,6 +375,7 @@ impl Browser {
         p.across = Default::default();
         p.sideways = Default::default();
         p.name = None;
+        p.place = None;
         p.error = None;
         p.unseen = 0;
         p.expanded.clear();
@@ -571,6 +578,9 @@ impl Browser {
             return;
         }
         if self.editing_text(w, cx).is_some() {
+            return;
+        }
+        if key == "escape" && self.forget_marks(cx) {
             return;
         }
         if key == "escape" && self.has_history_overlay(self.active) && self.restore_history(self.active) {

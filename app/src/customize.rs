@@ -6,8 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use view::{col, row, symbol};
 
 mod editor;
+mod marks;
 mod places;
 mod toolbar;
+pub(crate) use marks::Side;
 pub(crate) use places::moves;
 use places::{sidebar_corner, sidebar_selection};
 
@@ -594,6 +596,7 @@ impl Browser {
 #[derive(Default)]
 pub struct Editor {
     selection: places::Selection,
+    marks: marks::Marks,
     scroll: ScrollHandle,
     /// What is being named, in the sidebar itself or in its editor.
     naming: Option<places::Selection>,

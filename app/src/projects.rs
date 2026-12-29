@@ -10,7 +10,7 @@ pub mod order;
 mod ui;
 pub use ui::{BRANCH, PROJECTS, WORKTREES};
 pub mod changed;
-pub use ui::{Part, is_first_place};
+pub use ui::{ChangeLayout, Part, UNCOMMITTED, is_first_place};
 use super::*;
 use git::{Repo, Tree};
 use serde::{Deserialize, Serialize};

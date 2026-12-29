@@ -246,11 +246,11 @@ impl Browser {
                     }
                 }
             }
-            Grab::Column(i, projects, n, from, width) => {
+            Grab::Column(i, projects, field, from, width) => {
                 if let Some(p) = self.panes.get_mut(i)
                     && p.find.projects == projects
                 {
-                    p.resize_column(n, width + from - x)
+                    p.resize_column(field, width + x - from)
                 }
             }
             Grab::Marquee(mut m) => {
@@ -288,14 +288,13 @@ impl Browser {
             Some(Grab::Sidebar | Grab::Info | Grab::Zoom(_) | Grab::Level(..)) => self.save(cx),
             Some(Grab::Column(i, projects, ..)) => {
                 if let Some(p) = self.panes.get_mut(i) {
-                    p.let_go_of_column();
-                    if p.find.projects == projects && i == self.active {
+                    let names = p.let_go_of_column();
+                    if let Some(names) = names
+                        && p.find.projects == projects
+                        && i == self.active
+                    {
                         let columns = p.list_columns().to_vec();
-                        self.change_columns(cx, |all| {
-                            if all.len() == columns.len() {
-                                all.copy_from_slice(&columns)
-                            }
-                        })
+                        self.keep_columns(&columns, names, cx)
                     }
                 }
             }
@@ -461,6 +460,9 @@ impl Render for Browser {
         self.rename_made(w, cx);
         let widths = self.pane_widths(w);
         for (p, width) in self.panes.iter_mut().zip(widths) {
+            if p.find.projects && p.opts.mode == 1 {
+                p.measure_changes(&self.projects.index, self.settings.zoom, w);
+            }
             p.fit(width)
         }
         if inspecting {

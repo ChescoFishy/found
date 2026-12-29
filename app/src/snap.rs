@@ -890,6 +890,15 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         app.info_open > 0.,
     )];
     lines.extend(routines::offered(cx));
+    let marked = app.marked();
+    if !marked.is_empty() {
+        let names = marked.iter().map(|side| match side {
+            customize::Side::Place(p) | customize::Side::Tree(p) => named(p).display().to_string(),
+            customize::Side::Project(p) => format!("project {}", named(p).display()),
+        });
+        let names: Vec<_> = names.collect();
+        lines.push(format!("  marked {}", names.join(", ")))
+    }
     if app.page == Some(intro::PAGE) {
         lines.push(app.intro.told())
     }
@@ -923,7 +932,8 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
             let side = [p.sideways.offset().x, p.sideways.max_offset().x];
             let side = side.map(|x| f32::from(x).abs());
             let side = format!("side {:.0} of {:.0}", side[0], side[1]);
-            lines.push(format!("  shows {} by {sort:?} {side}", fields.join(", ")))
+            let names = format!("name {:.0} spare {:.0}", p.named, p.spare);
+            lines.push(format!("  shows {} by {sort:?} {side} {names}", fields.join(", ")))
         }
         if p.find.projects {
             let rows: Vec<_> = p.rows.iter().take(12).map(|e| &*e.name).collect();
