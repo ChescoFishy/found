@@ -368,7 +368,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn lines_say_what_became_of_them_and_where_they_are() {
         let raw = format!(
-            "Unstaged\n{HEAD}@@ -3,4 +3,4 @@ fn main() {{\n let a = 1;\n-\tlet b = \"x\";\n+\tlet b = \"y\";\n--- not a header\n+++ nor this\n }}\n\\ No newline at end of file\n"
+            "Changes\n{HEAD}@@ -3,4 +3,4 @@ fn main() {{\n let a = 1;\n-\tlet b = \"x\";\n+\tlet b = \"y\";\n--- not a header\n+++ nor this\n }}\n\\ No newline at end of file\n"
         );
         let text = parse(&raw, "a.rs").unwrap();
         let line = |tone, number, text: &str| (tone, number, text.to_owned());
@@ -396,14 +396,14 @@ mod tests {
     #[::core::prelude::v1::test]
     fn staged_and_not_are_told_apart_only_if_there_are_both() {
         let part = format!("{HEAD}@@ -1 +1 @@\n-a\n+b\n");
-        let raw = format!("Staged\n{part}Unstaged\n{part}");
+        let raw = format!("Staged\n{part}Changes\n{part}");
         let text = parse(&raw, "a.rs").unwrap();
         let places: Vec<_> = shown(&text)
             .into_iter()
             .filter(|l| l.0 == Tone::Place)
             .map(|l| l.2)
             .collect();
-        assert_eq!(places, ["Staged", "Line 1", "Unstaged", "Line 1"]);
+        assert_eq!(places, ["Staged", "Line 1", "Changes", "Line 1"]);
         assert_eq!(
             parse(&format!("Staged\n{part}"), "a.rs")
                 .unwrap()
@@ -415,7 +415,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn what_has_no_lines_to_compare_is_no_diff() {
         assert!(parse("", "a").is_none());
-        let binary = "Unstaged\ndiff --git a/a b/a\nindex 1..2\nBinary files a/a and b/a differ\n";
+        let binary = "Changes\ndiff --git a/a b/a\nindex 1..2\nBinary files a/a and b/a differ\n";
         assert!(parse(binary, "a").is_none());
         let moved =
             "Staged\ndiff --git a/a b/b\nsimilarity index 100%\nrename from a\nrename to b\n";
@@ -423,23 +423,23 @@ mod tests {
         // All of it is new: these are the contents.
         let new = "Staged\ndiff --git a/a b/a\nnew file mode 100644\n--- /dev/null\n+++ b/a\n@@ -0,0 +1,2 @@\n+a\n+b\n";
         assert!(parse(new, "a").is_none());
-        let emptied = format!("Unstaged\n{HEAD}@@ -1,2 +0,0 @@\n-a\n-b\n");
+        let emptied = format!("Changes\n{HEAD}@@ -1,2 +0,0 @@\n-a\n-b\n");
         assert_eq!(sums(&parse(&emptied, "a").unwrap()), (0, 2));
     }
     #[::core::prelude::v1::test]
     fn conflicts_and_cut_ones_can_be_read() {
-        let raw = "Unstaged\ndiff --cc a\nindex 1,2..0\n--- a/a\n+++ b/a\n@@@ -1,1 -1,1 +1,5 @@@\n++<<<<<<< HEAD\n +mine\n++=======\n+ theirs\n++>>>>>>> other\n";
+        let raw = "Changes\ndiff --cc a\nindex 1,2..0\n--- a/a\n+++ b/a\n@@@ -1,1 -1,1 +1,5 @@@\n++<<<<<<< HEAD\n +mine\n++=======\n+ theirs\n++>>>>>>> other\n";
         let text = parse(raw, "a").unwrap_or_default();
         assert_eq!(sums(&text), (0, 0));
         let raw = raw.replace("@@@\n", "@@@\n  same\n- old\n");
         let text = parse(&raw, "a").unwrap();
         assert_eq!(sums(&text), (5, 1));
         assert_eq!(shown(&text)[1], (Tone::Same, Some(1), "  same".into()));
-        let cut = format!("Unstaged\n{HEAD}@@ -1,900 +1,900 @@\n a\n-b\n+c\nPreview truncated");
+        let cut = format!("Changes\n{HEAD}@@ -1,900 +1,900 @@\n a\n-b\n+c\nPreview truncated");
         let cut = parse(&cut, "a").unwrap();
         assert!(cut.more && cut.lines.len() == 4 && sums(&cut) == (1, 1));
         let long = "+x\n".repeat(LINES + 10);
-        let long = format!("Unstaged\n{HEAD}@@ -1 +1,{} @@\n a\n{long}", LINES + 11);
+        let long = format!("Changes\n{HEAD}@@ -1 +1,{} @@\n a\n{long}", LINES + 11);
         let text = parse(&long, "a").unwrap();
         assert!(text.more && text.lines.len() == LINES);
     }
@@ -453,7 +453,7 @@ mod tests {
         assert!(parse_diff(&pure_new, "a").is_none());
 
         let late_compare = format!(
-            "Unstaged\n{HEAD}@@ -1,1 +1,{} @@\n{}-old\n",
+            "Changes\n{HEAD}@@ -1,1 +1,{} @@\n{}-old\n",
             LINES + 5,
             "+new\n".repeat(LINES + 5)
         );
@@ -467,7 +467,7 @@ mod tests {
     fn context_highlighting_matches_diverged_multiline_state() {
         // Opening a block comment only in the removed side diverges old vs new painter state.
         let raw = format!(
-            "Unstaged\n{HEAD}@@ -1,3 +1,2 @@\n-/* old comment\n let x = 1;\n */"
+            "Changes\n{HEAD}@@ -1,3 +1,2 @@\n-/* old comment\n let x = 1;\n */"
         );
         let diff = parse_diff(&raw, "a.rs").unwrap();
         assert_eq!((diff.added, diff.removed), (0, 1));
@@ -483,11 +483,11 @@ mod tests {
     }
     #[::core::prelude::v1::test]
     fn stray_at_lines_and_multibyte_prefixes_do_not_abort_or_misalign() {
-        let raw = format!("Unstaged\n{HEAD}@@ not a hunk header\n@@ -1,1 +1,1 @@\n-old\n+new\n");
+        let raw = format!("Changes\n{HEAD}@@ not a hunk header\n@@ -1,1 +1,1 @@\n-old\n+new\n");
         let diff = parse_diff(&raw, "a.rs").unwrap();
         assert_eq!((diff.added, diff.removed), (1, 1));
         // Combined diff line starting with a 2-byte UTF-8 char pads by chars, not bytes.
-        let weird = "Unstaged\ndiff --cc a.rs\n@@@ -1,1 -1,1 +1,1 @@@\nélet fn = \"é\";\n";
+        let weird = "Changes\ndiff --cc a.rs\n@@@ -1,1 -1,1 +1,1 @@@\nélet fn = \"é\";\n";
         let diff = parse_diff(weird, "a.rs").unwrap();
         let line = &diff.text.lines[1];
         for (r, _) in &line.inks {

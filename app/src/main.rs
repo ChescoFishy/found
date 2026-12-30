@@ -192,9 +192,15 @@ impl Browser {
             .detach();
         let input = cx.new(input::TextInput::new);
         let other = cx.new(input::TextInput::new);
+        let commit_input = cx.new(|cx| {
+            let mut field = input::TextInput::new(cx);
+            field.hint(tr("Commit message…"));
+            field
+        });
         for field in [&input, &other] {
             cx.observe(field, |app, _, cx| app.changed(cx)).detach();
         }
+        cx.observe(&commit_input, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(w, |app, w, cx| {
             let active = w.is_window_active();
             app.front = active || cfg!(feature = "snapshots");
@@ -334,6 +340,7 @@ impl Browser {
             free: None,
             undoable: undoable(cx),
         };
+        app.projects.commit_input = Some(commit_input);
         if page.is_none() {
             platform::file_drag::install_drop_host(w);
         } else {

@@ -100,7 +100,7 @@ Found can also remember repositories as you browse. Project names, groups, pins 
 - Click a branch to switch folders. Found keeps your relative subfolder if it exists in the other checkout. Use **Open Beside Current Folder** for a side-by-side view, **Open in New Tab** for a new tab, or middle-click for a background tab.
 - Right-click a checkout to create, move, lock or remove a linked worktree. New worktrees default to `~/Developer/.worktrees/<project>/<branch>` with slashes in the branch replaced by hyphens. Choose a different parent with the folder button. Copying `.env` is opt-in and never overwrites a file.
 - Removal keeps the branch and requires a clean, unlocked linked checkout on a branch. Found also checks for ignored files. **Hide Project** only changes the library and sidebar.
-- **Git Changes** shows staged and unstaged changes, deletions and untracked items. Click a row for a diff or use the plus and minus buttons to stage and unstage. **Commit Staged** commits the index. **Git History** shows the latest 100 commits.
+- **Git Changes** shows what is staged and the other changes, deletions and untracked items. Click a row for a diff or use the plus and minus buttons to stage and unstage. **Commit Staged** commits the index. **Git History** shows the latest 100 commits.
 
 ### Changes next to the files
 

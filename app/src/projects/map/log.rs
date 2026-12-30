@@ -249,8 +249,7 @@ impl Browser {
     ) {
         self.projects.maps[i].close_wing();
         self.configure(cx, |p| {
-            p.map_hidden = false;
-            p.history = true;
+            p.set_project_tab(ProjectTab::History);
         });
         let map = &mut self.projects.maps[i];
         map.log.branch = branch;
@@ -705,7 +704,7 @@ impl Browser {
                             .rounded(theme::round(5.))
                             .hover(|s| s.bg(look().hover))
                             .cursor_pointer()
-                            .child(symbol("pencil", 11., t.accent_text))
+                            .child(symbol("pencil", 11., t.ink))
                             .tooltip(tip(tr("Edit File")))
                             .on_click(cx.listener(move |app, _, w, cx| {
                                 cx.stop_propagation();
@@ -722,30 +721,72 @@ impl Browser {
                             .into_any_element(),
                     );
                 }
-                let icon = match full_path {
-                    Some(p) => self.picture_at(&p, 15., cx),
+                let icon = match &full_path {
+                    Some(p) => self.picture_at(p, 15., cx),
                     None => symbol("doc", 11., t.accent_text),
                 };
-                row()
+                let rel_path = {
+                    let map = &self.projects.maps[i];
+                    map.log
+                        .files
+                        .as_ref()
+                        .and_then(|v| v.as_ref().ok())
+                        .and_then(|v| v.get(map.log.file?))
+                        .map(|f| f.file.clone())
+                };
+                let hover = t.hover;
+                let reveal = full_path.clone();
+                let menu_full = full_path;
+                let path_row = row()
+                    .id("log-path")
                     .flex_1()
                     .min_w_0()
+                    .h(px(22.))
+                    .px(px(4.))
+                    .mx(px(-4.))
                     .gap(px(6.))
+                    .rounded(theme::round(5.))
+                    .when_some(reveal, |d, p| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                cx.stop_propagation();
+                                if p.exists() {
+                                    app.activate(i, cx);
+                                    app.show_file(p.clone(), false, false, cx);
+                                }
+                            }))
+                    })
+                    .when_some(menu_full, |d, p| {
+                        let rel = rel_path.clone();
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |app, _, w, cx| {
+                                cx.stop_propagation();
+                                app.inspector_file_menu(i, p.clone(), rel.clone(), w, cx);
+                            }),
+                        )
+                    })
                     .child(icon)
                     .when(dirty, |d| {
                         d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(t.accent))
                     })
                     .child(
                         div()
-                            .id("log-path")
                             .flex_1()
                             .min_w_0()
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis_middle()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(path.clone())
-                            .tooltip(tip(path)),
+                            .child(path.clone()),
                     )
+                    .tooltip(tip(format!("{path}\n{}", tr("Show in Its Folder"))));
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .child(path_row)
                     .when(!editing, |d| {
                         d.when_some(diff_counts, |d, (added, removed)| {
                             counts(d, added, removed)
@@ -846,19 +887,137 @@ impl Browser {
         } else {
             commits(count)
         };
-        row().flex_1().min_w_0().gap(px(8.)).child(picker).child(
-            div()
-                .id("history-total")
-                .text_color(t.soft)
-                .text_size(px(11.))
-                .flex_shrink_0()
-                .child(if width < 265. {
-                    count.to_string()
-                } else {
-                    total.clone()
-                })
-                .tooltip(tip(total)),
-        )
+        let active_hash = map
+            .history
+            .as_deref()
+            .and_then(|h| log.commit(h))
+            .map(|c| c.hash.clone());
+        let on_map = active_hash.map(|hash| {
+            tool_button("history-on-map", "scope", tr("Show on Map"), false).on_click(cx.listener(
+                move |app, _, _, cx| {
+                    cx.stop_propagation();
+                    app.show_on_map(i, hash.clone(), cx);
+                },
+            ))
+        });
+        // When browsing a branch other than the checked-out one, offer 1-click Switch, Open Worktree, or Checkout.
+        let branch_action = log.branch.as_ref().and_then(|viewed| {
+            let root = map.root.clone();
+            let (repo, _) = self.projects.index.at(&root)?;
+            let hover = t.pressed;
+            if viewed.remote {
+                let short_b = viewed
+                    .name
+                    .split_once('/')
+                    .map_or(viewed.name.as_str(), |(_, b)| b)
+                    .to_owned();
+                let remote_ref = viewed.name.clone();
+                Some(
+                    row()
+                        .id(("history-checkout", i))
+                        .role(Role::Button)
+                        .aria_label(trf("Checkout “%@”", &[&short_b]))
+                        .flex_shrink_0()
+                        .h(px(22.))
+                        .px(px(7.))
+                        .gap(px(4.))
+                        .rounded(theme::round(5.))
+                        .bg(t.button)
+                        .border_1()
+                        .border_color(t.divider)
+                        .hover(move |s| s.bg(hover))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(t.ink)
+                        .child(symbol(BRANCH, 10., t.ink))
+                        .child(tr("Checkout"))
+                        .tooltip(tip(trf("Checkout “%@”", &[&short_b])))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            cx.stop_propagation();
+                            app.checkout_remote_now(root.clone(), remote_ref.clone(), w, cx);
+                        })),
+                )
+            } else if let Some(other) = repo
+                .checkout_of(&viewed.name)
+                .filter(|other| other.root != root)
+            {
+                let wt_root = other.root.clone();
+                let wt_name = self.projects.index.checkout_name(&wt_root);
+                Some(
+                    row()
+                        .id(("history-open-wt", i))
+                        .role(Role::Button)
+                        .aria_label(trf("Open Worktree “%@”", &[&wt_name]))
+                        .flex_shrink_0()
+                        .h(px(22.))
+                        .px(px(7.))
+                        .gap(px(4.))
+                        .rounded(theme::round(5.))
+                        .bg(t.button)
+                        .border_1()
+                        .border_color(t.divider)
+                        .hover(move |s| s.bg(hover))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(t.ink)
+                        .child(symbol(WORKTREES, 10., t.ink))
+                        .child(tr("Open"))
+                        .tooltip(tip(trf("Open Worktree “%@”", &[&wt_name])))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            cx.stop_propagation();
+                            app.activate(i, cx);
+                            app.open_tree(wt_root.clone(), "here", w, cx);
+                        })),
+                )
+            } else {
+                let target_b = viewed.name.clone();
+                Some(
+                    row()
+                        .id(("history-switch", i))
+                        .role(Role::Button)
+                        .aria_label(trf("Switch to “%@”", &[&target_b]))
+                        .flex_shrink_0()
+                        .h(px(22.))
+                        .px(px(7.))
+                        .gap(px(4.))
+                        .rounded(theme::round(5.))
+                        .bg(t.button)
+                        .border_1()
+                        .border_color(t.divider)
+                        .hover(move |s| s.bg(hover))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(t.ink)
+                        .child(symbol(BRANCH, 10., t.ink))
+                        .child(tr("Switch"))
+                        .tooltip(tip(trf("Switch to “%@”", &[&target_b])))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            cx.stop_propagation();
+                            app.switch_branch_now(root.clone(), target_b.clone(), w, cx);
+                        })),
+                )
+            }
+        });
+        row()
+            .flex_1()
+            .min_w_0()
+            .gap(px(6.))
+            .child(picker)
+            .children(branch_action)
+            .children(on_map)
+            .child(
+                div()
+                    .id("history-total")
+                    .text_color(t.soft)
+                    .text_size(px(11.))
+                    .flex_shrink_0()
+                    .child(if width < 265. {
+                        count.to_string()
+                    } else {
+                        total.clone()
+                    })
+                    .tooltip(tip(total)),
+            )
     }
 
     fn history_body(
@@ -959,7 +1118,8 @@ impl Browser {
                 ids.into_iter()
                     .filter_map(|(n, id)| {
                         let commit = history.commits.get(id as usize)?;
-                        Some(app.history_row(i, n, commit, n == selected, cx))
+                        let refs = history.refs_at(id);
+                        Some(app.history_row(i, n, commit, &refs, n == selected, cx))
                     })
                     .collect::<Vec<_>>()
             }),
@@ -975,11 +1135,13 @@ impl Browser {
         i: usize,
         n: usize,
         c: &graph::Commit,
+        refs: &[graph::CommitRef],
         on: bool,
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let t = look();
         let day = platform::date(c.when.saturating_mul(1000), 4);
+        let hash_box = c.hash.clone();
         let hash = c.hash.to_string();
         let short: String = hash.chars().take(7).collect();
         let ink = if on { t.accent_text } else { t.soft };
@@ -1018,6 +1180,45 @@ impl Browser {
                 cx.stop_propagation();
                 app.copy_commit(hash.clone(), cx)
             }));
+        // Prefer tags and local branches over remote-tracking refs for inline badges.
+        let mut shown_refs: Vec<&graph::CommitRef> = refs
+            .iter()
+            .filter(|r| r.kind == graph::RefKind::Tag)
+            .chain(refs.iter().filter(|r| r.kind == graph::RefKind::Local))
+            .take(2)
+            .collect();
+        if shown_refs.is_empty() {
+            shown_refs.extend(
+                refs.iter()
+                    .filter(|r| r.kind == graph::RefKind::Remote)
+                    .take(1),
+            );
+        }
+        let ref_badges: Vec<_> = shown_refs
+            .into_iter()
+            .map(|r| {
+                let is_tag = r.kind == graph::RefKind::Tag;
+                let badge_ink = if is_tag { t.accent_text } else { t.soft };
+                row()
+                    .flex_shrink_0()
+                    .h(px(15.))
+                    .max_w(px(88.))
+                    .px(px(4.))
+                    .gap(px(3.))
+                    .rounded(theme::round(4.))
+                    .bg(if is_tag {
+                        part(t.accent, 0.14)
+                    } else {
+                        t.button
+                    })
+                    .text_size(px(9.5))
+                    .text_color(badge_ink)
+                    .child(symbol(if is_tag { "tag" } else { BRANCH }, 8.5, badge_ink))
+                    .child(div().truncate().child(r.name.clone()))
+            })
+            .collect();
+        let menu_subject = c.subject.to_string();
+        let menu_branch = self.projects.maps[i].log.branch.clone();
         row()
             .id(("history-commit", n))
             .role(Role::Button)
@@ -1039,10 +1240,18 @@ impl Browser {
                     .min_w_0()
                     .gap(px(2.))
                     .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(c.subject.to_string()),
+                        row()
+                            .min_w_0()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(c.subject.to_string()),
+                            )
+                            .children(ref_badges),
                     )
                     .child(
                         div()
@@ -1065,6 +1274,24 @@ impl Browser {
                     cx.notify()
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |app, _, w, cx| {
+                    cx.stop_propagation();
+                    if !on {
+                        app.log_select(i, n, cx);
+                    }
+                    app.commit_menu(
+                        i,
+                        hash_box.clone(),
+                        menu_subject.clone(),
+                        menu_branch.clone(),
+                        false,
+                        w,
+                        cx,
+                    );
+                }),
+            )
     }
 
     fn history_files(&self, i: usize, count: usize, cx: &mut Cx) -> Div {
@@ -1123,13 +1350,19 @@ impl Browser {
                             )
                             .map(|d| counts(d, added, removed))
                             .tooltip(tip(path))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                cx.stop_propagation();
-                                if !on {
-                                    app.log_file(i, n, cx)
-                                } else {
-                                    app.projects.maps[i].log.layout.closed[2] = false;
-                                    cx.notify()
+                            .on_click(cx.listener({
+                                let dbl = full.clone();
+                                move |app, e: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if e.click_count() >= 2 && dbl.exists() {
+                                        app.activate(i, cx);
+                                        app.show_file(dbl.clone(), false, false, cx);
+                                    } else if !on {
+                                        app.log_file(i, n, cx)
+                                    } else {
+                                        app.projects.maps[i].log.layout.closed[2] = false;
+                                        cx.notify()
+                                    }
                                 }
                             }))
                             .on_mouse_down(

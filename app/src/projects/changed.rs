@@ -364,6 +364,9 @@ impl Browser {
         let on = p.only_changes();
         let ink = if on { t.on_accent } else { t.accent_text };
         let (hover, says) = (t.hover, told(tree, p.path()));
+        let root = tree.root.clone();
+        let has_staged = tree.has_staged;
+        let has_unstaged = tree.changes.iter().any(|c| c.is_unstaged());
         row()
             .id(("changes", i))
             .role(Role::Button)
@@ -388,6 +391,42 @@ impl Browser {
                 app.activate(i, cx);
                 app.run(ONLY, w, cx)
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |app, _, w, cx| {
+                    cx.stop_propagation();
+                    app.activate(i, cx);
+                    let mut m = context::Choices::default();
+                    m.line(
+                        tr(ONLY),
+                        true,
+                        Some(on),
+                        None,
+                        |a, w, cx| a.run(ONLY, w, cx),
+                    );
+                    let r = root.clone();
+                    m.add(tr("View Changes in Inspector"), move |a, w, cx| {
+                        a.open_inspector_tab(i, r, ProjectTab::Changes, w, cx);
+                    });
+                    m.rule();
+                    if has_unstaged {
+                        let r = root.clone();
+                        m.add(tr("Stage All"), move |a, w, cx| a.stage_all_now(r, true, w, cx));
+                    }
+                    if has_staged {
+                        let r = root.clone();
+                        m.add(tr("Unstage All"), move |a, w, cx| {
+                            a.stage_all_now(r, false, w, cx)
+                        });
+                        let r = root.clone();
+                        m.add(tr("Commit Staged…"), move |a, w, cx| {
+                            a.target_tree(&r);
+                            a.tree_action("Commit Staged", w, cx);
+                        });
+                    }
+                    m.open(w, cx);
+                }),
+            )
     }
     /// Files that are gone have no row to say so.
     pub fn gone_from(&self, i: usize, folder: &Path) -> Option<String> {

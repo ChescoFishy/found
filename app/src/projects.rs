@@ -58,6 +58,15 @@ pub struct Preferences {
     map: map::View,
     map_hidden: bool,
     history: bool,
+    changes: bool,
+}
+/// Which view the project inspector is showing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProjectTab {
+    Map,
+    History,
+    Contents,
+    Changes,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -87,10 +96,27 @@ impl Default for Preferences {
             map: Default::default(),
             map_hidden: false,
             history: false,
+            changes: false,
         }
     }
 }
 impl Preferences {
+    pub fn project_tab(&self) -> ProjectTab {
+        if self.changes {
+            ProjectTab::Changes
+        } else if self.map_hidden {
+            ProjectTab::Contents
+        } else if self.history {
+            ProjectTab::History
+        } else {
+            ProjectTab::Map
+        }
+    }
+    pub fn set_project_tab(&mut self, tab: ProjectTab) {
+        self.map_hidden = tab == ProjectTab::Contents;
+        self.history = tab == ProjectTab::History;
+        self.changes = tab == ProjectTab::Changes;
+    }
     fn title(&self, r: &Repo) -> String {
         self.labels
             .get(&r.id)
@@ -304,6 +330,10 @@ pub struct State {
     open_editor: bool,
     destination: Option<PathBuf>,
     selection: Vec<PathBuf>,
+    branch_target: Option<String>,
+    discard_target: Option<git::Change>,
+    fetching: Option<PathBuf>,
+    pub(crate) commit_input: Option<Entity<input::TextInput>>,
     preview: Arc<Vec<SharedString>>,
     preview_list: Option<ListState>,
     preview_leash: Option<archive::Leash>,

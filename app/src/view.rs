@@ -139,6 +139,8 @@ pub enum Grab {
     Map(usize, Point<Pixels>, (f32, f32)),
     /// Pane, divider, starting height and proportions of the three sections.
     History(usize, usize, Pixels, [f32; 3]),
+    /// Pane, starting pointer y and starting split ratio for inspector Changes.
+    Changes(usize, Pixels, f32),
     /// The thumb of a scroll bar and how far from its top it was grabbed.
     Scroll(UniformListScrollHandle, f32),
     /// The bar below the list of a pane, and where in it.
@@ -274,6 +276,7 @@ impl Browser {
             Grab::History(i, split, y, weights) => {
                 self.drag_history(i, split, weights, e.position.y - y)
             }
+            Grab::Changes(i, y, start) => self.drag_changes(i, start, e.position.y - y),
             Grab::Scroll(list, from) => files::scroll_to(&list, e.position.y, from),
             Grab::Sideways(i, from) => {
                 if let Some(p) = self.panes.get(i) {

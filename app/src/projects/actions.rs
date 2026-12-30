@@ -229,9 +229,10 @@ impl Browser {
                     )
                 }
             }
-            "Git Changes" | "Git History" | "New Worktree" | "Switch Branch"
-            | "Copy Relative Path" | "Open Remote" | "Commit Staged" | "Fetch" | "Pull"
-            | "Push" | "Stage Selection" | "Unstage Selection" => {
+            "New Worktree" | "New Branch" | "Rename Branch" | "Switch Branch"
+            | "Git Changes" | "Git History" | "Copy Relative Path" | "Open Remote"
+            | "Commit Staged" | "Fetch" | "Pull" | "Push" | "Stage Selection"
+            | "Unstage Selection" | "Stage All" | "Unstage All" => {
                 if self.pane().find.projects
                     && matches!(cmd, "Stage Selection" | "Unstage Selection")
                 {
@@ -360,6 +361,21 @@ impl Browser {
                     cx,
                 )
             }
+            "New Branch" => self.form(
+                cmd,
+                detail,
+                ("Branch", String::new()),
+                ("Base revision", "HEAD".into()),
+                w,
+                cx,
+            ),
+            "Rename Branch" => {
+                if tree.detached {
+                    return;
+                }
+                self.projects.branch_target = Some(tree.branch.clone());
+                self.form(cmd, detail, ("New name", tree.branch.clone()), no, w, cx)
+            }
             "New Worktree" => self.form(
                 cmd,
                 detail,
@@ -377,13 +393,16 @@ impl Browser {
                 self.projects.selection = self.pane().paths();
                 self.submit_action(cmd, String::new(), String::new(), w, cx);
             }
+            "Stage All" | "Unstage All" | "Fetch" => {
+                self.submit_action(cmd, String::new(), String::new(), w, cx);
+            }
             "Remove Worktree" => {
                 let warning = tr(
                     "Remove this folder and its checkout? The branch will be kept. This cannot be undone.",
                 );
                 self.form(cmd, format!("{detail}\n{warning}"), no.clone(), no, w, cx)
             }
-            "Lock Worktree" | "Unlock Worktree" | "Fetch" | "Pull" | "Push" => {
+            "Lock Worktree" | "Unlock Worktree" | "Pull" | "Push" => {
                 self.form(cmd, detail, no.clone(), no, w, cx)
             }
             _ => {}
@@ -433,8 +452,10 @@ impl Browser {
         if !self.projects.input.is_empty() && first.is_empty() && cmd != "Edit Project" {
             return;
         }
-        if matches!(cmd, "New Worktree" | "Developer Folders" | "Developer Apps")
-            && self.git_two_fields()
+        if matches!(
+            cmd,
+            "New Worktree" | "New Branch" | "Developer Folders" | "Developer Apps"
+        ) && self.git_two_fields()
             && second.is_empty()
         {
             return;
@@ -509,6 +530,8 @@ impl Browser {
         let editor =
             (cmd == "New Worktree" && self.projects.open_editor).then(|| prefs.editor.clone());
         let files = std::mem::take(&mut self.projects.selection);
+        let branch_target = self.projects.branch_target.take();
+        let discard_target = self.projects.discard_target.take();
         let base = root.clone();
         let from = self.panel;
         let expected = if from == "Git Form" {
@@ -519,7 +542,11 @@ impl Browser {
         let ticket = self.pane().ticket;
         self.dismiss(w, cx);
         cx.global_mut::<Library>().busy = true;
+        if cmd == "Fetch" {
+            self.projects.fetching = Some(root.clone());
+        }
         self.announce(format!("{}…", tr(cmd)), "arrow.triangle.2.circlepath", cx);
+        let chosen_label = first.clone();
         let task = cx.background_executor().spawn(async move {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                 if cmd == "Clone Repository" {
@@ -614,8 +641,32 @@ impl Browser {
                         .map_err(|_| tr("Choose an existing local branch."))?;
                         output(command(&root).args(["switch", "--", &first]))?;
                     }
+                    "New Branch" => {
+                        git::create_branch(&root, &first, &second)?;
+                    }
+                    "Checkout Remote" => {
+                        git::checkout_remote(&root, &first)?;
+                    }
+                    "Rename Branch" => {
+                        let old = branch_target
+                            .ok_or_else(|| tr("Choose an existing local branch."))?;
+                        git::rename_branch(&root, &old, &first)?;
+                    }
+                    "Delete Branch" => {
+                        let branch = branch_target
+                            .ok_or_else(|| tr("Choose an existing local branch."))?;
+                        git::delete_branch(&root, &branch)?;
+                    }
+                    "Discard Changes" => {
+                        let change = discard_target
+                            .ok_or_else(|| tr("Select files first."))?;
+                        git::discard_file(&root, &change)?;
+                    }
                     "Stage Selection" | "Unstage Selection" => {
                         git::stage(&root, &files, cmd == "Stage Selection")?
+                    }
+                    "Stage All" | "Unstage All" => {
+                        git::stage_all(&root, cmd == "Stage All")?
                     }
                     "Commit Staged" => {
                         output(command(&root).args(["commit", "-m", &first]))?;
@@ -635,9 +686,10 @@ impl Browser {
             }))
             .unwrap_or_else(|_| Err(tr("Unknown Git operation")))
         });
-        cx.spawn(async move |this, cx| {
+        let clear_commit = cmd == "Commit Staged";
+        cx.spawn_in(w, async move |this, cx| {
             let result = task.await;
-            cx.update(|cx| {
+            let _ = cx.update(|_, cx| {
                 cx.global_mut::<Library>().busy = false;
                 let path = result
                     .as_ref()
@@ -649,13 +701,21 @@ impl Browser {
                     .requests
                     .send(Request::Visit(path.clone()));
             });
-            this.update(cx, |app, cx| {
+            this.update_in(cx, |app, w, cx| {
+                if cmd == "Fetch" && app.projects.fetching.as_deref() == Some(base.as_path()) {
+                    app.projects.fetching = None;
+                }
                 match result {
                     Err(e) if app.panel.is_empty() => app.fail(tr(cmd), e),
                     Err(e) => {
                         app.announce(format!("{} • {e}", tr(cmd)), "exclamationmark.triangle", cx)
                     }
                     Ok(to) => {
+                        if clear_commit
+                            && let Some(input) = app.projects.commit_input.clone()
+                        {
+                            input.update(cx, |input, cx| input.set(String::new(), 0, w, cx));
+                        }
                         if cmd == "Remove Worktree" {
                             platform::sound::play(platform::sound::Sound::Empty);
                             app.project_left(&base, false, cx)
@@ -681,7 +741,19 @@ impl Browser {
                         {
                             app.panel = from
                         }
-                        app.announce(format!("{} ✓", tr(cmd)), "checkmark", cx)
+                        let toast = match cmd {
+                            "Switch Branch" | "New Branch" => {
+                                trf("Switched to “%@”", &[&chosen_label])
+                            }
+                            "Checkout Remote" => {
+                                let short = chosen_label
+                                    .split_once('/')
+                                    .map_or(chosen_label.as_str(), |(_, b)| b);
+                                trf("Switched to “%@”", &[&short])
+                            }
+                            _ => format!("{} ✓", tr(cmd)),
+                        };
+                        app.announce(toast, "checkmark", cx)
                     }
                 }
                 cx.notify()
@@ -780,6 +852,273 @@ impl Browser {
         }
     }
     pub fn git_accepts_return(&self) -> bool {
-        self.projects.action != "Remove Worktree"
+        !matches!(
+            self.projects.action,
+            "Remove Worktree" | "Delete Branch" | "Discard Changes"
+        )
+    }
+
+    /// Direct 1-click branch switch (no modal dialog). If `branch` is checked out
+    /// in another worktree, opens that worktree instead.
+    pub(super) fn switch_branch_now(
+        &mut self,
+        root: PathBuf,
+        branch: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if let Some((repo, _)) = self.projects.index.at(&root)
+            && let Some(other) = repo.checkout_of(&branch)
+            && other.root != root
+        {
+            let to = other.root.clone();
+            self.open_tree(to, "here", w, cx);
+            return;
+        }
+        self.target_tree(&root);
+        self.submit_action("Switch Branch", branch, String::new(), w, cx);
+    }
+
+    pub(super) fn checkout_remote_now(
+        &mut self,
+        root: PathBuf,
+        remote_ref: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let local = remote_ref
+            .split_once('/')
+            .map_or(remote_ref.as_str(), |(_, b)| b);
+        if let Some((repo, _)) = self.projects.index.at(&root)
+            && let Some(other) = repo.checkout_of(local)
+            && other.root != root
+        {
+            let to = other.root.clone();
+            self.open_tree(to, "here", w, cx);
+            return;
+        }
+        self.target_tree(&root);
+        self.submit_action("Checkout Remote", remote_ref, String::new(), w, cx);
+    }
+
+    pub(super) fn fetch_now(&mut self, root: PathBuf, w: &mut Window, cx: &mut Cx) {
+        self.target_tree(&root);
+        self.submit_action("Fetch", String::new(), String::new(), w, cx);
+    }
+
+    pub(super) fn stage_files_now(
+        &mut self,
+        root: PathBuf,
+        files: Vec<PathBuf>,
+        stage: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.target_tree(&root);
+        self.projects.selection = files;
+        self.submit_action(
+            if stage {
+                "Stage Selection"
+            } else {
+                "Unstage Selection"
+            },
+            String::new(),
+            String::new(),
+            w,
+            cx,
+        );
+    }
+
+    pub(super) fn stage_all_now(&mut self, root: PathBuf, stage: bool, w: &mut Window, cx: &mut Cx) {
+        self.target_tree(&root);
+        self.submit_action(
+            if stage { "Stage All" } else { "Unstage All" },
+            String::new(),
+            String::new(),
+            w,
+            cx,
+        );
+    }
+
+    pub(super) fn commit_now(
+        &mut self,
+        root: PathBuf,
+        message: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let message = message.trim().to_owned();
+        if message.is_empty() {
+            return;
+        }
+        self.target_tree(&root);
+        self.submit_action("Commit Staged", message, String::new(), w, cx);
+    }
+
+    pub(super) fn new_branch_from(
+        &mut self,
+        root: PathBuf,
+        base: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.target_tree(&root);
+        let Some((repo, tree)) = self.projects.index.at(&root) else {
+            return;
+        };
+        let detail = format!(
+            "{}  /  {}\n{}",
+            self.projects.index.prefs.title(repo),
+            tree.branch,
+            paths::short(&root)
+        );
+        self.form(
+            "New Branch",
+            detail,
+            ("Branch", String::new()),
+            ("Base revision", base),
+            w,
+            cx,
+        );
+    }
+
+    pub(super) fn new_worktree_from(
+        &mut self,
+        root: PathBuf,
+        branch_or_base: String,
+        existing_local: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.target_tree(&root);
+        let Some((repo, tree)) = self.projects.index.at(&root) else {
+            return;
+        };
+        let detail = format!(
+            "{}  /  {}\n{}",
+            self.projects.index.prefs.title(repo),
+            tree.branch,
+            paths::short(&root)
+        );
+        if existing_local {
+            self.form(
+                "New Worktree",
+                detail,
+                ("Branch", branch_or_base),
+                ("Base revision", "HEAD".into()),
+                w,
+                cx,
+            );
+            self.projects.existing = true;
+            cx.notify();
+        } else {
+            self.form(
+                "New Worktree",
+                detail,
+                ("Branch", String::new()),
+                ("Base revision", branch_or_base),
+                w,
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn delete_branch_prompt(
+        &mut self,
+        root: PathBuf,
+        branch: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.target_tree(&root);
+        let Some((repo, _)) = self.projects.index.at(&root) else {
+            return;
+        };
+        self.projects.branch_target = Some(branch.clone());
+        let detail = format!(
+            "{}  /  {}\n{}",
+            self.projects.index.prefs.title(repo),
+            branch,
+            tr("Delete this local branch? Git refuses if it has unmerged commits.")
+        );
+        self.form("Delete Branch", detail, ("", String::new()), ("", String::new()), w, cx);
+    }
+
+    pub(super) fn discard_change_prompt(
+        &mut self,
+        root: PathBuf,
+        change: git::Change,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if change.is_untracked() {
+            return;
+        }
+        self.target_tree(&root);
+        let detail = format!(
+            "{}\n{}",
+            change.file.display(),
+            tr("Discard the changes to this file that are not staged? This cannot be undone.")
+        );
+        self.projects.discard_target = Some(change);
+        self.form(
+            "Discard Changes",
+            detail,
+            ("", String::new()),
+            ("", String::new()),
+            w,
+            cx,
+        );
+    }
+
+    /// Open a project checkout in the inspector on a specific tab (`Map`, `History`, `Contents`, `Changes`).
+    /// Falls back to modal sheets if the window is too narrow for Info.
+    pub(super) fn open_inspector_tab(
+        &mut self,
+        i: usize,
+        root: PathBuf,
+        tab: ProjectTab,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.activate(i, cx);
+        self.dismiss(w, cx);
+        if self.panes[i].find.projects {
+            if let Some(j) = self.panes[i]
+                .rows
+                .iter()
+                .position(|e| e.path == root)
+            {
+                self.panes[i].select(j, Modifiers::default());
+                self.follow(cx);
+            }
+        } else if self.panes[i].path() != root.as_path() {
+            // If we're browsing inside the checkout, clear selection so Info inspects the checkout itself;
+            // otherwise jump into the checkout root.
+            if self.panes[i].path().starts_with(&root) {
+                self.panes[i].selected.clear();
+                self.follow(cx);
+            } else {
+                self.go(root.clone(), cx);
+            }
+        } else {
+            self.panes[i].selected.clear();
+            self.follow(cx);
+        }
+        if self.fits_info(w) {
+            self.configure(cx, |p| p.set_project_tab(tab));
+            if !self.inspector {
+                self.inspector = true;
+                self.persist(cx);
+            }
+            cx.notify();
+        } else {
+            self.target_tree(&root);
+            match tab {
+                ProjectTab::Changes => self.tree_action("Git Changes", w, cx),
+                ProjectTab::History | ProjectTab::Map => self.tree_action("Git History", w, cx),
+                ProjectTab::Contents => self.open_tree(root, "here", w, cx),
+            }
+        }
     }
 }

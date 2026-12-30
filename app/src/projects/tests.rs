@@ -727,6 +727,99 @@ fn everything_found_is_chosen_until_taken_out() {
     search.toggle_all();
     assert_eq!(search.chosen(), 0);
 }
+
+#[::core::prelude::v1::test]
+fn branch_lifecycle_stage_all_discard_and_part_diffs() {
+    let f = Fixture::new();
+    let root = f.init();
+    // Create, rename, and safely delete a local branch.
+    git::create_branch(&root, "feature/ux", "HEAD").unwrap();
+    assert_eq!(inspect(&root).trees[0].branch, "feature/ux");
+    git::rename_branch(&root, "feature/ux", "feature/interconnected").unwrap();
+    assert_eq!(inspect(&root).trees[0].branch, "feature/interconnected");
+    run(&root, &["switch", "--", "main"]);
+    git::delete_branch(&root, "feature/interconnected").unwrap();
+    assert!(!inspect(&root)
+        .branches
+        .iter()
+        .any(|b| b == "feature/interconnected"));
+
+    // Checkout a remote-only branch creates a tracking local branch.
+    let hub = f.0.join("hub.git");
+    run(&root, &["branch", "remote-only"]);
+    run(&root, &["clone", "--bare", ".", hub.to_str().unwrap()]);
+    run(&root, &["branch", "-D", "remote-only"]);
+    run(&root, &["remote", "add", "origin", hub.to_str().unwrap()]);
+    run(&root, &["fetch"]);
+    let local = git::checkout_remote(&root, "origin/remote-only").unwrap();
+    assert_eq!(local, "remote-only");
+    assert_eq!(inspect(&root).trees[0].branch, "remote-only");
+
+    // Stage all, unstage all, partial staged/unstaged diff, and discard tracked edits.
+    fs::write(root.join("hello world"), "staged line\n").unwrap();
+    git::stage_all(&root, true).unwrap();
+    fs::write(root.join("hello world"), "staged line\nunstaged line\n").unwrap();
+    fs::write(root.join("brand-new.txt"), "untracked\n").unwrap();
+    let repo = inspect(&root);
+    let tree = &repo.trees[0];
+    let hw = tree
+        .changes
+        .iter()
+        .find(|c| c.file == Path::new("hello world"))
+        .unwrap();
+    assert!(hw.is_staged() && hw.is_unstaged());
+    assert_eq!((hw.staged_mark(), hw.unstaged_mark()), ("M", "M"));
+    let stop = archive::Stop::default();
+    let staged_diff = git::diff_part_with_stop(&root, hw, true, &stop).unwrap();
+    let unstaged_diff = git::diff_part_with_stop(&root, hw, false, &stop).unwrap();
+    assert!(staged_diff.contains("+staged line") && !staged_diff.contains("+unstaged line"));
+    assert!(unstaged_diff.contains("+unstaged line"));
+
+    // Untracked files cannot be discarded; tracked unstaged changes can.
+    let new_file = tree
+        .changes
+        .iter()
+        .find(|c| c.file == Path::new("brand-new.txt"))
+        .unwrap();
+    assert!(new_file.is_untracked());
+    assert!(git::discard_file(&root, new_file).is_err());
+    git::discard_file(&root, hw).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("hello world")).unwrap(),
+        "staged line\n"
+    );
+    git::stage_all(&root, false).unwrap();
+    assert!(!inspect(&root).trees[0].has_staged);
+}
+
+#[::core::prelude::v1::test]
+fn commit_urls_and_project_tabs_behave_consistently() {
+    assert_eq!(
+        git::commit_url("https://github.com/org/repo", "abcdef123456").as_deref(),
+        Some("https://github.com/org/repo/commit/abcdef123456")
+    );
+    assert_eq!(
+        git::commit_url("https://gitlab.com/org/repo", "abcdef123456").as_deref(),
+        Some("https://gitlab.com/org/repo/-/commit/abcdef123456")
+    );
+    assert_eq!(
+        git::commit_url("https://bitbucket.org/org/repo", "abcdef123456").as_deref(),
+        Some("https://bitbucket.org/org/repo/commits/abcdef123456")
+    );
+    assert_eq!(git::commit_url("https://github.com/org/repo", "not-hex!"), None);
+
+    let mut prefs = Preferences::default();
+    assert_eq!(prefs.project_tab(), ProjectTab::Map);
+    for tab in [
+        ProjectTab::History,
+        ProjectTab::Contents,
+        ProjectTab::Changes,
+        ProjectTab::Map,
+    ] {
+        prefs.set_project_tab(tab);
+        assert_eq!(prefs.project_tab(), tab);
+    }
+}
 /// How long the real home takes: cargo test the_real_home -- --ignored --nocapture
 #[::core::prelude::v1::test]
 #[ignore]

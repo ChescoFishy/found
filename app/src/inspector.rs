@@ -20,8 +20,12 @@ mod diff;
 use diff::Tone;
 pub(crate) use diff::{Diff, parse_commit};
 use projects::changed::Edit;
-use text::Text;
+pub(crate) use text::Text;
 pub use text::{Start, is_away, start};
+
+pub(crate) fn read_text_preview(path: &Path) -> Option<Text> {
+    text::read(path, &[])
+}
 
 /// Which inline text editor slot in the inspector is active.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +33,7 @@ pub(crate) enum EditSlot {
     Main,
     Inside,
     History,
+    Changes,
 }
 
 /// Holding an arrow key passes over files; only where it rests is read.
@@ -289,12 +294,14 @@ impl Browser {
     /// Cancel any in-flight jobs and clear stale details when hidden.
     pub fn clear_inspector(&mut self, i: usize, cx: &mut Cx) {
         self.projects.maps[i].clear_history_editor();
+        self.projects.maps[i].clear_changes_editor();
         self.stop_map(i);
         if self.details[i].stamp.is_some()
             || self.details[i].measuring.is_some()
             || self.details[i].reading.is_some()
         {
             self.restore_history(i);
+            self.restore_changes(i);
             self.details[i].discard_preview(cx);
             let mut old = std::mem::take(&mut self.details[i]);
             if let Some(job) = old.measuring.take() {
@@ -621,27 +628,35 @@ impl Browser {
                 )
                 .child(tr(&label))
         });
-        let head = col()
-            .flex_shrink_0()
-            .gap(px(3.))
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .line_height(px(19.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_clamp(3)
-                    .child(d.title.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(t.soft)
-                    .child(summary),
-            )
-            .when(!d.tags.is_empty(), |d| {
+        let head = if let Some(project_head) =
+            self.project_header(i, &d.title, &d.size, &d.note, cx)
+        {
+            project_head.when(!d.tags.is_empty(), |d| {
                 d.child(row().flex_wrap().pt(px(5.)).gap(px(5.)).children(tags))
-            });
+            })
+        } else {
+            col()
+                .flex_shrink_0()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .line_height(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_clamp(3)
+                        .child(d.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(t.soft)
+                        .child(summary),
+                )
+                .when(!d.tags.is_empty(), |d| {
+                    d.child(row().flex_wrap().pt(px(5.)).gap(px(5.)).children(tags))
+                })
+        };
         // In a wide column the eye would lose the line on its way across.
         let wide = place == Place::Column;
         let line = |label: SharedString, value: AnyElement| {
@@ -760,10 +775,11 @@ impl Browser {
             ))
             .child(foot)
             .children(self.history_overlay(i, place, width, cx))
+            .children(self.changes_overlay(i, place, width, cx))
     }
     /// The middle: what changed in a file, or what is in it.
     fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
-        if let Some(switch) = self.map_switch(i, cx) {
+        if let Some(switch) = self.map_switch(i, width, cx) {
             let shown = if self.shows_map(i) {
                 self.map_view(i, place, width, cx)
             } else {
@@ -914,6 +930,11 @@ impl Browser {
             {
                 return Some(ed.clone());
             }
+            if let Some(ed) = m.changes_editor()
+                && ed.focus_handle(cx).is_focused(w)
+            {
+                return Some(ed.clone());
+            }
         }
         None
     }
@@ -946,6 +967,9 @@ impl Browser {
                         EditSlot::Main => app.details[i].path.as_ref() == Some(&path),
                         EditSlot::History => {
                             app.projects.maps[i].history_file_path().as_ref() == Some(&path)
+                        }
+                        EditSlot::Changes => {
+                            app.projects.maps[i].changes_file_path().as_ref() == Some(&path)
                         }
                     };
                     if !matches_target {
@@ -980,6 +1004,9 @@ impl Browser {
                         EditSlot::History => {
                             app.projects.maps[i].set_history_editor(path, ed, sub);
                         }
+                        EditSlot::Changes => {
+                            app.projects.maps[i].set_changes_editor(path, ed, sub);
+                        }
                     }
                     cx.notify();
                 }
@@ -996,6 +1023,7 @@ impl Browser {
             EditSlot::Inside => self.details[i].preview.as_ref()?.editor.clone(),
             EditSlot::Main => self.details[i].editor.clone(),
             EditSlot::History => self.projects.maps[i].history_editor().cloned(),
+            EditSlot::Changes => self.projects.maps[i].changes_editor().cloned(),
         }
     }
     pub(crate) fn stop_editing(&mut self, i: usize, slot: EditSlot, w: &mut Window, cx: &mut Cx) {
@@ -1014,6 +1042,9 @@ impl Browser {
             }
             EditSlot::History => {
                 self.projects.maps[i].clear_history_editor();
+            }
+            EditSlot::Changes => {
+                self.projects.maps[i].clear_changes_editor();
             }
         }
         w.focus(&self.focus, cx);
@@ -1062,6 +1093,11 @@ impl Browser {
                     return;
                 }
             }
+            EditSlot::Changes => {
+                if !self.projects.maps[i].begin_changes_save() {
+                    return;
+                }
+            }
         }
         cx.notify();
         let write_path = path.clone();
@@ -1087,6 +1123,9 @@ impl Browser {
                         EditSlot::History => {
                             app.projects.maps[i].end_history_save();
                         }
+                        EditSlot::Changes => {
+                            app.projects.maps[i].end_changes_save();
+                        }
                     }
                 }
                 match result {
@@ -1108,7 +1147,7 @@ impl Browser {
                                     app.details[i].text = preview;
                                 }
                             }
-                            EditSlot::History => {}
+                            EditSlot::History | EditSlot::Changes => {}
                         }
                         if let Some(parent) = path.parent() {
                             projects::visit(parent, cx);
@@ -1154,7 +1193,7 @@ impl Browser {
         } else {
             0.
         };
-        let rows = text.rows(((width - 21. - aside) / letter).max(0.) as usize);
+        let rows = text.rows(((width - 31. - aside) / letter).max(0.) as usize);
         let whole = (rows.all.len() + usize::from(text.more)) as f32 * height + 16.;
         const BAR: f32 = 28.;
         let edit_btn = row()
@@ -1169,7 +1208,7 @@ impl Browser {
             .text_size(px(11.))
             .text_color(t.ink)
             .hover(|s| s.bg(look().hover))
-            .child(symbol("pencil", 10.5, t.accent_text))
+            .child(symbol("pencil", 10.5, t.ink))
             .child(tr("Edit File"))
             .tooltip(tip(tr("Edit File")))
             .on_click(cx.listener(move |app, _, w, cx| {
@@ -1290,6 +1329,17 @@ impl Browser {
     ) -> Stateful<Div> {
         self.text_view((i, scroll), &diff.text, diff.max_line, place, width, cx)
     }
+    pub(crate) fn changes_text(
+        &self,
+        i: usize,
+        text: &Arc<Text>,
+        scroll: &UniformListScrollHandle,
+        place: Place,
+        width: f32,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        self.text_view((i, scroll), text, None, place, width, cx)
+    }
     fn text_view(
         &self,
         (i, handle): (usize, &UniformListScrollHandle),
@@ -1320,7 +1370,7 @@ impl Browser {
         } else {
             0.
         };
-        let rows = text.rows(((width - 21. - aside) / letter).max(0.) as usize);
+        let rows = text.rows(((width - 31. - aside) / letter).max(0.) as usize);
         let (count, widest) = (rows.all.len(), rows.widest);
         if let Some(line) = self.details[i].aim.take()
             && let Some(hit) = text.lines.get(line).and_then(|l| l.hits.first())

@@ -3,6 +3,8 @@ use super::*;
 
 impl Browser {
     /// A list with a scroll bar that shows while the pointer is over it.
+    /// Reserves a dedicated right gutter whenever the list overflows so the
+    /// thumb never covers right-aligned badges, status marks, or buttons.
     pub fn scrolled(
         &self,
         id: impl Into<ElementId>,
@@ -11,6 +13,27 @@ impl Browser {
         cx: &mut Cx,
     ) -> Div {
         // Or gpui scrolls it up and down when the fingers go to the side.
+        list.style().restrict_scroll_to_axis = Some(true);
+        let bar = self.bar(id, scroll, cx);
+        let has_bar = bar.is_some();
+        div()
+            .group("scrolled")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .when(has_bar, |d| d.pr(px(12.)))
+            .child(list)
+            .children(bar)
+    }
+    /// Overlay scroll bar without reserving a gutter (for views that manage
+    /// their own outer margin and hit-testing geometry, such as icon grids).
+    pub(super) fn scrolled_overlay(
+        &self,
+        id: impl Into<ElementId>,
+        mut list: UniformList,
+        scroll: &UniformListScrollHandle,
+        cx: &mut Cx,
+    ) -> Div {
         list.style().restrict_scroll_to_axis = Some(true);
         div()
             .group("scrolled")
@@ -66,7 +89,7 @@ impl Browser {
                 .child(
                     mark(held)
                         .bottom(px(2.))
-                        .h(px(if held { 9. } else { 7. }))
+                        .h(px(if held { 8. } else { 6. }))
                         .w_full(),
                 )
                 .on_mouse_down(
@@ -101,7 +124,7 @@ impl Browser {
                 .child(
                     mark(held)
                         .right(px(2.))
-                        .w(px(if held { 9. } else { 7. }))
+                        .w(px(if held { 8. } else { 6. }))
                         .h_full(),
                 )
                 .on_mouse_down(

@@ -145,6 +145,8 @@ impl Browser {
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let path = e.path.clone();
+        let leads = archive::leads_in(e);
+        let open_path = path.clone();
 
         let selected = self.details[i]
             .preview
@@ -164,8 +166,27 @@ impl Browser {
             .cursor_pointer()
             .when(selected, |d| d.bg(theme::part(t.accent, 0.16)))
             .when(!selected, |d| d.hover(|s| s.bg(look().hover)))
-            .on_click(cx.listener(move |app, _, _, cx| {
+            .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
                 cx.stop_propagation();
+                if e.click_count() >= 2 {
+                    if leads {
+                        app.activate(i, cx);
+                        if e.modifiers().platform {
+                            app.new_tab(open_path.clone(), cx);
+                        } else {
+                            app.go(open_path.clone(), cx);
+                        }
+                    } else {
+                        let file = open_path.clone();
+                        cx.background_executor()
+                            .spawn(async move {
+                                settings::record_access(std::slice::from_ref(&file));
+                                platform::open(vec![file]);
+                            })
+                            .detach();
+                    }
+                    return;
+                }
                 if !selected {
                     app.preview_inside(i, j, cx)
                 }
@@ -246,21 +267,52 @@ impl Browser {
         };
         let can_edit = !editing && has_text && !archive::is_inside(&path);
         let edit_path = path.clone();
+        let reveal_path = path.clone();
+        let menu_path = path.clone();
+        let hover = t.hover;
         let mut head = row()
             .h(px(32.))
             .flex_shrink_0()
             .gap(px(5.))
-            .child(file_icon)
-            .when(dirty, |d| {
-                d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(t.accent))
-            })
             .child(
-                div()
+                row()
+                    .id("inside-preview-title")
+                    .role(Role::Button)
+                    .aria_label(format!("{title} · {}", tr("Show in Its Folder")))
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .h(px(22.))
+                    .px(px(4.))
+                    .mx(px(-4.))
+                    .gap(px(5.))
+                    .rounded(theme::round(5.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(file_icon)
+                    .when(dirty, |d| {
+                        d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(t.accent))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title.clone()),
+                    )
+                    .tooltip(tip(format!("{title}\n{}", tr("Show in Its Folder"))))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        cx.stop_propagation();
+                        app.activate(i, cx);
+                        app.show_file(reveal_path.clone(), false, false, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |app, _, w, cx| {
+                            cx.stop_propagation();
+                            app.inspector_file_menu(i, menu_path.clone(), None, w, cx);
+                        }),
+                    ),
             );
         if editing {
             head = head
@@ -315,7 +367,7 @@ impl Browser {
                     .rounded(theme::round(5.))
                     .hover(|s| s.bg(look().hover))
                     .cursor_pointer()
-                    .child(symbol("pencil", 11., t.accent_text))
+                    .child(symbol("pencil", 11., t.ink))
                     .tooltip(tip(tr("Edit File")))
                     .on_click(cx.listener(move |app, _, w, cx| {
                         cx.stop_propagation();

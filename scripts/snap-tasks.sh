@@ -321,7 +321,20 @@ task "history file changes can be edited directly with the pencil button" Docume
 task "map commits wing opens a commit directly in history" Documents "${map[@]}" \
     click:890,340 wait:600 'expect:picked 6 +5 -0' \
     click:1040,306 wait:600 'expect:history Wick, step 3 files 1 no preview'
+task "map node details open history and show on map jumps back" Documents "${map[@]}" \
+    click:890,302 wait:600 'expect:picked 1 +1 -0' \
+    click:850,655 wait:600 'expect:history Glass, step 4 files 1 no preview' \
+    click:1151,196 wait:500 'expect:map Both' 'expect:picked 1'
+task "inspector changes tab previews diffs and stages files" Documents "${map[@]}" \
+    select:orbit wait:600 click:1002,162 wait:500 'expect:changes 4 staged 2 unstaged 2' \
+    click:860,330 wait:500 'expect:file src/lib.rs (unstaged)' \
+    click:850,253 wait:500 'expect:file config.json (staged)'
 columns=(--git --size 1240x760 wait:2500 run:Projects wait:400)
+task "clicking summary bar counts filters projects" Documents "${columns[@]}" \
+    click:545,101 wait:400 'expect:query "git:changed"' 'expect:projects lantern orbit' \
+    click:959,101 wait:100 pick:All wait:400 'expect:query ""' 'expect:of 5'
+task "clicking a project changes cell opens the changes inspector" Documents "${columns[@]}" \
+    click:625,250 wait:600 'expect:inspector true' 'expect:changes 4 staged 2 unstaged 2'
 task "a column of projects is made narrower and wider" Documents "${columns[@]}" \
     'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80, Kind 140' \
     drag:390,132,370,132 'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80' \
