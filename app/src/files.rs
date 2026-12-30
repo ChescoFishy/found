@@ -267,7 +267,7 @@ impl Pane {
         {
             // Another number of columns moves everything: stay with the file.
             self.scroll
-                .scroll_to_item(i / self.columns, ScrollStrategy::Nearest)
+                .scroll_to_item(self.list_slot(i) / self.columns, ScrollStrategy::Nearest)
         }
         self.fields.clear();
         self.whole = room;
@@ -475,9 +475,13 @@ impl Browser {
         let list = p.opts.mode == 1;
         let table = t.theme.chrome.table;
         let chosen = p.is_chosen(n, &e.path) && !p.is_other(j);
-        let near = |j: Option<usize>| {
-            j.and_then(|j| Some((j, rows.get(j)?)))
-                .is_some_and(|(j, e)| p.is_chosen(n, &e.path) && !p.is_other(j))
+        let near = |other: Option<usize>| {
+            other.and_then(|j| Some((j, rows.get(j)?))).is_some_and(|(j, next)| {
+                chosen && p.is_chosen(n, &next.path) && !p.is_other(j)
+                    && (p.find.project_slots.is_none()
+                        || self.projects.index.project_group(&e.path)
+                            == self.projects.index.project_group(&next.path))
+            })
         };
         let joins = [near(j.checked_sub(1)), near(Some(j + 1))];
         let shade = match self.shade(i, chosen) {
@@ -928,11 +932,7 @@ impl Browser {
         let columns = p.opts.mode == 2 && p.shows_columns();
         let columns = columns.then(|| self.columns_view(i, cx));
         let p = &self.panes[i];
-        let grouped_projects = p.opts.mode == 1
-            && p.find.projects
-            && self.projects.index.shows_groups();
-        let project_slots = grouped_projects
-            .then(|| self.projects.index.project_list_items(&p.rows, &p.query));
+        let project_slots = p.find.project_slots.clone();
         let empty = match &project_slots {
             Some(slots) => slots.is_empty(),
             None => p.rows.is_empty(),
@@ -961,7 +961,7 @@ impl Browser {
                 } else {
                     list_margin()
                 };
-                let slots = project_slots.map(Arc::new);
+                let slots = project_slots;
                 let rows = uniform_list(
                     ("files", i),
                     item_count,
@@ -981,7 +981,7 @@ impl Browser {
                                             name,
                                             count,
                                             collapsed,
-                                            first,
+                                            position,
                                         }) => app
                                             .project_group_row(
                                                 i,
@@ -989,7 +989,7 @@ impl Browser {
                                                 name.clone(),
                                                 *count,
                                                 *collapsed,
-                                                *first,
+                                                *position,
                                                 cx,
                                             )
                                             .into_any_element(),
@@ -1026,7 +1026,7 @@ impl Browser {
                 .py(px(margin))
                 .size_full();
                 if mode == 1 {
-                    self.scrolled_both(i, rows, cx)
+                    self.scrolled_both(i, rows, item_count, cx)
                 } else {
                     self.scrolled(("files-bar", i), rows, &p.scroll, cx)
                 }

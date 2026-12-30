@@ -154,6 +154,12 @@ impl Pane {
         self.project_hint.set(Some((key.0, key.1, yes)));
         yes
     }
+    /// Scrolling counts section headings. Selection and file commands never do.
+    pub fn list_slot(&self, row: usize) -> usize {
+        self.find.project_slots.as_ref()
+            .and_then(|slots| slots.iter().position(|item| *item == projects::ProjectListItem::Row(row)))
+            .unwrap_or(row)
+    }
     pub fn select(&mut self, i: usize, m: Modifiers) {
         let Some(e) = self.rows.get(i) else { return };
         if !m.platform {
@@ -175,7 +181,7 @@ impl Pane {
         self.cursor = Some(i);
         self.gap = None;
         self.scroll
-            .scroll_to_item(i / self.columns, ScrollStrategy::Nearest);
+            .scroll_to_item(self.list_slot(i) / self.columns, ScrollStrategy::Nearest);
     }
     fn stamp(&self) -> (u64, u64) {
         (self.selected.revision, self.revision)

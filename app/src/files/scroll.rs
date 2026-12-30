@@ -21,7 +21,13 @@ impl Browser {
             .children(self.bar(id, scroll, cx))
     }
     /// The files as a list, with columns that can go on to the side.
-    pub(super) fn scrolled_both(&self, i: usize, mut list: UniformList, cx: &mut Cx) -> Div {
+    pub(super) fn scrolled_both(
+        &self,
+        i: usize,
+        mut list: UniformList,
+        item_count: usize,
+        cx: &mut Cx,
+    ) -> Div {
         list.style().restrict_scroll_to_axis = Some(true);
         let p = &self.panes[i];
         let inside = div()
@@ -29,7 +35,7 @@ impl Browser {
             .h_full()
             .flex_shrink_0()
             .map(|d| if p.is_wide() { d.w(px(p.whole)) } else { d.w_full() })
-            .children(self.empty_stripes(p.rows.len()))
+            .children(self.empty_stripes(item_count))
             .child(list);
         div()
             .group("scrolled")

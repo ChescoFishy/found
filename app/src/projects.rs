@@ -290,6 +290,7 @@ pub struct Index {
     repo_roots: HashSet<PathBuf>,
     pinned: HashSet<PathBuf>,
     listed_count: usize,
+    group_names: Vec<String>,
     prefs: Arc<Preferences>,
     scanning: bool,
     issue: Option<String>,
@@ -367,6 +368,7 @@ impl Index {
     }
     // Cache the closest checkout for visible files independently of library size.
     fn reindex(&mut self) {
+        self.group_names = self.collect_group_names();
         self.by_root.clear();
         self.repo_roots.clear();
         self.pinned.clear();
@@ -405,7 +407,7 @@ impl Index {
     }
     /// Ordered group names: user-created groups first, plus any legacy label groups
     /// currently used by listed projects.
-    pub fn group_names(&self) -> Vec<String> {
+    fn collect_group_names(&self) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for g in &self.prefs.groups {
             let trimmed = g.name.trim();
@@ -427,39 +429,24 @@ impl Index {
         }
         names
     }
-    /// Active only when grouping is enabled in Settings and at least one group exists.
+    fn group_names(&self) -> &[String] {
+        &self.group_names
+    }
     pub fn grouping_enabled(&self) -> bool {
         self.prefs.group_projects
     }
     pub fn shows_groups(&self) -> bool {
         self.prefs.group_projects && !self.group_names().is_empty()
     }
-    pub fn group_of(&self, repo: &Repo) -> Option<String> {
+    fn group_of<'a>(&'a self, repo: &Repo) -> Option<&'a str> {
         let raw = self.prefs.group(repo).trim();
         if raw.is_empty() {
             return None;
         }
         self.group_names()
-            .into_iter()
+            .iter()
             .find(|g| same_group(g, raw))
-            .or_else(|| Some(raw.to_owned()))
-    }
-    /// Deterministic subtle dot color for a named group.
-    pub fn group_color(name: &str) -> u32 {
-        const PALETTE: [u32; 6] = [
-            0x4F9CF9, // blue
-            0xA77BFF, // purple
-            0x3FC98A, // green
-            0xF59E42, // orange
-            0xF26D9E, // pink
-            0x38BDC8, // teal
-        ];
-        let hash = name
-            .trim()
-            .to_lowercase()
-            .bytes()
-            .fold(2166136261u32, |h, b| h.wrapping_mul(16777619) ^ u32::from(b));
-        PALETTE[(hash as usize) % PALETTE.len()]
+            .map(String::as_str)
     }
     pub fn repo_state(&self, path: &Path) -> (bool, bool) {
         match self.at(path) {

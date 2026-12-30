@@ -413,11 +413,19 @@ task "only projects with something to do" Documents "${columns[@]}" \
 task "All clears project filters and keeps the search" Documents "${columns[@]}" \
     'type:orbit git:clean' wait:400 'expect:of 0' \
     click:959,101 wait:100 pick:All wait:400 'expect:query "orbit"' 'expect:projects orbit'
-task "the counts over the projects lose their words one by one from the end" Documents "${columns[@]}" \
-    'expect:counts in words 6' size:1050x760 wait:300 'expect:counts in words 5' \
-    size:1010x760 wait:300 'expect:counts in words 4' size:950x760 wait:300 'expect:counts in words 3' \
-    size:890x760 wait:300 'expect:counts in words 2' size:830x760 wait:300 'expect:counts in words 1' \
-    size:770x760 wait:300 'expect:counts in words 0' size:1240x760 wait:300 'expect:counts in words 6'
+task "the counts over the projects shorten until the actions fold into a menu" Documents "${columns[@]}" \
+    'expect:counts in words 6' size:1081x760 wait:300 'expect:counts in words 5' \
+    size:1041x760 wait:300 'expect:counts in words 4' size:981x760 wait:300 'expect:counts in words 3' \
+    size:921x760 wait:300 'expect:counts in words 2' size:861x760 wait:300 'expect:counts in words 1' \
+    size:830x760 wait:300 'expect:counts in words 0' size:770x760 wait:300 'expect:counts in words 4' \
+    size:1240x760 wait:300 'expect:counts in words 6'
+task "project groups keep selection, folding and search separate" Documents "${columns[@]}" \
+    select:lantern,orbit right:310,220 wait:150 "pick:New Group…" wait:150 type:Work key:enter wait:450 \
+    'expect:projects lantern orbit dotfiles field-notes tide-api' 'expect:chosen 2' \
+    click:305,166 wait:400 'expect:projects dotfiles field-notes tide-api' \
+    key:cmd-f type:orbit wait:400 'expect:projects orbit' \
+    key:cmd-a key:backspace wait:400 'expect:projects dotfiles field-notes tide-api' \
+    click:305,166 wait:400 drag:550,470,550,273 wait:300 'expect:chosen 3' 'expect:cursor "tide-api"'
 task "projects can go back while filtering" Documents --git wait:1500 \
     run:Projects type:feature wait:400 key:cmd-[ wait:350 'expect:* "Documents" of 10' 'expect:panel ""'
 task "projects are a place to go back and forward to" Documents --git wait:1500 \

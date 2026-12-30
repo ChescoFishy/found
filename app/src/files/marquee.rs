@@ -54,13 +54,24 @@ impl Browser {
         let hit = if p.opts.mode == 0 {
             p.grid.inside([left, top, right, bottom], p.rows.len())
         } else {
-            list_hit(
+            let slots = p.find.project_slots.as_deref();
+            let hit = list_hit(
                 top,
                 bottom,
                 list_margin(),
                 theme::row_height_at(density, zoom),
-                p.rows.len(),
-            )
+                slots.map_or(p.rows.len(), Vec::len),
+            );
+            if let Some(slots) = slots {
+                hit.into_iter()
+                    .filter_map(|j| match slots[j] {
+                        projects::ProjectListItem::Row(row) => Some(row),
+                        projects::ProjectListItem::Group { .. } => None,
+                    })
+                    .collect()
+            } else {
+                hit
+            }
         };
         let mut next = m.before.clone();
         next.extend(

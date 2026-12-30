@@ -225,7 +225,7 @@ impl Pane {
             && let Some(i) = self.cursor
         {
             self.scroll
-                .scroll_to_item(i / self.columns.max(1), ScrollStrategy::Nearest)
+                .scroll_to_item(self.list_slot(i) / self.columns.max(1), ScrollStrategy::Nearest)
         }
     }
     /// A reading of this folder alone, finished and kept up to date: another

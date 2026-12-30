@@ -844,7 +844,7 @@ fn grouped_projects_list_partitions_sorts_and_respects_setting() {
                 name: "Work".into(),
                 count: 2,
                 collapsed: false,
-                first: true,
+                position: 0,
             },
             ProjectListItem::Row(0),
             ProjectListItem::Row(1),
@@ -852,24 +852,36 @@ fn grouped_projects_list_partitions_sorts_and_respects_setting() {
                 name: "Personal".into(),
                 count: 1,
                 collapsed: false,
-                first: false,
+                position: 1,
             },
             ProjectListItem::Row(2),
             ProjectListItem::Group {
                 name: "Empty".into(),
                 count: 0,
                 collapsed: false,
-                first: false,
+                position: 2,
             },
             ProjectListItem::Group {
                 name: String::new(),
                 count: 1,
                 collapsed: false,
-                first: false,
+                position: 3,
             },
             ProjectListItem::Row(3),
         ]
     );
+
+    let mut pane = Pane::default();
+    pane.find.projects = true;
+    pane.find.project_slots = Some(Arc::new(items));
+    assert_eq!([0, 1, 2, 3].map(|row| pane.list_slot(row)), [1, 2, 4, 7]);
+
+    // Filtering out the first group keeps the second group's marker.
+    let personal = index.entries("home-app", &HashSet::new(), None, &stop);
+    assert!(matches!(
+        index.project_list_items(&personal, "home-app").first(),
+        Some(ProjectListItem::Group { position: 1, .. })
+    ));
 
     // Collapsing Work hides its rows in the default view, while keeping its header count.
     Arc::make_mut(&mut index.prefs).toggle_group_collapsed("Work", false);
@@ -883,7 +895,7 @@ fn grouped_projects_list_partitions_sorts_and_respects_setting() {
             name: "Work".into(),
             count: 2,
             collapsed: true,
-            first: true,
+            position: 0,
         }
     );
 
@@ -899,7 +911,7 @@ fn grouped_projects_list_partitions_sorts_and_respects_setting() {
                 name: "Work".into(),
                 count: 1,
                 collapsed: false,
-                first: true,
+                position: 0,
             },
             ProjectListItem::Row(0),
         ]

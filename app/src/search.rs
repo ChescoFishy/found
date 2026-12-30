@@ -16,6 +16,8 @@ mod tips;
 pub struct Find {
     /// The Git index is a collection even without a text filter.
     pub projects: bool,
+    /// The same snapshot as the rows, with group headings interleaved.
+    pub project_slots: Option<Arc<Vec<projects::ProjectListItem>>>,
     /// Folded, to mark in the names.
     words: Vec<String>,
     /// The filters in the text: where each is and what it means.
@@ -261,6 +263,7 @@ fn suggested(text: &str, pick: &str) -> String {
 }
 
 struct Snapshot {
+    project_slots: Option<Arc<Vec<projects::ProjectListItem>>>,
     rows: Arc<Vec<Entry>>,
     index: load::Index,
     done: bool,
@@ -283,7 +286,13 @@ async fn search(
             arrange(&mut rows, options, &root, &best);
             let index = load::index(&rows);
             let rows = Arc::new(rows);
-            tx.send_blocking(Snapshot { rows, index, done }).is_ok()
+            tx.send_blocking(Snapshot {
+                rows,
+                index,
+                done,
+                project_slots: None,
+            })
+            .is_ok()
         };
         let mut last = std::time::Instant::now();
         let _ = archive::search(&root, &text, hidden, &stop, |more| {
@@ -314,6 +323,7 @@ async fn search(
         arrange(&mut entries, options, &root, &best);
         let index = load::index(&entries);
         let snapshot = Snapshot {
+            project_slots: None,
             rows: Arc::new(entries),
             index,
             done,
@@ -542,8 +552,11 @@ impl Browser {
                 if let Some(projects) = projects {
                     let rows = projects.entries(&query, &open, order, &stopped);
                     let index = load::index(&rows);
+                    let project_slots = projects.shows_groups()
+                        .then(|| Arc::new(projects.project_list_items(&rows, &query)));
                     let _ = tx
                         .send(Snapshot {
+                            project_slots,
                             rows: Arc::new(rows),
                             index,
                             done: true,
@@ -553,12 +566,13 @@ impl Browser {
                     search(root, query, options, best, hidden, among, stopped, tx).await
                 }
             });
-            while let Ok(Snapshot { rows, index, done }) = rx.recv().await {
+            while let Ok(Snapshot { rows, index, done, project_slots }) = rx.recv().await {
                 let current = this.update(cx, |app, cx| {
                     let Some(p) = app.panes.iter_mut().find(|p| p.ticket == ticket) else {
                         return false;
                     };
                     p.loading = !done;
+                    p.find.project_slots = project_slots;
                     p.show(rows, &index, cx);
                     p.find.fresh = true;
                     if done && p.find.projects {
@@ -656,7 +670,7 @@ impl Browser {
             p.after_watch = None;
             p.reveal = reordered;
             if let Some(j) = p.cursor {
-                p.scroll.scroll_to_item(j, ScrollStrategy::Nearest)
+                p.scroll.scroll_to_item(p.list_slot(j), ScrollStrategy::Nearest)
             }
         }
         if reordered {

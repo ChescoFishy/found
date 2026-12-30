@@ -485,15 +485,39 @@ pub(super) fn worded(widths: &[(f32, f32)], room: f32) -> usize {
     (1..=widths.len()).rev().find(|&n| wide(n) <= room).unwrap_or(0)
 }
 
-/// One row of the grouped Projects view: either a minimalist collapsible group
-/// divider or an index into `pane.rows`.
+// Use the original group position even when a search hides earlier groups.
+fn group_marker(position: Option<usize>, sidebar: bool) -> Div {
+    const COLORS: [u32; 6] = [0x3886EB, 0x9267DA, 0xE58B33, 0x26A67B, 0xDE5987, 0x239FAF];
+    let t = look();
+    let (surface, ink) = if sidebar { (t.sidebar, t.side_ink) } else { (t.list, t.ink) };
+    let dot = div().size(px(8.)).rounded_full().flex_shrink_0();
+    match position {
+        Some(n) => dot.bg(theme::Look::legible(
+            rgb(COLORS[n % COLORS.len()]),
+            theme::over(surface, t.window),
+            ink,
+        )),
+        None => dot.border_1().border_color(t.soft),
+    }
+}
+
+fn group_count(count: usize, size: f32, ink: Rgba) -> Div {
+    div()
+        .flex_shrink_0()
+        .text_size(px(size))
+        .font_features(files::even_digits())
+        .text_color(ink)
+        .child(count.to_string())
+}
+
+/// A group heading or an index into the pane's selectable rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectListItem {
     Group {
         name: String,
         count: usize,
         collapsed: bool,
-        first: bool,
+        position: usize,
     },
     Row(usize),
 }
@@ -515,7 +539,7 @@ impl Index {
             0
         };
         let mut all = vec![
-            of("folder.badge.gearshape", groups, counted(groups, "1 group", "%d groups")),
+            of("square.stack.3d.up", groups, counted(groups, "1 group", "%d groups")),
             of(WORKTREES, worktrees, counted(worktrees, "1 worktree", "%d worktrees")),
             of(BRANCH, branches, counted(branches, "1 branch", "%d branches")),
             of(UNCOMMITTED, sum.files, trf("%d uncommitted", &[&sum.files])),
@@ -573,7 +597,7 @@ impl Index {
             }
         }
         if self.shows_groups() {
-            let mut buckets: HashMap<String, Vec<Entry>> = HashMap::new();
+            let mut buckets: HashMap<&str, Vec<Entry>> = HashMap::new();
             for row in rows {
                 let key = self
                     .at(&row.path)
@@ -584,13 +608,14 @@ impl Index {
             let mut all = Vec::new();
             for key in self
                 .group_names()
-                .into_iter()
-                .chain(std::iter::once(String::new()))
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(""))
             {
-                if query.is_empty() && self.prefs.is_group_collapsed(&key, false) {
+                if words.is_empty() && self.prefs.is_group_collapsed(key, false) {
                     continue;
                 }
-                let mut group_rows = buckets.remove(&key).unwrap_or_default();
+                let mut group_rows = buckets.remove(key).unwrap_or_default();
                 if let Some(order) = order {
                     order::sort(self, &mut group_rows, order);
                 }
@@ -613,10 +638,9 @@ impl Index {
         }
         all
     }
-    /// Builds the interleaved list of minimalist group headers and `rows` indices
-    /// for the grouped Projects view.
+    /// Keep headings out of the file commands but include them in hit testing and scrolling.
     pub fn project_list_items(&self, rows: &[Entry], query: &str) -> Vec<ProjectListItem> {
-        let mut by_group: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_group: HashMap<&str, Vec<usize>> = HashMap::new();
         for (j, entry) in rows.iter().enumerate() {
             let key = self
                 .at(&entry.path)
@@ -626,27 +650,20 @@ impl Index {
         }
         let searching = !query.trim().is_empty();
         let mut items = Vec::new();
-        let mut first = true;
-        for key in self
+        for (position, key) in self
             .group_names()
-            .into_iter()
-            .chain(std::iter::once(String::new()))
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(""))
+            .enumerate()
         {
-            let indices = by_group.remove(&key).unwrap_or_default();
-            let collapsed = !searching && self.prefs.is_group_collapsed(&key, false);
-            let total_listed = self
-                .listed()
-                .filter(|r| self.group_of(r).unwrap_or_default() == key)
-                .count();
-            if searching {
-                if indices.is_empty() {
-                    continue;
-                }
-            } else if key.is_empty() && total_listed == 0 && indices.is_empty() {
+            let indices = by_group.remove(key).unwrap_or_default();
+            let collapsed = !searching && self.prefs.is_group_collapsed(key, false);
+            if searching && indices.is_empty() {
                 continue;
             }
             let count = if collapsed {
-                total_listed
+                self.listed().filter(|r| same_group(self.prefs.group(r), key)).count()
             } else {
                 let mut repos = HashSet::new();
                 for &j in &indices {
@@ -656,13 +673,15 @@ impl Index {
                 }
                 repos.len()
             };
+            if key.is_empty() && count == 0 && indices.is_empty() {
+                continue;
+            }
             items.push(ProjectListItem::Group {
-                name: key,
+                name: key.to_owned(),
                 count,
                 collapsed,
-                first,
+                position,
             });
-            first = false;
             items.extend(indices.into_iter().map(ProjectListItem::Row));
         }
         items
@@ -767,8 +786,9 @@ impl Index {
         (!group.is_empty()).then(|| group.to_owned())
     }
 }
-/// From here on the buttons over the list have their words.
-const WIDE: f32 = 520.;
+// Keep enough room to read the project totals, even with longer translations.
+const WIDE: f32 = 620.;
+const TOOL: f32 = 23. + 8.;
 impl Browser {
     /// How many of the counts over the list have room for their words.
     pub fn counts_in_words(&self, i: usize, w: &Window) -> usize {
@@ -776,20 +796,16 @@ impl Browser {
         let wide = |text: &str, size| bar::text_width(text, size, FontWeight::NORMAL, &t, w);
         let room = self.panes[i].room();
         // The buttons, and the space around everything.
-        let grouping = self.projects.index.prefs.group_projects;
         let buttons = if room >= WIDE {
-            let mut labels: Vec<&str> = vec!["Add Project…", "Clone Repository…"];
-            if grouping {
-                labels.push("New Group…");
-            }
-            labels
+            let add: f32 = ["Add Project…", "Clone Repository…"]
                 .into_iter()
                 .map(|label| 8. + 24. + wide(&tr(label), 13.))
-                .sum()
+                .sum();
+            add + if self.projects.index.grouping_enabled() { TOOL } else { 0. }
         } else {
-            8. + 23.
+            TOOL
         };
-        let room = room - 20. - 2. * (8. + 23.) - buttons;
+        let room = room - 20. - 2. * TOOL - buttons;
         let counts = self.projects.index.counts();
         let widths = counts.iter().map(|count| {
             let number = wide(&count.n.to_string(), 11.);
@@ -856,29 +872,40 @@ impl Browser {
                 .gap_x(px(if worded > 0 { APART } else { 10. }))
                 .children(counts)
         };
+        let wide = p.room() >= WIDE;
         bar.child(line)
-        .child(self.refresh_button(i, cx))
-        .child(self.states_button(i, cx))
-        .when(p.room() >= WIDE, |d| {
-            d.when(index.prefs.group_projects, |d| {
-                d.child(button(tr("New Group…"), "New Group", cx).h(px(21.)))
+            .when(wide && index.grouping_enabled(), |d| {
+                d.child(tool_with_ink(
+                    format!("project-group-add-{i}"),
+                    "rectangle.stack.badge.plus",
+                    t.ink,
+                    tr("New Group…"),
+                    move |a, w, cx| {
+                        a.activate(i, cx);
+                        a.prompt_new_group_for(vec![], w, cx)
+                    },
+                    cx,
+                ))
             })
-            .child(button(tr("Add Project…"), "Add Project", cx).h(px(21.)))
-            .child(button(tr("Clone Repository…"), "Clone Repository", cx).h(px(21.)))
-        })
-        .when(p.room() < WIDE, |d| {
-            d.child(tool_with_ink(
-                format!("project-add-{i}"),
-                "plus",
-                t.ink,
-                tr("Add Project"),
-                move |a, w, cx| {
-                    a.activate(i, cx);
-                    a.add_project_menu(w, cx)
-                },
-                cx,
-            ))
-        })
+            .child(self.refresh_button(i, cx))
+            .child(self.states_button(i, cx))
+            .when(wide, |d| {
+                d.child(button(tr("Add Project…"), "Add Project", cx).h(px(21.)))
+                    .child(button(tr("Clone Repository…"), "Clone Repository", cx).h(px(21.)))
+            })
+            .when(!wide, |d| {
+                d.child(tool_with_ink(
+                    format!("project-add-{i}"),
+                    "plus",
+                    t.ink,
+                    tr("Add Project"),
+                    move |a, w, cx| {
+                        a.activate(i, cx);
+                        a.add_project_menu(w, cx)
+                    },
+                    cx,
+                ))
+            })
     }
     /// Look again for projects and for what changed in them.
     fn refresh_button(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
@@ -1221,7 +1248,7 @@ impl Browser {
         form
     }
 
-    /// Minimalist hairline group header inside the main Projects list.
+    // Group titles stay within the viewport while the columns scroll underneath.
     #[allow(clippy::too_many_arguments)]
     pub fn project_group_row(
         &self,
@@ -1230,120 +1257,134 @@ impl Browser {
         name: String,
         count: usize,
         collapsed: bool,
-        first: bool,
+        position: usize,
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let t = look();
-        let height = theme::row_height_at(self.settings.density, self.settings.zoom);
-        let title = if name.is_empty() {
-            tr("Ungrouped")
-        } else {
-            name.clone()
-        };
+        let pane = &self.panes[i];
+        let zoom = self.settings.zoom;
+        let height = theme::row_height_at(self.settings.density, zoom);
         let named = !name.is_empty();
-        let accent = t.accent;
+        let title = if named { name.clone() } else { tr("Ungrouped") };
+        let total = counted(count, "1 project", "%d projects");
+        let can_fold = count > 0 && pane.query.trim().is_empty();
         let hover = t.hover;
-        let toggle_name = name.clone();
         let menu_name = name.clone();
         let right_name = name.clone();
         let drop_name = name.clone();
-        let dot_color = named.then(|| rgb(Index::group_color(&name)));
+        let more = ("project-group-more", (i << 20) + slot);
+        let size = theme::detail_size(zoom).max(11.);
+        let inset = if t.theme.chrome.table { 12. } else { 14. };
+        let drop = theme::part(t.accent, 0.16);
         row()
             .id(("project-group", (i << 20) + slot))
-            .group("proj-group")
-            .role(Role::Button)
-            .aria_label(title.clone())
-            .aria_expanded(!collapsed)
+            .group("project-group")
+            .role(if can_fold { Role::Button } else { Role::Label })
+            .aria_label(format!("{title}, {total}"))
             .relative()
-            .w_full()
+            .left(-pane.sideways.offset().x)
+            .w(px(pane.room()))
             .h(px(height))
-            .px(px(14.))
-            .when(!first, |d| d.pt(px(2.)))
-            .gap(px(6.))
+            .px(px(inset))
+            .rounded(theme::round(5.))
+            .hover(move |s| s.bg(hover))
             .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left(px(14.))
-                    .right(px(14.))
-                    .h(px(1.))
-                    .bg(t.line),
-            )
-            .child(symbol_in(
-                14.,
-                if collapsed {
-                    "chevron.right"
-                } else {
-                    "chevron.down"
-                },
-                9.,
-                t.soft,
-            ))
-            .children(dot_color.map(|color| {
-                div()
-                    .size(px(6.5))
-                    .rounded_full()
+                row()
+                    .w(px(14.))
                     .flex_shrink_0()
-                    .bg(color)
-            }))
+                    .justify_center()
+                    .when(can_fold, |d| {
+                        d.child(theme::disclosure(if collapsed { 0. } else { 1. }, t.soft))
+                    }),
+            )
+            .child(
+                row()
+                    .w(px(theme::list_icon(zoom)))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(group_marker(named.then_some(position), false)),
+            )
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.soft)
+                    .ml(px(7.))
+                    .min_w_0()
                     .truncate()
-                    .child(title),
+                    .text_size(px(size + 0.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if named { t.ink } else { t.soft })
+                    .child(title.clone()),
             )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(t.faint)
-                    .font_features(files::even_digits())
-                    .child(count.to_string()),
-            )
-            .child(div().flex_1())
-            .when(named, |d| {
+            .when(count > 0, |d| {
+                d.child(group_count(count, size - 1., t.soft).ml(px(7.)))
+            })
+            .when(count == 0 && pane.room() > 360., |d| {
                 d.child(
-                    row()
-                        .id(("project-group-more", (i << 20) + slot))
-                        .role(Role::Button)
-                        .aria_label(tr("Group options"))
-                        .justify_center()
-                        .size(px(20.))
-                        .rounded(theme::round(4.))
-                        .invisible()
-                        .group_hover("proj-group", |s| s.visible())
-                        .hover(move |s| s.bg(hover))
-                        .child(symbol("ellipsis", 11., t.soft))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            cx.stop_propagation();
-                            app.group_menu(&menu_name, w, cx)
-                        })),
+                    div()
+                        .ml(px(10.))
+                        .text_size(px(size - 0.5))
+                        .text_color(t.soft)
+                        .truncate()
+                        .child(tr("Drag projects here")),
                 )
             })
-            .drag_over::<drag::Drag>(move |s, _, _, _| {
-                s.bg(hover).border_b_2().border_color(accent)
+            .child(div().flex_1().min_w_0().mx(px(10.)).h(px(1.)).bg(t.line))
+            .when(named, |d| {
+                d.child(self.group_options(more, menu_name, t.soft, cx))
             })
+            .drag_over::<drag::Drag>(move |s, _, _, _| s.bg(drop))
             .on_drop(cx.listener(move |app, drag: &drag::Drag, _, cx| {
                 cx.stop_propagation();
-                let paths = drag.paths();
-                app.assign_projects_to_group(&paths, &drop_name, cx);
+                app.assign_projects_to_group(&drag.paths(), &drop_name, cx);
             }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |app, _, w, cx| {
                     cx.stop_propagation();
                     app.leave_field(w, cx);
+                    app.activate(i, cx);
                     if !right_name.is_empty() {
                         app.group_menu(&right_name, w, cx);
                     }
                 }),
             )
+            .when(can_fold, |d| {
+                d.aria_expanded(!collapsed)
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        cx.stop_propagation();
+                        app.leave_field(w, cx);
+                        app.activate(i, cx);
+                        app.configure(cx, |p| p.toggle_group_collapsed(&name, false));
+                    }))
+            })
+    }
+
+    fn group_options(
+        &self,
+        id: impl Into<ElementId>,
+        name: String,
+        ink: Rgba,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let hover = look().hover;
+        row()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(tr("Group options"))
+            .justify_center()
+            .size(px(20.))
+            .flex_shrink_0()
+            .rounded(theme::round(4.))
+            .invisible()
+            .group_hover("project-group", |s| s.visible())
+            .hover(move |s| s.bg(hover))
+            .child(symbol("ellipsis", 11., ink))
+            .tooltip(tip(tr("Group options")))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |app, _, w, cx| {
                 cx.stop_propagation();
                 app.leave_field(w, cx);
-                app.configure(cx, |p| p.toggle_group_collapsed(&toggle_name, false));
+                app.group_menu(&name, w, cx)
             }))
     }
 
@@ -1556,7 +1597,7 @@ impl Browser {
             for (gi, group_name) in groups.iter().enumerate() {
                 let members: Vec<_> = index
                     .listed()
-                    .filter(|r| index.group_of(r).as_deref() == Some(group_name.as_str()))
+                    .filter(|r| same_group(index.prefs.group(r), group_name))
                     .collect();
                 let expanded = !index.prefs.is_group_collapsed(group_name, true);
                 let drawer_id = SharedString::from(format!("project-group-side-{group_name}"));
@@ -1565,10 +1606,18 @@ impl Browser {
                 let toggle_name = group_name.clone();
                 let menu_name = group_name.clone();
                 let count = members.len();
+                let size = self.settings.layout.side_size(&t.theme.side) - 0.5;
+                // Sidebar margins, row padding, disclosure, dot, count and three gaps.
+                let available = self.full_side_width()
+                    - if t.theme.compact { 16. } else { 20. }
+                    - (12. + 10. + 8. + 20. + 3. * 6.);
+                let clipped = bar::text_width(group_name, size, FontWeight::SEMIBOLD, &t, w) > available;
                 let header = row()
                     .id(("side-project-group", gi))
+                    .group("project-group")
                     .role(Role::Button)
-                    .aria_label(group_name.clone())
+                    .aria_label(format!("{group_name}, {}", counted(count, "1 project", "%d projects")))
+                    .when(clipped, |d| d.tooltip(tip(group_name.clone())))
                     .aria_expanded(expanded)
                     .h(px(h))
                     .px(px(6.))
@@ -1576,29 +1625,31 @@ impl Browser {
                     .rounded(theme::round(6.))
                     .hover(move |s| s.bg(hover))
                     .child(theme::disclosure(unfolded, t.side_soft))
-                    .child(
-                        div()
-                            .size(px(6.5))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(rgb(Index::group_color(group_name))),
-                    )
+                    .child(group_marker(Some(gi), true))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(self.settings.layout.side_size(&t.theme.side) - 0.5))
+                            .text_size(px(size))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.side_ink)
                             .child(group_name.clone()),
                     )
                     .child(
-                        div()
-                            .text_size(px(self.settings.layout.side_size(&t.theme.side) - 1.5))
-                            .text_color(t.side_soft)
-                            .font_features(files::even_digits())
-                            .child(count.to_string()),
+                        row()
+                            .relative()
+                            .min_w(px(20.))
+                            .flex_shrink_0()
+                            .justify_center()
+                            .child(
+                                group_count(count, self.settings.layout.side_size(&t.theme.side) - 1.5, t.side_soft)
+                                    .group_hover("project-group", |s| s.invisible()),
+                            )
+                            .child(
+                                self.group_options(("side-group-more", gi), group_name.clone(), t.side_soft, cx)
+                                    .absolute(),
+                            ),
                     )
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1627,7 +1678,8 @@ impl Browser {
                             .h(px(h))
                             .text_size(px(self.settings.layout.side_size(&t.theme.side) - 1.))
                             .text_color(t.side_soft)
-                            .child(tr("No projects"));
+                            .min_w_0()
+                            .child(div().truncate().child(tr("Drag projects here")));
                         let empty = self.project_group_drop(empty, group_name.clone(), cx);
                         group_rows.push((h, empty.into_any_element()));
                     } else {
@@ -1652,7 +1704,7 @@ impl Browser {
             }
             let ungrouped: Vec<_> = index
                 .listed()
-                .filter(|r| index.group_of(r).is_none())
+                .filter(|r| index.prefs.group(r).trim().is_empty())
                 .collect();
             if !ungrouped.is_empty() {
                 rows.push((
@@ -1720,17 +1772,17 @@ impl Browser {
         let index = &self.projects.index;
         if index.shows_groups() {
             for group_name in index.group_names() {
-                if index.prefs.is_group_collapsed(&group_name, true) {
+                if index.prefs.is_group_collapsed(group_name, true) {
                     continue;
                 }
                 for r in index
                     .listed()
-                    .filter(|r| index.group_of(r).as_deref() == Some(group_name.as_str()))
+                    .filter(|r| same_group(index.prefs.group(r), group_name))
                 {
                     push_repo(&mut rows, r);
                 }
             }
-            for r in index.listed().filter(|r| index.group_of(r).is_none()) {
+            for r in index.listed().filter(|r| index.prefs.group(r).trim().is_empty()) {
                 push_repo(&mut rows, r);
             }
         } else {

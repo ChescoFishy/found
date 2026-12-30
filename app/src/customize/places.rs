@@ -532,8 +532,8 @@ impl Browser {
         group: String,
         cx: &mut Cx,
     ) -> Stateful<Div> {
-        let accent = look().accent;
-        cell.drag_over::<ProjectDrag>(move |s, _, _, _| s.border_1().border_color(accent))
+        let drop = theme::part(look().accent, 0.16);
+        cell.drag_over::<ProjectDrag>(move |s, _, _, _| s.bg(drop))
             .on_drop(cx.listener(move |app, drag: &ProjectDrag, _, cx| {
                 cx.stop_propagation();
                 app.move_project_to_group(&drag.0, None, &group, cx);
