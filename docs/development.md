@@ -98,7 +98,7 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 | `settings.rs`, `settings/` | Global & per-folder settings (`settings.json`), `pages.rs` (9 tabs), `form.rs`, `shortcuts.rs`, `about.rs` (updates, intro, licenses) |
 | `theme.rs`, `theme/` | 24 built-in themes (`table.rs`, `sets/{bold,code,quiet}.rs`), `options.rs`, `adjust.rs`, `custom.rs`, `share.rs`, `picker.rs`, `sample.rs`, `shapes.rs`, `folders.rs`, `motion.rs`, `checks.rs` |
 | `intro.rs`, `intro/` | Standard & developer onboarding, animated `turn.rs` transition, commit `rail.rs`, `scenes.rs`, `art.rs`, `look.rs`, `portrait.rs`, `setup.rs`, `seek.rs` |
-| `tear.rs` | Tabs dragged out of their window, into a new or another one |
+| `strip.rs`, `tear.rs` | The tab strip with its own layout and motion; a tab in hand, on its way into another window or one of its own |
 | `vanish.rs`, `update.rs`, `update/` | Fades of deleted, moved and added files, auto-updater (`feed.rs`, `sheet.rs`) |
 | `locale.rs`, `es.strings` | Localization (`tr`/`trf`); English is the key, Spanish table in `es.strings` |
 | `svg_art.rs`, `app/build.rs`, `platform/vector.rs` | Build-time SVG compilation (`usvg` → `vectors.bin`) replayed via CoreGraphics |

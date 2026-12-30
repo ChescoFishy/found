@@ -523,6 +523,9 @@ impl Browser {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
+        if key == "escape" && self.put_back(w, cx) {
+            return;
+        }
         if self.page == Some(intro::PAGE) {
             return self.intro_key(k, w, cx);
         }

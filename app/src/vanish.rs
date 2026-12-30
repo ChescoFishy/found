@@ -1,9 +1,12 @@
-//! What is seen of a file while it is deleted. Its row fades where it is, or, if
+//! What is seen of a file while it is deleted, moved or copied. Its row fades where it is, or, if
 //! someone chose so, its icon goes to the Trash as in Finder: if that is on show
 //! in the sidebar, and otherwise it shrinks away where it was. The files
-//! themselves are gone by then: nothing waits for this.
+//! themselves are gone by then: nothing waits for this. What is moved fades out
+//! where it was and in where it went, and a folder that got something without
+//! being open glows for a moment.
 use super::*;
 use icons::Still;
+use operations::{Outcome, Work};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -18,6 +21,10 @@ const FLIGHT: f32 = 380.;
 const SHRINK: f32 = 220.;
 /// Done about when the list without the row is there.
 const FADE: f32 = 110.;
+/// How long something new takes to be all there.
+const COME: f32 = 240.;
+/// How long a folder shows that something went into it.
+const GLOW: f32 = 420.;
 /// How large an icon still is where it ends.
 const LAST: f32 = 0.25;
 
@@ -43,6 +50,16 @@ pub struct Vanish {
     ghosts: Vec<Ghost>,
     /// Rows to leave empty until the list has been read again.
     hidden: HashMap<PathBuf, Hidden>,
+    /// Rows that fade in, once they are in the list.
+    coming: HashMap<PathBuf, Coming>,
+    /// Folders that got something, and when.
+    got: HashMap<PathBuf, Instant>,
+}
+struct Coming {
+    /// Not waited for any longer than this.
+    until: Instant,
+    /// When it was first drawn.
+    began: Cell<Option<Instant>>,
 }
 struct Hidden {
     until: Instant,
@@ -55,7 +72,17 @@ impl Vanish {
         self.spots.borrow_mut().clear();
         self.bin.set(None);
         let now = Instant::now();
-        self.hidden.retain(|_, row| row.until > now)
+        self.hidden.retain(|_, row| row.until > now);
+        if theme::is_still() {
+            self.coming.clear();
+            self.got.clear();
+            return;
+        }
+        self.coming.retain(|_, row| match row.began.get() {
+            Some(began) => way(now - began, COME) < 1.,
+            None => row.until > now,
+        });
+        self.got.retain(|_, since| way(now - *since, GLOW) < 1.)
     }
     /// Notes where a picture is drawn, as far as it can be seen.
     pub fn spot(&self, path: &Path, still: Still) -> Canvas<()> {
@@ -121,13 +148,38 @@ impl Vanish {
             wait: n as f32 * step,
         }))
     }
-    /// How much of a row still shows, if it is one of those that are gone.
-    pub fn left_of(&self, path: &Path) -> Option<f32> {
-        if self.hidden.is_empty() {
+    /// These went elsewhere, and their rows fade until they are read again.
+    fn depart(&mut self, paths: impl IntoIterator<Item = PathBuf>, hidden: Duration) {
+        let since = Instant::now();
+        let until = since + hidden;
+        let row = |path| (path, Hidden { until, fades: Some(since) });
+        self.hidden.extend(paths.into_iter().map(row))
+    }
+    /// These will be in a list that is on show.
+    fn come(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        let until = Instant::now() + Duration::from_millis(1500);
+        for path in paths {
+            self.hidden.remove(&path);
+            self.coming.insert(path, Coming { until, began: Cell::default() });
+        }
+    }
+    /// How much of a row shows, if it is one that goes or comes.
+    pub fn opacity_of(&self, path: &Path) -> Option<f32> {
+        if self.hidden.is_empty() && self.coming.is_empty() {
             return None;
         }
-        let row = self.hidden.get(path)?;
-        Some(row.fades.map_or(0., |since| faded(since.elapsed())))
+        if let Some(row) = self.hidden.get(path) {
+            return Some(row.fades.map_or(0., |since| faded(since.elapsed())));
+        }
+        let row = self.coming.get(path)?;
+        let began = row.began.get().unwrap_or_else(Instant::now);
+        row.began.set(Some(began));
+        Some(way(began.elapsed(), COME))
+    }
+    /// How much a folder still glows from what went into it.
+    pub fn glow_of(&self, path: &Path) -> Option<f32> {
+        let since = self.got.get(path)?;
+        Some(1. - way(since.elapsed(), GLOW))
     }
     /// What comes next can put something in the same place.
     pub fn show_all(&mut self) {
@@ -141,7 +193,7 @@ impl Vanish {
             return None;
         }
         let fades = |row: &Hidden| row.fades.is_some_and(|since| faded(since.elapsed()) > 0.);
-        if self.hidden.values().any(fades) {
+        if self.hidden.values().any(fades) || !self.coming.is_empty() || !self.got.is_empty() {
             w.request_animation_frame()
         }
         if self.ghosts.is_empty() {
@@ -174,9 +226,13 @@ struct Pose {
     at: Bounds<Pixels>,
     opacity: f32,
 }
+/// How far along something is that takes `ms` in all.
+fn way(since: Duration, ms: f32) -> f32 {
+    (since.as_secs_f32() * 1000. / ms).min(1.)
+}
 /// What is left of a row that began to fade so long ago.
 fn faded(since: Duration) -> f32 {
-    1. - (since.as_secs_f32() * 1000. / FADE).min(1.)
+    1. - way(since, FADE)
 }
 /// Where an icon is `ms` after it set off, or nothing once it has arrived.
 fn pose(from: Bounds<Pixels>, to: Option<Point<Pixels>>, ms: f32) -> Option<Pose> {
@@ -213,6 +269,39 @@ impl Browser {
             Some(still) => picture.relative().child(self.vanish.spot(&e.path, still)),
             None => picture,
         }
+    }
+    /// Files were put somewhere. Shows it wherever this window has them, or the
+    /// folder they went to; `hidden` is how long it may take to read a folder.
+    pub fn show_placed(&mut self, work: &Work, out: &Outcome, hidden: Duration, cx: &mut Cx) {
+        if self.page.is_some() || !work.places() || out.made.is_empty() {
+            return;
+        }
+        let mut open = HashSet::new();
+        for p in &self.panes {
+            let columns = p.before.iter().chain(&p.after).map(|l| &l.path);
+            open.extend(p.expanded.iter().chain(columns).cloned());
+            open.insert(p.path().to_owned());
+        }
+        let is_open = |path: &Path| path.parent().is_some_and(|dir| open.contains(dir));
+        let mut new: HashSet<_> = out.made.iter().filter(|p| is_open(p)).cloned().collect();
+        // What the list has already must not blink.
+        for p in &self.panes {
+            if new.is_empty() {
+                break;
+            }
+            let columns = p.before.iter().chain(&p.after).flat_map(|l| l.rows.iter());
+            for e in p.rows.iter().chain(columns) {
+                new.remove(&e.path);
+            }
+        }
+        let gone = out.moved.iter().map(|(from, _)| from).filter(|p| is_open(p));
+        self.vanish.depart(gone.cloned(), hidden);
+        self.vanish.come(new);
+        let into = out.made.iter().filter_map(|p| p.parent()).collect::<HashSet<_>>();
+        let into = into.into_iter().filter(|dir| !open.contains(*dir));
+        let now = Instant::now();
+        self.vanish.got.extend(into.map(|dir| (dir.to_owned(), now)));
+        cx.notify()
     }
     /// The folder of a project is gone. Show that, if its row is on show.
     pub fn project_left(&mut self, root: &Path, to_bin: bool, cx: &mut Cx) {
@@ -264,10 +353,40 @@ mod tests {
         let gone = PathBuf::from("/a/gone");
         let spots = Spots::from_iter([(gone.clone(), spot(0.))]);
         vanish.leave(spots, true, false, Duration::from_secs(9));
-        assert!(vanish.ghosts.is_empty() && vanish.left_of(&gone).is_some());
-        assert!(vanish.left_of(Path::new("/a/stays")).is_none());
+        assert!(vanish.ghosts.is_empty() && vanish.opacity_of(&gone).is_some());
+        assert!(vanish.opacity_of(Path::new("/a/stays")).is_none());
         let at = |part: f32| faded(Duration::from_secs_f32(FADE * part / 1000.));
         assert!(at(0.) == 1. && (at(0.5) - 0.5).abs() < 0.01 && at(1.5) == 0.);
+    }
+    #[::core::prelude::v1::test]
+    fn what_comes_fades_in_from_when_it_is_first_drawn() {
+        let mut vanish = Vanish::default();
+        let new = PathBuf::from("/b/new");
+        // It left from here a moment ago, and is back.
+        vanish.depart([new.clone()], Duration::from_secs(9));
+        assert!(vanish.opacity_of(&new).unwrap() > 0.5);
+        vanish.come([new.clone()]);
+        assert!(vanish.coming[&new].began.get().is_none());
+        assert!(vanish.opacity_of(&new).unwrap() < 0.5);
+        assert!(vanish.coming[&new].began.get().is_some());
+        assert!(vanish.opacity_of(Path::new("/b/old")).is_none());
+        vanish.begin();
+        assert!(vanish.coming.contains_key(&new));
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(2));
+        vanish.coming[&new].began.set(long_ago);
+        vanish.begin();
+        assert!(vanish.opacity_of(&new).is_none());
+    }
+    #[::core::prelude::v1::test]
+    fn a_folder_glows_only_for_a_moment() {
+        let mut vanish = Vanish::default();
+        let dir = PathBuf::from("/b");
+        vanish.got.insert(dir.clone(), Instant::now());
+        assert!(vanish.glow_of(&dir).unwrap() > 0.5);
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(2));
+        vanish.got.insert(dir.clone(), long_ago.unwrap());
+        vanish.begin();
+        assert!(vanish.glow_of(&dir).is_none());
     }
     #[::core::prelude::v1::test]
     fn many_leave_together_and_none_twice() {
@@ -277,9 +396,9 @@ mod tests {
         assert_eq!(vanish.ghosts.len(), MOST);
         assert_eq!(vanish.ghosts[0].spot.at.top(), px(0.));
         assert!(vanish.ghosts.iter().all(|g| g.wait <= APART));
-        assert_eq!(vanish.left_of(Path::new("/a/99")), Some(0.));
-        assert!(vanish.left_of(Path::new("/b")).is_none());
+        assert_eq!(vanish.opacity_of(Path::new("/a/99")), Some(0.));
+        assert!(vanish.opacity_of(Path::new("/b")).is_none());
         vanish.show_all();
-        assert!(vanish.left_of(Path::new("/a/99")).is_none());
+        assert!(vanish.opacity_of(Path::new("/a/99")).is_none());
     }
 }

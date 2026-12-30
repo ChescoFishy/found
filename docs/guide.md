@@ -29,6 +29,7 @@ The [README](../README.md) is the short version of this page.
 - Cut and paste files with ⌘X and ⌘V, or paste with the button that appears next to the path
 - Undo for moves, copies, renames and trash, also with a button right after each
 - What is deleted fades away. **Settings > General > What you delete** can send its icon flying to the Trash instead. In the Trash, ⌘⌫ asks and then deletes for good
+- What you move, copy or paste fades in where it lands, in every window that shows it. A folder that isn't open glows for a moment instead. When it is done you hear the sound Finder makes, unless "Play user interface sound effects" is off in System Settings > Sound. Settings > General > Animate changes turns off the fading
 - When a name is taken, Found shows both files with the newer and the larger one marked, and says what each answer does
 - Copy the path of a file (⌥⌘C), or only its name, or the path from your home, the project or the other pane
 - New file (⌥⌘N), open in Terminal (⌥⌘T). Duplicate is ⌘U, not ⌘D as in Finder; any shortcut can be changed in Settings > Shortcuts
@@ -66,6 +67,7 @@ Dragging from an archive to another app does not work yet. Take the file out fir
 ## The window
 
 - Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T). Each keeps its selection and place, and windows and tabs come back at the next launch
+- Drag a tab along the strip and the others make room for it. Pull it out and it becomes a small window at the pointer: let go, and it is a window of its own. Over the tabs or the toolbar of another Found window it goes in among the tabs there before you let go, so you see where it will be. The only tab of a window works the same: it joins the other window, or moves its own to where you let go. Esc puts it back
 - A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
 - Choose several rows of the sidebar with ⌘-click, or all between two with ⇧-click, and right-click one of them to open them in tabs, copy their paths, color them, move them to another section or take them out. Projects can be pinned and hidden together. Places that are chosen are dragged together. Esc or a click lets go of them
 - Customize the sidebar in Settings > Sidebar or View > Edit Sidebar. Drag folders and sections or use the arrows to reorder them. Choose icon style, size, row spacing and how many folders appear in Most Used. Select a folder to change its sidebar name, symbol or color

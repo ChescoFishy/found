@@ -10,8 +10,11 @@ pub enum Sound {
     Trash,
     /// Something was deleted for good.
     Empty,
+    /// Files were moved or copied to where they should go.
+    Placed,
 }
-const FILES: [&str; 2] = ["move to trash", "empty trash"];
+/// The last is what Finder plays too, whatever its name says.
+const FILES: [&str; 3] = ["finder/move to trash", "finder/empty trash", "system/Volume Mount"];
 
 #[link(name = "AudioToolbox", kind = "framework")]
 unsafe extern "C" {
@@ -19,7 +22,7 @@ unsafe extern "C" {
     fn AudioServicesPlaySystemSound(id: u32);
 }
 fn file(name: &str) -> PathBuf {
-    let folder = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/finder";
+    let folder = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds";
     Path::new(folder).join(format!("{name}.aif"))
 }
 /// Nothing if this macOS keeps it elsewhere: then it is just quiet.
@@ -38,8 +41,8 @@ fn read(name: &str) -> Option<u32> {
         (error == 0).then_some(id)
     })
 }
-fn known() -> &'static [Option<u32>; 2] {
-    static KNOWN: OnceLock<[Option<u32>; 2]> = OnceLock::new();
+fn known() -> &'static [Option<u32>; 3] {
+    static KNOWN: OnceLock<[Option<u32>; 3]> = OnceLock::new();
     KNOWN.get_or_init(|| FILES.map(read))
 }
 /// Reading them the first time takes a moment, so that is never waited for.
@@ -55,7 +58,7 @@ pub fn play(sound: Sound) {
         }
     });
 }
-/// Have them at hand for what is being deleted now.
+/// Have them at hand for what is being done now.
 pub fn prepare() {
     if !cfg!(any(test, feature = "snapshots")) {
         std::thread::spawn(known);

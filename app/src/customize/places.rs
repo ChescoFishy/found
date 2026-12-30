@@ -639,6 +639,7 @@ impl Browser {
                     app.go(path.clone(), cx)
                 }
             }));
+        let cell = cell.children(self.vanish.glow_of(&place.path).map(drag::glow));
         drag::target(cell, place.path.clone(), cx)
     }
     /// Folders from outside dropped here get a shortcut in this section.

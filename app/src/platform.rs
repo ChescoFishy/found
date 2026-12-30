@@ -60,6 +60,7 @@ pub mod timing;
 mod trackpad;
 pub mod vector;
 pub mod watch;
+pub mod windows;
 mod words;
 pub mod writers;
 pub use kinds::*;

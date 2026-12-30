@@ -62,6 +62,10 @@ impl Work {
             _ => None,
         }
     }
+    /// Files go somewhere, as when they are dropped or pasted there.
+    pub fn places(&self) -> bool {
+        matches!(self.operation(), Self::Transfer(..) | Self::Replace(..))
+    }
     fn retain_sources(&mut self, mut keep: impl FnMut(&Path) -> bool) {
         match self {
             Self::Transfer(_, pairs, _) | Self::Rename(pairs) => pairs.retain(|(p, _)| keep(p)),
