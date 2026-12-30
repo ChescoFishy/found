@@ -485,6 +485,19 @@ pub(super) fn worded(widths: &[(f32, f32)], room: f32) -> usize {
     (1..=widths.len()).rev().find(|&n| wide(n) <= room).unwrap_or(0)
 }
 
+/// One row of the grouped Projects view: either a minimalist collapsible group
+/// divider or an index into `pane.rows`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectListItem {
+    Group {
+        name: String,
+        count: usize,
+        collapsed: bool,
+        first: bool,
+    },
+    Row(usize),
+}
+
 impl Index {
     /// Those that are nothing are left out.
     pub(super) fn counts(&self) -> Vec<Count> {
@@ -496,7 +509,13 @@ impl Index {
         let sum = Sum::of(self.listed().flat_map(|repo| repo.checkouts()));
         let of = |sign, n, words| Count { sign, n, words };
         let n = self.listed_count;
+        let groups = if self.shows_groups() {
+            self.group_names().len()
+        } else {
+            0
+        };
         let mut all = vec![
+            of("folder.badge.gearshape", groups, counted(groups, "1 group", "%d groups")),
             of(WORKTREES, worktrees, counted(worktrees, "1 worktree", "%d worktrees")),
             of(BRANCH, branches, counted(branches, "1 branch", "%d branches")),
             of(UNCOMMITTED, sum.files, trf("%d uncommitted", &[&sum.files])),
@@ -553,6 +572,36 @@ impl Index {
                 rows.extend(trees.filter(|t| fits(t, Sum::of([*t].into_iter()))).filter_map(read))
             }
         }
+        if self.shows_groups() {
+            let mut buckets: HashMap<String, Vec<Entry>> = HashMap::new();
+            for row in rows {
+                let key = self
+                    .at(&row.path)
+                    .and_then(|(repo, _)| self.group_of(repo))
+                    .unwrap_or_default();
+                buckets.entry(key).or_default().push(row);
+            }
+            let mut all = Vec::new();
+            for key in self
+                .group_names()
+                .into_iter()
+                .chain(std::iter::once(String::new()))
+            {
+                if query.is_empty() && self.prefs.is_group_collapsed(&key, false) {
+                    continue;
+                }
+                let mut group_rows = buckets.remove(&key).unwrap_or_default();
+                if let Some(order) = order {
+                    order::sort(self, &mut group_rows, order);
+                }
+                for row in group_rows {
+                    let trees = inside.remove(&row.path);
+                    all.push(row);
+                    all.extend(trees.into_iter().flatten());
+                }
+            }
+            return all;
+        }
         if let Some(order) = order {
             order::sort(self, &mut rows, order);
         }
@@ -563,6 +612,60 @@ impl Index {
             all.extend(trees.into_iter().flatten())
         }
         all
+    }
+    /// Builds the interleaved list of minimalist group headers and `rows` indices
+    /// for the grouped Projects view.
+    pub fn project_list_items(&self, rows: &[Entry], query: &str) -> Vec<ProjectListItem> {
+        let mut by_group: HashMap<String, Vec<usize>> = HashMap::new();
+        for (j, entry) in rows.iter().enumerate() {
+            let key = self
+                .at(&entry.path)
+                .and_then(|(repo, _)| self.group_of(repo))
+                .unwrap_or_default();
+            by_group.entry(key).or_default().push(j);
+        }
+        let searching = !query.trim().is_empty();
+        let mut items = Vec::new();
+        let mut first = true;
+        for key in self
+            .group_names()
+            .into_iter()
+            .chain(std::iter::once(String::new()))
+        {
+            let indices = by_group.remove(&key).unwrap_or_default();
+            let collapsed = !searching && self.prefs.is_group_collapsed(&key, false);
+            let total_listed = self
+                .listed()
+                .filter(|r| self.group_of(r).unwrap_or_default() == key)
+                .count();
+            if searching {
+                if indices.is_empty() {
+                    continue;
+                }
+            } else if key.is_empty() && total_listed == 0 && indices.is_empty() {
+                continue;
+            }
+            let count = if collapsed {
+                total_listed
+            } else {
+                let mut repos = HashSet::new();
+                for &j in &indices {
+                    if let Some((repo, _)) = self.at(&rows[j].path) {
+                        repos.insert(&repo.id);
+                    }
+                }
+                repos.len()
+            };
+            items.push(ProjectListItem::Group {
+                name: key,
+                count,
+                collapsed,
+                first,
+            });
+            first = false;
+            items.extend(indices.into_iter().map(ProjectListItem::Row));
+        }
+        items
     }
     /// What the row of a checkout is about.
     pub fn project_row(&self, path: &Path) -> Option<ProjectRow> {
@@ -673,10 +776,15 @@ impl Browser {
         let wide = |text: &str, size| bar::text_width(text, size, FontWeight::NORMAL, &t, w);
         let room = self.panes[i].room();
         // The buttons, and the space around everything.
+        let grouping = self.projects.index.prefs.group_projects;
         let buttons = if room >= WIDE {
-            ["Add Project…", "Clone Repository…"]
+            let mut labels: Vec<&str> = vec!["Add Project…", "Clone Repository…"];
+            if grouping {
+                labels.push("New Group…");
+            }
+            labels
+                .into_iter()
                 .map(|label| 8. + 24. + wide(&tr(label), 13.))
-                .iter()
                 .sum()
         } else {
             8. + 23.
@@ -752,8 +860,11 @@ impl Browser {
         .child(self.refresh_button(i, cx))
         .child(self.states_button(i, cx))
         .when(p.room() >= WIDE, |d| {
-            d.child(button(tr("Add Project…"), "Add Project", cx).h(px(21.)))
-                .child(button(tr("Clone Repository…"), "Clone Repository", cx).h(px(21.)))
+            d.when(index.prefs.group_projects, |d| {
+                d.child(button(tr("New Group…"), "New Group", cx).h(px(21.)))
+            })
+            .child(button(tr("Add Project…"), "Add Project", cx).h(px(21.)))
+            .child(button(tr("Clone Repository…"), "Clone Repository", cx).h(px(21.)))
         })
         .when(p.room() < WIDE, |d| {
             d.child(tool_with_ink(
@@ -969,6 +1080,9 @@ impl Browser {
             .into_any_element()
     }
     pub fn add_project_choices(&self, m: &mut Choices) {
+        if self.projects.index.prefs.group_projects {
+            m.command(self, "New Group…").rule();
+        }
         m.commands(
             self,
             &[
@@ -1027,6 +1141,13 @@ impl Browser {
                 self.settings.layout.shows_projects(),
                 cx,
                 |a, _, cx| a.set(cx, |s| s.layout.toggle_projects()),
+            )
+            .toggle(
+                "group-projects",
+                tr("Group projects"),
+                p.group_projects,
+                cx,
+                |a, _, cx| a.configure(cx, |p| p.group_projects ^= true),
             )
             .toggle(
                 "discover-projects",
@@ -1100,6 +1221,328 @@ impl Browser {
         form
     }
 
+    /// Minimalist hairline group header inside the main Projects list.
+    #[allow(clippy::too_many_arguments)]
+    pub fn project_group_row(
+        &self,
+        i: usize,
+        slot: usize,
+        name: String,
+        count: usize,
+        collapsed: bool,
+        first: bool,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let t = look();
+        let height = theme::row_height_at(self.settings.density, self.settings.zoom);
+        let title = if name.is_empty() {
+            tr("Ungrouped")
+        } else {
+            name.clone()
+        };
+        let named = !name.is_empty();
+        let accent = t.accent;
+        let hover = t.hover;
+        let toggle_name = name.clone();
+        let menu_name = name.clone();
+        let right_name = name.clone();
+        let drop_name = name.clone();
+        let dot_color = named.then(|| rgb(Index::group_color(&name)));
+        row()
+            .id(("project-group", (i << 20) + slot))
+            .group("proj-group")
+            .role(Role::Button)
+            .aria_label(title.clone())
+            .aria_expanded(!collapsed)
+            .relative()
+            .w_full()
+            .h(px(height))
+            .px(px(14.))
+            .when(!first, |d| d.pt(px(2.)))
+            .gap(px(6.))
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(14.))
+                    .right(px(14.))
+                    .h(px(1.))
+                    .bg(t.line),
+            )
+            .child(symbol_in(
+                14.,
+                if collapsed {
+                    "chevron.right"
+                } else {
+                    "chevron.down"
+                },
+                9.,
+                t.soft,
+            ))
+            .children(dot_color.map(|color| {
+                div()
+                    .size(px(6.5))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(color)
+            }))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.soft)
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(t.faint)
+                    .font_features(files::even_digits())
+                    .child(count.to_string()),
+            )
+            .child(div().flex_1())
+            .when(named, |d| {
+                d.child(
+                    row()
+                        .id(("project-group-more", (i << 20) + slot))
+                        .role(Role::Button)
+                        .aria_label(tr("Group options"))
+                        .justify_center()
+                        .size(px(20.))
+                        .rounded(theme::round(4.))
+                        .invisible()
+                        .group_hover("proj-group", |s| s.visible())
+                        .hover(move |s| s.bg(hover))
+                        .child(symbol("ellipsis", 11., t.soft))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            cx.stop_propagation();
+                            app.group_menu(&menu_name, w, cx)
+                        })),
+                )
+            })
+            .drag_over::<drag::Drag>(move |s, _, _, _| {
+                s.bg(hover).border_b_2().border_color(accent)
+            })
+            .on_drop(cx.listener(move |app, drag: &drag::Drag, _, cx| {
+                cx.stop_propagation();
+                let paths = drag.paths();
+                app.assign_projects_to_group(&paths, &drop_name, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |app, _, w, cx| {
+                    cx.stop_propagation();
+                    app.leave_field(w, cx);
+                    if !right_name.is_empty() {
+                        app.group_menu(&right_name, w, cx);
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |app, _, w, cx| {
+                cx.stop_propagation();
+                app.leave_field(w, cx);
+                app.configure(cx, |p| p.toggle_group_collapsed(&toggle_name, false));
+            }))
+    }
+
+    pub fn group_menu(&mut self, group: &str, w: &Window, cx: &mut Cx) {
+        let mut m = Choices::default();
+        let rename = group.to_owned();
+        let delete = group.to_owned();
+        m.add(tr("New Group…"), |a, w, cx| {
+            a.prompt_new_group_for(vec![], w, cx)
+        })
+        .add(tr("Rename Group…"), move |a, w, cx| {
+            a.prompt_rename_group(rename.clone(), w, cx)
+        })
+        .rule()
+        .add(tr("Delete Group"), move |a, _, cx| {
+            a.configure(cx, |p| p.delete_group(&delete))
+        });
+        m.open(w, cx)
+    }
+
+    pub fn group_choices(&self, m: &mut Choices, ids: Vec<PathBuf>) {
+        if !self.projects.index.prefs.group_projects || ids.is_empty() {
+            return;
+        }
+        let mut unique = Vec::new();
+        for id in ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        let groups = self.projects.index.prefs.all_groups();
+        let current: Vec<String> = unique
+            .iter()
+            .map(|id| {
+                self.projects
+                    .index
+                    .prefs
+                    .labels
+                    .get(id)
+                    .map_or("", |l| l.group.trim())
+                    .to_owned()
+            })
+            .collect();
+        let any_grouped = current.iter().any(|g| !g.is_empty());
+        m.sub(tr("Move to Group"), move |m| {
+            for group in &groups {
+                let all_here = current.iter().all(|g| same_group(g, group));
+                let target_ids = unique.clone();
+                let target_group = group.clone();
+                m.line(
+                    group.clone(),
+                    !all_here,
+                    Some(all_here),
+                    None,
+                    move |a, _, cx| {
+                        a.configure(cx, |p| p.set_groups(target_ids, &target_group))
+                    },
+                );
+            }
+            if !groups.is_empty() {
+                m.rule();
+            }
+            let for_new = unique.clone();
+            m.add(tr("New Group…"), move |a, w, cx| {
+                a.prompt_new_group_for(for_new, w, cx)
+            });
+            if any_grouped {
+                let clear_ids = unique.clone();
+                m.add(tr("Remove from Group"), move |a, _, cx| {
+                    a.configure(cx, |p| p.set_groups(clear_ids, ""))
+                });
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_sidebar_project(
+        &self,
+        n: usize,
+        r: &Arc<Repo>,
+        h: f32,
+        indented: bool,
+        drop_group: Option<String>,
+        current: Option<(&Repo, &Tree)>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Vec<(f32, AnyElement)> {
+        let t = look();
+        let index = &self.projects.index;
+        let expanded = self.projects.expanded.contains(&r.id);
+        let trees = SharedString::from(format!("trees-{}", r.id.display()));
+        let unfolded = theme::unfolding(trees.clone(), expanded, w);
+        let tree = r
+            .trees
+            .iter()
+            .find(|t| t.available())
+            .unwrap_or(&r.trees[0]);
+        let active = !expanded && current.is_some_and(|(repo, _)| repo.id == r.id);
+        let side = customize::Side::Project(r.id.clone());
+        let active = self.is_lit(&side, active);
+        let title = index.prefs.title(r);
+        let id = r.id.clone();
+        let icon = if index.is_pinned(&id) {
+            "pin"
+        } else {
+            "folder"
+        };
+        let ink = if active { t.side_chosen } else { t.side_soft };
+        let arrow = row()
+            .id("disclose")
+            .role(Role::Button)
+            .aria_label(tr("Worktrees"))
+            .aria_expanded(expanded)
+            .relative()
+            .w(px(20.))
+            .h_full()
+            .justify_center()
+            .child(
+                div()
+                    .child(theme::disclosure(unfolded, ink))
+                    .when(unfolded == 0. && r.trees.len() == 1, |d| {
+                        d.invisible().group_hover("place", |s| s.visible())
+                    }),
+            )
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                if !app.projects.expanded.remove(&id) {
+                    app.projects.expanded.insert(id.clone());
+                }
+                cx.notify()
+            }));
+        let line = self
+            .project_cell(("project", n), icon, title.clone(), h, active)
+            .aria_expanded(expanded)
+            .child(arrow);
+        let line = self.project_link(line, tree, side, cx);
+        let line = self.project_drop_in_group(line, Some(r.id.clone()), drop_group, title, cx);
+        let mut out = Vec::new();
+        let line_el = if indented {
+            div()
+                .ml(px(11.))
+                .pl(px(6.))
+                .border_l_1()
+                .border_color(t.line)
+                .child(line)
+                .into_any_element()
+        } else {
+            line.into_any_element()
+        };
+        out.push((h, line_el));
+        if unfolded > 0. {
+            let mut lines = Vec::with_capacity(r.trees.len());
+            let tree_pad = if indented { 40. } else { 28. };
+            for tree in &r.trees {
+                let side = customize::Side::Tree(tree.root.clone());
+                let chosen = current.is_some_and(|(_, t)| t.root == tree.root);
+                let chosen = self.is_lit(&side, chosen);
+                let line = self
+                    .project_cell(
+                        SharedString::from(format!("tree-{}", tree.root.display())),
+                        BRANCH,
+                        tree.branch.clone(),
+                        h,
+                        chosen,
+                    )
+                    .pl(px(tree_pad))
+                    .when(!tree.summary.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .relative()
+                                .max_w(relative(0.4))
+                                .truncate()
+                                .text_size(px(
+                                    self.settings.layout.side_size(&t.theme.side) - 2.
+                                ))
+                                .text_color(if chosen { t.side_chosen } else { t.side_soft })
+                                .child(tree.summary.clone()),
+                        )
+                    });
+                let linked = self.project_link(line, tree, side, cx);
+                let el = if indented {
+                    div()
+                        .ml(px(11.))
+                        .border_l_1()
+                        .border_color(t.line)
+                        .child(linked)
+                        .into_any_element()
+                } else {
+                    linked.into_any_element()
+                };
+                lines.push((h, el));
+            }
+            let height = h * lines.len() as f32 * unfolded;
+            let lines = theme::drawer(trees, unfolded, lines);
+            out.push((height, lines.into_any_element()));
+        }
+        out
+    }
+
     pub fn project_sidebar(&self, h: f32, open: f32, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
         let index = &self.projects.index;
@@ -1107,89 +1550,138 @@ impl Browser {
             .then(|| index.at(self.pane().path()))
             .flatten();
         let mut rows = Vec::new();
-        for (n, r) in index.listed().enumerate() {
-            let expanded = self.projects.expanded.contains(&r.id);
-            let trees = SharedString::from(format!("trees-{}", r.id.display()));
-            let unfolded = theme::unfolding(trees.clone(), expanded, w);
-            let tree = r
-                .trees
-                .iter()
-                .find(|t| t.available())
-                .unwrap_or(&r.trees[0]);
-            let active = !expanded && current.is_some_and(|(repo, _)| repo.id == r.id);
-            let side = customize::Side::Project(r.id.clone());
-            let active = self.is_lit(&side, active);
-            let title = index.prefs.title(r);
-            let id = r.id.clone();
-            let icon = if index.is_pinned(&id) {
-                "pin"
-            } else {
-                "folder"
-            };
-            let ink = if active { t.side_chosen } else { t.side_soft };
-            let arrow = row()
-                .id("disclose")
-                .role(Role::Button)
-                .aria_label(tr("Worktrees"))
-                .aria_expanded(expanded)
-                .relative()
-                .w(px(20.))
-                .h_full()
-                .justify_center()
-                .child(
-                    div()
-                        .child(theme::disclosure(unfolded, ink))
-                        .when(unfolded == 0. && r.trees.len() == 1, |d| {
-                            d.invisible().group_hover("place", |s| s.visible())
+        if index.shows_groups() {
+            let mut serial = 0usize;
+            let groups = index.group_names();
+            for (gi, group_name) in groups.iter().enumerate() {
+                let members: Vec<_> = index
+                    .listed()
+                    .filter(|r| index.group_of(r).as_deref() == Some(group_name.as_str()))
+                    .collect();
+                let expanded = !index.prefs.is_group_collapsed(group_name, true);
+                let drawer_id = SharedString::from(format!("project-group-side-{group_name}"));
+                let unfolded = theme::unfolding(drawer_id.clone(), expanded, w);
+                let hover = t.hover;
+                let toggle_name = group_name.clone();
+                let menu_name = group_name.clone();
+                let count = members.len();
+                let header = row()
+                    .id(("side-project-group", gi))
+                    .role(Role::Button)
+                    .aria_label(group_name.clone())
+                    .aria_expanded(expanded)
+                    .h(px(h))
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .rounded(theme::round(6.))
+                    .hover(move |s| s.bg(hover))
+                    .child(theme::disclosure(unfolded, t.side_soft))
+                    .child(
+                        div()
+                            .size(px(6.5))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(rgb(Index::group_color(group_name))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(self.settings.layout.side_size(&t.theme.side) - 0.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.side_ink)
+                            .child(group_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(self.settings.layout.side_size(&t.theme.side) - 1.5))
+                            .text_color(t.side_soft)
+                            .font_features(files::even_digits())
+                            .child(count.to_string()),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |app, _, w, cx| {
+                            cx.stop_propagation();
+                            app.leave_field(w, cx);
+                            app.group_menu(&menu_name, w, cx);
                         }),
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    cx.stop_propagation();
-                    if !app.projects.expanded.remove(&id) {
-                        app.projects.expanded.insert(id.clone());
+                    )
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        cx.stop_propagation();
+                        app.leave_field(w, cx);
+                        app.configure(cx, |p| p.toggle_group_collapsed(&toggle_name, true));
+                    }));
+                let header = self.project_group_drop(header, group_name.clone(), cx);
+                rows.push((h, header.into_any_element()));
+                if unfolded > 0. {
+                    let mut group_rows = Vec::new();
+                    if members.is_empty() {
+                        let empty = row()
+                            .id(("side-project-group-empty", gi))
+                            .ml(px(11.))
+                            .pl(px(12.))
+                            .border_l_1()
+                            .border_color(t.line)
+                            .h(px(h))
+                            .text_size(px(self.settings.layout.side_size(&t.theme.side) - 1.))
+                            .text_color(t.side_soft)
+                            .child(tr("No projects"));
+                        let empty = self.project_group_drop(empty, group_name.clone(), cx);
+                        group_rows.push((h, empty.into_any_element()));
+                    } else {
+                        for r in members {
+                            group_rows.extend(self.render_sidebar_project(
+                                serial,
+                                r,
+                                h,
+                                true,
+                                Some(group_name.clone()),
+                                current,
+                                w,
+                                cx,
+                            ));
+                            serial += 1;
+                        }
                     }
-                    cx.notify()
-                }));
-            let line = self
-                .project_cell(("project", n), icon, title.clone(), h, active)
-                .aria_expanded(expanded)
-                .child(arrow);
-            let line = self.project_link(line, tree, side, cx);
-            let line = self.project_drop(line, Some(r.id.clone()), title, cx);
-            rows.push((h, line.into_any_element()));
-            if unfolded > 0. {
-                let mut lines = Vec::with_capacity(r.trees.len());
-                for tree in &r.trees {
-                    let side = customize::Side::Tree(tree.root.clone());
-                    let chosen = current.is_some_and(|(_, t)| t.root == tree.root);
-                    let chosen = self.is_lit(&side, chosen);
-                    let line = self
-                        .project_cell(
-                            SharedString::from(format!("tree-{}", tree.root.display())),
-                            BRANCH,
-                            tree.branch.clone(),
-                            h,
-                            chosen,
-                        )
-                        .pl(px(28.))
-                        .when(!tree.summary.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .relative()
-                                    .max_w(relative(0.4))
-                                    .truncate()
-                                    .text_size(px(
-                                        self.settings.layout.side_size(&t.theme.side) - 2.
-                                    ))
-                                    .text_color(if chosen { t.side_chosen } else { t.side_soft })
-                                    .child(tree.summary.clone()),
-                            )
-                        });
-                    lines.push((h, self.project_link(line, tree, side, cx).into_any_element()));
+                    let total_h: f32 = group_rows.iter().map(|(rh, _)| *rh).sum();
+                    let drawer = theme::drawer(drawer_id, unfolded, group_rows);
+                    rows.push((total_h * unfolded, drawer.into_any_element()));
                 }
-                let height = h * lines.len() as f32 * unfolded;
-                let lines = theme::drawer(trees, unfolded, lines);
-                rows.push((height, lines.into_any_element()))
+            }
+            let ungrouped: Vec<_> = index
+                .listed()
+                .filter(|r| index.group_of(r).is_none())
+                .collect();
+            if !ungrouped.is_empty() {
+                rows.push((
+                    7.,
+                    div()
+                        .h(px(7.))
+                        .flex()
+                        .items_center()
+                        .px(px(6.))
+                        .child(div().w_full().h(px(1.)).bg(t.line))
+                        .into_any_element(),
+                ));
+                for r in ungrouped {
+                    rows.extend(self.render_sidebar_project(
+                        serial,
+                        r,
+                        h,
+                        false,
+                        Some(String::new()),
+                        current,
+                        w,
+                        cx,
+                    ));
+                    serial += 1;
+                }
+            }
+        } else {
+            for (n, r) in index.listed().enumerate() {
+                rows.extend(self.render_sidebar_project(n, r, h, false, None, current, w, cx));
             }
         }
         for (n, record) in index.clean.missing(index).enumerate() {
@@ -1210,7 +1702,8 @@ impl Browser {
             rows.push((h, line.into_any_element()));
         }
         let end = div().id("projects-end").h(px(7.)).flex_shrink_0();
-        let end = self.project_drop(end, None, String::new(), cx);
+        let end_group = index.shows_groups().then(String::new);
+        let end = self.project_drop_in_group(end, None, end_group, String::new(), cx);
         rows.push((7., end.into_any_element()));
         theme::drawer("projects-list", open, rows)
     }
@@ -1218,10 +1711,31 @@ impl Browser {
     /// The rows of the projects in the sidebar, for choosing several.
     pub(crate) fn project_rows(&self) -> Vec<customize::Side> {
         let mut rows = vec![];
-        for r in self.projects.index.listed() {
+        let push_repo = |rows: &mut Vec<customize::Side>, r: &Repo| {
             rows.push(customize::Side::Project(r.id.clone()));
             if self.projects.expanded.contains(&r.id) {
                 rows.extend(r.trees.iter().map(|t| customize::Side::Tree(t.root.clone())))
+            }
+        };
+        let index = &self.projects.index;
+        if index.shows_groups() {
+            for group_name in index.group_names() {
+                if index.prefs.is_group_collapsed(&group_name, true) {
+                    continue;
+                }
+                for r in index
+                    .listed()
+                    .filter(|r| index.group_of(r).as_deref() == Some(group_name.as_str()))
+                {
+                    push_repo(&mut rows, r);
+                }
+            }
+            for r in index.listed().filter(|r| index.group_of(r).is_none()) {
+                push_repo(&mut rows, r);
+            }
+        } else {
+            for r in index.listed() {
+                push_repo(&mut rows, r);
             }
         }
         rows
@@ -1249,6 +1763,7 @@ impl Browser {
     }
     /// What can be done to several projects at once.
     pub(crate) fn marked_projects(&self, m: &mut Choices, ids: Vec<PathBuf>) {
+        self.group_choices(m, ids.clone());
         let pinned = ids.iter().all(|id| self.projects.index.is_pinned(id));
         let pins = ids.clone();
         let title = tr(if pinned { "Unpin Projects" } else { "Pin Projects" });
@@ -1419,11 +1934,12 @@ impl Browser {
         let id = r.id.clone();
         let pinned = self.projects.index.is_pinned(&id);
         let edit_root = target.clone();
-        m.rule()
-            .add(tr("Edit Project"), move |a, w, cx| {
-                a.target_tree(&edit_root);
-                a.tree_action("Edit Project", w, cx)
-            })
+        m.rule();
+        self.group_choices(m, vec![id.clone()]);
+        m.add(tr("Edit Project"), move |a, w, cx| {
+            a.target_tree(&edit_root);
+            a.tree_action("Edit Project", w, cx)
+        })
             .add(
                 tr(if pinned {
                     "Unpin Project"
@@ -1759,7 +2275,8 @@ impl Browser {
         }
         let label = tr(match s.action {
             "Developer Folders" | "Developer Apps" | "Edit Project" | "Cleanup Time" => "Save",
-            "New Worktree" => "Create",
+            "New Worktree" | "New Group" => "Create",
+            "Rename Group" => "Rename",
             cmd => cmd,
         });
         let apply = if !valid {

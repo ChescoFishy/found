@@ -600,16 +600,22 @@ impl Browser {
                     let count = count.text_size(px(detail_size));
                     row().flex_1().flex_shrink_0().child(count)
                 }))
-                .when(project.is_some() && part != projects::Part::Place && name_room > 310., |d| {
-                    d.children(self.projects.index.project_group(&e.path).map(|detail| {
-                        div()
-                            .text_size(px(detail_size))
-                            .text_color(soft)
-                            .max_w(relative(0.45))
-                            .truncate()
-                            .child(detail)
-                    }))
-                })
+                .when(
+                    project.is_some()
+                        && part != projects::Part::Place
+                        && name_room > 310.
+                        && !self.projects.index.shows_groups(),
+                    |d| {
+                        d.children(self.projects.index.project_group(&e.path).map(|detail| {
+                            div()
+                                .text_size(px(detail_size))
+                                .text_color(soft)
+                                .max_w(relative(0.45))
+                                .truncate()
+                                .child(detail)
+                        }))
+                    },
+                )
                 .children(git_mark.map(|code| {
                     div()
                         .flex_shrink_0()
@@ -922,9 +928,18 @@ impl Browser {
         let columns = p.opts.mode == 2 && p.shows_columns();
         let columns = columns.then(|| self.columns_view(i, cx));
         let p = &self.panes[i];
+        let grouped_projects = p.opts.mode == 1
+            && p.find.projects
+            && self.projects.index.shows_groups();
+        let project_slots = grouped_projects
+            .then(|| self.projects.index.project_list_items(&p.rows, &p.query));
+        let empty = match &project_slots {
+            Some(slots) => slots.is_empty(),
+            None => p.rows.is_empty(),
+        };
         let content = match p.opts.mode {
             _ if let Some(columns) = columns => columns,
-            _ if p.rows.is_empty() => {
+            _ if empty => {
                 let why = notice::Why {
                     error: p.error,
                     loading: p.loading,
@@ -937,14 +952,19 @@ impl Browser {
             mode => {
                 let cols = p.columns;
                 let n = p.rows.len();
+                let item_count = match &project_slots {
+                    Some(slots) => slots.len(),
+                    None => n.div_ceil(cols),
+                };
                 let margin = if mode == 0 {
                     p.grid.margin
                 } else {
                     list_margin()
                 };
+                let slots = project_slots.map(Arc::new);
                 let rows = uniform_list(
                     ("files", i),
-                    n.div_ceil(cols),
+                    item_count,
                     cx.processor(move |app, range: std::ops::Range<usize>, w, cx| {
                         // The files can change between laying out and drawing.
                         let Some((n, dir)) = app.panes.get(i).map(|p| (p.rows.len(), p.path().to_owned()))
@@ -955,6 +975,30 @@ impl Browser {
                         let dir_git = git_index.for_dir(&dir);
                         range
                             .map(|r| {
+                                if let Some(slots) = &slots {
+                                    return match slots.get(r) {
+                                        Some(projects::ProjectListItem::Group {
+                                            name,
+                                            count,
+                                            collapsed,
+                                            first,
+                                        }) => app
+                                            .project_group_row(
+                                                i,
+                                                r,
+                                                name.clone(),
+                                                *count,
+                                                *collapsed,
+                                                *first,
+                                                cx,
+                                            )
+                                            .into_any_element(),
+                                        Some(projects::ProjectListItem::Row(j)) if *j < n => {
+                                            app.line(i, 0, *j, &dir_git, cx).into_any_element()
+                                        }
+                                        _ => div().into_any_element(),
+                                    };
+                                }
                                 if mode != 0 {
                                     return if r < n {
                                         app.line(i, 0, r, &dir_git, cx).into_any_element()
@@ -1001,7 +1045,7 @@ impl Browser {
                 app.pinch(e, cx)
             }))
             // Below files they are part of the list, and scroll with it.
-            .when(p.opts.mode == 1 && p.error.is_none() && p.rows.is_empty(), |d| {
+            .when(p.opts.mode == 1 && p.error.is_none() && empty, |d| {
                 d.children(self.empty_stripes(0))
             })
             .child(self.swipes(i, cx))

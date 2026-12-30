@@ -8,7 +8,7 @@ mod icon;
 pub mod map;
 pub mod order;
 mod ui;
-pub use ui::{BRANCH, PROJECTS, WORKTREES};
+pub use ui::{BRANCH, PROJECTS, ProjectListItem, WORKTREES};
 pub mod changed;
 pub use ui::{ChangeLayout, Part, UNCOMMITTED, is_first_place};
 use super::*;
@@ -30,6 +30,20 @@ struct Label {
     alias: String,
     group: String,
 }
+/// A named group for organizing projects in the sidebar and Projects view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Group {
+    pub name: String,
+    pub collapsed: bool,
+    pub collapsed_sidebar: bool,
+}
+fn yes() -> bool {
+    true
+}
+pub(crate) fn same_group(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -39,6 +53,10 @@ pub struct Preferences {
     order: Vec<PathBuf>,
     excluded: HashSet<PathBuf>,
     labels: HashMap<PathBuf, Label>,
+    #[serde(default = "yes")]
+    pub group_projects: bool,
+    groups: Vec<Group>,
+    ungrouped_collapsed: bool,
     projects: PathBuf,
     worktrees: PathBuf,
     editor: String,
@@ -75,6 +93,9 @@ impl Default for Preferences {
             order: vec![],
             excluded: Default::default(),
             labels: Default::default(),
+            group_projects: true,
+            groups: vec![],
+            ungrouped_collapsed: false,
             editor: "Visual Studio Code".into(),
             terminal: "Terminal".into(),
             hidden: false,
@@ -100,6 +121,150 @@ impl Preferences {
     }
     fn group(&self, r: &Repo) -> &str {
         self.labels.get(&r.id).map_or("", |l| l.group.as_str())
+    }
+    pub fn canonical_group(&self, name: &str) -> Option<String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(existing) = self.groups.iter().find(|g| same_group(&g.name, trimmed)) {
+            return Some(existing.name.clone());
+        }
+        Some(trimmed.to_owned())
+    }
+    pub fn create_group(&mut self, name: &str) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || self.groups.iter().any(|g| same_group(&g.name, trimmed)) {
+            return false;
+        }
+        self.groups.push(Group {
+            name: trimmed.to_owned(),
+            collapsed: false,
+            collapsed_sidebar: false,
+        });
+        true
+    }
+    pub fn rename_group(&mut self, old: &str, new: &str) -> bool {
+        let (old, new) = (old.trim(), new.trim());
+        if old.is_empty() || new.is_empty() {
+            return false;
+        }
+        let collides = self
+            .groups
+            .iter()
+            .any(|g| same_group(&g.name, new) && !same_group(&g.name, old))
+            || self
+                .labels
+                .values()
+                .any(|l| same_group(&l.group, new) && !same_group(&l.group, old));
+        if collides {
+            return false;
+        }
+        if let Some(g) = self.groups.iter_mut().find(|g| same_group(&g.name, old)) {
+            g.name = new.to_owned();
+        } else {
+            self.groups.push(Group {
+                name: new.to_owned(),
+                collapsed: false,
+                collapsed_sidebar: false,
+            });
+        }
+        for label in self.labels.values_mut() {
+            if same_group(&label.group, old) {
+                label.group = new.to_owned();
+            }
+        }
+        true
+    }
+    pub fn delete_group(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        self.groups.retain(|g| !same_group(&g.name, name));
+        self.labels.retain(|_, label| {
+            if same_group(&label.group, name) {
+                label.group.clear();
+            }
+            !label.alias.is_empty() || !label.group.is_empty()
+        });
+    }
+    pub fn set_group(&mut self, id: PathBuf, group: &str) {
+        let trimmed = group.trim();
+        if trimmed.is_empty() {
+            if let Some(label) = self.labels.get_mut(&id) {
+                label.group.clear();
+                if label.alias.is_empty() {
+                    self.labels.remove(&id);
+                }
+            }
+            return;
+        }
+        let canonical = self
+            .canonical_group(trimmed)
+            .unwrap_or_else(|| trimmed.to_owned());
+        self.create_group(&canonical);
+        self.labels.entry(id).or_default().group = canonical;
+    }
+    pub fn set_groups(&mut self, ids: impl IntoIterator<Item = PathBuf>, group: &str) {
+        for id in ids {
+            self.set_group(id, group);
+        }
+    }
+    pub fn is_group_collapsed(&self, name: &str, sidebar: bool) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return !sidebar && self.ungrouped_collapsed;
+        }
+        self.groups
+            .iter()
+            .find(|g| same_group(&g.name, trimmed))
+            .is_some_and(|g| if sidebar { g.collapsed_sidebar } else { g.collapsed })
+    }
+    pub fn toggle_group_collapsed(&mut self, name: &str, sidebar: bool) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            if !sidebar {
+                self.ungrouped_collapsed = !self.ungrouped_collapsed;
+            }
+            return;
+        }
+        if let Some(g) = self.groups.iter_mut().find(|g| same_group(&g.name, trimmed)) {
+            if sidebar {
+                g.collapsed_sidebar = !g.collapsed_sidebar;
+            } else {
+                g.collapsed = !g.collapsed;
+            }
+        } else {
+            self.groups.push(Group {
+                name: trimmed.to_owned(),
+                collapsed: !sidebar,
+                collapsed_sidebar: sidebar,
+            });
+        }
+    }
+    pub fn all_groups(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for g in &self.groups {
+            let trimmed = g.name.trim();
+            if !trimmed.is_empty() && !names.iter().any(|n| same_group(n, trimmed)) {
+                names.push(trimmed.to_owned());
+            }
+        }
+        let mut extras: Vec<String> = self
+            .labels
+            .values()
+            .map(|l| l.group.trim())
+            .filter(|g| !g.is_empty())
+            .map(str::to_owned)
+            .collect();
+        extras.sort_by_key(|g| g.to_lowercase());
+        for extra in extras {
+            if !names.iter().any(|n| same_group(n, &extra)) {
+                names.push(extra);
+            }
+        }
+        names
     }
     fn pin(&mut self, id: PathBuf, on: bool) {
         self.pins.retain(|i| *i != id);
@@ -238,6 +403,64 @@ impl Index {
             .iter()
             .filter(|r| !self.prefs.excluded.contains(&r.id))
     }
+    /// Ordered group names: user-created groups first, plus any legacy label groups
+    /// currently used by listed projects.
+    pub fn group_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for g in &self.prefs.groups {
+            let trimmed = g.name.trim();
+            if !trimmed.is_empty() && !names.iter().any(|n| same_group(n, trimmed)) {
+                names.push(trimmed.to_owned());
+            }
+        }
+        let mut extras: Vec<String> = self
+            .listed()
+            .map(|r| self.prefs.group(r).trim())
+            .filter(|g| !g.is_empty())
+            .map(str::to_owned)
+            .collect();
+        extras.sort_by_key(|g| g.to_lowercase());
+        for extra in extras {
+            if !names.iter().any(|n| same_group(n, &extra)) {
+                names.push(extra);
+            }
+        }
+        names
+    }
+    /// Active only when grouping is enabled in Settings and at least one group exists.
+    pub fn grouping_enabled(&self) -> bool {
+        self.prefs.group_projects
+    }
+    pub fn shows_groups(&self) -> bool {
+        self.prefs.group_projects && !self.group_names().is_empty()
+    }
+    pub fn group_of(&self, repo: &Repo) -> Option<String> {
+        let raw = self.prefs.group(repo).trim();
+        if raw.is_empty() {
+            return None;
+        }
+        self.group_names()
+            .into_iter()
+            .find(|g| same_group(g, raw))
+            .or_else(|| Some(raw.to_owned()))
+    }
+    /// Deterministic subtle dot color for a named group.
+    pub fn group_color(name: &str) -> u32 {
+        const PALETTE: [u32; 6] = [
+            0x4F9CF9, // blue
+            0xA77BFF, // purple
+            0x3FC98A, // green
+            0xF59E42, // orange
+            0xF26D9E, // pink
+            0x38BDC8, // teal
+        ];
+        let hash = name
+            .trim()
+            .to_lowercase()
+            .bytes()
+            .fold(2166136261u32, |h, b| h.wrapping_mul(16777619) ^ u32::from(b));
+        PALETTE[(hash as usize) % PALETTE.len()]
+    }
     pub fn repo_state(&self, path: &Path) -> (bool, bool) {
         match self.at(path) {
             Some((r, _)) => (true, r.remote.is_some()),
@@ -294,6 +517,8 @@ pub struct State {
     expanded: HashSet<PathBuf>,
     target: PathBuf,
     id: PathBuf,
+    group_target: String,
+    group_assign: Vec<PathBuf>,
     branch: Option<String>,
     action: &'static str,
     description: String,
@@ -856,6 +1081,45 @@ impl Browser {
         }
         let order = self.projects.index.moved_order(id, before);
         self.configure(cx, |p| p.order = order);
+    }
+    pub fn move_project_to_group(
+        &mut self,
+        id: &Path,
+        before: Option<&Path>,
+        group: &str,
+        cx: &mut Cx,
+    ) {
+        if !self.projects.index.listed().any(|r| r.id == id) {
+            return;
+        }
+        let order = if before != Some(id) {
+            Some(self.projects.index.moved_order(id, before))
+        } else {
+            None
+        };
+        let id = id.to_owned();
+        let group = group.to_owned();
+        self.configure(cx, |p| {
+            if let Some(order) = order {
+                p.order = order;
+            }
+            p.set_group(id, &group);
+        });
+    }
+    pub fn assign_projects_to_group(&mut self, paths: &[PathBuf], group: &str, cx: &mut Cx) {
+        let mut ids = Vec::new();
+        for path in paths {
+            if let Some((repo, _)) = self.projects.index.at(path)
+                && !ids.contains(&repo.id)
+            {
+                ids.push(repo.id.clone());
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let group = group.to_owned();
+        self.configure(cx, |p| p.set_groups(ids, &group));
     }
     fn configure(&mut self, cx: &mut Cx, change: impl FnOnce(&mut Preferences)) {
         let lib = cx.global_mut::<Library>();

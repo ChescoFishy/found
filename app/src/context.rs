@@ -150,6 +150,9 @@ impl Browser {
     pub fn folder_menu(&mut self, w: &Window, cx: &mut Cx) {
         self.check_clip(cx);
         let mut m = Choices::default();
+        if self.pane().find.projects && self.projects.index.grouping_enabled() {
+            m.command(self, "New Group…").rule();
+        }
         if archive::covers(self.pane().path()) {
             m.named(self, self.extract_title(), "Extract Here");
             m.command(self, "Extract To…").rule();
@@ -263,8 +266,19 @@ impl Browser {
                 }
             });
         }
-        if self.pane().find.projects && paths.len() == 1 {
-            m.sub(tr("Git"), |m| self.tree_choices(m, &paths[0]));
+        if self.pane().find.projects {
+            if self.projects.index.grouping_enabled() {
+                let ids: Vec<_> = paths
+                    .iter()
+                    .filter_map(|p| self.projects.index.at(p).map(|(r, _)| r.id.clone()))
+                    .collect();
+                if !ids.is_empty() {
+                    self.group_choices(&mut m, ids);
+                }
+            }
+            if paths.len() == 1 {
+                m.sub(tr("Git"), |m| self.tree_choices(m, &paths[0]));
+            }
         }
         if self.pane().searching() {
             m.command(self, "Show in Its Folder");

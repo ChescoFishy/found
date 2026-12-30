@@ -903,6 +903,7 @@ impl Browser {
         match cmd {
             "Stage Selection" | "Unstage Selection" => n > 0 && in_repo && !p.find.projects,
             "Initialize Repository…" => !in_repo && !p.find.projects,
+            "New Group…" => self.projects.index.grouping_enabled(),
             "Open in Editor" | "Run" | "Build" | "Set Up Run and Build…" if p.find.projects => {
                 n == 1
             }

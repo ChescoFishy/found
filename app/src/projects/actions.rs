@@ -157,6 +157,36 @@ impl Browser {
         cx.notify()
     }
 
+    pub(super) fn prompt_new_group_for(
+        &mut self,
+        ids: Vec<PathBuf>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.projects.group_target.clear();
+        self.projects.group_assign = ids;
+        self.form(
+            "New Group",
+            String::new(),
+            ("Group name", String::new()),
+            ("", String::new()),
+            w,
+            cx,
+        );
+    }
+    pub(super) fn prompt_rename_group(&mut self, group: String, w: &mut Window, cx: &mut Cx) {
+        self.projects.group_target = group.clone();
+        self.projects.group_assign.clear();
+        self.form(
+            "Rename Group",
+            String::new(),
+            ("Group name", group),
+            ("", String::new()),
+            w,
+            cx,
+        );
+    }
+
     pub fn project_action(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) -> bool {
         let no = ("", String::new());
         match cmd {
@@ -166,6 +196,7 @@ impl Browser {
             changed::ONLY => self.only_action(cx),
             "Show Hidden Projects" => self.configure(cx, |p| p.excluded.clear()),
             "Developer Settings" => cx.defer(|cx| Browser::open_settings("Git", cx)),
+            "New Group" => self.prompt_new_group_for(vec![], w, cx),
             "Add Project" => self.choose_folders(true, w, cx, |app, folders, cx| {
                 app.add_projects(folders, cx)
             }),
@@ -457,16 +488,26 @@ impl Browser {
                         p.terminal = second.clone()
                     })
                 }
+                "New Group" => {
+                    let assign = std::mem::take(&mut self.projects.group_assign);
+                    self.configure(cx, |p| {
+                        p.create_group(&first);
+                        if !assign.is_empty() {
+                            p.set_groups(assign, &first);
+                        }
+                    });
+                }
+                "Rename Group" => {
+                    let old = std::mem::take(&mut self.projects.group_target);
+                    self.configure(cx, |p| {
+                        p.rename_group(&old, &first);
+                    });
+                }
                 "Edit Project" => {
                     let id = self.projects.id.clone();
                     self.configure(cx, |p| {
-                        p.labels.insert(
-                            id,
-                            Label {
-                                alias: first.clone(),
-                                group: second.clone(),
-                            },
-                        );
+                        p.labels.entry(id.clone()).or_default().alias = first.clone();
+                        p.set_group(id, &second);
                     });
                 }
                 "Cleanup Time" => self.accept_clean_time(&first, cx)?,

@@ -745,3 +745,168 @@ fn the_real_home_is_quick() {
     });
     println!("{found} projects in {folders} folders, {:?}", start.elapsed());
 }
+
+#[::core::prelude::v1::test]
+fn project_groups_can_be_created_renamed_collapsed_and_deleted() {
+    let mut prefs = Preferences::default();
+    assert!(prefs.group_projects);
+    assert!(prefs.all_groups().is_empty());
+
+    assert!(prefs.create_group("Work"));
+    assert!(!prefs.create_group("work"));
+    assert!(!prefs.create_group("   "));
+    assert!(prefs.create_group("Personal"));
+    assert_eq!(prefs.all_groups(), ["Work", "Personal"]);
+
+    let a = PathBuf::from("/tmp/a/.git");
+    let b = PathBuf::from("/tmp/b/.git");
+    prefs.set_group(a.clone(), "work");
+    prefs.set_group(b.clone(), "Personal");
+    assert_eq!(prefs.labels[&a].group, "Work");
+    assert_eq!(prefs.labels[&b].group, "Personal");
+
+    // Colliding rename is rejected; valid rename updates all projects in the group.
+    assert!(!prefs.rename_group("Work", "personal"));
+    assert!(prefs.rename_group("Work", "Client Work"));
+    assert_eq!(prefs.all_groups(), ["Client Work", "Personal"]);
+    assert_eq!(prefs.labels[&a].group, "Client Work");
+
+    // Sidebar and main Projects view track collapse state independently.
+    assert!(!prefs.is_group_collapsed("Client Work", false));
+    assert!(!prefs.is_group_collapsed("Client Work", true));
+    prefs.toggle_group_collapsed("Client Work", true);
+    assert!(prefs.is_group_collapsed("Client Work", true));
+    assert!(!prefs.is_group_collapsed("Client Work", false));
+
+    // Deleting a group ungroups its projects without deleting their aliases.
+    prefs.labels.get_mut(&a).unwrap().alias = "API".into();
+    prefs.delete_group("Client Work");
+    assert_eq!(prefs.all_groups(), ["Personal"]);
+    assert_eq!(prefs.labels[&a].alias, "API");
+    assert!(prefs.labels[&a].group.is_empty());
+    prefs.set_group(b.clone(), "");
+    assert!(!prefs.labels.contains_key(&b));
+}
+
+#[::core::prelude::v1::test]
+fn grouped_projects_list_partitions_sorts_and_respects_setting() {
+    let f = Fixture::new();
+    let work_a = f.init();
+    let work_b = f.0.join("alpha");
+    let personal = f.0.join("home-app");
+    let loose = f.0.join("notes");
+    for dir in [&work_b, &personal, &loose] {
+        fs::create_dir(dir).unwrap();
+        run(dir, &["init", "-b", "main"]);
+        run(dir, &["config", "user.email", "test@example.invalid"]);
+        run(dir, &["config", "user.name", "Test"]);
+        run(dir, &["config", "commit.gpgsign", "false"]);
+        fs::write(dir.join("f.txt"), "hi\n").unwrap();
+        run(dir, &["add", "."]);
+        run(dir, &["commit", "-m", "init"]);
+    }
+    let repos: Vec<Arc<Repo>> = [&work_a, &work_b, &personal, &loose]
+        .into_iter()
+        .map(|d| Arc::new(inspect(d)))
+        .collect();
+    let (id_a, id_b, id_p) = (repos[0].id.clone(), repos[1].id.clone(), repos[2].id.clone());
+    let mut index = Index {
+        repos,
+        ..Default::default()
+    };
+    index.reindex();
+    // Enabled by default, but inactive until at least one group exists.
+    assert!(!index.shows_groups());
+
+    {
+        let prefs = Arc::make_mut(&mut index.prefs);
+        prefs.create_group("Work");
+        prefs.create_group("Personal");
+        prefs.create_group("Empty");
+        prefs.set_groups([id_a.clone(), id_b.clone()], "Work");
+        prefs.set_group(id_p.clone(), "Personal");
+    }
+    index.sort();
+    index.reindex();
+    assert!(index.shows_groups());
+
+    let leash = archive::Leash::default();
+    let stop = leash.stop();
+    let rows = index.entries("", &HashSet::new(), Some((0, true)), &stop);
+    let names: Vec<_> = rows.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["alpha", "checkout", "home-app", "notes"]);
+
+    let items = index.project_list_items(&rows, "");
+    assert_eq!(
+        items,
+        vec![
+            ProjectListItem::Group {
+                name: "Work".into(),
+                count: 2,
+                collapsed: false,
+                first: true,
+            },
+            ProjectListItem::Row(0),
+            ProjectListItem::Row(1),
+            ProjectListItem::Group {
+                name: "Personal".into(),
+                count: 1,
+                collapsed: false,
+                first: false,
+            },
+            ProjectListItem::Row(2),
+            ProjectListItem::Group {
+                name: "Empty".into(),
+                count: 0,
+                collapsed: false,
+                first: false,
+            },
+            ProjectListItem::Group {
+                name: String::new(),
+                count: 1,
+                collapsed: false,
+                first: false,
+            },
+            ProjectListItem::Row(3),
+        ]
+    );
+
+    // Collapsing Work hides its rows in the default view, while keeping its header count.
+    Arc::make_mut(&mut index.prefs).toggle_group_collapsed("Work", false);
+    let collapsed_rows = index.entries("", &HashSet::new(), Some((0, true)), &stop);
+    let collapsed_names: Vec<_> = collapsed_rows.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(collapsed_names, ["home-app", "notes"]);
+    let collapsed_items = index.project_list_items(&collapsed_rows, "");
+    assert_eq!(
+        collapsed_items[0],
+        ProjectListItem::Group {
+            name: "Work".into(),
+            count: 2,
+            collapsed: true,
+            first: true,
+        }
+    );
+
+    // Searching still finds projects inside collapsed groups and omits empty groups.
+    let found = index.entries("alpha", &HashSet::new(), Some((0, true)), &stop);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "alpha");
+    let found_items = index.project_list_items(&found, "alpha");
+    assert_eq!(
+        found_items,
+        vec![
+            ProjectListItem::Group {
+                name: "Work".into(),
+                count: 1,
+                collapsed: false,
+                first: true,
+            },
+            ProjectListItem::Row(0),
+        ]
+    );
+
+    // Turning off the Settings toggle restores the flat list without losing group data.
+    Arc::make_mut(&mut index.prefs).group_projects = false;
+    assert!(!index.shows_groups());
+    assert_eq!(index.prefs.all_groups(), ["Work", "Personal", "Empty"]);
+}

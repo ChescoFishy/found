@@ -498,10 +498,11 @@ impl Browser {
             .when(!chosen, |d| d.hover(move |s| s.bg(hover)))
             .child(div().relative().flex_1().min_w_0().truncate().child(title))
     }
-    pub(crate) fn project_drop(
+    pub(crate) fn project_drop_in_group(
         &self,
         cell: Stateful<Div>,
         before: Option<PathBuf>,
+        group: Option<String>,
         title: String,
         cx: &mut Cx,
     ) -> Stateful<Div> {
@@ -518,8 +519,25 @@ impl Browser {
         })
         .on_drop(cx.listener(move |app, drag: &ProjectDrag, _, cx| {
             cx.stop_propagation();
-            app.move_project(&drag.0, before.as_deref(), cx);
+            if let Some(group) = &group {
+                app.move_project_to_group(&drag.0, before.as_deref(), group, cx);
+            } else {
+                app.move_project(&drag.0, before.as_deref(), cx);
+            }
         }))
+    }
+    pub(crate) fn project_group_drop(
+        &self,
+        cell: Stateful<Div>,
+        group: String,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let accent = look().accent;
+        cell.drag_over::<ProjectDrag>(move |s, _, _, _| s.border_1().border_color(accent))
+            .on_drop(cx.listener(move |app, drag: &ProjectDrag, _, cx| {
+                cx.stop_propagation();
+                app.move_project_to_group(&drag.0, None, &group, cx);
+            }))
     }
     fn sidebar_row(
         &self,
