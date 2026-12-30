@@ -4,7 +4,7 @@ use super::*;
 use locale::trf;
 use view::{button, col, row, symbol};
 
-pub const PAGES: [(&str, &str); 9] = [
+pub const PAGES: [(&str, &str); 10] = [
     ("General", "gearshape"),
     ("Views", "square.grid.2x2"),
     ("Files", "doc"),
@@ -12,9 +12,15 @@ pub const PAGES: [(&str, &str); 9] = [
     ("Git", projects::BRANCH),
     ("Routines", "wand.and.stars"),
     ("Shortcuts", "keyboard"),
+    (finder::PAGE, "arrow.triangle.swap"),
     ("Themes", "paintpalette"),
     (about::PAGE, "info.circle"),
 ];
+/// How large the window is before its page says how high it has to be.
+pub const WINDOW: Size<f32> = Size {
+    width: 690.,
+    height: 520.,
+};
 
 fn sort_direction_words(field: usize) -> [(&'static str, bool); 2] {
     match field {
@@ -136,6 +142,7 @@ impl Browser {
             "Git" => self.git_settings(cx).into_any_element(),
             "Routines" => self.routines_page(cx).into_any_element(),
             "Shortcuts" => self.shortcuts_page(w, cx).into_any_element(),
+            finder::PAGE => self.finder_page(cx).into_any_element(),
             about::PAGE => self.about_page(cx).into_any_element(),
             _ => self.theme_picker(cx).into_any_element(),
         };
@@ -952,6 +959,7 @@ impl Browser {
         if self.update_command(cmd, w, cx)
             || self.routine_command(cmd, w, cx)
             || self.about_command(cmd, w, cx)
+            || self.finder_command(cmd, cx)
         {
             return;
         }
@@ -1068,7 +1076,7 @@ impl Browser {
             return;
         }
         cx.global_mut::<session::Windows>().opening_settings = true;
-        let bounds = Bounds::centered(None, size(px(620.), px(520.)), cx);
+        let bounds = Bounds::centered(None, WINDOW.map(px), cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(tr(page).into()),

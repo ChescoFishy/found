@@ -62,6 +62,7 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 | `FOUND_SIGN_IDENTITY` | Codesign identity for `scripts/build.sh` (defaults to `-`, ad-hoc) |
 | `FOUND_SIGNING` | Signing keychain directory for `scripts/release.sh` (defaults to `~/Library/Application Support/Found Signing`) |
 | `FOUND_UPDATE_FEED` | Override update feed URL in `--debug` builds (e.g. `file:///tmp/update.json`) |
+| `FOUND_AT_LOGIN` | Start as if macOS had opened Found at login: no window, no Dock icon until one is needed |
 | `FOUND_TIMING` | Milliseconds threshold to log slow main-thread turns (`app/src/platform/timing.rs`) |
 | `FOUND_SNAP_LANG` | Language for snapshots (`en` default, or `es`) |
 | `FOUND_SNAP_BUILT` | Set to `1` to reuse an already-built `app/target/snap/Found` binary |
@@ -100,12 +101,13 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 | `routines.rs`, `routines/` | Learned file-move habits, pattern matching, download-completion checks, folder watchers, Settings UI |
 | `settings.rs`, `settings/` | Global & per-folder settings (`settings.json`), `pages.rs` (9 tabs), `form.rs`, `shortcuts.rs`, `about.rs` (updates, intro, licenses) |
 | `theme.rs`, `theme/` | 24 built-in themes (`table.rs`, `sets/{bold,code,quiet}.rs`), `options.rs`, `adjust.rs`, `custom.rs`, `share.rs`, `picker.rs`, `sample.rs`, `shapes.rs`, `folders.rs`, `motion.rs`, `checks.rs` |
-| `intro.rs`, `intro/` | Standard & developer onboarding, animated `turn.rs` transition, commit `rail.rs`, `scenes.rs`, `art.rs`, `look.rs`, `portrait.rs`, `setup.rs`, `seek.rs` |
+| `intro.rs`, `intro/` | Standard & developer onboarding, animated `turn.rs` transition, commit `rail.rs`, `scenes.rs`, `art.rs`, `look.rs`, `portrait.rs`, `setup.rs`, `replace.rs`, `seek.rs` |
 | `tear.rs` | Tabs dragged out of their window, into a new or another one |
+| `stand_in.rs` | Found in the place of Finder: what is on, what arrives from other apps and from Finder’s windows, Dock or menu bar only |
 | `vanish.rs`, `update.rs`, `update/` | Fades of deleted, moved and added files, auto-updater (`feed.rs`, `sheet.rs`) |
 | `locale.rs`, `es.strings` | Localization (`tr`/`trf`); English is the key, Spanish table in `es.strings` |
 | `svg_art.rs`, `app/build.rs`, `platform/vector.rs` | Build-time SVG compilation (`usvg` → `vectors.bin`) replayed via CoreGraphics |
-| `platform.rs`, `platform/` | macOS bridge: native file/app drags, `pictures.rs` (`platform::paint`), `menubar.rs`, `popup.rs`, `preview.rs` (Quick Look), `watch.rs`, `windows.rs` (places on the screen), `writers.rs`, `kinds.rs`, `tags.rs`, `sound.rs`, `pacing.rs`, `timing.rs`, `trackpad.rs`, `identity.rs`, `services.rs`, `words.rs` |
+| `platform.rs`, `platform/` | macOS bridge: native file/app drags, `pictures.rs` (`platform::paint`), `menubar.rs`, `popup.rs`, `preview.rs` (Quick Look), `watch.rs`, `windows.rs` (places on the screen), `writers.rs`, `kinds.rs`, `tags.rs`, `sound.rs`, `pacing.rs`, `timing.rs`, `trackpad.rs`, `identity.rs`, `services.rs`, `words.rs`, `finder.rs` (Finder’s windows, by Apple events), `role.rs` (default apps, `NSFileViewer`, login item), `extra.rs` (menu bar icon, Services) |
 | `snap.rs`, `snap/random.rs` | Offscreen snapshot & invariant-fuzz harness behind `--features snapshots` |
 
 ### Key scripts (`scripts/`)
@@ -159,6 +161,8 @@ These run the real app offscreen in a staged demo home folder (`scripts/snap-hom
 - **macOS open-file limit (256 FDs):** folder watching keeps handles open; test watching changes under `ulimit -n 256`.
 - **Clipboard performance & safety:** `NSPasteboard` is not thread-safe and carries per-file overhead; large copies slice on the main thread (≤4 ms slices) instead of blocking or running on a background thread.
 - **Quick Look & TCC:** calling Quick Look thumbnails on protected folders triggers TCC prompts unless guarded by silent `sandbox_check` first.
+- **Standing in for Finder:** nobody can register for `public.folder` (`-50`), so `platform/finder.rs` watches the list of windows on the screen while Finder is in front and asks Finder by Apple event what a new one shows. “Show in Finder” is `NSFileViewer` in the global domain. Both arrive as the same `odoc` event as “open”, so `stand_in::sort_out` goes by the kind of file. The hardened runtime needs `app/resources/Found.entitlements` for the Apple events. In tests and snapshots `platform/role.rs` only pretends.
+- **RAR:** read through `/usr/bin/bsdtar` (`archive/rar.rs`). It pads files of cut or split archives with zeros and still ends well, so every header is checked before.
 - **`unsafe` `getattrlistbulk`:** validate cursor bounds and reject negative `data_offset` values (`core/src/sys/macos.rs`).
 - **Git safety:** use `git::passive` (sets `GIT_NO_LAZY_FETCH=1`) and `git::careful` (disables untrusted repo-local filters/commands), pass `--no-show-signature`, set `SSH_ASKPASS_REQUIRE=never` / `BatchMode=yes`, and drain `stderr` concurrently to avoid 64 KiB pipe deadlocks.
 - **SVG icon security:** `NSImage`/Quick Look mishandle SVG `dy` baselines, and `usvg` allows local file reads by default — `app/src/projects/icon.rs` and `app/src/platform/pictures.rs` validate SVG tags/content and reject external refs, `<filter>`, `<mask>`, `<pattern>`, extreme aspect ratios, and symlinks (`O_NOFOLLOW | O_NONBLOCK`).

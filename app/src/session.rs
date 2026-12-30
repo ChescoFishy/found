@@ -268,6 +268,8 @@ pub struct Windows {
     pub access: Option<AnyWindowHandle>,
     /// To open once the introduction is over.
     pub waiting: Option<Vec<Tabs>>,
+    /// From the last time, while Found runs without anybody having looked at it.
+    pub asleep: Vec<Tabs>,
     pub quitting: bool,
 }
 impl Global for Windows {}
@@ -278,8 +280,11 @@ impl Windows {
         let kept = if cx.global::<Settings>().no_restore {
             vec![]
         } else {
-            let all = &cx.global::<Self>().windows;
-            all.iter().map(|(_, tabs)| tabs.clone()).collect()
+            let Self {
+                windows, asleep, ..
+            } = cx.global::<Self>();
+            let open = windows.iter().map(|(_, tabs)| tabs);
+            asleep.iter().chain(open).cloned().collect()
         };
         let _ = WRITER.send(kept);
     }
@@ -309,6 +314,7 @@ impl Windows {
         if !all.quitting && all.windows.is_empty() && all.settings.is_none() && all.intro.is_none()
         {
             menu::sync_windowless(cx);
+            stand_in::settle_dock(cx)
         }
     }
 }

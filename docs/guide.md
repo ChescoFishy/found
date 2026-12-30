@@ -36,14 +36,32 @@ The [README](../README.md) is the short version of this page.
 
 ## Archives
 
-- A `.zip`, `.tar`, `.tar.gz`, `.tar.bz2` or `.tar.xz` opens like a folder with a double-click or ⌘↓, in every view, with tabs, the path, Back and Forward. So do their short names, such as `.tgz`, and `.jar`, `.war`, `.whl`, `.apk` and the like
+- A `.zip`, `.rar`, `.tar`, `.tar.gz`, `.tar.bz2` or `.tar.xz` opens like a folder with a double-click or ⌘↓, in every view, with tabs, the path, Back and Forward. So do their short names, such as `.tgz`, and `.jar`, `.war`, `.whl`, `.apk` and the like
 - Read code and text inside with ⌘I or in the last column, search with ⌘F, and press Space for Quick Look. Opening a file takes out just that one, to a private place that is emptied later, so changes to it are not kept
 - Take things out with ⌘C and ⌘V, F5 to the other pane, or by dragging them to a folder in Found. Extract Here and Extract To… (File menu, or a right click) take out what is chosen or everything. They show progress, ask about names that are taken and can be undone
 - Archives can only be read. What would change one is not offered, and the status bar says so
-- Names that lead out of the archive are left out and named afterward, and nothing that is there is written over. Files that need a password are listed but can't be opened
+- Names that lead out of the archive are left out and named afterward, and nothing that is there is written over. Files that need a password are listed but can't be opened. A `.rar` with a password, damage or several parts does not open at all, because its files could come out wrong. Found does not make `.rar` files
 - Open in Default App hands an archive to the app macOS has for it. To unpack on opening, as Finder does, turn off Settings > Files > Open archives like folders
 
 Dragging from an archive to another app does not work yet. Take the file out first.
+
+## Instead of Finder
+
+macOS lets nobody remove Finder: it keeps the desktop, the Trash and its icon in the Dock, and folders always open with it. Found can take over from it where another app may. **Settings > Finder** (and a page of the introduction) has one switch for all of it and one for each part:
+
+| Switch | What happens |
+|---|---|
+| Redirect Finder to Found | Click Finder in the Dock, or open a folder on the desktop or from another app. Finder opens its window for a moment, then Found asks it which folder it shows, closes it and shows the same folder. Hold ⌥ to stay in Finder. Windows that were open before are left alone, and so are the Trash, AirDrop and searches |
+| “Show in Finder” opens Found | Files that other apps show come up in Found, selected. Their menus still say Finder |
+| Open .zip, .tar and .rar files | A double-click anywhere opens them in Found like a folder. macOS may ask about each type. With **Open archives like folders** off, they go to the app that opened them before |
+| Open Found at login | Found starts without a window |
+| Keep Found in the menu bar | A one-color icon in the menu bar. With no windows open Found is only there and not in the Dock; with one open it is in both |
+
+- Redirecting works while Found runs, so it goes well with the last two. macOS asks once whether Found may control Finder; the answer can be changed in System Settings > Privacy & Security > Automation
+- With files selected in another app, **Services > Compress with Found** makes a `.zip` next to them and **Show in Found** opens their folder. If they are missing, turn them on in System Settings > Keyboard > Keyboard Shortcuts > Services
+- **Go Back to Finder** turns all of it off and gives archives back to the apps that had them. Do that before deleting Found. Without it macOS goes back to Finder by itself, too
+
+macOS does not say whether another app wants a file opened or shown. So folders open, archives open if Found is the app for them, and everything else is shown selected.
 
 ## Routines
 
@@ -143,7 +161,7 @@ You can also adjust the shape of tabs and toolbar groups, path bar visibility (a
 
 ## The first launch
 
-The first time Found opens, a short animated introduction shows four things it does differently from Finder, then sets up the theme, how folders look and Full Disk Access. The theme is Finder-like, Found or Custom, which opens every theme and the colors to mix with it. It can be skipped at any point, and **Settings > About > Replay Introduction…** plays it again. It never shows by itself to someone who already has settings. If Found quits halfway, as macOS asks after giving Full Disk Access, the introduction goes on from the same page.
+The first time Found opens, a short animated introduction shows four things it does differently from Finder, then sets up the theme, how folders look, what Found does instead of Finder and Full Disk Access. The theme is Finder-like, Found or Custom, which opens every theme and the colors to mix with it. It can be skipped at any point, and **Settings > About > Replay Introduction…** plays it again. It never shows by itself to someone who already has settings. If Found quits halfway, as macOS asks after giving Full Disk Access, the introduction goes on from the same page.
 
 Its first page asks **Are you a developer?** Click there and it turns into the introduction for developers. That one also shows worktrees under their project and the map of a project's history, has its steps listed at the left, and ends by looking for the projects in your home folder. **Go back** on the same page returns to the other one. Found remembers the answer, and **Settings → About → Introduction for developers** changes it. Every feature is there either way.
 

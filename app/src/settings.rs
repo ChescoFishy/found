@@ -4,10 +4,13 @@ use super::*;
 use serde::{Deserialize, Serialize};
 
 pub mod about;
+pub mod finder;
 mod form;
 mod pages;
 mod shortcuts;
 pub use form::*;
+#[cfg(feature = "snapshots")]
+pub use pages::WINDOW;
 pub use shortcuts::HotkeyEditor;
 pub const MODES: [&str; 3] = ["as Icons", "as List", "as Columns"];
 pub const FIELDS: [&str; 7] = [
@@ -368,6 +371,13 @@ pub struct Settings {
     pub hide_extensions: bool,
     /// Opening an archive leaves it to the app for it, which unpacks it.
     pub unpack_archives: bool,
+    /// The windows Finder opens come to Found.
+    pub redirect: bool,
+    /// An icon in the menu bar, and none in the Dock without windows.
+    pub menu_bar: bool,
+    /// Which app opened each kind of archive before Found did, and which one
+    /// showed files.
+    pub former_apps: HashMap<String, PathBuf>,
     pub always_hidden: AlwaysHidden,
     pub sizes: bool,
     pub estimate_sizes: bool,
@@ -426,6 +436,9 @@ impl Default for Settings {
             dates: 0,
             hide_extensions: false,
             unpack_archives: false,
+            redirect: false,
+            menu_bar: false,
+            former_apps: Default::default(),
             always_hidden: AlwaysHidden::Off,
             sizes: false,
             estimate_sizes: false,

@@ -80,7 +80,9 @@ pub fn import_settings() -> Settings {
     })
 }
 pub mod app_drag;
+pub mod extra;
 pub mod file_drag;
+pub mod finder;
 pub mod identity;
 mod kinds;
 pub mod menubar;
@@ -90,6 +92,7 @@ mod pictures;
 mod popup;
 #[cfg_attr(feature = "snapshots", allow(dead_code))]
 mod preview;
+pub mod role;
 mod services;
 pub mod sound;
 pub mod tags;

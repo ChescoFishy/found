@@ -22,7 +22,8 @@ Apple silicon, macOS 14 or later. Windows comes next.
 - **Two panes side by side.** Copy across with F5, move with F6, and compare two folders.
 - **Cut and paste for files.** ⌘X and ⌘V, as you’d expect.
 - **A command palette.** Folders, files, themes and every menu command, a few letters away.
-- **Archives that open like folders.** Look inside a `.zip` or `.tar.gz`, read a file and take out only what you need.
+- **It can stand in for Finder.** Finder’s windows, “Show in Finder” and archives come to Found, and it can wait in the menu bar from login on. Turn it on, or go back, in **Settings > Finder**.
+- **Archives that open like folders.** Look inside a `.zip`, `.rar` or `.tar.gz`, read a file and take out only what you need.
 - **Search that looks inside files.** Filters like `>10mb`, `today` or `kind:image` narrow it down.
 - **Routines.** Move invoices from Downloads to the same place three times and Found offers to do it by itself.
 - **All your Git projects in one place.** With their branches, worktrees and what you haven’t committed or pushed.
@@ -60,7 +61,7 @@ Marks show what is only on one side, newer, older or different. **Select Differe
 
 ### Look inside without unpacking
 
-Double-click a `.zip`, `.tar`, `.tar.gz`, `.tar.bz2` or `.tar.xz` and you are in it, as in any folder. Copy or drag out what you want, or choose **Extract Here** for all of it. Nothing inside is ever changed.
+Double-click a `.zip`, `.rar`, `.tar`, `.tar.gz`, `.tar.bz2` or `.tar.xz` and you are in it, as in any folder. Copy or drag out what you want, or choose **Extract Here** for all of it. Nothing inside is ever changed.
 
 Tables can be read too: ⌘I shows the first rows of a `.csv`, a list in `.json` or a SQLite database.
 

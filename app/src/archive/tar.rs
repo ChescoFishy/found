@@ -37,6 +37,8 @@ pub struct Source {
     pos: u64,
     /// Where to give up. A few megabytes can unpack to more than any disk has.
     most: u64,
+    /// Nothing in it is to be trusted if anything is wrong with it.
+    whole: bool,
     stop: Stop,
 }
 impl Source {
@@ -47,12 +49,17 @@ impl Source {
         let n = file.read(&mut first)?;
         file.seek(SeekFrom::Start(0))?;
         let file = BufReader::with_capacity(128 << 10, file);
+        let mut whole = false;
         let from = match &first[..n] {
             [0x1F, 0x8B, ..] => From::Packed(Box::new(flate2::bufread::MultiGzDecoder::new(file))),
             [b'B', b'Z', b'h', ..] => {
                 From::Packed(Box::new(bzip2::bufread::MultiBzDecoder::new(file)))
             }
             [0xFD, b'7', b'z', b'X', b'Z', 0] => From::Packed(Box::new(xz(file))),
+            super::rar::SIGN => {
+                whole = true;
+                From::Packed(Box::new(super::rar::open(file.into_inner(), stop)?))
+            }
             _ => From::Plain(file, len),
         };
         let most = match from {
@@ -63,6 +70,7 @@ impl Source {
             from,
             pos: 0,
             most,
+            whole,
             stop: stop.clone(),
         })
     }
@@ -264,12 +272,17 @@ pub fn read(file: File, tree: &mut Tree, stop: &Stop) -> io::Result<()> {
         match next(&mut from, tree, &mut facts, some) {
             Ok(true) => some = true,
             Ok(false) => {
+                if from.whole && tree.cut {
+                    // The reason comes after what is there.
+                    io::copy(&mut from, &mut io::sink())?;
+                    return Err(Trouble::Broken.into());
+                }
                 // What a packed one is checked by comes at its very end.
                 if let From::Packed(_) = from.from
                     && !tree.cut
                     && let Err(e) = io::copy(&mut from, &mut io::sink())
                 {
-                    if super::trouble(&e) != Some(Trouble::Broken) {
+                    if from.whole || super::trouble(&e) != Some(Trouble::Broken) {
                         return Err(e);
                     }
                     tree.cut = true
@@ -277,7 +290,7 @@ pub fn read(file: File, tree: &mut Tree, stop: &Stop) -> io::Result<()> {
                 return Ok(());
             }
             // Whatever came before the damage is still worth having.
-            Err(e) if some && super::trouble(&e) == Some(Trouble::Broken) => {
+            Err(e) if some && !from.whole && super::trouble(&e) == Some(Trouble::Broken) => {
                 tree.cut = true;
                 return Ok(());
             }

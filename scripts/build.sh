@@ -56,6 +56,7 @@ mkdir -p "$dest/MacOS" "$dest/Resources"
 cp "app/target/${profile/dev/debug}/Found" "$dest/MacOS/$executable"
 cp app/resources/AppIcon.icns "$dest/Resources/"
 cp app/resources/Info.plist "$dest/"
+cp -R app/resources/es.lproj "$dest/Resources/"
 cp LICENSE app/LICENSE-GPUI app/LICENSE-LUCIDE "$dest/Resources/"
 
 if (( dev )); then
@@ -66,6 +67,14 @@ if (( dev )); then
     plutil -replace CFBundleName -string "$app_name" "$plist"
     plutil -replace CFBundleDisplayName -string "$app_name" "$plist"
     plutil -replace CFBundleExecutable -string "$executable" "$plist"
+    # Its services have its name too: macOS looks for the app by the port, and
+    # two equal lines in the menu could not be told apart.
+    for i in 0 1; do
+        title=$(plutil -extract "NSServices.$i.NSMenuItem.default" raw "$plist")
+        plutil -replace "NSServices.$i.NSMenuItem.default" -string "$title (Developer)" "$plist"
+        plutil -replace "NSServices.$i.NSPortName" -string "$app_name" "$plist"
+    done
+    sed -i '' 's/Found"/Found (Developer)"/g' "$dest/Resources/es.lproj/ServicesMenu.strings"
     sha=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
     [[ -n "$(git status --porcelain 2>/dev/null)" ]] && sha="$sha-dirty"
     stamp="$sha · $(date '+%Y-%m-%d %H:%M')"
@@ -75,9 +84,11 @@ fi
 sign_bundle() {
     local target="$1"
     # The hardened runtime keeps other programs from loading their code into Found,
-    # which would then have the access to files that Found was given.
+    # which would then have the access to files that Found was given. It also keeps
+    # Found from asking Finder anything, unless the entitlements say that it may.
+    local how=(--force --options runtime --entitlements app/resources/Found.entitlements)
     if [[ -n "${FOUND_SIGN_IDENTITY:-}" ]]; then
-        codesign --force --options runtime --sign "$FOUND_SIGN_IDENTITY" "$target"
+        codesign "${how[@]}" --sign "$FOUND_SIGN_IDENTITY" "$target"
         return
     fi
     if (( dev || install )); then
@@ -88,7 +99,7 @@ sign_bundle() {
             signer=$(< "$signing/fingerprint")
             keychain_to_lock="$keychain"
             if security unlock-keychain -p "$(< "$signing/password")" "$keychain" 2>/dev/null &&
-                codesign --force --options runtime --sign "$signer" --keychain "$keychain" "$target" 2>/dev/null; then
+                codesign "${how[@]}" --sign "$signer" --keychain "$keychain" "$target" 2>/dev/null; then
                 security lock-keychain "$keychain" 2>/dev/null || true
                 keychain_to_lock=""
                 return
@@ -98,7 +109,7 @@ sign_bundle() {
             echo "Note: could not sign with $signing; falling back to ad-hoc signature" >&2
         fi
     fi
-    codesign --force --options runtime --sign - "$target"
+    codesign "${how[@]}" --sign - "$target"
 }
 
 stop_process() {

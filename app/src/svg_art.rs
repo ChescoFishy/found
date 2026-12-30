@@ -250,7 +250,7 @@ fn edged(page: u32, shapes: &str) -> String {
 /// a square of 24. Only their shape counts, `platform::symbol` gives the color.
 /// No symbol of macOS has a hyphen in its name.
 #[allow(dead_code)]
-pub fn signs() -> [(&'static str, String); 4] {
+pub fn signs() -> [(&'static str, String); 5] {
     [
         (
             "folder-git-2",
@@ -267,6 +267,11 @@ pub fn signs() -> [(&'static str, String); 4] {
         (
             "file-pen",
             r#"<path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z"/>"#,
+        ),
+        // The icon of the app in one color, for the menu bar.
+        (
+            "menu-bar",
+            r##"<g transform="scale(.66667)" fill="#000" stroke="none"><path d="M2 17V10.4Q2 7.4 5 7.4H9.9L8.7 17Z"/><path d="M28.6 11H31Q34 11 34 14V17H28Z"/><path d="M13.9 2.2L20.2 3Q21 3.1 21.5 3.7L26 9.5Q26.5 10.1 26.4 10.9L25.6 17H11.1L12.7 3.3Q12.8 2.1 13.9 2.2Z"/><path d="M5.2 19H30.8Q34 19 34 22.2V29.8Q34 33 30.8 33H5.2Q2 33 2 29.8V22.2Q2 19 5.2 19Z"/></g>"##,
         ),
     ]
     .map(|(name, lines)| {

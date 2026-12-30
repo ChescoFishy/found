@@ -53,7 +53,7 @@ pub const WORDS: [Words; 6] = [
 pub const LENGTHS: [f32; 6] = [4.4, 5.0, 5.6, 4.6, 4.2, 5.2];
 
 /// A small window in the theme that is on, without anything in it yet.
-fn window(t: &Look, r: Bounds<f32>, title: String, corners: [f32; 2], lights: f32) -> Div {
+pub(super) fn window(t: &Look, r: Bounds<f32>, title: String, corners: [f32; 2], lights: f32) -> Div {
     let [left, right] = corners;
     at(r.origin.x, r.origin.y, r.size.width, r.size.height)
         .rounded_tl(px(left))
@@ -97,7 +97,7 @@ fn row_top(i: usize) -> f32 {
     34. + ROW * i as f32
 }
 /// A name with its picture. `lit` is how much of the selection shows.
-fn line(t: &Look, i: usize, picture: AnyElement, name: String, lit: f32) -> Div {
+pub(super) fn line(t: &Look, i: usize, picture: AnyElement, name: String, lit: f32) -> Div {
     div()
         .absolute()
         .left(px(6.))
@@ -131,7 +131,7 @@ fn line(t: &Look, i: usize, picture: AnyElement, name: String, lit: f32) -> Div 
                 .child(div().truncate().child(name)),
         )
 }
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<f32> {
+pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<f32> {
     Bounds::new(point(x, y), size(w, h))
 }
 fn between(a: Bounds<f32>, b: Bounds<f32>, part: f32) -> Bounds<f32> {

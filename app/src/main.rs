@@ -33,6 +33,7 @@ mod session;
 mod settings;
 #[cfg(feature = "snapshots")]
 mod snap;
+mod stand_in;
 #[cfg(test)]
 mod svg_art;
 mod swipe;
@@ -110,6 +111,8 @@ struct Browser {
     /// What runs, as far as this window knows.
     runs: run::Known,
     intro: intro::Intro,
+    /// Looks at what macOS lets Found be, while that is on show.
+    standing: Option<Task<()>>,
     shelf: usize,
     shelf_preview: Option<Bounds<Pixels>>,
     shelf_scroll: ScrollHandle,
@@ -304,6 +307,7 @@ impl Browser {
             vanish: Default::default(),
             about: Default::default(),
             previewed: vec![],
+            standing: None,
             leaving: Default::default(),
             sidebar: true,
             side_open: 1.,
@@ -394,15 +398,15 @@ fn entry_name(e: &Entry) -> std::borrow::Cow<'_, str> {
     }
 }
 fn launch(tabs: Tabs, cx: &mut App) {
-    launch_with(tabs, None, None, cx);
+    launch_with(tabs, None, vec![], cx);
 }
 fn launch_and(tabs: Tabs, cmd: Option<&'static str>, cx: &mut App) {
-    launch_with(tabs, cmd, None, cx);
+    launch_with(tabs, cmd, vec![], cx);
 }
-fn launch_selecting(tabs: Tabs, file: PathBuf, cx: &mut App) {
-    launch_with(tabs, None, Some(file), cx);
+fn launch_selecting(tabs: Tabs, files: Vec<PathBuf>, cx: &mut App) {
+    launch_with(tabs, None, files, cx);
 }
-fn launch_with(tabs: Tabs, cmd: Option<&'static str>, select: Option<PathBuf>, cx: &mut App) {
+fn launch_with(tabs: Tabs, cmd: Option<&'static str>, select: Vec<PathBuf>, cx: &mut App) {
     let bounds = match tabs.place {
         Some([x, y, width, height]) => {
             Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
@@ -424,9 +428,9 @@ fn launch_with(tabs: Tabs, cmd: Option<&'static str>, select: Option<PathBuf>, c
         move |w, cx| {
             cx.new(|cx| {
                 let mut app = Browser::new(tabs, w, cx);
-                if let Some(file) = select {
+                if !select.is_empty() {
                     let p = app.current();
-                    p.selected = HashSet::from([file]).into();
+                    p.selected = select.into_iter().collect::<HashSet<_>>().into();
                     p.reveal = true;
                 }
                 if let Some(cmd) = cmd {
@@ -455,20 +459,24 @@ fn main() {
         let paths = urls
             .iter()
             .filter_map(|u| url::Url::parse(u).ok()?.to_file_path().ok());
-        paths.for_each(|path| drop(asked.try_send(path)))
+        let _ = asked.try_send(paths.collect::<Vec<_>>());
     });
     app.on_reopen(|cx| {
         // The Dock can ask before the settings are read.
-        if let Some(first) = cx.try_global::<Settings>().map(Settings::first_folder) {
+        if cx.has_global::<Settings>() {
             if cx.global::<session::Windows>().waiting.is_some()
                 || cx.global::<session::Windows>().intro.is_some()
             {
                 return intro::open(None, cx);
             }
-            launch(Tabs::new(first), cx)
+            stand_in::wake(cx)
         }
     });
     app.run(move |cx| {
+        let quiet = explicit.is_none() && platform::role::is_login();
+        if quiet {
+            stand_in::begin_quietly(cx)
+        }
         input::bind(cx);
         cx.set_global(session::Shelf::default());
         cx.set_global(session::Windows::default());
@@ -518,7 +526,9 @@ fn main() {
             let (settings, windows, greet, open_file, prefs) = data.await;
             cx.update(|cx| {
                 settings.appearance.tell(cx);
+                archive::set_entering(!settings.unpack_archives);
                 cx.set_global(settings);
+                stand_in::start(quiet, cx);
                 projects::start(prefs, cx);
                 menu::install(cx);
                 update::start(cx);
@@ -526,42 +536,22 @@ fn main() {
                 if greet {
                     return intro::open(Some(windows), cx);
                 }
+                if quiet {
+                    cx.global_mut::<session::Windows>().asleep = windows;
+                    return;
+                }
                 for (idx, tabs) in windows.into_iter().enumerate() {
                     if idx == 0
                         && let Some(file) = open_file.clone()
                     {
-                        launch_selecting(tabs, file, cx)
+                        launch_selecting(tabs, vec![file], cx)
                     } else {
                         launch(tabs, cx)
                     }
                 }
             });
-            while let Ok(path) = asks.recv().await {
-                let (path, is_file) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let path = platform::stored(path);
-                        let is_file = path.is_file();
-                        (path, is_file)
-                    })
-                    .await;
-                cx.update(|cx| {
-                    if is_file && let Some(parent) = path.parent() {
-                        let tabs = Tabs::new(parent.to_owned());
-                        if let Some(waiting) = &mut cx.global_mut::<session::Windows>().waiting {
-                            waiting.push(tabs);
-                        } else {
-                            launch_selecting(tabs, path, cx)
-                        }
-                    } else {
-                        let tabs = Tabs::new(path);
-                        if let Some(waiting) = &mut cx.global_mut::<session::Windows>().waiting {
-                            waiting.push(tabs);
-                        } else {
-                            launch(tabs, cx)
-                        }
-                    }
-                })
+            while let Ok(paths) = asks.recv().await {
+                stand_in::receive(paths, cx).await
             }
         })
         .detach();

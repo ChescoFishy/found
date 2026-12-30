@@ -12,6 +12,7 @@ mod art;
 mod look;
 mod portrait;
 mod rail;
+mod replace;
 mod scenes;
 mod seek;
 mod setup;
@@ -79,13 +80,14 @@ const HELLO: usize = 0;
 const TREES: usize = 5;
 const THEME: usize = 7;
 const FOLDERS: usize = 8;
-const ACCESS: usize = 9;
-const PROJECTS: usize = 10;
-const STEPS: usize = 11;
+const REPLACE: usize = 9;
+const ACCESS: usize = 10;
+const PROJECTS: usize = 11;
+const STEPS: usize = 12;
 /// The steps there are, for everyone else and for developers.
-const USUAL: &[usize] = &[HELLO, 1, 2, 3, 4, THEME, FOLDERS, ACCESS];
+const USUAL: &[usize] = &[HELLO, 1, 2, 3, 4, THEME, FOLDERS, REPLACE, ACCESS];
 const ALL: &[usize] = &[
-    HELLO, 1, 2, 3, 4, TREES, 6, THEME, FOLDERS, ACCESS, PROJECTS,
+    HELLO, 1, 2, 3, 4, TREES, 6, THEME, FOLDERS, REPLACE, ACCESS, PROJECTS,
 ];
 /// When the welcome is complete, in seconds.
 const OPENED: f32 = 4.2;
@@ -101,6 +103,8 @@ pub struct Intro {
     moved: Instant,
     /// It is over, and the last movement is on.
     closing: Option<Instant>,
+    /// What of Finder's work is told about.
+    part: stand_in::Part,
     /// Whether macOS lets Found read everything, once that is known.
     access: Option<bool>,
     studio: look::Studio,
@@ -128,6 +132,7 @@ impl Default for Intro {
             from: HELLO,
             moved: now,
             closing: None,
+            part: stand_in::Part::Windows,
             access: None,
             studio: Default::default(),
             watch: None,
@@ -215,6 +220,7 @@ impl Intro {
         match self.step {
             HELLO => OPENED,
             step if step < THEME => scenes::LENGTHS[step - 1],
+            REPLACE => replace::LENGTH,
             _ => 1.2,
         }
     }
@@ -371,6 +377,10 @@ impl Browser {
         self.intro_to(PROJECTS, cx);
         self.look_for_projects(cx)
     }
+    /// Whether what macOS lets Found be is on show in here.
+    pub(crate) fn intro_replaces(&self) -> bool {
+        self.page == Some(PAGE) && self.intro.step == REPLACE
+    }
     fn intro_next(&mut self, w: &mut Window, cx: &mut Cx) {
         if let Some(next) = self.intro.further(1) {
             return self.intro_to(next, cx);
@@ -456,6 +466,7 @@ impl Browser {
             HELLO => self.hello(t, turning, cx).into_any_element(),
             THEME => self.theme_step(t, w, cx).into_any_element(),
             FOLDERS => self.folders_step(t, cx).into_any_element(),
+            REPLACE => self.replace_step(t, cx).into_any_element(),
             ACCESS => self.access_step(t, cx).into_any_element(),
             PROJECTS => self.projects_step(cx).into_any_element(),
             _ => self.difference(step, t, cx).into_any_element(),
