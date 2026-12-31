@@ -160,6 +160,13 @@ pub fn push_args(root: &Path) -> Vec<String> {
     args
 }
 
+/// A copy that stays on this Mac sends to a remote that is not there yet, and
+/// never to the original it gets from.
+pub fn is_unpublished(root: &Path) -> bool {
+    ask(root, &["config", "--get", "remote.pushDefault"])
+        .is_ok_and(|to| to == "origin" && remotes(root).iter().all(|r| r.name != to))
+}
+
 /// Get the branch of a pull request and switch to it. `into` is its name here.
 /// What is only on this Mac stays: Git refuses to switch over changes, and a
 /// branch that went another way is not touched.

@@ -909,6 +909,7 @@ fn says_when_there_is_nothing_to_fork() {
     let mut plan = fork::Plan {
         root: f.0.clone(),
         of: slug("nightowl/orbit"),
+        publish: true,
         facts: None,
         owner: 0,
         point: false,
@@ -980,6 +981,34 @@ fn a_fork_is_cloned_next_to_the_original() {
     let again = fork::go(&job, &Mutex::new(Default::default()), &fake.hub(), &step, &never());
     assert!(again.is_err());
     assert_eq!(fake.asked(), 4);
+}
+#[::core::prelude::v1::test]
+fn a_fork_can_stay_on_this_mac() {
+    let f = Fixture::new();
+    // Only for its folder: nobody asks it anything.
+    let fake = Fake::new(&f);
+    let root = f.init();
+    put_there(&f, &root, "nightowl/orbit");
+    run(&root, &["remote", "add", "origin", "https://github.com/nightowl/orbit.git"]);
+    let of = slug("nightowl/orbit");
+    let dest = f.0.join("Projects/my orbit");
+    let (step, _steps) = Progress::kept();
+    // What fails leaves nothing behind.
+    assert!(fork::copy(&root, &slug("nightowl/gone"), &dest, &step, &never()).is_err());
+    assert_eq!(fs::read_dir(f.0.join("Projects")).unwrap().count(), 0);
+    fork::copy(&root, &of, &dest, &step, &never()).unwrap();
+    assert_eq!(
+        local::remotes(&dest),
+        [remote("upstream", "https://github.com/nightowl/orbit.git")]
+    );
+    assert_eq!(ask(&dest, &["rev-parse", "HEAD"]), ask(&root, &["rev-parse", "HEAD"]));
+    assert_eq!(ask(&dest, &["config", "branch.main.remote"]), "upstream");
+    // A push never goes to the original by mistake.
+    assert!(local::is_unpublished(&dest) && !local::is_unpublished(&root));
+    assert!(output(command(&dest).args(local::push_args(&dest))).is_err());
+    // The folder is somebody's now.
+    assert!(fork::copy(&root, &of, &dest, &step, &never()).is_err());
+    assert_eq!(fake.asked(), 0);
 }
 #[::core::prelude::v1::test]
 fn a_checkout_can_go_on_with_the_fork() {

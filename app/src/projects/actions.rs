@@ -661,6 +661,11 @@ impl Browser {
                         output(github::signed(command(&root), true).args(["pull", "--ff-only"]))?;
                     }
                     "Push" => {
+                        if github::is_unpublished(&root) {
+                            return Err(tr(
+                                "This project has no place of its own to push to yet. Use Publish to GitHub first.",
+                            ));
+                        }
                         let args = github::push_args(&root);
                         output(github::signed(command(&root), true).args(args))?;
                     }

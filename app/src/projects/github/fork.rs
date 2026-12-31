@@ -1,17 +1,20 @@
-//! A copy of somebody else's repository in one's own account, and what becomes
-//! of the checkout that is already here.
+//! A copy of a repository in one's own account or only on this Mac, and what
+//! becomes of the checkout that is already here.
 use super::gh::{Hub, Slug, Trouble};
 use super::local::Remote;
 use super::*;
 use archive::Stop;
 use data::{Facts, Owner};
 use git::{command, output};
+use publish::Told;
 use sheet::Progress;
 use std::sync::Mutex;
 
 pub struct Plan {
     pub root: PathBuf,
     pub of: Slug,
+    /// It goes to GitHub, and not only to a folder.
+    pub publish: bool,
     pub facts: Option<Result<Arc<Facts>, Trouble>>,
     pub owner: usize,
     /// This checkout goes on with the fork, instead of a new one next to it.
@@ -39,6 +42,9 @@ pub enum Stand {
     Ready,
 }
 impl Plan {
+    pub fn made(&self) -> Made {
+        self.made.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
     /// The accounts a fork can go to: a repository never goes to its own.
     pub fn owners(&self) -> Vec<&Owner> {
         let facts = self.facts.as_ref().and_then(|f| f.as_ref().ok());
@@ -189,6 +195,56 @@ pub(super) fn point(root: &Path, edits: &[Edit]) -> Result<(), Trouble> {
     Ok(())
 }
 
+/// What a new checkout is made of, before it is. `fork` is the one on GitHub.
+pub fn tell(plan: &Plan, fork: Option<&Slug>, name: &str) -> Vec<Told> {
+    let folder = paths::short(&plan.place.join(name));
+    let there = match fork {
+        None => tr("Nothing is created on GitHub."),
+        Some(fork) if matches!(plan.stand(), Stand::Have(_)) => {
+            trf("On GitHub: your fork github.com/%@, as it is.", &[fork])
+        }
+        Some(fork) => trf("On GitHub: a new fork, github.com/%@.", &[fork]),
+    };
+    let here = match fork {
+        None => trf(
+            "On this Mac: %1$@, a copy of what %2$@ has on GitHub now. What is only in this checkout is not in it.",
+            &[&folder, &plan.of],
+        ),
+        Some(_) => trf("On this Mac: %@, a clone of your fork.", &[&folder]),
+    };
+    [here, there]
+        .map(|text| Told { text, warns: false })
+        .into()
+}
+/// Only on this Mac. The original is “upstream”, to get what is new there, and
+/// nothing is sent to it: there is no “origin” until this one is published.
+pub fn copy(
+    root: &Path,
+    of: &Slug,
+    dest: &Path,
+    step: &Progress,
+    stop: &Stop,
+) -> Result<(), Trouble> {
+    if fs::symlink_metadata(dest).is_ok() {
+        return Err(taken(dest));
+    }
+    let remotes = local::remotes(root);
+    let origin = remotes.iter().find(|r| r.name == "origin");
+    let ssh = origin
+        .and_then(|r| r.urls.first())
+        .is_some_and(|url| !url.starts_with("http"));
+    step.begin(trf("Clone it to %@", &[&paths::short(dest)]));
+    let how = ["--origin", "upstream", "--config", "remote.pushDefault=origin"];
+    // Whoever is not signed in with `gh` has what Git itself knows.
+    clone(&of.remote(ssh), dest, &how, true, stop)
+}
+fn taken(dest: &Path) -> Trouble {
+    Trouble::Said(trf(
+        "There is already something at %@. Choose another folder.",
+        &[&paths::short(dest)],
+    ))
+}
+
 pub struct Job {
     pub root: PathBuf,
     pub of: Slug,
@@ -220,10 +276,7 @@ pub fn go(
     let cloned = existing.is_some();
     if !job.point && !cloned && fs::symlink_metadata(&dest).is_ok() {
         // Known before GitHub is asked for anything.
-        return Err(Trouble::Said(trf(
-            "There is already something at %@. Choose another folder.",
-            &[&paths::short(&dest)],
-        )));
+        return Err(taken(&dest));
     }
     let fork = match known {
         Some(fork) => {
@@ -252,7 +305,7 @@ pub fn go(
     }
     step.begin(trf("Clone it to %@", &[&paths::short(&dest)]));
     if !cloned {
-        clone(&fork.remote(ssh), &dest, stop)?;
+        clone(&fork.remote(ssh), &dest, &[], false, stop)?;
         so_far().folder = Some(dest.clone());
     }
     output(command(&dest).args(["remote", "add", "--", "upstream", &job.of.remote(ssh)]))
@@ -298,14 +351,20 @@ fn wait(
 }
 /// Next to where it goes and then there in one step, so that what is left of a
 /// clone that failed can be thrown away without a second thought.
-pub fn clone(url: &str, dest: &Path, stop: &Stop) -> Result<(), Trouble> {
+fn clone(
+    url: &str,
+    dest: &Path,
+    how: &[&str],
+    also: bool,
+    stop: &Stop,
+) -> Result<(), Trouble> {
     let said = |e: std::io::Error| Trouble::Said(e.to_string());
     let parent = dest.parent().ok_or(Trouble::Stopped)?;
     fs::create_dir_all(parent).map_err(said)?;
     let part = parent.join(format!(".{}.clone-{}", name(dest), std::process::id()));
     fs::create_dir(&part).map_err(said)?;
-    let mut cmd = gh::signed(command(parent), false);
-    cmd.args(["clone", "--quiet", "--", url]).arg(&part);
+    let mut cmd = gh::signed(command(parent), also);
+    cmd.args(["clone", "--quiet"]).args(how).args(["--", url]).arg(&part);
     let done = gh::transfer(&mut cmd, stop).and_then(|_| {
         if fs::symlink_metadata(dest).is_ok() {
             return Err(Trouble::Said(tr(

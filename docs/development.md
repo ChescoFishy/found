@@ -137,7 +137,7 @@ scripts/snap.sh                         # prints all flags and options
 scripts/snap.sh --out build/snaps/find.png --folder Projects/orbit --both --sheet 2 --do key:cmd-f --do type:main
 scripts/snap-all.sh build/snaps/now     # every important view (light & dark)
 scripts/snap.sh --compare build/snaps/before build/snaps/now
-scripts/snap-tasks.sh                   # 187 keyboard/state checks
+scripts/snap-tasks.sh                   # 188 keyboard/state checks
 scripts/snap-tasks.sh undo              # filter checks by name
 scripts/snap.sh --hub on --do run:Projects …   # with a made-up GitHub; also signed-out, missing, offline, limited, hidden, slow
 scripts/snap-random.sh 1 40             # seeds 1..40, 300 random steps each

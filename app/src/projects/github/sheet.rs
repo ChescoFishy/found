@@ -95,7 +95,7 @@ impl What {
             Self::Comment(..) => &[("Comment", Some(8.))],
             Self::Publish(p) if p.new.is_some() => &[("Name", None), ("Description", None)],
             Self::Publish(_) => &[("Repository name", None), ("Description", None)],
-            Self::Fork(_) => &[("Repository name", None)],
+            Self::Fork(_) => &[("Name", None)],
             _ => &[],
         }
     }
@@ -165,13 +165,7 @@ impl Form {
                 p.me = None;
                 prev
             }
-            What::Fork(p)
-                if p.made
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .slug
-                    .is_none() =>
-            {
+            What::Fork(p) if p.publish && p.made().slug.is_none() => {
                 let prev = p.owner().map(|o| o.login.clone());
                 p.facts = None;
                 prev
@@ -211,7 +205,7 @@ impl Form {
         match &self.what {
             What::Pull(d) => d.facts.is_none(),
             What::Publish(p) => p.publish && p.me.is_none(),
-            What::Fork(p) => p.facts.is_none(),
+            What::Fork(p) => p.publish && p.facts.is_none(),
             _ => false,
         }
     }
@@ -321,6 +315,7 @@ impl Browser {
         let plan = fork::Plan {
             root: root.to_owned(),
             of,
+            publish: true,
             facts: None,
             owner: 0,
             point: false,
@@ -520,7 +515,7 @@ impl Browser {
                     })
                 }
             }
-            What::Fork(p) if p.facts.is_none() => {
+            What::Fork(p) if p.publish && p.facts.is_none() => {
                 let (root, of) = (p.root.clone(), p.of.clone());
                 let prev_login = keep_owner.or_else(|| p.owner().map(|o| o.login.clone()));
                 let work = async move {
@@ -742,6 +737,14 @@ impl Browser {
                     let made = made.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let folder = made.folder.unwrap_or(job.root);
                     Ok(Outcome::Made(made.slug, folder))
+                })
+            }
+            What::Fork(p) if !p.publish => {
+                let (root, of, dest) = (p.root.clone(), p.of.clone(), p.place.join(text(0)));
+                on_disk = Some(vec![]);
+                Box::new(move |stop, step| {
+                    fork::copy(&root, &of, &dest, step, stop)?;
+                    Ok(Outcome::Made(None, dest))
                 })
             }
             What::Fork(p) => {
@@ -1037,6 +1040,7 @@ impl Browser {
             }
             What::Fork(p) => {
                 let named = match p.stand() {
+                    _ if !p.publish => publish::is_folder_name(&text(0)),
                     fork::Stand::Ready => gh::is_name(&text(0)),
                     fork::Stand::Have(_) => true,
                     _ => false,
@@ -1334,6 +1338,22 @@ impl Browser {
         cx.notify()
     }
 
+    /// GitHub is only asked once it has something to do with it.
+    fn switch_publish(&mut self, cx: &mut Cx) {
+        let mut wants = false;
+        self.change_form(cx, |form| {
+            match &mut form.what {
+                What::Publish(p) => p.publish ^= true,
+                What::Fork(p) => p.publish ^= true,
+                _ => return,
+            }
+            wants = form.wants()
+        });
+        if wants {
+            self.look_up(cx)
+        }
+    }
+
     fn close_body(&self, form: &Form, one: &One, detail: &Arc<Detail>, cx: &mut Cx) -> Div {
         let open = detail.item.state.is_open();
         let all = col().gap(px(10.)).child(about(one, detail));
@@ -1589,23 +1609,7 @@ impl Browser {
                         cx,
                     ))),
             );
-            all = all.child(toggle(
-                "Also publish it to GitHub",
-                p.publish,
-                |app, cx| {
-                    let mut wants = false;
-                    app.change_form(cx, |form| {
-                        if let What::Publish(p) = &mut form.what {
-                            p.publish ^= true;
-                            wants = p.publish && p.me.is_none();
-                        }
-                    });
-                    if wants {
-                        app.look_up(cx)
-                    }
-                },
-                cx,
-            ));
+            all = all.child(publish_switch(p.publish, cx));
         }
         if p.publish {
             match &p.me {
@@ -1656,34 +1660,7 @@ impl Browser {
         if p.new.is_some() && !publish::is_folder_name(&typed) {
             return all.child(warned(tr("Choose another name for the folder."), t.warning));
         }
-        let told = publish::tell(p, &typed, &repo).into_iter().map(|line| {
-            row()
-                .items_start()
-                .gap(px(7.))
-                .child(
-                    symbol(
-                        if line.warns { "exclamationmark.triangle" } else { "arrow.right" },
-                        if line.warns { 11. } else { 9. },
-                        if line.warns { t.warning } else { t.soft },
-                    )
-                    .w(px(14.))
-                    .h(px(17.)),
-                )
-                .child(div().flex_1().min_w_0().child(line.text))
-        });
-        all.child(
-            col()
-                .id("github-told")
-                .role(Role::Group)
-                .aria_label(tr("What will happen"))
-                .gap(px(5.))
-                .p(px(10.))
-                .rounded(theme::round(8.))
-                .bg(t.button)
-                .text_size(px(12.))
-                .line_height(px(17.))
-                .children(told),
-        )
+        all.child(what_happens(publish::tell(p, &typed, &repo)))
     }
     fn fork_body(&self, form: &Form, p: &fork::Plan, w: &Window, cx: &mut Cx) -> Div {
         use fork::Stand;
@@ -1695,6 +1672,23 @@ impl Browser {
                 .child(note(tr("Original")))
                 .child(plate(&p.of.to_string())),
         );
+        // One that is on GitHub already is not taken back.
+        if p.made().slug.is_none() {
+            all = all.child(publish_switch(p.publish, cx))
+        }
+        if !p.publish {
+            let typed = form.text(0, cx);
+            all = all
+                .child(self.github_fields(form, w, cx))
+                .child(self.place_picker(&p.place, cx));
+            return if typed.is_empty() {
+                all
+            } else if publish::is_folder_name(&typed) {
+                all.child(what_happens(fork::tell(p, None, &typed)))
+            } else {
+                all.child(warned(tr("Choose another name for the folder."), t.warning))
+            };
+        }
         let stand = p.stand();
         match &stand {
             Stand::Asking => return all.child(note(tr("Asking GitHub…"))),
@@ -1724,7 +1718,7 @@ impl Browser {
             }
             Stand::Have(fork) => {
                 all = all.child(warned(
-                    trf("There is already a fork: %@. Found uses that one, and creates nothing.", &[fork]),
+                    trf("There is already a fork: %@. Found uses that one.", &[fork]),
                     t.soft,
                 ));
                 Some(fork.clone())
@@ -1767,10 +1761,9 @@ impl Browser {
                 )),
         );
         if !p.point {
-            let dest = paths::short(&p.place.join(&mine.name));
             return all
                 .child(self.place_picker(&p.place, cx))
-                .child(note(trf("The new project will be %@.", &[&dest])));
+                .child(what_happens(fork::tell(p, Some(&mine), &mine.name)));
         }
         let origin = p.remotes.iter().find(|r| r.name == "origin");
         let ssh = origin
@@ -1904,20 +1897,12 @@ fn go_label(form: &Form) -> String {
         },
         What::CheckOut(..) => "Check Out",
         What::Publish(_) if form.trouble.is_some() => "Try Again",
-        What::Publish(p) => match (p.publish, p.public) {
-            (false, _) => "Create Project",
-            (true, false) if p.new.is_some() => "Create and Publish",
-            (true, true) if p.new.is_some() => "Create and Publish Publicly",
-            (true, false) => "Publish",
-            (true, true) => "Publish Publicly",
-        },
+        // What becomes of it is written above.
+        What::Publish(p) if p.new.is_some() => "Create",
+        What::Publish(p) if p.public => "Publish Publicly",
+        What::Publish(_) => "Publish",
         What::Fork(_) if form.trouble.is_some() => "Try Again",
-        What::Fork(p) => match (matches!(p.stand(), fork::Stand::Have(_)), p.point) {
-            (false, false) => "Fork and Clone",
-            (false, true) => "Fork and Change Remotes",
-            (true, false) => "Clone Fork",
-            (true, true) => "Change Remotes",
-        },
+        What::Fork(_) => "Create",
     })
 }
 /// Which one it is about.
@@ -1983,6 +1968,53 @@ fn labeled(label: &str, field: &Entity<input::TextInput>, w: &Window, cx: &App) 
             .py(px(2.))
             .border_color(if on { t.accent } else { t.line }),
     )
+}
+/// Whether what is made here goes to GitHub as well.
+fn publish_switch(on: bool, cx: &mut Cx) -> Stateful<Div> {
+    row()
+        .id("github-publish")
+        .role(Role::Switch)
+        .aria_label(tr("Publish to GitHub"))
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .h(px(26.))
+        .gap(px(12.))
+        .cursor_pointer()
+        .child(div().flex_1().min_w_0().child(tr("Publish to GitHub")))
+        .child(settings::Switch(on))
+        .on_click(cx.listener(|app, _, _, cx| {
+            cx.stop_propagation();
+            app.switch_publish(cx)
+        }))
+}
+/// What the button will do, line by line.
+fn what_happens(lines: Vec<publish::Told>) -> Stateful<Div> {
+    let t = look();
+    let lines = lines.into_iter().map(|line| {
+        row()
+            .items_start()
+            .gap(px(7.))
+            .child(
+                symbol(
+                    if line.warns { "exclamationmark.triangle" } else { "arrow.right" },
+                    if line.warns { 11. } else { 9. },
+                    if line.warns { t.warning } else { t.soft },
+                )
+                .w(px(14.))
+                .h(px(17.)),
+            )
+            .child(div().flex_1().min_w_0().child(line.text))
+    });
+    col()
+        .id("github-told")
+        .role(Role::Group)
+        .aria_label(tr("What will happen"))
+        .gap(px(5.))
+        .p(px(10.))
+        .rounded(theme::round(8.))
+        .bg(t.button)
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .children(lines)
 }
 /// What was chosen, and that there is more.
 fn picker(
@@ -2098,9 +2130,11 @@ impl Form {
 #[cfg(feature = "snapshots")]
 impl Browser {
     pub fn pretend_form(&mut self, what: &str, cx: &mut Cx) {
+        if what == "publish" {
+            return self.switch_publish(cx);
+        }
         self.change_form(cx, |form| match (&mut form.what, what) {
             (What::Publish(p), "public") => p.public = true,
-            (What::Publish(p), "publish") => p.publish ^= true,
             (What::Fork(p), "point") => p.point = true,
             (_, "squash") => form.method = Method::Squash,
             _ => panic!("no github-{what} here"),

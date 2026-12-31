@@ -559,6 +559,11 @@ task "a project without a remote is published" Documents --hub on --size 1240x76
 task "a fork is cloned, or used in this checkout" Documents --hub on --size 1240x760 wait:2500 run:Projects \
     wait:400 select:tide-api 'menu:Fork…' wait:1500 'expect:sheet "Fork"' show:github-point \
     "run:GitHub Go" wait:4000 'expect:now belongs to your fork someone/tide-api'
+task "a fork can stay on this mac, also without a login" Documents --hub signed-out --size 1240x760 wait:2500 \
+    run:Projects wait:400 select:tide-api 'menu:Fork…' wait:1500 'expect:sheet "Fork"' "run:GitHub Go" wait:300 \
+    'expect:sheet "Fork" busy false' show:github-publish wait:300 key:cmd-a type:my-tide "run:GitHub Go" wait:3000 \
+    'expect:panel ""' 'expect:* "Developer/my-tide"' 'offered:Publish to GitHub…' 'offered:!Fork…' \
+    run:Push wait:300 'expect:panel "Git Form"' "run:Git Apply" wait:900 'expect:panel "Error" Push'
 task "one's own repository goes to an organization" Documents --hub on --size 1240x760 wait:2500 \
     run:Projects wait:400 select:orbit 'menu:Fork…' wait:1500 'expect:sheet "Fork"' "run:GitHub Go" wait:4000 \
     'expect:over "Your fork orbit-club/orbit is in ~/Developer/orbit."'

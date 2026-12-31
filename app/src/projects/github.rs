@@ -13,7 +13,7 @@ mod views;
 use archive::Leash;
 use data::{Detail, Filter, Kind, List};
 pub(super) use gh::{find as find_gh, hide_secrets, signed};
-pub(super) use local::push_args;
+pub(super) use local::{is_unpublished, push_args};
 use gh::{Hub, Slug, Trouble};
 use locale::trf;
 
