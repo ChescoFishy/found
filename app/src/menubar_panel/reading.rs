@@ -31,18 +31,22 @@ impl Browser {
     /// Read these folders. The watch over all that is on show comes first, so
     /// that nothing is missed in between.
     pub(super) fn bar_read(&mut self, dirs: Vec<PathBuf>, cx: &mut Cx) {
-        let mut shown = self.bar.tree.shown();
-        let live: HashSet<PathBuf> = shown.iter().cloned().collect();
+        let mut shown = self.bar.tree.shown().to_vec();
+        let live: HashSet<&Path> = shown.iter().map(PathBuf::as_path).collect();
         // Cancel background listings for folders that are no longer on show.
-        self.bar.reading.retain(|dir, _| live.contains(dir));
-        self.bar.waiting.retain(|dir| live.contains(dir));
-        let dirs: Vec<_> = dirs.into_iter().filter(|d| live.contains(d)).collect();
+        self.bar.reading.retain(|dir, _| live.contains(dir.as_path()));
+        self.bar.waiting.retain(|dir| live.contains(dir.as_path()));
+        let dirs: Vec<_> = dirs
+            .into_iter()
+            .filter(|d| live.contains(d.as_path()))
+            .collect();
         let bar = &mut self.bar;
         for dir in &dirs {
             projects::visit_passive(dir, cx);
             // What was asked for the same folder before is given up.
             bar.reading.remove(dir);
         }
+        drop(live);
         shown.truncate(WATCHED);
         if bar.watched == shown {
             return self.bar_list(dirs, cx);
@@ -107,9 +111,8 @@ impl Browser {
         if dirs.is_empty() {
             return;
         }
-        let live: HashSet<PathBuf> = self.bar.tree.shown().into_iter().collect();
         for dir in dirs {
-            if !live.contains(&dir) {
+            if !self.bar.tree.shown().contains(&dir) {
                 continue;
             }
             let o = self.settings.get(&dir);
@@ -148,18 +151,21 @@ impl Browser {
     }
     /// All that is on show, after a change to any of it.
     pub(crate) fn bar_reload(&mut self, cx: &mut Cx) {
-        let shown = self.bar.tree.shown();
+        let shown = self.bar.tree.shown().to_vec();
         self.bar_read(shown, cx)
     }
     /// A folder was entered, left or closed: others are on show now.
     pub(super) fn bar_turned(&mut self, new: Option<PathBuf>, cx: &mut Cx) {
         self.bar.tree.forget();
-        let shown = self.bar.tree.shown();
         let known = &self.bar.tree.known;
-        let unread = shown
-            .into_iter()
-            .filter(|p| Some(p) == new.as_ref() || !known.contains_key(p));
-        let unread = unread.collect();
+        let unread = self
+            .bar
+            .tree
+            .shown()
+            .iter()
+            .filter(|p| Some(*p) == new.as_ref() || !known.contains_key(*p))
+            .cloned()
+            .collect();
         self.bar_read(unread, cx);
         self.bar_fit(cx);
         cx.notify()

@@ -21,7 +21,7 @@ impl Browser {
                 cx,
             );
         }
-        let height = self.bar_shelf_height();
+        let height = self.bar_row_height();
         let list = uniform_list(
             "menu-bar-shelf",
             n,
@@ -39,9 +39,6 @@ impl Browser {
         let scroll = self.bar.shelf_scroll.clone();
         self.scrolled("menu-bar-shelf-bar", list, &scroll, cx)
             .into_any_element()
-    }
-    fn bar_shelf_height(&self) -> f32 {
-        theme::row_height_at(self.settings.density, 1.).max(26.)
     }
     fn bar_shelf_row(
         &mut self,

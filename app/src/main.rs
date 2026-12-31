@@ -345,7 +345,7 @@ impl Browser {
         };
         if page.is_none() {
             platform::file_drag::install_drop_host(w);
-        } else {
+        } else if page != Some(menubar_panel::PAGE) {
             let this = cx.weak_entity();
             let id = w.window_handle().window_id();
             let sub = cx.intercept_keystrokes(move |e, w, cx| {

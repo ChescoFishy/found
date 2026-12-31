@@ -160,8 +160,8 @@ impl Browser {
             return form;
         }
         let n = bar.pins.len();
-        for (i, pin) in bar.pins.clone().into_iter().enumerate() {
-            form = form.item(self.pin_row(i, n, pin, cx))
+        for i in 0..n {
+            form = form.item(self.pin_row(i, n, &self.settings.menu_bar.pins[i], cx))
         }
         let words = match n {
             0 => tr("No folders yet"),
@@ -183,7 +183,7 @@ impl Browser {
                 .child(view::button(tr("Add Folder…"), "Add to Menu Bar", cx).h(px(21.))),
         )
     }
-    fn pin_row(&self, i: usize, n: usize, pin: Pin, cx: &mut Cx) -> Stateful<Div> {
+    fn pin_row(&self, i: usize, n: usize, pin: &Pin, cx: &mut Cx) -> Stateful<Div> {
         let t = theme::look();
         let missing = self.custom.is_missing(&pin.path);
         let title = self.pin_title(&pin.path);
@@ -207,8 +207,11 @@ impl Browser {
             let path = pin.path.clone();
             move |app: &mut Browser, cx: &mut Cx| {
                 let pins = &app.settings.menu_bar.pins;
+                let Some(pos) = pins.iter().position(|p| p.path == path) else {
+                    return;
+                };
                 // Down is in front of the one after the next.
-                let to = i as isize + if by > 0 { 2 } else { -1 };
+                let to = pos as isize + if by > 0 { 2 } else { -1 };
                 let before = usize::try_from(to).ok().and_then(|i| pins.get(i));
                 let before = before.map(|p| p.path.clone());
                 app.change_pins(cx, |bar| bar.place(&path, before.as_deref()))
@@ -227,7 +230,7 @@ impl Browser {
             .gap(px(8.))
             .child(view::symbol_in(
                 18.,
-                &self.pin_symbol(&pin.path),
+                self.pin_symbol(&pin.path),
                 14.,
                 t.soft,
             ))
@@ -305,21 +308,17 @@ impl Browser {
     /// What a folder is called there: a project as in the list of projects, and
     /// a place of the sidebar as someone named it.
     pub(super) fn pin_title(&self, path: &Path) -> String {
-        if let Some((title, _)) = self.project_at(path) {
+        if let Some((title, _)) = self.projects.index.named(path) {
             return title;
         }
         let place = self.settings.layout.name_of(path);
         place.unwrap_or_else(|| paths::shown(path))
     }
-    pub(super) fn pin_symbol(&self, path: &Path) -> String {
-        if self.project_at(path).is_some() {
-            return projects::BRANCH.into();
+    pub(super) fn pin_symbol(&self, path: &Path) -> &'static str {
+        if self.projects.index.checkout(path).is_some() {
+            return projects::BRANCH;
         }
-        customize::place_symbol(path).into()
-    }
-    /// The project that has this folder for its own, by name.
-    pub(super) fn project_at(&self, path: &Path) -> Option<(String, &projects::Tree)> {
-        self.projects.index.named(path)
+        customize::place_symbol(path)
     }
 }
 pub(super) fn count_label(n: usize) -> String {

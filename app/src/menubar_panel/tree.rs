@@ -66,12 +66,16 @@ impl Row {
             _ => self.entry().is_some_and(Entry::is_folder),
         }
     }
-    fn spot(&self) -> Option<Spot> {
-        let path = self.path()?.to_owned();
+    fn top_and_path(&self) -> Option<(&Path, &Path)> {
+        let path = self.path()?;
         match self {
-            Row::Item { top, .. } => Some(((**top).clone(), path)),
-            _ => Some((path.clone(), path)),
+            Row::Item { top, .. } => Some((top.as_path(), path)),
+            _ => Some((path, path)),
         }
+    }
+    fn spot(&self) -> Option<Spot> {
+        let (top, path) = self.top_and_path()?;
+        Some((top.to_owned(), path.to_owned()))
     }
 }
 /// A folder one was in before, and what the keyboard was on there.
@@ -87,9 +91,12 @@ pub struct Tree {
     /// The panel of an icon for one folder begins there, and Back ends there.
     pub home: Option<PathBuf>,
     trail: Vec<Step>,
-    open: HashSet<Spot>,
+    /// Open paths grouped by their top-level folder so `is_open` allocates nothing.
+    open: HashMap<PathBuf, HashSet<PathBuf>>,
     pub known: HashMap<PathBuf, Listing>,
     pub rows: Vec<Row>,
+    /// Folders whose contents are on show, in display order (`at` first).
+    shown: Vec<PathBuf>,
     pub cursor: Option<usize>,
     /// Where the keyboard was in a folder one came back to, until that is read.
     left: Option<Spot>,
@@ -109,20 +116,15 @@ impl Tree {
         tree
     }
     pub fn is_open(&self, row: &Row) -> bool {
-        row.spot().is_some_and(|spot| self.open.contains(&spot))
+        if self.open.is_empty() {
+            return false;
+        }
+        row.top_and_path()
+            .is_some_and(|(top, path)| self.open.get(top).is_some_and(|set| set.contains(path)))
     }
     /// The folders whose contents are on show, the one that was entered first.
-    pub fn shown(&self) -> Vec<PathBuf> {
-        let mut all: Vec<PathBuf> = self.at.iter().cloned().collect();
-        for row in &self.rows {
-            if let Some(path) = row.path()
-                && self.is_open(row)
-                && !all.iter().any(|p| p == path)
-            {
-                all.push(path.to_owned())
-            }
-        }
-        all
+    pub fn shown(&self) -> &[PathBuf] {
+        &self.shown
     }
     /// Put the rows together again. The keyboard stays on the same one.
     pub fn lay(&mut self) {
@@ -130,10 +132,11 @@ impl Tree {
         let spot = was.and_then(|i| self.rows.get(i)?.spot());
         let spot = spot.or_else(|| self.left.clone());
         let mut rows = vec![];
+        let mut shown = vec![];
         match &self.at {
             Some(at) => {
                 let top = Arc::new(at.clone());
-                self.inside(at, &top, 0, &mut rows)
+                self.inside(at, &top, 0, &mut rows, &mut shown)
             }
             None => {
                 for pin in &self.pins {
@@ -141,12 +144,13 @@ impl Tree {
                     let open = self.is_open(&row);
                     rows.push(row);
                     if open {
-                        self.inside(pin, &Arc::new(pin.clone()), 1, &mut rows)
+                        self.inside(pin, &Arc::new(pin.clone()), 1, &mut rows, &mut shown)
                     }
                 }
             }
         }
         self.rows = rows;
+        self.shown = shown;
         self.cursor = spot
             .and_then(|spot| self.find(&spot))
             // What took the place of one that is gone, or the last.
@@ -159,11 +163,22 @@ impl Tree {
         }
     }
     fn find(&self, spot: &Spot) -> Option<usize> {
-        // Cheaper than making a spot of every row.
-        let mut rows = self.rows.iter();
-        rows.position(|row| row.path() == Some(&spot.1) && row.spot().as_ref() == Some(spot))
+        let target = (spot.0.as_path(), spot.1.as_path());
+        self.rows
+            .iter()
+            .position(|row| row.top_and_path() == Some(target))
     }
-    fn inside(&self, dir: &Path, top: &Arc<PathBuf>, depth: usize, rows: &mut Vec<Row>) {
+    fn inside(
+        &self,
+        dir: &Path,
+        top: &Arc<PathBuf>,
+        depth: usize,
+        rows: &mut Vec<Row>,
+        shown: &mut Vec<PathBuf>,
+    ) {
+        if !shown.iter().any(|p| p == dir) {
+            shown.push(dir.to_owned());
+        }
         let note = |what| Row::Note {
             what,
             depth,
@@ -178,19 +193,21 @@ impl Tree {
         if known.rows.is_empty() {
             return rows.push(note(Note::Empty));
         }
+        let open_in_top = self.open.get(top.as_path());
+        rows.reserve(known.rows.len());
         for index in 0..known.rows.len() {
-            let row = Row::Item {
+            let entry = &known.rows[index];
+            let open = open_in_top
+                .is_some_and(|set| entry.is_folder() && set.contains(entry.path.as_path()));
+            rows.push(Row::Item {
                 list: known.rows.clone(),
                 index,
                 depth,
                 top: top.clone(),
-            };
-            // Nearly all rows are files, and nothing is open below a file.
-            let open = !self.open.is_empty() && row.is_folder() && self.is_open(&row);
-            rows.push(row);
+            });
             // A link can lead back to a folder around it.
             if open && depth < 40 {
-                self.inside(&known.rows[index].path, top, depth + 1, rows)
+                self.inside(&entry.path, top, depth + 1, rows, shown)
             }
         }
     }
@@ -200,12 +217,16 @@ impl Tree {
         let row = self.rows.get(i).filter(|r| r.is_folder())?;
         let spot = row.spot()?;
         let path = spot.1.clone();
-        let opened = if self.open.remove(&spot) {
-            self.open
-                .retain(|(top, p)| *top != spot.0 || !p.starts_with(&path));
+        let opened = if let Some(set) = self.open.get_mut(&spot.0)
+            && set.remove(&path)
+        {
+            set.retain(|p| !p.starts_with(&path));
+            if set.is_empty() {
+                self.open.remove(&spot.0);
+            }
             false
         } else {
-            self.open.insert(spot);
+            self.open.entry(spot.0).or_default().insert(spot.1);
             true
         };
         self.lay();
@@ -256,7 +277,7 @@ impl Tree {
         if self.pins != pins {
             self.pins = pins;
             self.open
-                .retain(|(top, _)| self.pins.contains(top) || self.at.as_ref() == Some(top));
+                .retain(|top, _| self.pins.contains(top) || self.at.as_ref() == Some(top));
             self.lay()
         }
     }
@@ -264,7 +285,12 @@ impl Tree {
     pub fn follow(&mut self, moves: &load::Moves) {
         let place = |p: &PathBuf| moves.place(p).unwrap_or_else(|| p.clone());
         let spot = |(a, b): &(PathBuf, PathBuf)| (place(a), place(b));
-        self.open = self.open.iter().map(spot).collect();
+        let mut open: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::with_capacity(self.open.len());
+        for (top, paths) in &self.open {
+            let entry = open.entry(place(top)).or_default();
+            entry.extend(paths.iter().map(place));
+        }
+        self.open = open;
         for at in [&mut self.at, &mut self.home].into_iter().flatten() {
             *at = place(at)
         }
@@ -279,8 +305,8 @@ impl Tree {
     }
     /// What was read of folders that are not on show is let go of.
     pub fn forget(&mut self) {
-        let shown: HashSet<_> = self.shown().into_iter().collect();
-        self.known.retain(|p, _| shown.contains(p))
+        let shown: HashSet<&Path> = self.shown.iter().map(PathBuf::as_path).collect();
+        self.known.retain(|p, _| shown.contains(p.as_path()))
     }
     pub fn take(&mut self, dir: PathBuf, listing: Listing) {
         self.known.insert(dir, listing);
@@ -371,8 +397,9 @@ mod tests {
         loop {
             let next = tree
                 .shown()
-                .into_iter()
-                .find(|p| !tree.known.contains_key(p));
+                .iter()
+                .find(|p| !tree.known.contains_key(*p))
+                .cloned();
             let Some(dir) = next else { return };
             let listing = reading::read(
                 &dir,
@@ -550,5 +577,40 @@ mod tests {
         assert_eq!(t.at, Some(p.at("d")));
         assert!(t.back());
         assert_eq!(on(&t), "d");
+    }
+    #[::core::prelude::v1::test]
+    fn large_folder_shown_and_lay_stay_fast() {
+        let dir = PathBuf::from("/bench/big");
+        let rows: Vec<Entry> = (0..20_000)
+            .map(|i| {
+                let name = format!("file_{i:05}.txt");
+                Entry::made(dir.join(&name), name, i % 10 == 0, Some(128))
+            })
+            .collect();
+        let mut t = Tree::new(vec![dir.clone()], Some(dir.clone()));
+        t.take(
+            dir.clone(),
+            Listing {
+                rows: Arc::new(rows),
+                error: None,
+                read: true,
+            },
+        );
+        assert_eq!(t.rows.len(), 20_000);
+        assert_eq!(t.shown(), std::slice::from_ref(&dir));
+        t.turn(0);
+        let first = dir.join("file_00000.txt");
+        assert_eq!(t.shown(), [dir.clone(), first.clone()]);
+        t.take(
+            first.clone(),
+            Listing {
+                rows: Arc::new(vec![]),
+                error: None,
+                read: true,
+            },
+        );
+        assert_eq!(t.shown(), [dir, first]);
+        t.lay();
+        assert_eq!(t.rows.len(), 20_001);
     }
 }

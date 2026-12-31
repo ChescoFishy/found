@@ -244,6 +244,15 @@ impl Index {
         };
         Some((title, &repo.trees[ti]))
     }
+    /// The checkout that is this very folder, and its custom project icon if it
+    /// is the main checkout.
+    pub fn checkout(&self, path: &Path) -> Option<(&Tree, Option<&Path>)> {
+        let &(ri, ti) = self.by_root.get(path)?;
+        let repo = &self.repos[ri];
+        let tree = &repo.trees[ti];
+        let main = repo.checkouts().next().is_some_and(|m| m.root == tree.root);
+        Some((tree, main.then(|| repo.icon.as_deref()).flatten()))
+    }
     fn listed(&self) -> impl Iterator<Item = &Arc<Repo>> {
         self.repos
             .iter()

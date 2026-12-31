@@ -15,12 +15,19 @@ pub fn keep(mut files: Vec<(PathBuf, bool)>, cx: &mut App) {
 }
 /// Files that were dropped on the icon in the menu bar.
 pub fn keep_dropped(paths: Vec<PathBuf>, cx: &mut App) {
-    let task = cx
-        .background_executor()
-        .spawn(async move { paths.into_iter().map(platform::stored).collect() });
+    let task = cx.background_executor().spawn(async move {
+        paths
+            .into_iter()
+            .map(|p| {
+                let p = platform::stored(p);
+                let is_dir = p.is_dir();
+                (p, is_dir)
+            })
+            .collect::<Vec<_>>()
+    });
     cx.spawn(async move |cx| {
-        let paths = task.await;
-        cx.update(|cx| keep_external(paths, cx))
+        let resolved = task.await;
+        cx.update(|cx| keep(resolved, cx))
     })
     .detach()
 }
@@ -333,8 +340,11 @@ impl Windows {
                 intro::closed(cx)
             }
         } else if !all.quitting {
+            let had = all.windows.len();
             all.windows.retain(|(known, _)| *known != id);
-            Self::save_all(cx)
+            if all.windows.len() != had {
+                Self::save_all(cx)
+            }
         }
         let all = cx.global::<Self>();
         if !all.quitting && all.windows.is_empty() && all.settings.is_none() && all.intro.is_none()

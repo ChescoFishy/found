@@ -18,7 +18,7 @@ const INDENT: f32 = 14.;
 
 type Act = Box<dyn Fn(&mut Browser, &mut Window, &mut Cx)>;
 impl Browser {
-    fn bar_row_height(&self) -> f32 {
+    pub(super) fn bar_row_height(&self) -> f32 {
         theme::row_height_at(self.settings.density, 1.).max(26.)
     }
     /// The panel only grows while it is open: what jumps under the pointer is
@@ -187,8 +187,11 @@ impl Browser {
             .filter(|_| self.bar.part == Part::Folders);
         if let Some(dir) = inside {
             let title = self.pin_title(&dir);
-            let known = self.project_at(&dir);
-            let branch = known.map(|(_, tree)| (tree.branch.clone(), tree.changes.len()));
+            let branch = self
+                .projects
+                .index
+                .checkout(&dir)
+                .map(|(tree, _)| (tree.branch.clone(), tree.changes.len()));
             let back = self.bar.tree.can_go_back();
             let icon = self.bar_picture(&dir, 18., cx);
             let open = dir.clone();
@@ -259,7 +262,10 @@ impl Browser {
                     .into_any_element();
             }
             let tab = row()
-                .id(title.clone())
+                .id(match part {
+                    Part::Folders => "menu-bar-tab-folders",
+                    Part::Shelf => "menu-bar-tab-shelf",
+                })
                 .role(Role::Tab)
                 .aria_label(title.clone())
                 .aria_selected(on)
@@ -364,12 +370,12 @@ impl Browser {
     }
     /// The icon of a folder, or of the project that it is.
     fn bar_picture(&mut self, dir: &Path, side: f32, cx: &mut Cx) -> Div {
-        let row = self
+        let icon = self
             .projects
             .index
-            .project_row(dir)
-            .filter(|_| self.project_at(dir).is_some());
-        if let Some(icon) = row.and_then(|row| row.icon)
+            .checkout(dir)
+            .and_then(|(_, icon)| icon.map(Path::to_owned));
+        if let Some(icon) = icon
             && let Some(icon) = self.image_at(&icon, side, cx)
         {
             return icon;
@@ -402,26 +408,26 @@ impl Browser {
         let open = folder && self.bar.tree.is_open(&line);
         let pin = matches!(line, Row::Pin(_));
         let missing = pin && self.custom.is_missing(&path);
-        let (title, icon) = match line.entry() {
-            Some(e) => {
-                let e = e.clone();
-                let icon = self.picture(&e, 16., cx);
+        let (title, icon) = match &line {
+            Row::Item { list, index, .. } => {
+                let e = &list[*index];
+                let icon = self.picture(e, 16., cx);
                 let title = if self.settings.hide_extensions && !e.is_dir {
-                    found_core::name::split_extension(&entry_name(&e))
+                    found_core::name::split_extension(&entry_name(e))
                         .0
                         .to_owned()
                 } else {
-                    entry_name(&e).into_owned()
+                    entry_name(e).into_owned()
                 };
                 (title, icon)
             }
-            None => (self.pin_title(&path), self.bar_picture(&path, 16., cx)),
+            _ => (self.pin_title(&path), self.bar_picture(&path, 16., cx)),
         };
         // A project says how it is; a file in one, what happened to it.
         let detail = if missing {
             let words = div().flex_shrink_0().text_color(soft).text_size(px(11.));
             Some(words.child(tr("Not available now")).into_any_element())
-        } else if let Some((_, tree)) = self.project_at(&path) {
+        } else if folder && let Some((tree, _)) = self.projects.index.checkout(&path) {
             let part = branch_part(tree.branch.clone(), tree.changes.len(), soft);
             Some(part.flex_shrink_0().max_w(px(150.)).into_any_element())
         } else {
@@ -441,7 +447,7 @@ impl Browser {
         };
         let faint = missing || line.entry().is_some_and(|e| e.is_hidden);
         let is_dir = pin || line.entry().is_some_and(|e| e.is_dir);
-        let (menu, hint) = (path.clone(), path.clone());
+        let menu = path.clone();
         let chevron = if folder && !missing {
             symbol_in(
                 14.,
@@ -502,7 +508,7 @@ impl Browser {
                     .child(title),
             )
             .children(detail)
-            .when(pin, |d| d.tooltip(tip(paths::short(&hint))))
+            .when(pin, |d| d.tooltip(tip(paths::short(&path))))
             .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
                 app.bar.tree.cursor = Some(i);
                 app.bar_open(i, e.modifiers().platform, cx)
@@ -745,7 +751,7 @@ impl Browser {
                 app.project_terminal(to);
                 close(cx)
             });
-            if self.project_at(&path).is_some() {
+            if self.projects.index.checkout(&path).is_some() {
                 let to = path.clone();
                 m.add(tr("Open in Editor"), move |app, _, cx| {
                     app.project_editor(vec![to]);
