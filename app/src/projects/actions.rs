@@ -524,6 +524,10 @@ impl Browser {
             None
         };
         let ticket = self.pane().ticket;
+        let pushed = (cmd == "Push")
+            .then(|| self.projects.github.pushes.take())
+            .flatten()
+            .filter(|p| p.root == base);
         self.dismiss(w, cx);
         cx.global_mut::<Library>().busy = true;
         self.announce(format!("{}…", tr(cmd)), "arrow.triangle.2.circlepath", cx);
@@ -690,8 +694,8 @@ impl Browser {
                             app.panel = from
                         }
                         app.announce(format!("{} ✓", tr(cmd)), "checkmark", cx);
-                        if cmd == "Push" {
-                            app.pushed(&base, cx)
+                        if let Some(pushed) = pushed {
+                            app.pushed(pushed, cx)
                         }
                     }
                 }

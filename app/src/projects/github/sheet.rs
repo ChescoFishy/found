@@ -24,6 +24,13 @@ pub struct Draft {
     base: String,
     draft: bool,
 }
+/// The local checkout captured when opening the Check Out sheet.
+#[derive(Clone, Debug)]
+pub struct CheckOutTarget {
+    pub root: PathBuf,
+    pub id: PathBuf,
+    pub branch: String,
+}
 pub enum What {
     Issue(Slug),
     Pull(Box<Draft>),
@@ -31,7 +38,7 @@ pub enum What {
     /// Or open it again.
     Close(One, Arc<Detail>),
     Merge(One, Arc<Detail>),
-    CheckOut(One, Arc<Detail>),
+    CheckOut(One, Arc<Detail>, CheckOutTarget),
     Publish(publish::Plan),
     Fork(fork::Plan),
 }
@@ -144,10 +151,60 @@ impl Form {
             _ => {}
         }
     }
+    /// When the user switches back from Terminal, they may have switched `gh`
+    /// accounts with `gh auth switch`; reload the account list before creating
+    /// anything on GitHub, returning the previously selected login so it can be
+    /// preserved if still present.
+    pub(super) fn refresh_account(&mut self) -> Option<String> {
+        if self.busy || self.over.is_some() {
+            return None;
+        }
+        match &mut self.what {
+            What::Publish(p) if p.publish && p.made().slug.is_none() => {
+                let prev = p.owner().map(|o| o.login.clone());
+                p.me = None;
+                prev
+            }
+            What::Fork(p)
+                if p.made
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .slug
+                    .is_none() =>
+            {
+                let prev = p.owner().map(|o| o.login.clone());
+                p.facts = None;
+                prev
+            }
+            _ => None,
+        }
+    }
     fn text(&self, n: usize, cx: &App) -> String {
         self.fields
             .get(n)
             .map_or_default(|f| f.read(cx).content.trim().to_owned())
+    }
+    fn raw_text(&self, n: usize, cx: &App) -> String {
+        self.fields
+            .get(n)
+            .map_or_default(|f| f.read(cx).content.to_string())
+    }
+    /// The GitHub page to check when a mutation ended without confirmation.
+    fn web(&self) -> Option<String> {
+        match &self.what {
+            What::Issue(slug) => Some(format!("{}/issues", slug.web())),
+            What::Pull(d) => Some(format!("{}/pulls", d.own.web())),
+            What::Comment(one, _) | What::Close(one, _) | What::Merge(one, _) => {
+                Some(page(&one.0, one.1, one.2))
+            }
+            What::Publish(p) => p
+                .made()
+                .slug
+                .map(|s| s.web())
+                .or_else(|| p.owner().map(|o| format!("https://github.com/{}", o.login))),
+            What::Fork(p) => Some(p.of.web()),
+            What::CheckOut(..) => None,
+        }
     }
     /// Whether there is something to wait for before it can be sent.
     fn wants(&self) -> bool {
@@ -170,6 +227,48 @@ type Work = Box<dyn FnOnce(&Stop, &Progress) -> Answers + Send>;
 impl Browser {
     pub(super) fn ask_issue(&mut self, slug: Slug, w: &mut Window, cx: &mut Cx) {
         self.open_github(What::Issue(slug), w, cx)
+    }
+    pub(super) fn ask_check_out(
+        &mut self,
+        i: usize,
+        one: One,
+        detail: Arc<Detail>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some((repo, tree)) = self.mapped(i) else {
+            return;
+        };
+        let target = CheckOutTarget {
+            root: tree.root.clone(),
+            id: repo.id.clone(),
+            branch: tree.branch.clone(),
+        };
+        self.open_github(What::CheckOut(one, detail, target), w, cx)
+    }
+    pub(super) fn retry_github(&mut self, cx: &mut Cx) {
+        self.projects.github.again();
+        if self
+            .projects
+            .github
+            .form
+            .as_ref()
+            .is_some_and(|f| !f.busy && f.wants())
+        {
+            self.look_up(cx);
+        }
+        cx.notify()
+    }
+    pub fn github_activated(&mut self, cx: &mut Cx) {
+        self.projects.github.again();
+        if self.panel == PANEL
+            && let Some(form) = &mut self.projects.github.form
+        {
+            let keep = form.refresh_account();
+            if !form.busy && form.wants() {
+                self.look_up_keeping(keep, cx);
+            }
+        }
     }
     pub(super) fn ask_pull(&mut self, w: &mut Window, cx: &mut Cx) {
         let i = self.active;
@@ -308,6 +407,9 @@ impl Browser {
     }
     /// What a sheet has to know before it can say what it will do.
     fn look_up(&mut self, cx: &mut Cx) {
+        self.look_up_keeping(None, cx)
+    }
+    fn look_up_keeping(&mut self, keep_owner: Option<String>, cx: &mut Cx) {
         let all = &mut self.projects.github;
         let ticket = all.next_ticket();
         let Some(form) = &mut all.form else { return };
@@ -380,8 +482,10 @@ impl Browser {
             What::Publish(p) => {
                 let root = p.new.is_none().then(|| p.root.clone());
                 let (known, wanted) = (p.stock.is_some(), p.publish && p.me.is_none());
+                let prev_login = keep_owner.or_else(|| p.owner().map(|o| o.login.clone()));
                 if let Some(root) = root.filter(|_| !known) {
-                    let work = async move { Ok(local::stock(&root)) };
+                    let stop = stop.clone();
+                    let work = async move { Ok(local::stock(&root, &stop)) };
                     self.told(ticket, work, cx, |app, answer, _| {
                         if let Some(Form {
                             what: What::Publish(p),
@@ -394,12 +498,23 @@ impl Browser {
                 }
                 if wanted {
                     let work = async move { data::me(&Hub::here()?, &stop) };
-                    self.told(ticket, work, cx, |app, answer, _| {
+                    self.told(ticket, work, cx, move |app, answer, _| {
                         if let Some(Form {
                             what: What::Publish(p),
                             ..
                         }) = &mut app.projects.github.form
                         {
+                            if let Ok(facts) = &answer {
+                                p.owner = prev_login
+                                    .as_deref()
+                                    .and_then(|login| {
+                                        facts
+                                            .owners
+                                            .iter()
+                                            .position(|o| o.login.eq_ignore_ascii_case(login))
+                                    })
+                                    .unwrap_or(0);
+                            }
                             p.me = Some(answer.map(Arc::new))
                         }
                     })
@@ -407,12 +522,13 @@ impl Browser {
             }
             What::Fork(p) if p.facts.is_none() => {
                 let (root, of) = (p.root.clone(), p.of.clone());
+                let prev_login = keep_owner.or_else(|| p.owner().map(|o| o.login.clone()));
                 let work = async move {
                     let remotes = local::remotes(&root);
                     let facts = Hub::here().and_then(|hub| data::facts(&hub, &of, &stop));
                     Ok((facts, remotes))
                 };
-                self.told(ticket, work, cx, |app, answer, _| {
+                self.told(ticket, work, cx, move |app, answer, _| {
                     if let Some(Form {
                         what: What::Fork(p),
                         ..
@@ -424,7 +540,16 @@ impl Browser {
                         if let Ok(Facts { slug: Some(slug), .. }) = &facts {
                             p.of = slug.clone()
                         }
-                        p.facts = Some(facts.map(Arc::new))
+                        p.facts = Some(facts.map(Arc::new));
+                        let owners = p.owners();
+                        p.owner = prev_login
+                            .as_deref()
+                            .and_then(|login| {
+                                owners
+                                    .iter()
+                                    .position(|o| o.login.eq_ignore_ascii_case(login))
+                            })
+                            .unwrap_or(0);
                     }
                 })
             }
@@ -460,11 +585,14 @@ impl Browser {
             return;
         };
         if let Some(key) = form.what.key() {
-            let texts: Vec<_> = (0..form.fields.len()).map(|n| form.text(n, cx)).collect();
+            let texts: Vec<_> = (0..form.fields.len())
+                .map(|n| form.raw_text(n, cx))
+                .collect();
+            let trimmed: Vec<_> = texts.iter().map(|s| s.trim()).collect();
             // What the last commit says is no draft: the next one says more.
             let own = matches!(&form.what, What::Pull(d) if matches!(&d.facts, Some(Ok((branch, _)))
-                if texts[..] == [branch.subject.trim(), branch.text.trim()]));
-            if own || texts.iter().all(String::is_empty) {
+                if trimmed[..] == [branch.subject.trim(), branch.text.trim()]));
+            if own || trimmed.iter().all(|s| s.is_empty()) {
                 all.drafts.remove(&key);
             } else {
                 all.drafts.insert(key, texts);
@@ -496,10 +624,13 @@ impl Browser {
         all.get(next).cloned()
     }
     /// The branch is there now, so the pull request it was for goes on.
-    pub(in crate::projects) fn pushed(&mut self, root: &Path, cx: &mut Cx) {
-        let waits = self.projects.github.pushes.take();
-        if waits.as_deref() == Some(root) && self.panel.is_empty() {
-            self.soon(cx, |app, w, cx| app.ask_pull(w, cx))
+    pub(in crate::projects) fn pushed(&mut self, pushed: Pushed, cx: &mut Cx) {
+        if self.panel.is_empty() {
+            self.soon(cx, move |app, w, cx| {
+                if app.panel.is_empty() {
+                    app.ask_pull_of(pushed.root, pushed.own, pushed.original, w, cx)
+                }
+            })
         }
     }
     pub(super) fn stop_github(&mut self, cx: &mut Cx) {
@@ -579,19 +710,16 @@ impl Browser {
                     Ok(Outcome::Changed(Condition::Merged))
                 })
             }
-            What::CheckOut(one, detail) => {
+            What::CheckOut(one, detail, target) => {
                 let Some(pull) = detail.pull.clone() else {
                     return;
                 };
-                let i = self.active;
-                let Some(root) = self.mapped(i).map(|(_, tree)| tree.root.clone()) else {
-                    return;
-                };
-                let one = one.clone();
-                on_disk = Some(vec![root.clone()]);
+                let (one, target) = (one.clone(), target.clone());
+                on_disk = Some(vec![target.root.clone()]);
                 Box::new(move |stop, step| {
+                    git::validate(&target.root, &target.id).map_err(|e| gh::judge_git(&e))?;
                     step.begin(tr("Get the branch from GitHub"));
-                    let into = local::check_out(&root, &one.0, one.2, &pull, stop)?;
+                    let into = local::check_out(&target.root, &one.0, one.2, &pull, stop)?;
                     Ok(Outcome::CheckedOut(into))
                 })
             }
@@ -695,18 +823,19 @@ impl Browser {
                 });
             }
             this.update(cx, |app, cx| {
-                app.github_did(answer, cx);
+                app.github_did(ticket, answer, cx);
                 cx.notify()
             })
             .ok();
         })
         .detach()
     }
-    fn github_did(&mut self, answer: Answers, cx: &mut Cx) {
+    fn github_did(&mut self, ticket: u64, answer: Answers, cx: &mut Cx) {
         let open = self.panel == PANEL;
-        let i = self.active;
         let all = &mut self.projects.github;
-        let Some(form) = &mut all.form else { return };
+        let Some(form) = all.form.as_mut().filter(|f| f.ticket == ticket) else {
+            return;
+        };
         form.busy = false;
         form.leash = None;
         let outcome = match answer {
@@ -729,10 +858,12 @@ impl Browser {
                             .global::<Library>()
                             .requests
                             .send(Request::Visit(folder.clone()));
-                        p.root = folder;
-                        p.new = None;
-                        p.stock = None;
-                        self.look_up(cx)
+                        if p.publish {
+                            p.root = folder;
+                            p.new = None;
+                            p.stock = None;
+                            self.look_up(cx)
+                        }
                     }
                 }
                 // It may be another one by now.
@@ -768,7 +899,7 @@ impl Browser {
             What::Comment(one, _)
             | What::Close(one, _)
             | What::Merge(one, _)
-            | What::CheckOut(one, _) => Some(one.clone()),
+            | What::CheckOut(one, _, _) => Some(one.clone()),
             _ => None,
         };
         if let Some(one) = &one {
@@ -778,13 +909,45 @@ impl Browser {
         match outcome {
             Outcome::Written(kind, slug, number) => {
                 all.touched(&slug);
-                let here = &mut all.here[i];
-                match kind {
-                    Kind::Pull => here.pulls = Filter::Open,
-                    Kind::Issue => here.issues = Filter::Open,
+                // Open the created item in the pane actually showing that repository
+                // (or a fork whose parent is that repository), never in an unrelated pane.
+                let mut target = None;
+                for pane in [self.active, 1 - self.active] {
+                    if pane < self.panes.len()
+                        && let Some((_, own)) = self.github_tab(pane)
+                    {
+                        if own.is(&slug) {
+                            target = Some((pane, false));
+                            break;
+                        }
+                        let is_parent = self
+                            .projects
+                            .github
+                            .lists
+                            .iter()
+                            .filter(|(key, _)| key.0.is(&own))
+                            .any(|(_, slot)| {
+                                slot.value
+                                    .as_ref()
+                                    .and_then(|v| v.parent.as_ref())
+                                    .is_some_and(|p| p.is(&slug))
+                            });
+                        if is_parent {
+                            target = Some((pane, true));
+                            break;
+                        }
+                    }
                 }
-                let one = (slug, kind, number);
-                self.open_one(i, (number > 0).then_some(one), cx);
+                if let Some((pane, is_original)) = target {
+                    let here = &mut self.projects.github.here[pane];
+                    here.original = is_original;
+                    match kind {
+                        Kind::Pull => here.pulls = Filter::Open,
+                        Kind::Issue => here.issues = Filter::Open,
+                    }
+                    let one = (slug, kind, number);
+                    self.open_one(pane, (number > 0).then_some(one), cx);
+                }
                 let said = match kind {
                     Kind::Pull => "Pull request #%d created",
                     Kind::Issue => "Issue #%d created",
@@ -914,12 +1077,13 @@ impl Browser {
                 .child(self.github_fields(form, w, cx)),
             What::Close(one, detail) => self.close_body(form, one, detail, cx),
             What::Merge(one, detail) => self.merge_body(form, one, detail, cx),
-            What::CheckOut(one, detail) => self.check_out_body(one, detail),
+            What::CheckOut(one, detail, target) => self.check_out_body(one, detail, target),
             What::Publish(p) => self.publish_body(form, p, w, cx),
             What::Fork(p) => self.fork_body(form, p, w, cx),
         };
         let trouble = form.trouble.as_ref().filter(|_| !form.busy).map(|e| {
             let detail = e.detail();
+            let check = (*e == Trouble::Unsure).then(|| form.web()).flatten();
             row()
                 .items_start()
                 .gap(px(8.))
@@ -932,11 +1096,23 @@ impl Browser {
                     col()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(2.))
+                        .gap(px(4.))
                         .child(div().font_weight(FontWeight::MEDIUM).child(e.title()))
                         .when(!detail.is_empty(), |d| {
                             d.child(div().text_color(t.soft).child(detail))
-                        }),
+                        })
+                        .children(check.map(|web| {
+                            let open = move |_: &mut Browser, _: &mut Window, cx: &mut Cx| {
+                                browse(&web, cx)
+                            };
+                            row().pt(px(2.)).child(press(
+                                "github-unsure-web",
+                                tr("Open in Browser"),
+                                Press::Plain,
+                                open,
+                                cx,
+                            ))
+                        })),
                 )
         });
         let body = col()
@@ -1079,13 +1255,17 @@ impl Browser {
         into = into.child(picker("github-base", tr("Base branch"), d.base.clone(), menu, cx));
         all = all.child(into);
         let push = |cx: &mut Cx| {
-            let root = d.root.clone();
+            let (root, own, original) = (d.root.clone(), d.own.clone(), d.original);
             let go = move |app: &mut Browser, w: &mut Window, cx: &mut Cx| {
                 app.keep_draft(cx);
                 app.projects.github.form = None;
                 app.target_tree(&root);
                 app.tree_action("Push", w, cx);
-                app.projects.github.pushes = Some(root.clone())
+                app.projects.github.pushes = Some(Pushed {
+                    root: root.clone(),
+                    own: own.clone(),
+                    original,
+                })
             };
             press("github-push", tr("Push…"), Press::Plain, go, cx)
         };
@@ -1102,7 +1282,7 @@ impl Browser {
                 .children(open.map(|one| {
                     let show = move |app: &mut Browser, w: &mut Window, cx: &mut Cx| {
                         app.dismiss(w, cx);
-                        app.projects.github.here[i].original = one.0 != *app.own_slug(i, &one.0);
+                        app.projects.github.here[i].original = !one.0.is(&app.own_slug(i, &one.0));
                         app.open_one(i, Some(one.clone()), cx)
                     };
                     row().child(press("github-show", tr("Show It"), Press::Plain, show, cx))
@@ -1241,14 +1421,16 @@ impl Browser {
             &[&pull.base, &one.0],
         )))
     }
-    fn check_out_body(&self, one: &One, detail: &Arc<Detail>) -> Div {
+    fn check_out_body(&self, one: &One, detail: &Arc<Detail>, target: &CheckOutTarget) -> Div {
         let all = col().gap(px(10.)).child(about(one, detail));
-        let (Some(pull), Some((_, tree))) = (&detail.pull, self.mapped(self.active)) else {
+        let Some(pull) = &detail.pull else {
             return all;
         };
+        let tree = self.projects.index.at(&target.root).map(|(_, t)| t);
+        let branch = tree.map_or(target.branch.as_str(), |t| t.branch.as_str());
         let all = all.child(note(trf(
             "Found gets “%1$@” from GitHub and switches %2$@ from “%3$@” to it.",
-            &[&pull.head, &paths::short(&tree.root), &tree.branch],
+            &[&pull.head, &paths::short(&target.root), &branch],
         )));
         let all = if pull.crosses {
             all.child(note(trf(
@@ -1258,11 +1440,12 @@ impl Browser {
         } else {
             all
         };
-        if tree.changes.is_empty() {
+        let changes_len = tree.map_or(0, |t| t.changes.len());
+        if changes_len == 0 {
             return all;
         }
         let changes = ui::counted(
-            tree.changes.len(),
+            changes_len,
             "1 uncommitted change",
             "%d uncommitted changes",
         );
@@ -1410,12 +1593,16 @@ impl Browser {
                 "Also publish it to GitHub",
                 p.publish,
                 |app, cx| {
+                    let mut wants = false;
                     app.change_form(cx, |form| {
                         if let What::Publish(p) = &mut form.what {
-                            p.publish ^= true
+                            p.publish ^= true;
+                            wants = p.publish && p.me.is_none();
                         }
                     });
-                    app.look_up(cx)
+                    if wants {
+                        app.look_up(cx)
+                    }
                 },
                 cx,
             ));
@@ -1694,7 +1881,7 @@ pub fn blocks(
         there
             .open
             .iter()
-            .find(|(slug, _)| slug == to)
+            .find(|(slug, _)| slug.is(to))
             .map(|(slug, number)| Obstacle::Open(slug.clone(), *number))
     }
 }

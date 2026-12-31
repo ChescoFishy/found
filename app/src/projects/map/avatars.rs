@@ -209,9 +209,24 @@ fn lookup_via_gh(owner: &str, repo: &str, hash: &str) -> Option<String> {
         return None;
     }
     let endpoint = format!("repos/{owner}/{repo}/commits/{hash}");
-    let out = Command::new(github::find_gh()?)
+    let mut cmd = Command::new(github::find_gh()?);
+    cmd.current_dir("/")
         .env("GH_PROMPT_DISABLED", "1")
-        .args(["api", &endpoint, "--jq", ".author.avatar_url // empty"])
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1");
+    for key in ["GH_DEBUG", "DEBUG", "GH_HOST", "GH_REPO", "CLICOLOR_FORCE"] {
+        cmd.env_remove(key);
+    }
+    let out = cmd
+        .args([
+            "api",
+            "--hostname",
+            "github.com",
+            &endpoint,
+            "--jq",
+            ".author.avatar_url // empty",
+        ])
         .stdin(Stdio::null())
         .output()
         .ok()?;

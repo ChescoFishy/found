@@ -485,6 +485,9 @@ impl Render for Browser {
                 self.clear_inspector(i, cx)
             }
         }
+        if self.panes.len() < 2 {
+            self.leave_github(1);
+        }
         if self.pane().find.projects {
             if !self.titled.as_os_str().is_empty() {
                 self.titled.clear();

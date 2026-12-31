@@ -37,7 +37,7 @@ impl Remote {
     /// Without the password someone may have left in it.
     pub fn shown(&self) -> String {
         let url = self.urls.first().map_or("", String::as_str);
-        gh::hide_secrets(url)
+        data::clean(&gh::hide_secrets(url), 400)
     }
 }
 pub fn remotes(root: &Path) -> Vec<Remote> {
@@ -111,6 +111,12 @@ pub fn branch(root: &Path) -> Result<Branch, Trouble> {
         text: part().trim().to_owned(),
     })
 }
+/// The checked-out branch, if it has at least one commit.
+pub fn head_branch(root: &Path) -> Option<String> {
+    let branch = ask(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
+    ask(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()?;
+    Some(branch)
+}
 /// How many commits of `head` GitHub does not have, if both are known here.
 pub fn missing_there(root: &Path, there: &str, head: &str) -> Option<usize> {
     if there == head {
@@ -164,8 +170,8 @@ pub fn check_out(
     pull: &data::Pull,
     stop: &Stop,
 ) -> Result<String, Trouble> {
-    let own = !pull.crosses;
-    let into = if own && is_branch(root, &pull.head) {
+    let own = !pull.crosses && pull.head != "HEAD" && is_branch(root, &pull.head);
+    let into = if own {
         pull.head.clone()
     } else {
         format!("pr/{number}")
@@ -182,15 +188,27 @@ pub fn check_out(
         Some(r) if own => format!("+refs/heads/{into}:refs/remotes/{}/{into}", r.name),
         _ => there.clone(),
     };
+    let calm_args = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=false",
+    ];
     let mut fetch = gh::signed(command(root), true);
-    fetch.args(["fetch", "--no-tags", "--", &from, &what]);
+    fetch
+        .args(calm_args)
+        .args(["fetch", "--no-tags", "--", &from, &what]);
     if let Err(e) = gh::transfer(&mut fetch, stop) {
         // The branch can be gone while GitHub still has the pull request.
         if !own || matches!(e, Trouble::Stopped | Trouble::Offline) {
             return Err(e);
         }
         let mut fetch = gh::signed(command(root), true);
-        fetch.args(["fetch", "--no-tags", "--", &from, &there]);
+        fetch
+            .args(calm_args)
+            .args(["fetch", "--no-tags", "--", &from, &there]);
         gh::transfer(&mut fetch, stop)?;
     }
     let commit = ask(root, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"]).map_err(said)?;
@@ -198,9 +216,15 @@ pub fn check_out(
         return Err(Trouble::Said(tr("Unknown Git operation")));
     }
     let here = format!("refs/heads/{into}");
-    let run = |args: &[&str]| output(command(root).args(args)).map_err(said);
+    // Never run repo-local hooks or untrusted repo-local filters when checking out a PR.
+    let careful = git::Careful::load(root, false).map_err(said)?;
+    let run = |args: &[&str]| {
+        let mut cmd = careful.command(root);
+        cmd.env("LC_ALL", "C").args(calm_args).args(args);
+        output(&mut cmd).map_err(said)
+    };
     if ask(root, &["show-ref", "--verify", "--quiet", &here]).is_err() {
-        run(&["switch", "--no-track", "--create", &into, &commit])?;
+        run(&["switch", "--no-track", "--create", &into, "--", &commit])?;
         if own && let Some(r) = &remote {
             // From now on Pull and Push know where it belongs.
             let follow = format!("--set-upstream-to={}/{into}", r.name);
@@ -209,13 +233,18 @@ pub fn check_out(
         return Ok(into);
     }
     if ask(root, &["symbolic-ref", "--quiet", "HEAD"]).ok() != Some(here) {
-        run(&["switch", "--no-guess", &into])?;
+        run(&["switch", "--no-guess", "--", &into])?;
     }
-    run(&["merge", "--ff-only", "--no-edit", &commit]).map_err(|_| {
-        Trouble::Said(trf(
-            "“%@” is checked out, but it has commits of its own and was not updated. Nothing was lost.",
-            &[&into],
-        ))
+    run(&["merge", "--ff-only", "--no-edit", &commit]).map_err(|e| {
+        if let Trouble::Said(ref msg) = e
+            && msg.to_lowercase().contains("not possible to fast-forward")
+        {
+            return Trouble::Said(trf(
+                "“%@” is checked out, but it has commits of its own and was not updated. Nothing was lost.",
+                &[&into],
+            ));
+        }
+        e
     })?;
     Ok(into)
 }
@@ -237,7 +266,8 @@ pub struct Stock {
     pub remotes: Vec<String>,
 }
 const HUGE: u64 = 100 * 1024 * 1024;
-pub fn stock(root: &Path) -> Stock {
+const MOST_SECRETS: usize = 16;
+pub fn stock(root: &Path, stop: &Stop) -> Stock {
     let count = |args: &[&str]| ask(root, args).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
     let mut all = Stock {
         branch: ask(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok(),
@@ -245,6 +275,9 @@ pub fn stock(root: &Path) -> Stock {
         remotes: remotes(root).into_iter().map(|r| r.name).collect(),
         ..Default::default()
     };
+    if stop.is_asked() {
+        return all;
+    }
     all.branches = ask(root, &["for-each-ref", "--format=x", "refs/heads"])
         .map_or(0, |refs| refs.lines().count());
     if let Ok(mut status) = git::careful(root)
@@ -252,6 +285,10 @@ pub fn stock(root: &Path) -> Stock {
     {
         all.changes = raw.split(|b| *b == 0).filter(|e| !e.is_empty()).count()
     }
+    if stop.is_asked() {
+        return all;
+    }
+    let mut seen_secrets = HashSet::new();
     let files = output(passive(root).args(["ls-tree", "-r", "-l", "-z", "HEAD"])).unwrap_or_default();
     for entry in files.split(|b| *b == 0) {
         let entry = String::from_utf8_lossy(entry);
@@ -264,8 +301,42 @@ pub fn stock(root: &Path) -> Stock {
         if size > HUGE && all.huge.as_ref().is_none_or(|(_, most)| size > *most) {
             all.huge = Some((data::clean(path, 200), size))
         }
-        if looks_secret(path) {
-            all.secrets.push(data::clean(path, 200))
+        if looks_secret(path) && all.secrets.len() < MOST_SECRETS {
+            let clean = data::clean(path, 200);
+            if seen_secrets.insert(clean.clone()) {
+                all.secrets.push(clean)
+            }
+        }
+    }
+    // The whole branch history is uploaded, so also check files committed earlier and later removed.
+    if all.commits > 1 && all.secrets.len() < MOST_SECRETS && !stop.is_asked() {
+        let mut cmd = passive(root);
+        cmd.args([
+            "log",
+            "--format=",
+            "--name-only",
+            "-z",
+            "--diff-filter=A",
+            "--no-renames",
+            "--max-count=2000",
+            "HEAD",
+        ]);
+        if let Ok(done) = gh::drive(&mut cmd, None, 4 * 1024 * 1024, Duration::from_secs(5), stop) {
+            for entry in done.out.split(|b| *b == 0) {
+                if entry.is_empty() {
+                    continue;
+                }
+                let path = String::from_utf8_lossy(entry);
+                if looks_secret(&path) {
+                    let clean = data::clean(&path, 200);
+                    if seen_secrets.insert(clean.clone()) {
+                        all.secrets.push(clean);
+                        if all.secrets.len() >= MOST_SECRETS {
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
     all

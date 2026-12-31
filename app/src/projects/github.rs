@@ -12,7 +12,7 @@ mod text;
 mod views;
 use archive::Leash;
 use data::{Detail, Filter, Kind, List};
-pub(super) use gh::{find as find_gh, signed};
+pub(super) use gh::{find as find_gh, hide_secrets, signed};
 pub(super) use local::push_args;
 use gh::{Hub, Slug, Trouble};
 use locale::trf;
@@ -127,6 +127,13 @@ impl Here {
         }
     }
 }
+/// A branch pushed from the New Pull Request sheet, so the sheet reopens for
+/// that exact repository once the push finishes.
+pub(super) struct Pushed {
+    pub root: PathBuf,
+    pub own: Slug,
+    pub original: bool,
+}
 #[derive(Default)]
 pub struct State {
     lists: HashMap<Of, Slot<List>>,
@@ -137,7 +144,7 @@ pub struct State {
     /// What was typed in a sheet that was left, by what it was about.
     drafts: HashMap<String, Vec<String>>,
     /// The project whose branch is pushed so that a pull request can follow.
-    pub(super) pushes: Option<PathBuf>,
+    pub(super) pushes: Option<Pushed>,
 }
 impl State {
     fn next_ticket(&mut self) -> u64 {
@@ -158,6 +165,9 @@ impl State {
                 slot.asked = None
             }
         }
+    }
+    pub fn clear_pushes(&mut self) {
+        self.pushes = None
     }
     /// Someone may have signed in, or got back to a network.
     pub fn again(&mut self) {
@@ -183,7 +193,10 @@ impl State {
             }
         }
         for (key, slot) in &mut self.ones {
-            if !here.iter().any(|h| h.open.as_ref() == Some(key)) {
+            if !here
+                .iter()
+                .any(|h| h.list.is_some() && h.open.as_ref() == Some(key))
+            {
                 slot.leave()
             }
         }
@@ -241,8 +254,8 @@ impl Browser {
     pub fn shows_github(&self, i: usize) -> bool {
         self.github_tab(i).is_some()
     }
-    /// Another tab came to the front, or another project.
-    pub(super) fn leave_github(&mut self, i: usize) {
+    /// Another tab came to the front, or another project, or Get Info closed.
+    pub fn leave_github(&mut self, i: usize) {
         let all = &mut self.projects.github;
         let here = &mut all.here[i];
         if here.list.is_some() {
@@ -252,6 +265,9 @@ impl Browser {
     }
     fn load_list(&mut self, key: Of, more: bool, cx: &mut Cx) {
         let all = &mut self.projects.github;
+        if all.lists.get(&key).is_some_and(|s| s.leash.is_some()) {
+            return;
+        }
         let ticket = all.next_ticket();
         let slot = all.lists.entry(key.clone()).or_default();
         let before = slot.value.clone().filter(|_| more);
@@ -282,6 +298,9 @@ impl Browser {
     }
     fn load_one(&mut self, key: One, cx: &mut Cx) {
         let all = &mut self.projects.github;
+        if all.ones.get(&key).is_some_and(|s| s.leash.is_some()) {
+            return;
+        }
         let ticket = all.next_ticket();
         let stop = all.ones.entry(key.clone()).or_default().begin(ticket);
         let of = key.clone();
@@ -449,9 +468,12 @@ impl Browser {
         let ask = match what {
             "issue" => return self.ask_issue(slug, w, cx),
             "pull" => return self.ask_pull(w, cx),
+            "checkout" => {
+                let (one, detail) = one.zip(detail).expect("nothing is open");
+                return self.ask_check_out(i, one, detail, w, cx);
+            }
             "close" => sheet::What::Close,
             "comment" => sheet::What::Comment,
-            "checkout" => sheet::What::CheckOut,
             "merge" => sheet::What::Merge,
             _ => return self.pretend_form(what, cx),
         };

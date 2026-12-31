@@ -134,30 +134,57 @@ pub fn after(remotes: &[Remote], edits: &[Edit]) -> Vec<(String, String)> {
 }
 pub(super) fn point(root: &Path, edits: &[Edit]) -> Result<(), Trouble> {
     let run = |args: &[&str]| output(command(root).args(args)).map_err(|e| gh::judge_git(&e));
-    let mut renamed: Option<(&str, &str)> = None;
-    for edit in edits {
-        let done = match edit {
-            Edit::Rename(from, to) => {
-                let done = run(&["remote", "rename", "--no-progress", from, to]);
-                if done.is_ok() {
-                    renamed = Some((from, to))
+    enum Undo {
+        Rename(String, String),
+        Remove(String),
+        Set(String, String),
+    }
+    let mut applied: Vec<Undo> = vec![];
+    let rollback = |applied: &[Undo]| {
+        for step in applied.iter().rev() {
+            match step {
+                Undo::Rename(from, to) => {
+                    let _ = run(&["remote", "rename", "--no-progress", to, from]);
                 }
-                done
+                Undo::Remove(name) => {
+                    let _ = run(&["remote", "remove", "--", name]);
+                }
+                Undo::Set(name, url) => {
+                    let _ = run(&["remote", "set-url", "--", name, url]);
+                }
             }
-            Edit::Add(name, url) => run(&["remote", "add", "--", name, url]),
-            Edit::Set(name, url) => run(&["remote", "set-url", "--", name, url]),
+        }
+    };
+    for edit in edits {
+        let undo = match edit {
+            Edit::Rename(from, to) => run(&["remote", "rename", "--no-progress", from, to])
+                .map(|_| Undo::Rename(from.clone(), to.clone())),
+            Edit::Add(name, url) => run(&["remote", "add", "--", name, url])
+                .map(|_| Undo::Remove(name.clone())),
+            Edit::Set(name, url) => {
+                let old = output(git::passive(root).args(["remote", "get-url", "--", name]))
+                    .ok()
+                    .map(|raw| String::from_utf8_lossy(&raw).trim().to_owned());
+                run(&["remote", "set-url", "--", name, url]).map(|_| match old {
+                    Some(old) => Undo::Set(name.clone(), old),
+                    None => Undo::Remove(name.clone()),
+                })
+            }
         };
-        if let Err(e) = done {
-            // As it was before, or `origin` would be missing.
-            if let Some((from, to)) = renamed {
-                let _ = run(&["remote", "rename", "--no-progress", to, from]);
+        match undo {
+            Ok(step) => applied.push(step),
+            Err(e) => {
+                rollback(&applied);
+                return Err(e);
             }
-            return Err(e);
         }
     }
     // New commits go to the fork, also from branches that follow the original.
-    if run(&["config", "--get", "remote.pushDefault"]).is_err() {
-        run(&["config", "--local", "remote.pushDefault", "origin"])?;
+    if run(&["config", "--get", "remote.pushDefault"]).is_err()
+        && let Err(e) = run(&["config", "--local", "remote.pushDefault", "origin"])
+    {
+        rollback(&applied);
+        return Err(e);
     }
     Ok(())
 }
@@ -182,8 +209,15 @@ pub fn go(
     stop: &Stop,
 ) -> Result<Slug, Trouble> {
     let so_far = || made.lock().unwrap_or_else(|e| e.into_inner());
-    let dest = job.place.join(job.have.as_ref().map_or(&job.name, |f| &f.name));
-    let cloned = so_far().folder.is_some();
+    let known = so_far().slug.clone().or_else(|| job.have.clone());
+    if known.is_none() && (!gh::is_name(&job.name) || !gh::is_login(&job.owner.login)) {
+        return Err(Trouble::Said(tr("This is not a name GitHub knows.")));
+    }
+    let existing = so_far().folder.clone();
+    let dest = existing
+        .clone()
+        .unwrap_or_else(|| job.place.join(known.as_ref().map_or(&job.name, |f| &f.name)));
+    let cloned = existing.is_some();
     if !job.point && !cloned && fs::symlink_metadata(&dest).is_ok() {
         // Known before GitHub is asked for anything.
         return Err(Trouble::Said(trf(
@@ -191,7 +225,6 @@ pub fn go(
             &[&paths::short(&dest)],
         )));
     }
-    let known = so_far().slug.clone().or_else(|| job.have.clone());
     let fork = match known {
         Some(fork) => {
             step.begin(trf("Use the fork %@", &[&fork]));
@@ -237,6 +270,7 @@ fn wait(
     let path = format!("{}/branches", fork.api());
     let began = Instant::now();
     let mut told = false;
+    let mut steps = 15usize;
     loop {
         match hub.rest("GET", &path, None, stop) {
             Ok(all) if all.as_array().is_some_and(|b| !b.is_empty()) => return Ok(()),
@@ -253,12 +287,13 @@ fn wait(
                 "The fork was created, but GitHub is still copying it. Try again in a moment; it goes on from there.",
             )));
         }
-        for _ in 0..15 {
+        for _ in 0..steps {
             if stop.is_asked() {
                 return Err(Trouble::Stopped);
             }
             std::thread::sleep(Duration::from_millis(100).min(patience))
         }
+        steps = (steps * 3 / 2).min(50);
     }
 }
 /// Next to where it goes and then there in one step, so that what is left of a

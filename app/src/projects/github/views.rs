@@ -52,18 +52,17 @@ pub(super) fn stand(key: &str) -> String {
 /// The sign of a pull request or an issue, its color, and what it says.
 pub(super) fn sign(kind: Kind, state: Stand) -> (&'static str, Rgba, &'static str) {
     let t = look();
-    let on = [t.window, t.panel, t.list];
-    let violet = theme::readable(rgb(0x8957E5), &on, 3.);
+    let violet = || theme::readable(rgb(0x8957E5), &[t.window, t.panel, t.list], 3.);
     match (kind, state) {
         (Kind::Pull, Stand::Draft) => ("git-pull-request-draft", t.soft, "Draft (one)"),
-        (Kind::Pull, Stand::Merged) => ("git-merge", violet, "Merged (one)"),
+        (Kind::Pull, Stand::Merged) => ("git-merge", violet(), "Merged (one)"),
         (Kind::Pull, Stand::Open) => ("git-pull-request", t.added, "Open (one)"),
         (Kind::Pull, _) => ("git-pull-request-closed", t.danger, "Closed (one)"),
         (Kind::Issue, Stand::Open | Stand::Draft) => {
             ("smallcircle.filled.circle", t.added, "Open (one)")
         }
         (Kind::Issue, Stand::NotPlanned) => ("slash.circle", t.soft, "Not planned"),
-        (Kind::Issue, _) => ("checkmark.circle", violet, "Closed (one)"),
+        (Kind::Issue, _) => ("checkmark.circle", violet(), "Closed (one)"),
     }
 }
 fn check_sign(state: Checks) -> Option<(&'static str, Rgba, &'static str)> {
@@ -442,11 +441,12 @@ impl Browser {
         let t = look();
         let kind = key.1;
         let (icon, color, state) = sign(kind, item.state);
+        let age = when(item.created);
         let mut told = vec![
             format!("#{} {}", item.number, item.title),
             stand(state),
             item.author.clone(),
-            when(item.created),
+            age.clone(),
         ];
         let marks: Vec<_> = [check_sign(item.checks), review_sign(item.review)]
             .into_iter()
@@ -514,7 +514,7 @@ impl Browser {
                                 "#{} · {} · {}",
                                 item.number,
                                 item.author,
-                                when(item.created)
+                                age
                             )))
                             .children(tags),
                     ),
@@ -574,8 +574,7 @@ impl Browser {
             _ => {}
         }
         let again = |app: &mut Browser, _: &mut Window, cx: &mut Cx| {
-            app.projects.github.again();
-            cx.notify()
+            app.retry_github(cx);
         };
         ways = ways.child(press("github-again", tr("Try Again"), Press::Plain, again, cx));
         if let Some(web) = web.filter(|_| !matches!(e, Trouble::Offline | Trouble::Missing)) {
@@ -776,7 +775,18 @@ impl Browser {
         }
         if let Some(pull) = &detail.pull {
             if open || pull.from.is_some() {
-                ways = ways.child(ask("github-checkout", "Check Out…", Press::Plain, What::CheckOut, cx))
+                let (one, detail) = (one.clone(), detail.clone());
+                let check_out = move |app: &mut Browser, w: &mut Window, cx: &mut Cx| {
+                    app.active = i;
+                    app.ask_check_out(i, one.clone(), detail.clone(), w, cx)
+                };
+                ways = ways.child(press(
+                    "github-checkout",
+                    tr("Check Out…"),
+                    Press::Plain,
+                    check_out,
+                    cx,
+                ))
             }
             if open && pull.can_merge {
                 ways = ways.child(ask("github-merge", "Merge…", Press::Main, What::Merge, cx))

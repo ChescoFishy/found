@@ -312,6 +312,8 @@ impl Hub {
 fn is_address(path: &str) -> bool {
     path.starts_with(|c: char| c.is_ascii_lowercase())
         && !path.contains("..")
+        && !path.contains("//")
+        && !path.split('/').any(|part| part == ".")
         && path
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'))
@@ -381,7 +383,7 @@ pub fn judge(code: i32, err: &str, json: &Value) -> Trouble {
 fn plain(json: &Value, err: &str) -> String {
     let mut all: Vec<String> = vec![];
     let mut add = |text: &str| {
-        let text = data::clean(text, 400).trim().to_owned();
+        let text = data::clean(&hide_secrets(text), 400).trim().to_owned();
         if !text.is_empty() && !all.contains(&text) {
             all.push(text)
         }
@@ -400,16 +402,16 @@ fn plain(json: &Value, err: &str) -> String {
     if let Some(message) = message
         && (all.is_empty() || !matches!(message, "Validation Failed"))
     {
-        let text = data::clean(message, 400);
+        let text = data::clean(&hide_secrets(message), 400);
         if !all.contains(&text) {
             all.insert(0, text)
         }
     }
     if all.is_empty() {
         let text = err.trim().trim_start_matches("gh: ");
-        all.push(data::clean(text, 400));
+        all.push(data::clean(&hide_secrets(text), 400));
     }
-    hide_secrets(&all.join("\n"))
+    all.join("\n")
 }
 /// Neither `gh` nor Git should say a token, and nobody would want it in a
 /// picture of an error.
@@ -432,7 +434,9 @@ pub fn hide_secrets(text: &str) -> String {
         if let Some(after) = rest.strip_prefix("://") {
             all.push_str("://");
             let end = after
-                .find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"'))
+                .find(|c: char| {
+                    matches!(c, '/' | '?' | '#' | '\'' | '"') || c.is_whitespace()
+                })
                 .unwrap_or(after.len());
             rest = match after[..end].rfind('@') {
                 Some(at) => &after[at + 1..],
@@ -602,13 +606,13 @@ pub fn judge_git(said: &str) -> Trouble {
             "GitHub refused because a file is larger than 100 MB. Use Git LFS for it, or take it out of the history.",
         ));
     }
-    let text = data::clean(said.trim(), 1600);
-    Trouble::Said(hide_secrets(&text))
+    let text = data::clean(&hide_secrets(said.trim()), 1600);
+    Trouble::Said(text)
 }
 
 /// Git with the login of `gh` for GitHub. After those the person set up if
 /// `also`, or instead of them: what was just made there is only known to it.
-pub fn signed(mut cmd: Command, also: bool) -> Command {
+pub fn signed(#[allow(unused_mut)] mut cmd: Command, also: bool) -> Command {
     // In pictures a folder is GitHub, for Git as well.
     #[cfg(feature = "snapshots")]
     if let Some(run) = std::env::var_os("FOUND_HUB") {
@@ -627,10 +631,20 @@ pub fn signed(mut cmd: Command, also: bool) -> Command {
         }
     }
     let Some(program) = find() else { return cmd };
+    sign_with(cmd, &program, also)
+}
+pub(super) fn sign_with(mut cmd: Command, program: &Path, also: bool) -> Command {
     let quoted = program.display().to_string().replace('\'', r"'\''");
     let helper = format!("credential.https://github.com.helper=!'{quoted}' auth git-credential");
     if !also {
         cmd.args(["-c", "credential.https://github.com.helper="]);
+    }
+    cmd.env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1");
+    for key in ["GH_DEBUG", "DEBUG", "GH_HOST", "GH_REPO", "CLICOLOR_FORCE"] {
+        cmd.env_remove(key);
     }
     cmd.args(["-c", &helper]);
     cmd

@@ -204,7 +204,7 @@ impl Browser {
             if active {
                 if app.page.is_none() {
                     projects::on_activation(cx);
-                    app.projects.github.again();
+                    app.github_activated(cx);
                     for p in &app.panes {
                         projects::visit(p.path(), cx)
                     }

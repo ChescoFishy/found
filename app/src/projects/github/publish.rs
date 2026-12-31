@@ -171,7 +171,15 @@ pub fn go(
     // Each on a line of its own: a lock taken in a `match` is held to its end.
     let folder = so_far().folder.clone();
     let root = match (folder, &job.new) {
-        (Some(folder), _) => folder,
+        (Some(folder), Some((name, begin))) => {
+            let files = begin.files();
+            if !files.is_empty() && local::head_branch(&folder).is_none() {
+                step.begin(trf("Make the first commit with %@", &[&files.join(", ")]));
+                first_commit(&folder, name, begin, stop)?
+            }
+            folder
+        }
+        (Some(folder), None) => folder,
         (None, None) => job.root.clone(),
         (None, Some((name, begin))) => {
             step.begin(trf("Make the folder “%@”", &[name]));
@@ -216,8 +224,7 @@ pub fn go(
         }
     };
     so_far().remote = Some(remote.clone());
-    let stock = local::stock(&root);
-    if let Some(branch) = stock.branch.filter(|_| stock.commits > 0) {
+    if let Some(branch) = local::head_branch(&root) {
         step.begin(trf("Upload the branch “%@”", &[&branch]));
         local::upload(&root, &remote, &branch, stop)?
     }
@@ -258,12 +265,18 @@ fn first_commit(folder: &Path, name: &str, begin: &Begin, stop: &Stop) -> Result
     };
     let holder = config("user.name");
     let write = |file: &str, text: String| {
-        fs::File::options()
+        match fs::File::options()
             .write(true)
             .create_new(true)
             .open(folder.join(file))
-            .and_then(|mut f| f.write_all(text.as_bytes()))
-            .map_err(|e| Trouble::Said(e.to_string()))
+        {
+            Ok(mut f) => f
+                .write_all(text.as_bytes())
+                .map_err(|e| Trouble::Said(e.to_string())),
+            // Already written before an earlier commit attempt failed.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(Trouble::Said(e.to_string())),
+        }
     };
     if begin.readme {
         write("README.md", format!("# {name}\n"))?

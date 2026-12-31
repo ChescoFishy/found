@@ -93,6 +93,8 @@ impl Browser {
         } else {
             if self.panel == projects::github::PANEL {
                 self.leave_github_sheet(cx)
+            } else if self.panel == "Git Form" {
+                self.projects.github.clear_pushes()
             }
             self.panel = ""
         }

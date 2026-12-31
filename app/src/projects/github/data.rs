@@ -210,7 +210,7 @@ pub fn clean(text: &str, most: usize) -> String {
 fn is_trick(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\t'))
         || matches!(c,
-            '\u{200B}'..='\u{200C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            '\u{061C}' | '\u{200B}'..='\u{200C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
 }
 /// In one line.
@@ -728,11 +728,14 @@ pub fn fork(
     name: &str,
     stop: &Stop,
 ) -> Result<Slug, Trouble> {
+    let refused = || Trouble::Said(tr("This is not a name GitHub knows."));
+    if !gh::is_name(name) || !gh::is_login(&owner.login) {
+        return Err(refused());
+    }
     let mut body = json!({ "name": name, "default_branch_only": false });
     if !owner.person {
         body["organization"] = json!(owner.login);
     }
     let made = hub.rest("POST", &format!("{}/forks", of.api()), Some(&body), stop)?;
-    Slug::full(made.text("full_name"))
-        .ok_or_else(|| Trouble::Said(tr("This is not a name GitHub knows.")))
+    Slug::full(made.text("full_name")).ok_or_else(refused)
 }

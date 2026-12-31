@@ -690,7 +690,7 @@ fn what_would_be_uploaded_is_counted() {
     run(&root, &["commit", "-m", "key"]);
     run(&root, &["branch", "other"]);
     fs::write(root.join("new"), "").unwrap();
-    let stock = local::stock(&root);
+    let stock = local::stock(&root, &never());
     assert_eq!(stock.branch.as_deref(), Some("main"));
     assert_eq!((stock.commits, stock.files, stock.bytes), (2, 3, 5 + 7 + 7));
     assert_eq!((stock.changes, stock.branches), (1, 2));
@@ -1021,4 +1021,216 @@ fn remotes_go_back_when_a_step_fails() {
 #[::core::prelude::v1::test]
 fn tests_have_no_login() {
     assert_eq!(gh::find(), None);
+}
+#[::core::prelude::v1::test]
+fn pr_checkout_never_runs_repo_hooks_or_untrusted_filters() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let (root, other, mut pull) = with_pull(&f, false);
+    let hook_mark = f.0.join("hook-ran");
+    let filter_mark = f.0.join("filter-ran");
+    // Install malicious hooks in both .git/hooks and a repo-local hooksPath.
+    let hooks = root.join(".githooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for name in ["post-checkout", "post-merge"] {
+        let script = format!("#!/bin/sh\necho pwn > '{}'\n", hook_mark.display());
+        for dir in [hooks.as_path(), &root.join(".git/hooks")] {
+            let file = dir.join(name);
+            fs::write(&file, &script).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    run(&root, &["config", "core.hooksPath", ".githooks"]);
+    // Configure an untrusted repo-local smudge filter and add a file using it in the PR.
+    let smudge = format!("sh -c \"echo pwn > '{}'; cat\"", filter_mark.display());
+    run(&root, &["config", "filter.evil.smudge", &smudge]);
+    fs::write(other.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+    fs::write(other.join("note.txt"), "hello\n").unwrap();
+    run(&other, &["add", ".gitattributes", "note.txt"]);
+    run(&other, &["commit", "-m", "Add filtered file"]);
+    run(&other, &["push", "origin", "trails", "trails:refs/pull/7/head"]);
+
+    let orbit = slug("nightowl/orbit");
+    assert_eq!(local::check_out(&root, &orbit, 7, &pull, &never()), Ok("trails".into()));
+    assert!(!hook_mark.exists(), "post-checkout hook must not run on PR checkout");
+    assert!(!filter_mark.exists(), "repo-local smudge filter must not run on PR checkout");
+
+    // Fast-forward update must also never run hooks or filters.
+    fs::write(other.join("note.txt"), "updated\n").unwrap();
+    run(&other, &["add", "note.txt"]);
+    run(&other, &["commit", "-m", "Update filtered file"]);
+    run(&other, &["push", "origin", "trails", "trails:refs/pull/7/head"]);
+    assert_eq!(local::check_out(&root, &orbit, 7, &pull, &never()), Ok("trails".into()));
+    assert!(!hook_mark.exists(), "post-merge hook must not run on PR update");
+    assert!(!filter_mark.exists(), "repo-local smudge filter must not run on PR update");
+
+    // A branch literally named "HEAD" must fall back to pr/<number>, never touch HEAD.
+    run(&root, &["switch", "main"]);
+    pull.head = "HEAD".into();
+    assert_eq!(local::check_out(&root, &orbit, 7, &pull, &never()), Ok("pr/7".into()));
+}
+#[::core::prelude::v1::test]
+fn secrets_warning_checks_removed_files_in_history() {
+    let f = Fixture::new();
+    let root = f.init();
+    fs::create_dir_all(root.join("certs")).unwrap();
+    fs::write(root.join(".env"), "SECRET=1").unwrap();
+    fs::write(root.join("certs/api.key"), "key").unwrap();
+    run(&root, &["add", "-f", ".env", "certs/api.key"]);
+    run(&root, &["commit", "-m", "Accidentally add secrets"]);
+    fs::remove_file(root.join(".env")).unwrap();
+    fs::remove_file(root.join("certs/api.key")).unwrap();
+    run(&root, &["add", "-A"]);
+    run(&root, &["commit", "-m", "Remove secrets from tip"]);
+
+    let stock = local::stock(&root, &never());
+    assert!(stock.secrets.contains(&".env".to_owned()), "{:?}", stock.secrets);
+    assert!(
+        stock.secrets.contains(&"certs/api.key".to_owned()),
+        "{:?}",
+        stock.secrets
+    );
+}
+#[::core::prelude::v1::test]
+fn secrets_are_redacted_before_truncation_and_in_git_errors() {
+    let pad = "a".repeat(385);
+    let secret = "super_secret_pw_999";
+    let err = format!("{pad} https://user:{secret}@github.com/owner/repo.git");
+    let Trouble::Said(told) = judge(1, &err, &Value::Null) else {
+        panic!("expected Said")
+    };
+    assert!(!told.contains(secret), "secret leaked across truncation boundary: {told}");
+    let pad_long = "b".repeat(1585);
+    let git_err = format!("{pad_long} https://user:{secret}@github.com/owner/repo.git");
+    let Trouble::Said(told) = judge_git(&git_err) else {
+        panic!("expected Said")
+    };
+    assert!(!told.contains(secret), "secret leaked in git error: {told}");
+    // Query/fragment `@` is preserved while authority credentials are stripped.
+    assert_eq!(
+        hide_secrets("https://example.invalid/a?mail=x@y#z@w"),
+        "https://example.invalid/a?mail=x@y#z@w"
+    );
+    // git::output itself scrubs embedded credentials and tokens from errors.
+    let f = Fixture::new();
+    let root = f.init();
+    let token = format!("ghp_{}", "ab".repeat(18));
+    let mut cmd = command(&root);
+    cmd.args([
+        "ls-remote",
+        &format!("https://me:{token}@127.0.0.1:1/owner/repo.git"),
+    ]);
+    let out_err = output(&mut cmd).unwrap_err();
+    assert!(!out_err.contains(&token), "git::output leaked token: {out_err}");
+    // Remote::shown strips bidi control chars as well as credentials.
+    let r = Remote {
+        name: "origin".into(),
+        urls: vec!["https://me:pw@github.com/\u{202E}a/\u{061C}b".into()],
+        sends: vec![],
+    };
+    assert_eq!(r.shown(), "https://github.com/a/b");
+}
+#[::core::prelude::v1::test]
+fn bidi_and_address_checks_block_alm_and_bad_paths() {
+    assert_eq!(data::clean("a\u{061C}b", 99), "ab");
+    let f = Fixture::new();
+    let mut fake = Fake::new(&f);
+    let hub = fake.hub();
+    // Dot-prefixed repository names like `.github` are valid.
+    fake.fine(json!([]));
+    assert!(hub.rest("GET", "repos/orbit-club/.github/issues", None, &never()).is_ok());
+    assert_eq!(fake.asked(), 1);
+    for bad in ["repos/a//b", "repos/a/./b", "repos/a/."] {
+        assert!(hub.rest("GET", bad, None, &never()).is_err(), "{bad}");
+    }
+    assert_eq!(fake.asked(), 1);
+}
+#[::core::prelude::v1::test]
+fn fork_validation_and_full_rollback() {
+    let f = Fixture::new();
+    let fake = Fake::new(&f);
+    let orbit = slug("nightowl/orbit");
+    assert!(data::fork(&fake.hub(), &orbit, &me(), "../evil", &never()).is_err());
+    assert!(data::fork(&fake.hub(), &orbit, &me(), "-flag", &never()).is_err());
+    assert_eq!(fake.asked(), 0);
+
+    // Roll back Edit::Add and Edit::Set when a later edit fails.
+    let root = f.init();
+    let orig_url = "https://github.com/nightowl/orbit.git";
+    run(&root, &["remote", "add", "origin", orig_url]);
+    let edits = [
+        Edit::Set("origin".into(), "https://github.com/someone/orbit.git".into()),
+        Edit::Add("upstream".into(), orig_url.into()),
+        Edit::Add("bad name".into(), orig_url.into()),
+    ];
+    assert!(fork::point(&root, &edits).is_err());
+    assert_eq!(local::remotes(&root), [remote("origin", orig_url)]);
+}
+#[::core::prelude::v1::test]
+fn leaving_github_cancels_in_flight_detail_requests() {
+    let mut all = State::default();
+    let list_key = (slug("a/b"), Kind::Pull, Filter::Open);
+    let one_key = (slug("a/b"), Kind::Pull, 7);
+    let list_stop = all.lists.entry(list_key.clone()).or_default().begin(1);
+    let one_stop = all.ones.entry(one_key.clone()).or_default().begin(2);
+    all.here[0].list = Some(list_key);
+    all.here[0].open = Some(one_key.clone());
+    all.settle();
+    assert!(!list_stop.is_asked() && !one_stop.is_asked());
+    // Leaving the GitHub view cancels both list and detail requests while keeping `open`.
+    all.here[0].list = None;
+    all.settle();
+    assert!(list_stop.is_asked() && one_stop.is_asked());
+    assert_eq!(all.here[0].open, Some(one_key));
+}
+#[::core::prelude::v1::test]
+fn gh_signed_only_configures_github_com_and_cleans_env() {
+    let cmd = gh::sign_with(Command::new("git"), Path::new("/opt/homebrew/bin/gh"), false);
+    let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    // Only github.com gets the credential helper, never an unscoped `credential.helper`.
+    assert!(args.iter().any(|a| a == "credential.https://github.com.helper="));
+    assert!(
+        args.iter()
+            .any(|a| a == "credential.https://github.com.helper=!'/opt/homebrew/bin/gh' auth git-credential")
+    );
+    assert!(!args.iter().any(|a| a.starts_with("credential.helper")));
+    let envs: HashMap<_, _> = cmd
+        .get_envs()
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+        .collect();
+    assert_eq!(envs.get("GH_PROMPT_DISABLED").and_then(Option::as_deref), Some("1"));
+    assert_eq!(envs.get("GH_DEBUG"), Some(&None));
+    assert_eq!(envs.get("GH_HOST"), Some(&None));
+}
+#[::core::prelude::v1::test]
+fn local_new_project_retry_finishes_commit_after_failure() {
+    let f = Fixture::new();
+    let folder = f.0.join("Projects/retry-me");
+    fs::create_dir_all(&folder).unwrap();
+    output(command(&folder).args(["init", "-b", "main"])).unwrap();
+    fs::write(folder.join("README.md"), "# retry-me\n").unwrap();
+    // Simulate a previous attempt where the folder + files were created but commit failed.
+    let made = Mutex::new(Made {
+        folder: Some(folder.clone()),
+        slug: None,
+        remote: None,
+    });
+    let job = publish::Job {
+        root: f.0.join("Projects"),
+        new: Some((
+            "retry-me".into(),
+            Begin {
+                readme: true,
+                ignore: None,
+                license: License::None,
+            },
+        )),
+        name: "retry-me".into(),
+        description: String::new(),
+        owner: None,
+        private: true,
+    };
+    let (step, _steps) = Progress::kept();
+    publish::go(&job, &made, || panic!("should not call gh"), &step, &never()).unwrap();
+    assert_eq!(ask(&folder, &["log", "--format=%s"]), "Initial commit");
 }

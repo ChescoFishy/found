@@ -290,6 +290,7 @@ impl Browser {
     pub fn clear_inspector(&mut self, i: usize, cx: &mut Cx) {
         self.projects.maps[i].clear_history_editor();
         self.stop_map(i);
+        self.leave_github(i);
         if self.details[i].stamp.is_some()
             || self.details[i].measuring.is_some()
             || self.details[i].reading.is_some()
