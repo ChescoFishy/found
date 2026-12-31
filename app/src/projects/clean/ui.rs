@@ -73,6 +73,7 @@ pub fn why(skip: &Skip) -> String {
             )
         }
         Skip::Open => tr("Open in a tab"),
+        Skip::Pinned => tr("In the menu bar"),
         Skip::Working => tr("Found is working on files"),
         Skip::Using(app) => trf("In use by %@", &[app]),
         Skip::Worktrees(n) => many(*n, "Has a linked worktree", "Has %d linked worktrees"),

@@ -293,7 +293,7 @@ impl Browser {
     /// anywhere and is not watched, nor is a folder that was not there.
     pub fn changed_elsewhere(&mut self, moves: &Moves, cx: &mut Cx) {
         if self.page.is_some() {
-            return;
+            return self.bar_follow(moves, cx);
         }
         let went = self.follow_moves(moves, cx);
         for i in 0..self.panes.len() {

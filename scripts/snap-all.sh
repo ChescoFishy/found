@@ -49,6 +49,10 @@ shot small "${orbit[@]}" --size 640x380
 shot large "${orbit[@]}" --size 1700x1000
 shot contrast "${orbit[@]}" --contrast --do select:README.md
 for page in General Views Files Sidebar Routines Shortcuts Themes About; do shot "settings-$page" --page "$page" "${both[@]}"; done
+bar='{"menu_bar":{"folders":true,"shelf":true,"pins":[{"path":"~/Projects/orbit","own":true},{"path":"~/Projects/lantern"},{"path":"~/Documents"}]}}'
+shot menu-bar --page "Menu Bar" --settings "$bar" "${both[@]}" --do key:down --do key:right --do wait:300
+shot menu-bar-shelf --page "Menu Bar:shelf" --settings "$bar" "${both[@]}" --do keep:Projects/orbit/README.md,Projects/orbit/src
+shot menu-bar-first --page "Menu Bar" --settings '{"menu_bar":{"folders":true}}' "${both[@]}"
 shot settings-routines-some --page Routines "${both[@]}" --do show:routines
 for step in 0 1 2 3 4 7 8 9; do shot "intro-$step" --page "Welcome:$step" --scale 1; done
 for step in 0 1 2 3 4 5 6 7 8 9 10; do

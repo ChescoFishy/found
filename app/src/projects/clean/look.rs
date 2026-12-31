@@ -23,6 +23,8 @@ pub enum Skip {
     /// When it was used last, and how many days have to pass.
     Recent(u64, u32),
     Open,
+    /// Someone put it, or a folder inside of it, in the menu bar.
+    Pinned,
     Working,
     Using(String),
     Worktrees(usize),

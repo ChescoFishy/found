@@ -96,6 +96,20 @@ impl Jobs {
     pub fn begun(&self) -> u64 {
         self.next
     }
+    /// What a window does that takes a while: what it is, how far along, and
+    /// what stops it, as far as that is known.
+    pub fn of_window(&self, window: WindowId) -> Option<(String, Option<f32>, Option<Arc<State>>)> {
+        let job = self.running.iter().find(|j| j.window == window && !j.done)?;
+        let part = job.state.as_ref().and_then(|s| {
+            let of = |n: &std::sync::atomic::AtomicU64| n.load(Relaxed) as f32;
+            let (done, all) = match of(&s.bytes_total) {
+                0. => (of(&s.items_done), of(&s.items_total)),
+                all => (of(&s.bytes_done), all),
+            };
+            (all > 0.).then(|| (done / all).min(1.))
+        });
+        Some((job.title.clone(), part, job.state.clone()))
+    }
     /// Something is still being done to files.
     pub fn is_busy(&self) -> bool {
         self.running.iter().any(|j| !j.done)
@@ -194,6 +208,9 @@ impl Browser {
         let news = self.news;
         self.message = Some((text, symbol));
         self.offer = offer;
+        if self.page == Some(menubar_panel::PAGE) {
+            self.bar_fit(cx);
+        }
         // Long enough to see that it was the wrong file, and to get there.
         let ms = if offer.is_some() { 7000 } else { 2400 };
         cx.spawn(async move |this, cx| {
@@ -352,7 +369,11 @@ impl Browser {
                 }
             });
             let next = match this.update(cx, |app, cx| {
-                app.follow_moves(&moves, cx);
+                if app.page == Some(menubar_panel::PAGE) {
+                    app.bar_follow_moves(&moves);
+                } else {
+                    app.follow_moves(&moves, cx);
+                }
                 if !spots.is_empty() {
                     if shown {
                         // Whoever waited for it may be elsewhere by now.
@@ -444,10 +465,13 @@ impl Browser {
             self.tell(text, "stop.circle", offer, cx)
         } else if step == Step::New && made > 0 {
             let n = count(made);
-            let here = then
-                .place
-                .as_ref()
-                .is_none_or(|p| self.pane().path() == p || self.target(self.active) == *p);
+            let here = then.place.as_ref().is_none_or(|p| {
+                if self.page == Some(menubar_panel::PAGE) {
+                    self.bar.tree.at.as_deref() == Some(p.as_path())
+                } else {
+                    self.pane().path() == p || self.target(self.active) == *p
+                }
+            });
             let (text, symbol) = match work {
                 work if work.duplicates() => (trf("Duplicated %@", &[&n]), "plus.square.on.square"),
                 Work::Transfer(action, ..) | Work::Replace(action, ..) => {
@@ -489,7 +513,12 @@ impl Browser {
                 _ => {}
             }
         }
-        for i in 0..self.panes.len() {
+        // The panel of the menu bar has files, but none in a pane.
+        if self.page == Some(menubar_panel::PAGE) {
+            self.bar_reload(cx);
+        }
+        let shown = if self.page.is_some() { 0 } else { self.panes.len() };
+        for i in 0..shown {
             let p = &mut self.panes[i];
             // An open folder inside this one counts as shown too.
             let here: HashSet<_> = out

@@ -312,6 +312,11 @@ impl Browser {
         if folders > 0 {
             m.command(self, "Add to Sidebar");
         }
+        if let [path] = &paths[..]
+            && folders == 1
+        {
+            self.menu_bar_line(&mut m, path)
+        }
         if !self.pane().find.projects && self.in_repo() {
             m.sub(tr("Git"), |m| {
                 m.commands(

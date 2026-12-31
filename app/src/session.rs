@@ -13,6 +13,24 @@ pub fn keep(mut files: Vec<(PathBuf, bool)>, cx: &mut App) {
     files.retain(|(p, _)| !archive::is_inside(p));
     cx.global_mut::<Shelf>().add(files);
 }
+/// Files that were dropped on the icon in the menu bar.
+pub fn keep_dropped(paths: Vec<PathBuf>, cx: &mut App) {
+    let task = cx.background_executor().spawn(async move {
+        paths
+            .into_iter()
+            .map(|p| {
+                let p = platform::stored(p);
+                let is_dir = p.is_dir();
+                (p, is_dir)
+            })
+            .collect::<Vec<_>>()
+    });
+    cx.spawn(async move |cx| {
+        let resolved = task.await;
+        cx.update(|cx| keep(resolved, cx))
+    })
+    .detach()
+}
 /// Put paths from an external drop on the shelf, resolving directory flags off
 /// the UI thread unless this drag came from another Found window.
 fn keep_external(paths: Vec<PathBuf>, cx: &mut App) {
@@ -72,7 +90,7 @@ impl Shelf {
             }
         }
     }
-    fn drag_all(&self) -> drag::Drag {
+    pub fn drag_all(&self) -> drag::Drag {
         drag::Drag::shelf(self.0.iter().cloned())
     }
 }
@@ -327,8 +345,11 @@ impl Windows {
                 intro::closed(cx)
             }
         } else if !all.quitting {
+            let had = all.windows.len();
             all.windows.retain(|(known, _)| *known != id);
-            Self::save_all(cx)
+            if all.windows.len() != had {
+                Self::save_all(cx)
+            }
         }
         let all = cx.global::<Self>();
         let others = all.settings.is_some() || all.intro.is_some() || !all.git.is_empty();

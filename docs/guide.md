@@ -35,6 +35,16 @@ The [README](../README.md) is the short version of this page.
 - New file (⌥⌘N), open in Terminal (⌥⌘T). Duplicate is ⌘U, not ⌘D as in Finder; any shortcut can be changed in Settings > Shortcuts
 - Gather files with ⇧⌘S or drop them on the Shelf toolbar icon. Its badge counts each folder once. Drag one item, or the handle in front to drag the whole shelf. Choose Copy, Move, or Ask Every Time in Settings > Files > Shelf. Hold Option while dragging to copy
 
+## The menu bar of macOS
+
+Found can have an icon at the top of the screen, with your folders and projects below it and the Shelf. Turn on either or both in **Settings > General > Menu Bar**; both are off at first.
+
+- Right-click a folder, a place in the sidebar or a project and choose **Add to Menu Bar**, or use Add Folder… in Settings. There, or with a right click in the panel, you change the order, take one out, or give it an icon of its own
+- The panel shows the icon, branch and number of uncommitted changes of a project. The arrow opens a folder in place, a click goes into it, and a file opens in its app. ⌘-click shows either in a Found window. Drag files out, press Space for Quick Look, and right-click for the rest
+- With the keyboard: ↑ and ↓, → and ← to open and close, Return to go in, ⌘↑ or Delete to go back, letters to jump to a name, Tab for the Shelf, Esc to close
+- The Shelf is the same one as in the toolbar. Drop files from any app on the icon, or rest them there a moment to open the panel. The number next to the icon is how many it holds. Drag out one or all, send them to one of your folders, or go into a folder and choose Copy Here or Move Here, as set in Settings > Files > Shelf
+- The icon stays when the last window is closed, until you quit Found. Right-click it for Open Found, Settings and Quit
+
 ## Archives
 
 - A `.zip`, `.tar`, `.tar.gz`, `.tar.bz2` or `.tar.xz` opens like a folder with a double-click or ⌘↓, in every view, with tabs, the path, Back and Forward. So do their short names, such as `.tgz`, and `.jar`, `.war`, `.whl`, `.apk` and the like

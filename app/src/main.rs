@@ -20,6 +20,7 @@ mod jobs;
 mod load;
 mod locale;
 mod menu;
+mod menubar_panel;
 mod operations;
 mod palette;
 mod panes;
@@ -115,6 +116,8 @@ struct Browser {
     shelf: usize,
     shelf_preview: Option<Bounds<Pixels>>,
     shelf_scroll: ScrollHandle,
+    /// The panel in the menu bar of macOS, if this window is that.
+    bar: menubar_panel::State,
     strip: strip::Strip,
     looks: theme::Picker,
     clip: platform::Clipboard,
@@ -202,6 +205,7 @@ impl Browser {
             app.front = active || cfg!(feature = "snapshots");
             routines::window_activated(app.window_id, app.front);
             if active {
+                app.bar.was_front = true;
                 if app.page.is_none() || app.is_about_git() {
                     projects::on_activation(cx);
                     app.github_activated(cx);
@@ -213,6 +217,7 @@ impl Browser {
                 app.check_clip(cx);
                 app.scan_places(cx);
             } else {
+                app.bar_left(cx);
                 app.pinch = None;
                 if app.hotkeys.is_recording() {
                     app.hotkeys.cancel();
@@ -227,6 +232,7 @@ impl Browser {
                 app.shelf_scroll.scroll_to_item(count - 1);
             }
             app.shelf = count;
+            app.bar_shelf_changed(cx);
             cx.notify()
         })
         .detach();
@@ -295,6 +301,7 @@ impl Browser {
             details: Default::default(),
             shelf_preview: None,
             shelf_scroll: ScrollHandle::new(),
+            bar: Default::default(),
             strip: Default::default(),
             looks: Default::default(),
             shelf: cx.global::<session::Shelf>().0.len(),
@@ -340,7 +347,7 @@ impl Browser {
         };
         if page.is_none() {
             platform::file_drag::install_drop_host(w);
-        } else {
+        } else if page != Some(menubar_panel::PAGE) {
             let this = cx.weak_entity();
             let id = w.window_handle().window_id();
             let sub = cx.intercept_keystrokes(move |e, w, cx| {
@@ -537,6 +544,7 @@ fn main() {
                 menu::install(cx);
                 update::start(cx);
                 routines::start(cx);
+                menubar_panel::start(cx);
                 if greet {
                     return intro::open(Some(windows), cx);
                 }

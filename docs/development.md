@@ -87,6 +87,7 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 | `columns.rs`, `bar.rs`, `beside.rs`, `history.rs`, `swipe.rs` | Column view, path bar, sibling-folder popup, navigation history, trackpad swipe state machine |
 | `actions.rs`, `operations.rs`, `jobs.rs`, `drag.rs`, `dialog.rs` | File commands, owned-path mutations, shared undo/redo queue, drags, sheets/conflicts |
 | `search.rs`, `search/tips.rs`, `palette.rs`, `menu.rs`, `context.rs` | Search field & bilingual `⌘/` Search Tips, command palette (`⌥⌘K`), menu bar/shortcut table, native context menus |
+| `menubar_panel.rs`, `menubar_panel/` | The icon in the macOS menu bar and the panel below it, a `Browser` with a page like Settings: `pins.rs` (what is in the settings, menus, Settings rows), `tree.rs` (what is open, entered and chosen, without a window), `reading.rs` (listing off the main thread, one watch), `ui.rs`, `shelf.rs`, `keys.rs` |
 | `customize.rs`, `customize/` | Sidebar layout, `marks.rs` (`⌘`/`⇧` multi-select), `editor.rs`, `places.rs`, `toolbar.rs` |
 | `inspector.rs`, `inspector/` | Get Info panel, `code.rs` highlighting, `diff.rs` Git diff, `editor.rs` multiline atomic editor, `inside.rs` Contents selection, `text.rs`, `table.rs`, `table/sqlite.rs` |
 | `projects.rs`, `projects/` | Git project index, `ui.rs` Projects list/summary/columns, `order.rs`, `find.rs` deep home scan, `icon.rs`, `changed.rs`, `git.rs` (`passive`/`careful`), `actions.rs` |
@@ -106,7 +107,7 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 | `vanish.rs`, `update.rs`, `update/` | Fades of deleted, moved and added files, auto-updater (`feed.rs`, `sheet.rs`) |
 | `locale.rs`, `es.strings` | Localization (`tr`/`trf`); English is the key, Spanish table in `es.strings` |
 | `svg_art.rs`, `app/build.rs`, `platform/vector.rs` | Build-time SVG compilation (`usvg` → `vectors.bin`) replayed via CoreGraphics |
-| `platform.rs`, `platform/` | macOS bridge: native file/app drags, `pictures.rs` (`platform::paint`), `menubar.rs`, `popup.rs`, `preview.rs` (Quick Look), `watch.rs`, `windows.rs` (places on the screen), `writers.rs`, `kinds.rs`, `tags.rs`, `sound.rs`, `pacing.rs`, `timing.rs`, `trackpad.rs`, `identity.rs`, `services.rs`, `words.rs` |
+| `platform.rs`, `platform/` | macOS bridge: native file/app drags, `pictures.rs` (`platform::paint`), `menubar.rs`, `popup.rs`, `preview.rs` (Quick Look), `watch.rs`, `windows.rs` (places on the screen), `status_item.rs` (icons in the menu bar, the place of the panel), `writers.rs`, `kinds.rs`, `tags.rs`, `sound.rs`, `pacing.rs`, `timing.rs`, `trackpad.rs`, `identity.rs`, `services.rs`, `words.rs` |
 | `snap.rs`, `snap/random.rs` | Offscreen snapshot & invariant-fuzz harness behind `--features snapshots` |
 
 ### Key scripts (`scripts/`)
@@ -136,7 +137,7 @@ scripts/snap.sh                         # prints all flags and options
 scripts/snap.sh --out build/snaps/find.png --folder Projects/orbit --both --sheet 2 --do key:cmd-f --do type:main
 scripts/snap-all.sh build/snaps/now     # every important view (light & dark)
 scripts/snap.sh --compare build/snaps/before build/snaps/now
-scripts/snap-tasks.sh                   # 165 keyboard/state checks
+scripts/snap-tasks.sh                   # 187 keyboard/state checks
 scripts/snap-tasks.sh undo              # filter checks by name
 scripts/snap.sh --hub on --do run:Projects …   # with a made-up GitHub; also signed-out, missing, offline, limited, hidden, slow
 scripts/snap-random.sh 1 40             # seeds 1..40, 300 random steps each
@@ -147,6 +148,7 @@ scripts/snap-random.sh --cut FILE       # minimize a failing seed log
 
 These run the real app offscreen in a staged demo home folder (`scripts/snap-home.sh`, plus throwaway repos from `scripts/snap-git.sh` with `--git`) and isolated `FOUND_DATA`, so nothing on screen moves and your real files are untouched. Native macOS chrome such as menus and folder pickers is not rendered. Snapshot code sits behind `--features snapshots` and is excluded from releases.
 
+- `--page "Menu Bar"`, `"Menu Bar:shelf"` or `"Menu Bar:Projects/orbit"` draws the panel of the menu bar; pins come from `--settings` (`"~/…"` is the staged home) and `keep:PATH` fills the Shelf. The icon itself is native and not drawn.
 - Pass `FOUND_SNAP_LANG=es` to inspect Spanish layouts.
 - With `--hub` the script `scripts/snap-hub.py` takes the place of `gh`, and a folder is github.com for Git. Builds for tests and snapshots only ever use the program in `FOUND_GH`, never the `gh` of this Mac, so they can’t reach anyone’s account. Never test what changes GitHub against the real one.
 - Do not run multiple `scripts/snap*.sh` commands concurrently — they share the staged demo home and `app/target/snap/Found`.
@@ -168,6 +170,7 @@ These run the real app offscreen in a staged demo home folder (`scripts/snap-hom
 - **Flaky test note:** `projects::clean` tests can occasionally flake under heavy CPU load when Git auto-maintenance touches temp repos; rerun serially if seen.
 - **`codesign` details:** piping `codesign` into `grep -q` can race with SIGPIPE; hiding `.app` extensions with xattrs breaks `--strict` verification.
 - **macOS 27.3 Full Disk Access URL:** direct navigation to the FDA pane changed in macOS 27.3; onboarding handles both paths.
+- **The panel of the menu bar** takes the keyboard without making Found the app in front, so `cx.active_window()` can be it while another app is active. gpui hears of a native move or resize at once: call `status_item::Panel` only from a spawned task, with nothing of gpui borrowed. It closes when it loses the keyboard, which a native sheet would take, so questions there are Found's own or a menu.
 - **Theme ordering:** saved settings index themes in order, so only append new themes at the end.
 
 ## Make the installer

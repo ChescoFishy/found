@@ -232,6 +232,7 @@ impl Browser {
         let paths = paths.chain(self.settings.viewed());
         let paths = paths
             .chain(self.settings.commands.keys())
+            .chain(self.settings.menu_bar.pins.iter().map(|p| &p.path))
             .cloned()
             .collect();
         let known = self.settings.known.clone();
@@ -1054,6 +1055,9 @@ impl Browser {
             })
         }
         m.rule();
+        if path != trash() {
+            self.menu_bar_line(m, &path)
+        }
         let gone = on.clone();
         m.add(tr("Remove from Sidebar"), move |app, _, cx| {
             app.layout_edit(cx, |l| l.remove(&gone))

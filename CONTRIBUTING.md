@@ -45,7 +45,7 @@ cargo clippy --features snapshots -- -D warnings
 For UI, layout, search, sidebar, or Projects changes, also run the offscreen verification suite (no window opens and your real files/settings are untouched):
 
 ```sh
-scripts/snap-tasks.sh                              # 165 keyboard & state checks
+scripts/snap-tasks.sh                              # 187 keyboard & state checks
 scripts/snap-all.sh build/snaps/after              # key views in light & dark
 scripts/snap.sh --compare build/snaps/before build/snaps/after
 scripts/snap-random.sh 1 40                        # randomized invariant checks

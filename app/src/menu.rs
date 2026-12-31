@@ -906,6 +906,9 @@ impl Browser {
             return true;
         }
         if self.page.is_some() {
+            if self.page == Some(menubar_panel::PAGE) {
+                return self.bar_can(cmd);
+            }
             // Settings have no files; what is about those goes elsewhere.
             return ALWAYS.contains(&cmd) || theme::index(cmd).is_some();
         }

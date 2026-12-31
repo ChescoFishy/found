@@ -433,6 +433,9 @@ impl Browser {
         if self.is_about_git() {
             return self.run_in_git(cmd, w, cx);
         }
+        if self.page == Some(menubar_panel::PAGE) {
+            return self.run_in_bar(cmd, w, cx);
+        }
         if self.page.is_some() {
             return self.run_in_settings(cmd, w, cx);
         }
@@ -538,6 +541,9 @@ impl Browser {
         }
         if self.is_about_git() {
             return self.git_key(k, w, cx);
+        }
+        if self.page == Some(menubar_panel::PAGE) {
+            return self.bar_key(k, w, cx);
         }
         if self.page.is_some() {
             if self.routine_key(k, w, cx) {

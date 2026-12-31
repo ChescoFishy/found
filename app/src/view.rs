@@ -454,6 +454,9 @@ impl Render for Browser {
                 .children(self.progress(w, cx))
                 .children(over.into_iter().flatten());
         }
+        if self.page == Some(menubar_panel::PAGE) {
+            return base.child(self.bar_panel(w, cx));
+        }
         if let Some(page) = self.page {
             return base
                 .child(self.settings_window(page, w, cx))
@@ -670,11 +673,12 @@ impl Browser {
         self.rename(vec![made], w, cx)
     }
     /// Dialogs, popovers and the palette. What is typed in place has none.
-    fn floating(&self, w: &mut Window, cx: &mut Cx) -> Vec<AnyElement> {
+    pub fn floating(&self, w: &mut Window, cx: &mut Cx) -> Vec<AnyElement> {
         let quick = look().theme.quick;
         // The window can still be moved by its top with something over it. The
         // sheet for the toolbar begins below that.
         let top = match self.page {
+            Some(menubar_panel::PAGE) => 0.,
             Some(_) => 30.,
             None if self.panel == "Customize Toolbar" => 0.,
             None => self.top(),

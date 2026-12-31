@@ -1178,6 +1178,7 @@
 "Keeps %@" = "Guarda %@";
 "Keeps %1$@ and %2$@ more" = "Guarda %1$@ y %2$@ más";
 "Open in a tab" = "Abierto en una pestaña";
+"In the menu bar" = "En la barra de menús";
 "Found is working on files" = "Found está trabajando con archivos";
 "In use by %@" = "Lo está usando %@";
 "Has a linked worktree" = "Tiene un árbol de trabajo vinculado";
@@ -1708,3 +1709,27 @@
 "Open in Browser" = "Abrir en el navegador";
 "into" = "hacia";
 "Repository" = "Repositorio";
+
+/* The menu bar of macOS */
+"Menu Bar" = "Barra de menús";
+"Show folders and projects in the menu bar" = "Mostrar carpetas y proyectos en la barra de menús";
+"Show the Shelf in the menu bar" = "Mostrar el estante en la barra de menús";
+"Found’s icon stays there without a window open. Drop files on it to put them on the Shelf." = "El icono de Found sigue ahí aunque no haya ventanas abiertas. Suelta archivos en él para dejarlos en el estante.";
+"No folders yet" = "Todavía no hay carpetas";
+"Right-click a folder or a project to add it too" = "También puedes agregar una carpeta o un proyecto con el botón derecho";
+"Add to Menu Bar" = "Agregar a la barra de menús";
+"Remove from Menu Bar" = "Quitar de la barra de menús";
+"Added to the menu bar" = "Se agregó a la barra de menús";
+"Removed from the menu bar" = "Se quitó de la barra de menús";
+"Own Icon in Menu Bar" = "Icono propio en la barra de menús";
+"Not available now" = "No disponible ahora";
+"Open in Found" = "Abrir en Found";
+"Your folders and projects, always at hand" = "Tus carpetas y proyectos, siempre a mano";
+"Right-click a folder or a project in Found and choose Add to Menu Bar." = "Haz clic derecho en una carpeta o un proyecto en Found y elige Agregar a la barra de menús.";
+"Drop here for the Shelf" = "Suelta aquí para el estante";
+"The Shelf is empty" = "El estante está vacío";
+"Drag files onto the icon in the menu bar to keep them here, then drag them out where you need them." = "Arrastra archivos al icono de la barra de menús para dejarlos aquí y sácalos después donde los necesites.";
+"Drag the file" = "Arrastrar el archivo";
+"Drag all %d" = "Arrastrar los %d";
+"Send To…" = "Enviar a…";
+"Copy To" = "Copiar a";

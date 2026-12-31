@@ -198,6 +198,8 @@ pub(super) fn world(index: &Index, cx: &mut App) -> World {
             let state = cx.update(|cx| {
                 if is_open(&root, cx) {
                     Err(Skip::Open)
+                } else if cx.global::<Settings>().menu_bar.is_within(&root) {
+                    Err(Skip::Pinned)
                 } else if cx.global::<jobs::Jobs>().is_busy() {
                     Err(Skip::Working)
                 } else {

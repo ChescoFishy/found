@@ -327,6 +327,16 @@ impl Browser {
     pub fn sample_folder(&mut self, side: f32, cx: &mut Cx) -> Option<Picture> {
         self.shared("/", drawn(side), cx)
     }
+    /// The icon of a folder that is not there, so nothing can be read for it.
+    pub fn plain_folder(&mut self, side: f32, cx: &mut Cx) -> Div {
+        match theme::folder(&theme::look(), side) {
+            Some(art) => {
+                let cell = div().size(px(side)).flex_shrink_0();
+                cell.child(platform::paint(art).size_full())
+            }
+            None => framed(self.sample_folder(side, cx), false, side),
+        }
+    }
     /// The same for a file of which only the path is known.
     pub fn picture_at(&mut self, path: &Path, side: f32, cx: &mut Cx) -> Div {
         let size = drawn(side);
