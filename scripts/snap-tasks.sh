@@ -513,6 +513,7 @@ task "the menu bar opens folders in place and goes into them" Documents --git --
     'expect:rows ["orbit", "  assets"' key:down 'expect:cursor "assets"' key:left 'expect:cursor "orbit"' key:left \
     'expect:rows ["orbit", "Documents"' key:enter wait:200 'expect:at Some("orbit")' type:src 'expect:cursor "src"' \
     key:enter wait:200 'expect:at Some("src")' key:cmd-up 'expect:at Some("orbit")' 'expect:cursor "src"' \
+    key:cmd-down wait:200 'expect:at Some("src")' key:cmd-up 'expect:at Some("orbit")' 'expect:cursor "src"' \
     key:backspace 'expect:at None' 'expect:cursor "orbit"' key:end key:enter wait:200 'expect:(Error(2))'
 task "the menu bar is changed from its own menu" Documents --settings "$pins" --page "Menu Bar" wait:300 \
     right:150,118 "pick:Move Up" wait:100 'expect:rows ["Documents", "orbit"' right:150,118 \

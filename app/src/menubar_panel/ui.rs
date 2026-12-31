@@ -23,7 +23,7 @@ impl Browser {
     }
     /// The panel only grows while it is open: what jumps under the pointer is
     /// worse than some empty room.
-    pub(super) fn bar_fit(&mut self, cx: &mut Cx) {
+    pub(crate) fn bar_fit(&mut self, cx: &mut Cx) {
         let rows = match self.bar.part {
             Part::Folders => self.bar.tree.rows.len(),
             Part::Shelf => self.shelf,
@@ -50,7 +50,7 @@ impl Browser {
             return;
         }
         let list = rows as f32 * self.bar_row_height() + 2. * PAD;
-        let foot = if self.bar_has_foot() { FOOT } else { 0. };
+        let foot = if self.bar_has_foot(cx) { FOOT } else { 0. };
         let least = if asks { QUESTION } else { 0. };
         let wanted = (HEAD + list + foot)
             .max(least)
@@ -84,8 +84,14 @@ impl Browser {
         let at = self.bar.tree.at.as_deref();
         at.filter(|_| self.bar.part == Part::Folders && self.bar_shows_shelf() && self.shelf > 0)
     }
-    fn bar_has_foot(&self) -> bool {
-        self.bar_place().is_some() || self.bar.part == Part::Shelf && self.shelf > 0
+    fn bar_has_foot(&self, cx: &App) -> bool {
+        self.bar_place().is_some()
+            || (self.bar.part == Part::Shelf && self.shelf > 0)
+            || self.message.is_some()
+            || cx
+                .global::<jobs::Jobs>()
+                .of_window(self.window_id)
+                .is_some()
     }
 
     pub fn bar_panel(&mut self, w: &mut Window, cx: &mut Cx) -> AnyElement {
@@ -576,6 +582,7 @@ impl Browser {
                                     close(cx);
                                     cx.defer(access::open)
                                 } else {
+                                    app.bar.watched.clear();
                                     app.bar_read(vec![dir.clone()], cx)
                                 }
                             })),
@@ -895,6 +902,12 @@ impl Browser {
             self.bar.tree.follow(moves);
             self.bar_reload(cx);
             cx.notify()
+        }
+    }
+    /// Update tree paths after moves without triggering a separate reload yet.
+    pub(crate) fn bar_follow_moves(&mut self, moves: &load::Moves) {
+        if self.page == Some(PAGE) && !moves.is_empty() {
+            self.bar.tree.follow(moves);
         }
     }
 }

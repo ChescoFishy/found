@@ -31,13 +31,18 @@ impl Browser {
     /// Read these folders. The watch over all that is on show comes first, so
     /// that nothing is missed in between.
     pub(super) fn bar_read(&mut self, dirs: Vec<PathBuf>, cx: &mut Cx) {
+        let mut shown = self.bar.tree.shown();
+        let live: HashSet<PathBuf> = shown.iter().cloned().collect();
+        // Cancel background listings for folders that are no longer on show.
+        self.bar.reading.retain(|dir, _| live.contains(dir));
+        self.bar.waiting.retain(|dir| live.contains(dir));
+        let dirs: Vec<_> = dirs.into_iter().filter(|d| live.contains(d)).collect();
         let bar = &mut self.bar;
         for dir in &dirs {
             projects::visit_passive(dir, cx);
             // What was asked for the same folder before is given up.
             bar.reading.remove(dir);
         }
-        let mut shown = bar.tree.shown();
         shown.truncate(WATCHED);
         if bar.watched == shown {
             return self.bar_list(dirs, cx);
@@ -46,12 +51,17 @@ impl Browser {
         bar.watch = None;
         bar.round += 1;
         let round = bar.round;
-        bar.waiting.extend(dirs);
+        for dir in dirs {
+            if !bar.waiting.contains(&dir) {
+                bar.waiting.push(dir)
+            }
+        }
         let mut shown = shown.into_iter();
         let Some(first) = shown.next() else {
             let waiting = std::mem::take(&mut bar.waiting);
             return self.bar_list(waiting, cx);
         };
+        let watched_first = first.clone();
         let task = cx
             .background_executor()
             .spawn(async move { Watch::new(&first, shown).ok() });
@@ -70,13 +80,21 @@ impl Browser {
             let Some(watch) = watch.filter(|_| current.unwrap_or(false)) else {
                 return;
             };
-            if watch.wait().recv().await.is_err() {
+            let Ok(moved) = watch.wait().recv().await else {
                 return;
-            }
+            };
             this.update(cx, |app, cx| {
                 if app.bar.round == round {
                     // It tells once, and then is made anew.
                     app.bar.watched.clear();
+                    if let Some(to) = moved
+                        && app.bar.tree.at.as_ref() == Some(&watched_first)
+                        && to != watched_first
+                        && !load::in_trash(&to)
+                    {
+                        let moves = load::Moves::new(&vec![(watched_first, to)], vec![]);
+                        app.bar.tree.follow(&moves);
+                    }
                     app.bar_reload(cx)
                 }
             })
@@ -86,7 +104,14 @@ impl Browser {
     }
     /// Each folder is read as a window shows it.
     fn bar_list(&mut self, dirs: Vec<PathBuf>, cx: &mut Cx) {
+        if dirs.is_empty() {
+            return;
+        }
+        let live: HashSet<PathBuf> = self.bar.tree.shown().into_iter().collect();
         for dir in dirs {
+            if !live.contains(&dir) {
+                continue;
+            }
             let o = self.settings.get(&dir);
             let hidden = self.settings.hidden_for(o);
             let bar = &mut self.bar;
@@ -122,7 +147,7 @@ impl Browser {
         }
     }
     /// All that is on show, after a change to any of it.
-    pub(super) fn bar_reload(&mut self, cx: &mut Cx) {
+    pub(crate) fn bar_reload(&mut self, cx: &mut Cx) {
         let shown = self.bar.tree.shown();
         self.bar_read(shown, cx)
     }

@@ -11,14 +11,20 @@ impl Browser {
         if !self.panel.is_empty() {
             return self.panel_key(k, w, cx);
         }
-        if key != "space" && k.key_char.is_none() {
+        if key != "space" && k.key_char.is_none()
+            || self
+                .bar
+                .typed
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() >= PAUSE)
+        {
             self.bar.typed = None
         }
         let shelf = self.bar.part == Part::Shelf;
         match key {
             "escape" if platform::previewing() => platform::end_preview(),
             "escape" => close(cx),
-            "tab" if !m.modified() || m.shift => {
+            "tab" if !m.platform && !m.control && !m.alt => {
                 let other = if shelf { Part::Folders } else { Part::Shelf };
                 self.bar_show(other, cx)
             }
@@ -42,7 +48,7 @@ impl Browser {
             }
             _ if shelf => self.bar_shelf_key(key, m, cx),
             "backspace" if !m.modified() => self.bar_back(cx),
-            "enter" => self.bar_act(m.platform, cx),
+            "enter" if !m.control && !m.alt => self.bar_act(m.platform, cx),
             "right" if !m.modified() => {
                 let Some(i) = self.bar.tree.cursor else {
                     return;
@@ -60,6 +66,7 @@ impl Browser {
                     Some(i) if tree.above(i).is_some() => {
                         tree.cursor = tree.above(i);
                         self.bar_reveal();
+                        self.bar_look_on(cx);
                         cx.notify()
                     }
                     _ => self.bar_back(cx),
@@ -75,13 +82,39 @@ impl Browser {
             self.bar_open(i, in_found, cx)
         }
     }
+    fn bar_open_chosen(&mut self, in_found: bool, cx: &mut Cx) {
+        if self.bar.part == Part::Shelf {
+            let shelf = &cx.global::<session::Shelf>().0;
+            let Some((path, is_dir)) = self.bar.shelf_cursor.and_then(|i| shelf.get(i)).cloned()
+            else {
+                return;
+            };
+            if in_found {
+                if let Some(dir) = path.parent().map(Path::to_owned) {
+                    ui::show_in_found(dir, Some(path), cx)
+                }
+            } else {
+                self.bar_open_shelved(path, is_dir, cx)
+            }
+        } else {
+            self.bar_act(in_found, cx)
+        }
+    }
     fn bar_shelf_key(&mut self, key: &str, m: Modifiers, cx: &mut Cx) {
         let shelf = &cx.global::<session::Shelf>().0;
         let Some((path, is_dir)) = self.bar.shelf_cursor.and_then(|i| shelf.get(i)).cloned() else {
             return;
         };
         match key {
-            "enter" => self.bar_open_shelved(path, is_dir, cx),
+            "enter" if !m.control && !m.alt => {
+                if m.platform {
+                    if let Some(dir) = path.parent().map(Path::to_owned) {
+                        ui::show_in_found(dir, Some(path), cx)
+                    }
+                } else {
+                    self.bar_open_shelved(path, is_dir, cx)
+                }
+            }
             "space" if !m.modified() => self.bar_look(cx),
             // It only leaves the shelf, so nothing asks.
             "backspace" | "delete" => self.bar_take_off(&path, cx),
@@ -166,18 +199,19 @@ impl Browser {
     /// can do would turn the panel into one of those.
     pub fn bar_can(&self, cmd: &str) -> bool {
         let (bar, folders) = (&self.bar, self.bar.part == Part::Folders);
+        let chosen = if folders {
+            bar.tree.cursor
+        } else {
+            bar.shelf_cursor
+        };
         match cmd {
             "Undo" => self.undoable.0,
             "Redo" => self.undoable.1,
             "Back" | "Enclosing Folder" => folders && bar.tree.can_go_back(),
-            "Open Selection" => folders && bar.tree.cursor.is_some(),
-            "Quick Look" => (if folders {
-                bar.tree.cursor
-            } else {
-                bar.shelf_cursor
-            })
-            .is_some(),
+            "Open" | "Open Selection" => chosen.is_some(),
+            "Quick Look" => chosen.is_some() || platform::previewing(),
             "Clear Shelf" => self.shelf > 0,
+            "Minimize" => false,
             "About Found" | "Settings…" | "New Window" | "Close" => true,
             "System" | "Light" | "Dark" => true,
             _ => menu::leaves(cmd) || theme::index(cmd).is_some(),
@@ -185,20 +219,25 @@ impl Browser {
     }
     /// Commands of the menus, while the panel has the keyboard.
     pub fn run_in_bar(&mut self, cmd: &'static str, w: &mut Window, cx: &mut Cx) {
+        if self.panel == "Confirm" && !menu::leaves(cmd) {
+            match cmd {
+                "Keep Both" | "Merge" | "Replace" | "Skip" | "Delete Permanently" => {
+                    self.answer(cmd, cx);
+                    w.focus(&self.focus, cx)
+                }
+                "Cancel" | "Dismiss" => self.dismiss(w, cx),
+                _ => {}
+            }
+            return cx.notify();
+        }
         match cmd {
             "Close" => close(cx),
             "Undo" | "Redo" => self.undo(cmd == "Redo", cx),
             "Back" | "Enclosing Folder" => self.bar_back(cx),
-            "Open Selection" => self.bar_act(false, cx),
+            "Open" => self.bar_open_chosen(false, cx),
             "Quick Look" => self.bar_look(cx),
             "Clear Shelf" => self.bar_clear_shelf(cx),
             "Dismiss" | "Cancel" => self.dismiss(w, cx),
-            "Keep Both" | "Merge" | "Replace" | "Skip" | "Delete Permanently"
-                if self.panel == "Confirm" =>
-            {
-                self.answer(cmd, cx);
-                w.focus(&self.focus, cx)
-            }
             "Settings" => {
                 close(cx);
                 cx.defer(|cx| settings("General", cx))
@@ -206,6 +245,13 @@ impl Browser {
             "About Found" => {
                 close(cx);
                 cx.defer(|cx| settings(settings::about::PAGE, cx))
+            }
+            "New Window" => {
+                close(cx);
+                cx.defer(|cx| {
+                    let start = cx.global::<Settings>().first_folder();
+                    launch(Tabs::new(start), cx)
+                })
             }
             _ if self.bar_can(cmd) => return self.run_in_settings(cmd, w, cx),
             _ => {}

@@ -256,24 +256,23 @@ impl Tree {
         if self.pins != pins {
             self.pins = pins;
             self.open
-                .retain(|(top, _)| self.pins.contains(top) || self.at.is_some());
+                .retain(|(top, _)| self.pins.contains(top) || self.at.as_ref() == Some(top));
             self.lay()
         }
     }
     /// Folders were moved or renamed, here or in a window.
     pub fn follow(&mut self, moves: &load::Moves) {
         let place = |p: &PathBuf| moves.place(p).unwrap_or_else(|| p.clone());
-        self.open = self
-            .open
-            .iter()
-            .map(|(a, b)| (place(a), place(b)))
-            .collect();
+        let spot = |(a, b): &(PathBuf, PathBuf)| (place(a), place(b));
+        self.open = self.open.iter().map(spot).collect();
         for at in [&mut self.at, &mut self.home].into_iter().flatten() {
             *at = place(at)
         }
         for step in &mut self.trail {
-            step.at = step.at.as_ref().map(place)
+            step.at = step.at.as_ref().map(place);
+            step.cursor = step.cursor.as_ref().map(spot);
         }
+        self.left = self.left.as_ref().map(spot);
         // The files in them are read again, by where they are now.
         self.known.retain(|p, _| moves.place(p).is_none());
         self.lay()
@@ -541,5 +540,15 @@ mod tests {
         assert_eq!(on(&t), "c");
         read(&mut t);
         assert_eq!(told(&t), ["gone", "c", "-x.txt", "-y.txt"]);
+        // A moved folder also updates the saved cursor on the trail back.
+        t.cursor = Some(1);
+        t.enter(p.at("c"));
+        read(&mut t);
+        std::fs::rename(p.at("c"), p.at("d")).unwrap();
+        t.follow(&load::Moves::new(&vec![(p.at("c"), p.at("d"))], vec![]));
+        t.set_pins(vec![p.at("gone"), p.at("d")]);
+        assert_eq!(t.at, Some(p.at("d")));
+        assert!(t.back());
+        assert_eq!(on(&t), "d");
     }
 }

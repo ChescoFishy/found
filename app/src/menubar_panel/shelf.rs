@@ -164,7 +164,13 @@ impl Browser {
             }));
         line.child(drag::source(handle, all))
             .child(div().flex_1())
-            .when(!self.settings.menu_bar.pins.is_empty(), |d| {
+            .when(
+                self.settings
+                    .menu_bar
+                    .pins
+                    .iter()
+                    .any(|p| !self.custom.is_missing(&p.path)),
+                |d| {
                 d.child(
                     foot_button("menu-bar-send", tr("Send To…"), false).on_click(cx.listener(
                         |app, _, w, cx| {
