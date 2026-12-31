@@ -463,6 +463,7 @@ impl TextInput {
         self.is_selecting = false;
         self.was_typing = false;
         self.scroll = px(0.);
+        self.column = None;
         self.past.clear();
         self.future.clear()
     }

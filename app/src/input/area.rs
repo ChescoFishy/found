@@ -239,10 +239,13 @@ impl Element for AreaElement {
         // Scrolled away by hand it stays there, until something is typed.
         let seen = Some((at, input.content.len()));
         if input.page.seen != seen {
-            scroll = scroll.clamp(
-                (cursor.y + row - bounds.size.height).clamp(px(0.), most),
-                cursor.y.max(px(0.)),
-            );
+            let lo = (cursor.y + row - bounds.size.height).clamp(px(0.), most);
+            let hi = cursor.y.clamp(px(0.), most);
+            scroll = if lo <= hi {
+                scroll.clamp(lo, hi)
+            } else {
+                hi
+            };
         }
         page.seen = seen;
         let range = &input.selected_range;
