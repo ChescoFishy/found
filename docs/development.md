@@ -93,6 +93,7 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 | `projects/map.rs`, `projects/map/` | Interactive history map (`graph.rs`, `paint.rs`), History branch browser (`log.rs`), GitHub avatar cache (`avatars.rs`) |
 | `projects/window.rs` | The Git window: a `Browser` that shows only the project section of Get Info. One per repository, in `session::Windows.git`, never in the session or `Merge All Windows` |
 | `projects/merge.rs`, `projects/merge/` | Merging: preview with `git merge-tree`, conflicts, finish and abort (`sheet.rs` is what one sees) |
+| `projects/github.rs`, `projects/github/` | Pull requests, issues, new repositories and forks. `gh.rs` is the only way to GitHub (the `gh` program, JSON through stdin, timeouts, what went wrong), `data.rs` queries and changes, `local.rs` Git on this Mac, `publish.rs`, `fork.rs`, `views.rs` tabs, `sheet.rs` sheets, `text.rs` Markdown as plain text |
 | `projects/clean.rs`, `projects/clean/` | Unused-repo cleanup rules, live GitHub check, active-process check, preserved ignored files, restore UI |
 | `projects/clean/trees.rs`, `projects/clean/trees/` | The same for linked worktrees: every reason to stay (`spare`), when they are looked at (`flow.rs`), list and question (`sheet.rs`) |
 | `run.rs`, `run/` | Per-project Run (`⌘R`) & Build (`⌘B`) auto-suggestion, PTY runner, output log, localhost link detection |
@@ -115,7 +116,7 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 - `make-signing-key.sh` — creates the local release-signing keychain once.
 - `release.sh` — builds, signs, checks for leaked `$HOME`/`user.email`, drafts and publishes `.dmg`, `.zip`, and `update.json` to GitHub Releases.
 - `licenses.py` — regenerates `app/resources/licenses.json.gz` (283 libraries) from `app/Cargo.lock`.
-- `snap.sh`, `snap-all.sh`, `snap-tasks.sh`, `snap-random.sh`, `snap-git.sh`, `snap-home.sh` — offscreen UI/task/fuzz verification.
+- `snap.sh`, `snap-all.sh`, `snap-tasks.sh`, `snap-random.sh`, `snap-git.sh`, `snap-hub.sh`, `snap-hub.py`, `snap-home.sh` — offscreen UI/task/fuzz verification.
 - `pictures.sh` — regenerates and frames the README hero and Projects screenshots in `docs/pictures/`.
 
 ## Bundle size and SVG pipeline
@@ -135,8 +136,9 @@ scripts/snap.sh                         # prints all flags and options
 scripts/snap.sh --out build/snaps/find.png --folder Projects/orbit --both --sheet 2 --do key:cmd-f --do type:main
 scripts/snap-all.sh build/snaps/now     # every important view (light & dark)
 scripts/snap.sh --compare build/snaps/before build/snaps/now
-scripts/snap-tasks.sh                   # 133 keyboard/state checks
+scripts/snap-tasks.sh                   # 165 keyboard/state checks
 scripts/snap-tasks.sh undo              # filter checks by name
+scripts/snap.sh --hub on --do run:Projects …   # with a made-up GitHub; also signed-out, missing, offline, limited, hidden, slow
 scripts/snap-random.sh 1 40             # seeds 1..40, 300 random steps each
 scripts/snap-random.sh 1 40 300 git     # with real throwaway git repositories
 scripts/snap-random.sh --again FILE     # replay a failing seed log
@@ -146,6 +148,7 @@ scripts/snap-random.sh --cut FILE       # minimize a failing seed log
 These run the real app offscreen in a staged demo home folder (`scripts/snap-home.sh`, plus throwaway repos from `scripts/snap-git.sh` with `--git`) and isolated `FOUND_DATA`, so nothing on screen moves and your real files are untouched. Native macOS chrome such as menus and folder pickers is not rendered. Snapshot code sits behind `--features snapshots` and is excluded from releases.
 
 - Pass `FOUND_SNAP_LANG=es` to inspect Spanish layouts.
+- With `--hub` the script `scripts/snap-hub.py` takes the place of `gh`, and a folder is github.com for Git. Builds for tests and snapshots only ever use the program in `FOUND_GH`, never the `gh` of this Mac, so they can’t reach anyone’s account. Never test what changes GitHub against the real one.
 - Do not run multiple `scripts/snap*.sh` commands concurrently — they share the staged demo home and `app/target/snap/Found`.
 - Note: `scripts/snap-random.sh` takes **start seed** and **last seed** (not count).
 - `scripts/pictures.sh` regenerates `docs/pictures/window{,-dark}.webp` and `docs/pictures/projects{,-dark}.webp`.

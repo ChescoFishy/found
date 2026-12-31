@@ -459,7 +459,7 @@ impl Browser {
     }
     /// Whether it is on show, and not what is in the folder.
     pub fn shows_map(&self, i: usize) -> bool {
-        !self.projects.index.prefs.map_hidden && self.mapped(i).is_some()
+        !self.projects.index.prefs.map_hidden && self.mapped(i).is_some() && !self.shows_github(i)
     }
     /// Stop in-flight diff-tree batches for this pane's map.
     pub fn stop_map(&mut self, i: usize) {
@@ -467,6 +467,9 @@ impl Browser {
     }
     /// Called while drawing, for each pane whose details are on show.
     pub fn chart(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        if !self.shows_github(i) {
+            self.leave_github(i)
+        }
         let history_mode = self.projects.index.prefs.history;
         if history_mode {
             self.history_motion(i, w);
@@ -772,11 +775,13 @@ impl Browser {
         let t = look();
         let prefs = &self.projects.index.prefs;
         let (root, remote) = (tree.root.clone(), repo.remote.is_some());
+        let hub = self.shows_github(i);
         let choice = |label: &'static str, hidden: bool, history: bool, cx: &mut Cx| {
-            let on = prefs.map_hidden == hidden && prefs.history == history;
+            let on = !hub && prefs.map_hidden == hidden && prefs.history == history;
             self.map_choice(label, on, cx, move |p| {
                 p.map_hidden = hidden;
                 p.history = history;
+                p.github = Default::default();
             })
         };
         let choices = row()
@@ -788,7 +793,7 @@ impl Browser {
             .child(choice("History", false, true, cx))
             .child(choice("Contents", true, false, cx));
         let global = self.projects.index.prefs.map.scope != Scope::Local;
-        let fetch = (!prefs.map_hidden && remote && (global || prefs.history)).then(|| {
+        let fetch = (!hub && !prefs.map_hidden && remote && (global || prefs.history)).then(|| {
             tool_button("map-fetch", "arrow.down.circle", tr("Fetch…"), false).on_click(
                 cx.listener(move |app, _, w, cx| {
                     app.target_tree(&root);
@@ -808,13 +813,15 @@ impl Browser {
         Some(
             row()
                 .flex_shrink_0()
-                .justify_between()
+                .flex_wrap()
+                .gap(px(6.))
                 .text_size(px(11.5))
                 .child(choices)
-                .child(row().gap(px(2.)).children(fetch).children(own)),
+                .children(self.github_switch(i, cx))
+                .child(row().ml_auto().gap(px(2.)).children(fetch).children(own)),
         )
     }
-    fn map_choice(
+    pub(super) fn map_choice(
         &self,
         label: &'static str,
         on: bool,

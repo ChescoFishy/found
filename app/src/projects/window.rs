@@ -29,6 +29,8 @@ const OWN: &[&str] = &[
     "Repository Cleanup…",
     "Developer Settings…",
 ];
+/// The ones about GitHub. `Browser::github_enabled` says when each has a sense.
+const HUB: &[&str] = &["Pull Requests", "Issues", "Fork", "Publish to GitHub", "New Project"];
 
 /// Whether the menus offer this with such a window in front.
 pub fn offers(cmd: &str, in_repo: bool, has_remote: bool) -> bool {
@@ -194,8 +196,17 @@ impl Browser {
             "About Found" => page(settings::about::PAGE, cx),
             // Its buttons and sheets have commands no menu has.
             _ if OWN.iter().any(|own| own.trim_end_matches('…') == cmd)
+                || HUB.contains(&cmd)
                 || merge::runs(cmd)
-                || matches!(cmd, "Git Apply" | "Target Commit" | "Target Changes" | "Target History") =>
+                || matches!(
+                    cmd,
+                    "Git Apply"
+                        | "Target Commit"
+                        | "Target Changes"
+                        | "Target History"
+                        | "GitHub Go"
+                        | "GitHub Stop"
+                ) =>
             {
                 self.aim();
                 self.project_action(cmd, w, cx);
@@ -223,7 +234,10 @@ impl Browser {
         if k.key != "escape" || k.modifiers.modified() || self.editing_text(w, cx).is_some() {
             return;
         }
-        if self.has_history_overlay(0) && self.restore_history(0) || self.close_map_wing(0) {
+        if self.has_history_overlay(0) && self.restore_history(0)
+            || self.close_github(0, cx)
+            || self.close_map_wing(0)
+        {
             cx.notify()
         }
     }

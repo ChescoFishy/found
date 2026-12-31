@@ -67,7 +67,7 @@ pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
         } else {
             out.stderr
         };
-        Err(String::from_utf8_lossy(&msg)
+        Err(github::hide_secrets(&String::from_utf8_lossy(&msg))
             .trim()
             .chars()
             .take(1600)
@@ -194,7 +194,7 @@ pub struct Tree {
     /// Commits that are only here, whether or not the branch follows another.
     pub ahead: usize,
     pub behind: usize,
-    follows: bool,
+    pub(super) follows: bool,
     /// Lines in files Git knows, since the last commit.
     pub added: usize,
     pub removed: usize,
@@ -1021,7 +1021,7 @@ fn stream_output(
         Ok((buf, false))
     } else {
         let msg = if err_buf.is_empty() { buf } else { err_buf };
-        Err(String::from_utf8_lossy(&msg)
+        Err(github::hide_secrets(&String::from_utf8_lossy(&msg))
             .trim()
             .chars()
             .take(1600)

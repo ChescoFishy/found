@@ -57,7 +57,7 @@ pub(super) fn clone_repo(url: &str, dest: &Path) -> git::Result<()> {
     if fs::symlink_metadata(dest).is_ok() {
         return Err(tr("Choose a new folder that does not exist yet."));
     }
-    output(command(&home()).args(["clone", "--", url]).arg(dest))?;
+    output(github::signed(command(&home()), true).args(["clone", "--", url]).arg(dest))?;
     Ok(())
 }
 
@@ -266,7 +266,7 @@ impl Browser {
                 self.target_tree(&root);
                 self.tree_action(cmd, w, cx);
             }
-            _ => return self.clean_action(cmd, w, cx),
+            _ => return self.github_action(cmd, w, cx) || self.clean_action(cmd, w, cx),
         }
         cx.notify();
         true
@@ -403,6 +403,13 @@ impl Browser {
                 );
                 self.form(cmd, format!("{detail}\n{warning}"), no.clone(), no, w, cx)
             }
+            "Push" if !tree.follows && !tree.detached => {
+                let new = trf(
+                    "The branch “%@” will be created at the remote and followed from now on.",
+                    &[&tree.branch],
+                );
+                self.form(cmd, format!("{detail}\n{new}"), no.clone(), no, w, cx)
+            }
             "Lock Worktree" | "Unlock Worktree" | "Fetch" | "Pull" | "Push" => {
                 self.form(cmd, detail, no.clone(), no, w, cx)
             }
@@ -538,6 +545,10 @@ impl Browser {
             None
         };
         let ticket = self.pane().ticket;
+        let pushed = (cmd == "Push")
+            .then(|| self.projects.github.pushes.take())
+            .flatten()
+            .filter(|p| p.root == base);
         self.dismiss(w, cx);
         cx.global_mut::<Library>().busy = true;
         self.announce(format!("{}…", tr(cmd)), "arrow.triangle.2.circlepath", cx);
@@ -644,13 +655,14 @@ impl Browser {
                         output(command(&root).args(["commit", "-m", &first]))?;
                     }
                     "Fetch" => {
-                        output(command(&root).arg("fetch"))?;
+                        output(github::signed(command(&root), true).arg("fetch"))?;
                     }
                     "Pull" => {
-                        output(command(&root).args(["pull", "--ff-only"]))?;
+                        output(github::signed(command(&root), true).args(["pull", "--ff-only"]))?;
                     }
                     "Push" => {
-                        output(command(&root).args(["push", "--no-force"]))?;
+                        let args = github::push_args(&root);
+                        output(github::signed(command(&root), true).args(args))?;
                     }
                     _ => return Err(tr("Unknown Git operation")),
                 }
@@ -709,7 +721,10 @@ impl Browser {
                         {
                             app.panel = from
                         }
-                        app.announce(format!("{} ✓", tr(cmd)), "checkmark", cx)
+                        app.announce(format!("{} ✓", tr(cmd)), "checkmark", cx);
+                        if let Some(pushed) = pushed {
+                            app.pushed(pushed, cx)
+                        }
                     }
                 }
                 cx.notify()

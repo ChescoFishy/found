@@ -123,6 +123,17 @@ Found can also remember repositories as you browse. Project names, groups, pins 
 - Choose a changed file to read its diff in Info (⌘I) or in the last column. `git:changed` in a search finds changes anywhere below the folder, together with words and other filters
 - What you do in a terminal shows by itself: commits, staging, another branch. Found never runs programs that a repository names in its own settings just because you look at it
 
+### Pull requests, issues, new repositories and forks
+
+For projects on github.com, Found works with your GitHub account through [GitHub CLI](https://cli.github.com) (`gh`) and the login it keeps. Install it and run `gh auth login` once. Found never sees or keeps a token. If `gh` is missing, nobody is signed in or there is no network, the same place says so and what to do.
+
+- **Pull Requests** and **Issues** are next to the map in the details of a project (⌘I), and in the Git menu. Filter by open, closed or merged. Each row has its labels, author, date, and for pull requests the checks and the review. Click one to read its description and comments; with enough width it opens beside the list. In a fork you can switch between your fork and the original
+- **New Issue…**, **New Pull Request…**, **Comment…**, **Close…**, **Reopen…** and **Merge…** open a sheet that says what will happen. Return never sends anything, only the button does. What you wrote is kept until you quit if you leave the sheet. A pull request is made from the current branch. If that branch is not on GitHub, the sheet says so and offers to push it first. A merge is of exactly the commits you saw: if someone pushed since then, GitHub refuses
+- **Check Out…** gets the branch of a pull request and switches to it. Those that come from a fork get a branch called `pr/` and the number. Commits and changes that are only on your Mac are never overwritten
+- **New Project…** (the **+** in Projects, or the Git menu) makes a folder with a Git repository, and a README, `.gitignore` and license if you want. It can also publish it
+- **Publish to GitHub…** makes a new repository for a project with no remote, private unless you choose public, and uploads the current branch. Before that it lists what will be uploaded and where, what stays here, and files whose name looks like a password or key. If a step fails, the project stays as it is and **Try Again** goes on from there
+- **Fork…** (right-click a project, or the Git menu) makes a fork in your account or in an organization. Clone it as a separate project, or let this checkout use it: `origin` becomes the fork and the original stays as `upstream`. The sheet shows the remotes before and after
+
 ### Cleaning repositories you don’t use
 
 **Git → Repository Cleanup…** frees the space of clones you no longer use, and brings them back when you need them. It is off until you turn it on.

@@ -599,6 +599,9 @@ impl Browser {
         if key == "escape" && self.has_history_overlay(self.active) && self.restore_history(self.active) {
             return cx.notify();
         }
+        if key == "escape" && self.close_github(self.active, cx) {
+            return;
+        }
         if key == "escape" && self.close_map_wing(self.active) {
             return cx.notify();
         }

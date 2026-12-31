@@ -13,6 +13,8 @@
 # Whether anything else changed: draw the same before and after, and compare.
 #   scripts/snap.sh --compare build/snaps/before build/snaps/after
 # With --git the projects are real repositories, made by scripts/snap-git.sh.
+# With --hub STATE they are also on a made-up GitHub (scripts/snap-hub.sh), where
+# STATE is on, signed-out, missing, offline, limited, hidden or slow.
 # Without options it says what else there is.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -44,11 +46,22 @@ export HOME="$run/home" FOUND_DATA="$run/data"
 # What it takes out of archives goes away with the rest.
 export TMPDIR="$run/data/tmp"
 mkdir -p "$TMPDIR"
-if [[ " $* " == *" --git "* ]]; then "$root/scripts/snap-git.sh" "$run"; fi
+hub=""
+for ((n = 1; n < $#; n++)); do
+    if [[ "${!n}" == --hub ]]; then next=$((n + 1)); hub="${!next}"; fi
+done
+if [[ " $* " == *" --git "* || -n "$hub" ]]; then "$root/scripts/snap-git.sh" "$run"; fi
+if [[ -n "$hub" ]]; then
+    "$root/scripts/snap-hub.sh" "$run"
+    # Nothing gets out of here, whatever goes wrong.
+    export FOUND_HUB="$run" FOUND_HUB_STATE="$hub" GIT_ALLOW_PROTOCOL=file
+    if [[ "$hub" != missing ]]; then export FOUND_GH="$run/bin/gh"; fi
+fi
 args=()
 while (($#)); do
     case "$1" in
         --folder) args+=("$1" "$([[ "$2" == /* ]] && echo "$2" || echo "$HOME/$2")"); shift 2 ;;
+        --hub) args+=(--git); shift 2 ;;
         --out) args+=("$1" "$([[ "$2" == /* || "$2" == - ]] && echo "$2" || echo "$where/$2")"); shift 2 ;;
         *) args+=("$1"); shift ;;
     esac

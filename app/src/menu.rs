@@ -230,6 +230,7 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Find Projects…", ""),
             Item("Add Project…", ""),
             Item("Add Scan Folder…", ""),
+            Item("New Project…", ""),
             Item("Clone Repository…", ""),
             Item("Initialize Repository…", ""),
             Rule,
@@ -250,6 +251,11 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Open Remote", ""),
             Item("Open in Editor", ""),
             Item("Copy Relative Path", ""),
+            Rule,
+            Item("Pull Requests", ""),
+            Item("Issues", ""),
+            Item("Fork…", ""),
+            Item("Publish to GitHub…", ""),
             Rule,
             Item("Repository Cleanup…", ""),
             Item("Developer Settings…", ""),
@@ -893,7 +899,10 @@ impl Browser {
         if self.page == Some(intro::PAGE) {
             return GREETING.contains(&cmd);
         }
-        if self.is_about_git() && projects::offers(cmd, in_repo, has_remote) {
+        if self.is_about_git()
+            && (projects::offers(cmd, in_repo, has_remote)
+                || self.github_enabled(cmd) == Some(true))
+        {
             return true;
         }
         if self.page.is_some() {
@@ -906,6 +915,9 @@ impl Browser {
         let icons = p.opts.mode == 0 && !searching;
         if self.is_sealed(cmd) {
             return false;
+        }
+        if let Some(can) = self.github_enabled(cmd) {
+            return can;
         }
         match cmd {
             "Stage Selection" | "Unstage Selection" => n > 0 && in_repo && !p.find.projects,
@@ -1158,6 +1170,7 @@ impl Browser {
     fn typing_in(&self, w: &Window, cx: &App) -> Option<&Entity<input::TextInput>> {
         [&self.input, &self.other]
             .into_iter()
+            .chain(self.projects.github.fields())
             .find(|f| f.focus_handle(cx).is_focused(w))
     }
     /// While text is being edited, the Edit menu belongs to the text and the
@@ -1235,6 +1248,13 @@ impl Browser {
             _ if self.panel == "Find"
                 && self.pane().find.projects
                 && (settings::titled(cmd).is_some() || cmd == settings::PROJECT_ORDER) =>
+            {
+                true
+            }
+            // The project is the one chosen in the list below.
+            _ if self.panel == "Find"
+                && self.pane().find.projects
+                && self.github_enabled(cmd) == Some(true) =>
             {
                 true
             }

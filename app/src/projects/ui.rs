@@ -974,6 +974,7 @@ impl Browser {
             &[
                 "Find Projects…",
                 "Add Project…",
+                "New Project…",
                 "Clone Repository…",
                 "Initialize Repository…",
             ],
@@ -1426,6 +1427,7 @@ impl Browser {
                 a.tree_action(cmd, w, cx)
             });
         }
+        self.github_choices(m, r, path);
         let id = r.id.clone();
         let pinned = self.projects.index.is_pinned(&id);
         let edit_root = target.clone();
