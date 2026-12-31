@@ -614,6 +614,8 @@
 "All Licenses" = "Todas las licencias";
 "Found is built with the work of others: %d libraries, all of them open source." = "Found está hecho con el trabajo de otros: %d bibliotecas, todas de código abierto.";
 "Look for updates every day" = "Buscar actualizaciones cada día";
+"Developer build" = "Compilación de desarrollo";
+"Developer builds do not install updates automatically." = "Las compilaciones de desarrollo no instalan actualizaciones automáticamente.";
 "Version %@" = "Versión %@";
 "Found looks on GitHub. It sends nothing about you or your files." = "Found mira en GitHub. No envía nada sobre ti ni tus archivos.";
 "Looking for updates…" = "Buscando actualizaciones…";
@@ -1364,3 +1366,34 @@
 "Pin Projects" = "Fijar proyectos";
 "Unpin Projects" = "Desfijar proyectos";
 "Hide Projects" = "Ocultar proyectos";
+
+/* Found in the place of Finder */
+"Redirect Finder to Found" = "Redirigir el Finder a Found";
+"“Show in Finder” opens Found" = "«Mostrar en el Finder» abre Found";
+"Open .zip, .tar and .rar files" = "Abrir archivos .zip, .tar y .rar";
+"Open Found at login" = "Abrir Found al iniciar sesión";
+"Keep Found in the menu bar" = "Dejar Found en la barra de menús";
+"Click Finder in the Dock or open a folder on the desktop: Finder opens its window for a moment, then Found closes it and shows the same folder. Hold ⌥ to stay in Finder. It works while Found is running, and macOS asks once whether Found may control Finder." = "Haz clic en el Finder en el Dock o abre una carpeta del escritorio: el Finder abre su ventana un momento, y Found la cierra y muestra la misma carpeta. Mantén ⌥ para quedarte en el Finder. Funciona mientras Found está abierto, y macOS pregunta una vez si Found puede controlar el Finder.";
+"When another app offers to show a file in Finder, Found opens with that file selected. The menu of the other app still says Finder." = "Cuando otra app ofrece mostrar un archivo en el Finder, se abre Found con ese archivo seleccionado. El menú de la otra app sigue diciendo Finder.";
+"Double-click one anywhere, and Found opens it like a folder. macOS may ask you to confirm each type." = "Haz doble clic en uno en cualquier lugar y Found lo abre como una carpeta. macOS puede pedirte que confirmes cada tipo.";
+"Found starts with your Mac without opening a window, so it’s ready to take over from Finder." = "Found arranca con tu Mac sin abrir ninguna ventana, y así está listo para reemplazar al Finder.";
+"A white icon at the top of the screen. While Found has no windows open it’s only there, not in the Dock. Open a window and it’s back in the Dock." = "Un ícono blanco arriba en la pantalla. Mientras Found no tiene ventanas abiertas está solo ahí, no en el Dock. Al abrir una ventana vuelve al Dock.";
+"macOS doesn’t let Found control Finder. Turn on Finder under Found in Privacy & Security > Automation." = "macOS no deja que Found controle el Finder. Activa Finder debajo de Found en Privacidad y seguridad > Automatización.";
+"Found is turned off in System Settings > General > Login Items." = "Found está desactivado en Ajustes del Sistema > General > Ítems de inicio.";
+"Finder" = "Finder";
+"Replace Finder" = "Reemplazar el Finder";
+"All of this" = "Todo esto";
+"Finder can’t be removed from a Mac, but Found can do its work." = "El Finder no se puede quitar de una Mac, pero Found puede hacer su trabajo.";
+"Point at one to see how it works. You can go back anytime in Settings > Finder." = "Pasa el puntero por una para ver cómo funciona. Puedes volver atrás cuando quieras en Ajustes > Finder.";
+"Another app" = "Otra app";
+"Open Finder" = "Abrir el Finder";
+"Use Found instead of Finder" = "Usar Found en lugar del Finder";
+"Turns on everything below. macOS doesn’t let anyone remove Finder, so it stays in the Dock and keeps the desktop. Found takes over from it wherever another app can." = "Activa todo lo de abajo. macOS no deja que nadie quite el Finder, así que sigue en el Dock y se queda con el escritorio. Found lo reemplaza en todo lo que otra app puede hacer.";
+"Folders and Files" = "Carpetas y archivos";
+"To make a .zip, right-click files in another app and choose Services > Compress with Found. Found opens .rar files but can’t make them: that format has an owner." = "Para crear un .zip, haz clic derecho en los archivos en otra app y elige Servicios > Comprimir con Found. Found abre archivos .rar pero no puede crearlos: ese formato tiene dueño.";
+"Always There" = "Siempre a mano";
+"What Finder Keeps" = "Lo que sigue en el Finder";
+"The desktop, the Trash, AirDrop, the windows to open and save files, and its icon in the Dock." = "El escritorio, la Papelera, AirDrop, las ventanas para abrir y guardar archivos, y su ícono en el Dock.";
+"Use Finder for everything again:" = "Volver a usar el Finder para todo:";
+"Go Back to Finder" = "Volver al Finder";
+"Open System Settings" = "Abrir Ajustes del Sistema";

@@ -718,6 +718,27 @@ fn sign(name: &str, size: f32, color: Rgba) -> Option<Picture> {
     })
 }
 
+/// One of our own signs for macOS to draw with, `side` points wide.
+pub fn stencil(name: &str, side: f64) -> Option<Retained<NSImage>> {
+    let pixels = (side * f64::from(SCALE)).round() as usize;
+    let bytes = vector::bitmap(vector::sign_bytes(name)?, pixels, pixels);
+    // Null planes ask AppKit to own the memory, which has just these rows.
+    let rep = unsafe {
+        let rep = NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(), std::ptr::null_mut(), pixels as isize, pixels as isize, 8, 4,
+            true, false, NSDeviceRGBColorSpace, NSBitmapFormat::empty(), (pixels * 4) as isize, 32,
+        )?;
+        let to = rep.bitmapData();
+        if to.is_null() {
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+        rep
+    };
+    let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(side, side));
+    image.addRepresentation(&rep);
+    Some(image)
+}
 /// A system symbol or one of our own signs in one color. Main thread; each is
 /// drawn once and kept.
 pub fn symbol(name: &str, size: f32, color: Rgba) -> Option<Picture> {

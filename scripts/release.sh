@@ -47,7 +47,7 @@ app="$out/Found.app"
 FOUND_BUNDLE="$app" scripts/build.sh
 [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]] ||
     fail "Info.plist has another version"
-sign --force --options runtime "$app"
+sign --force --options runtime --entitlements app/resources/Found.entitlements "$app"
 is_ours app.found "$app" --deep
 
 zip="$out/Found-$version.zip"

@@ -91,6 +91,11 @@ impl Browser {
         let icon = self.about_icon(cx);
         let s = &self.settings;
         let version = trf("Version %@", &[&update::VERSION]);
+        let title = if platform::is_developer_build() {
+            "Found (Developer)"
+        } else {
+            "Found"
+        };
         let top = col()
             .items_center()
             .pb(px(18.))
@@ -100,7 +105,7 @@ impl Browser {
                     .mt(px(8.))
                     .text_size(px(22.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Found"),
+                    .child(title),
             )
             .child(div().text_color(t.soft).child(tr("File manager for macOS")))
             .child(
@@ -109,7 +114,15 @@ impl Browser {
                     .text_size(px(12.))
                     .text_color(t.soft)
                     .child(version.clone()),
-            );
+            )
+            .children(platform::build_commit().map(|commit| {
+                div()
+                    .mt(px(2.))
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(t.faint)
+                    .child(commit)
+            }));
         let (state, act, cmd) = match update::standing(cx) {
             update::Standing::New(words) => (words, "See Update", "See Update"),
             update::Standing::Newest => (
@@ -117,24 +130,34 @@ impl Browser {
                 "Check for Updates…",
                 "Check for Updates…",
             ),
-            update::Standing::Unknown => (version, "Check for Updates…", "Check for Updates…"),
+            update::Standing::Unknown => {
+                (version.clone(), "Check for Updates…", "Check for Updates…")
+            }
         };
         let link = |title: &str, cmd: &'static str, cx: &mut Cx| {
             row().child(button(tr(title), cmd, cx).h(px(21.)))
         };
-        let form = Form::default()
-            .section(tr("Updates"))
-            .status(state, String::new(), tr(act), cmd, cx)
-            .toggle(
-                "updates",
-                tr("Look for updates every day"),
-                !s.no_updates,
-                cx,
-                |app, _, cx| app.set(cx, |s| s.no_updates = !s.no_updates),
+        let form = Form::default().section(tr("Updates"));
+        let form = if update::is_disabled() {
+            form.row(
+                tr("Developer build"),
+                div().text_size(px(12.)).text_color(t.soft).child(version),
             )
-            .note(tr(
-                "Found looks on GitHub. It sends nothing about you or your files.",
-            ))
+            .note(tr("Developer builds do not install updates automatically."))
+        } else {
+            form.status(state, String::new(), tr(act), cmd, cx)
+                .toggle(
+                    "updates",
+                    tr("Look for updates every day"),
+                    !s.no_updates,
+                    cx,
+                    |app, _, cx| app.set(cx, |s| s.no_updates = !s.no_updates),
+                )
+                .note(tr(
+                    "Found looks on GitHub. It sends nothing about you or your files.",
+                ))
+        };
+        let form = form
             .section(tr("Introduction"))
             .row(
                 tr("Welcome to Found"),

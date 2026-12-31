@@ -201,7 +201,7 @@ task "nothing moves before a routine is accepted" Downloads "${hand[@]}" "$offer
     "${arrive[@]}" "$offer" select:invoice-0096.pdf "run:Not Now" save:Downloads/invoice-0097.pdf \
     "${arrive[@]}" 'expect:!A routine' select:invoice-0096.pdf,invoice-0097.pdf 'expect:chosen 2'
 task "a routine that is turned off moves nothing" Downloads "${hand[@]}" "run:Create Routine" wait:300 \
-    "run:Routines" wait:300 window:1 'expect:* ""' click:564,295 wait:300 window:0 \
+    "run:Routines" wait:300 window:1 'expect:* ""' click:634,295 wait:300 window:0 \
     save:Downloads/invoice-0096.pdf "${arrive[@]}" 'expect:!A routine' select:invoice-0096.pdf
 task "two windows and one routine" Downloads "${hand[@]}" "run:Create Routine" window:new wait:300 \
     save:Downloads/invoice-0096.pdf "${arrive[@]}" 'expect:!A routine' window:0 "$one" \
@@ -237,16 +237,16 @@ task "projects stay open on the way back and a worktree is found alone" Document
     run:Projects wait:350 click:318,250 wait:350 click:330,306 key:cmd-down wait:400 \
     'expect:* "Worktrees/orbit/docs"' key:cmd-[ wait:400 'expect:of 8' click:330,278 key:cmd-down wait:400 \
     'expect:* "Projects/orbit"' key:cmd-[ wait:400 key:cmd-f type:gravity wait:400 'expect:of 1'
-task "the welcome finds the projects and lets one take some out" . --git --page Welcome:9 --dev \
-    key:enter wait:200 'expect:welcome dev 10 found 0' key:enter wait:900 \
+task "the welcome finds the projects and lets one take some out" . --git --page Welcome:10 --dev \
+    key:enter wait:200 'expect:welcome dev 11 found 0' key:enter wait:900 \
     'expect:found 5 chosen 5 done true' key:space 'expect:chosen 4' key:down key:space \
     'expect:chosen 3' key:up key:space 'expect:chosen 4'
 task "the welcome asks who is a developer and goes on from there" . --page Welcome:0 \
     'expect:welcome usual 0' click:530,553 wait:100 'expect:welcome dev 0' key:right \
     'expect:welcome dev 1' key:left click:530,553 wait:100 'expect:welcome usual 0'
 task "the usual welcome has no steps about projects" . --page Welcome:4 key:right \
-    'expect:welcome usual 7' key:left 'expect:welcome usual 4' key:right key:right key:right \
-    'expect:welcome usual 9'
+    'expect:welcome usual 7' key:left 'expect:welcome usual 4' key:right key:right key:right key:right \
+    'expect:welcome usual 10'
 task "the welcome goes on and back with the arrows" . --page Welcome:0 --dev key:right key:right \
     'expect:welcome dev 2' key:left 'expect:welcome dev 1' click:160,300 'expect:welcome dev 5' \
     click:960,576 'expect:welcome dev 6'

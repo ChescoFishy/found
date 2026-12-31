@@ -1119,3 +1119,51 @@ fn streaming_search_count_and_batched_bring_out_work() {
     assert_eq!(out.made.len(), 3);
     assert_eq!(f.read("out/plain.txt"), "plain");
 }
+/// The samples of the app, which are too small to be anything of anyone.
+fn sample(f: &Folder, name: &str) -> PathBuf {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    f.write(name, &fs::read(from.join(name)).unwrap())
+}
+#[::core::prelude::v1::test]
+fn a_rar_opens_and_comes_out_like_the_others() {
+    let f = Folder::new("rar");
+    let old = sample(&f, "rar4.rar");
+    assert_eq!(
+        names(&old),
+        ["testdir", "testemptydir", "test.txt", "testlink"]
+    );
+    let out = unpack(&old, &f.out());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(f.read("out/rar4/testdir/test.txt").len(), 20);
+    let link = fs::read_link(f.0.join("out/rar4/testlink")).unwrap();
+    assert_eq!(link, Path::new("test.txt"));
+    assert_eq!(names(&sample(&f, "rar4-names.rar")).len(), 2);
+    let new = sample(&f, "rar5-solid.rar");
+    assert_eq!(names(&new).len(), 7);
+    let one = vec![(new.join("test6.bin"), f.out().join("six"))];
+    assert!(copy(one, None).errors.is_empty());
+    assert_eq!(fs::read(f.0.join("out/six")).unwrap().len(), 4096);
+}
+#[::core::prelude::v1::test]
+fn a_rar_that_cannot_be_read_right_is_not_read_at_all() {
+    let f = Folder::new("rar-locked");
+    for name in ["rar4-locked.rar", "rar5-locked.rar", "rar4-sealed.rar"] {
+        assert_eq!(fails(&sample(&f, name)), Some(Trouble::Encrypted), "{name}")
+    }
+    let whole = fs::read(sample(&f, "rar5-solid.rar")).unwrap();
+    for len in [900, whole.len() / 2, whole.len() - 8] {
+        let cut = f.write(&format!("cut-{len}.rar"), &whole[..len]);
+        assert_eq!(fails(&cut), Some(Trouble::Broken), "{len}");
+    }
+    let mut bad = whole.clone();
+    bad[400] ^= 0x55;
+    let bad = f.write("bad.rar", &bad);
+    assert_eq!(fails(&bad), Some(Trouble::Broken));
+    // The first of several parts.
+    let mut part = whole;
+    let at = part.iter().skip(13).position(|b| *b == 1).unwrap() + 13;
+    let end = at + 1 + usize::from(part[at + 1] & 1 != 0);
+    part[end + 1] |= 1;
+    let part = f.write("a.part1.rar", &part);
+    assert_eq!(fails(&part), Some(Trouble::Unsupported));
+}

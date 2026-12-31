@@ -14,6 +14,7 @@ pub const NAMES: [&str; STEPS - 1] = [
     "History map",
     "Look",
     "Folders",
+    "Finder",
     "Access",
     "Find projects",
 ];

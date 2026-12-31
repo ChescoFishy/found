@@ -314,9 +314,25 @@ fn launch(args: Vec<std::ffi::OsString>) {
     });
 }
 pub fn open(files: Vec<PathBuf>) {
-    launch(files.into_iter().map(Into::into).collect())
+    // An archive that macOS hands to Found would come straight back.
+    let mut files = files;
+    files.retain(|file| match stand_in::unpacker(file) {
+        Some(app) => {
+            open_with(app, vec![file.clone()]);
+            false
+        }
+        None => true,
+    });
+    if !files.is_empty() {
+        launch(files.into_iter().map(Into::into).collect())
+    }
 }
 pub fn reveal_in_finder(path: PathBuf) {
+    // Somebody who says so in Found means Finder, whoever shows files for others.
+    #[cfg(not(any(test, feature = "snapshots")))]
+    if role::shows_files() || finder::is_followed() {
+        return finder::visit(Some(path));
+    }
     launch(vec!["-R".into(), path.into()])
 }
 pub fn terminal(path: PathBuf) {

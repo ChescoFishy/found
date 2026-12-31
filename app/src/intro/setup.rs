@@ -501,7 +501,7 @@ fn option(title: String) -> Div {
                 .child(title.trim_end_matches(':').to_owned()),
         )
 }
-fn toggle(id: &'static str, title: String, on: bool) -> Stateful<Div> {
+pub(super) fn toggle(id: &'static str, title: String, on: bool) -> Stateful<Div> {
     #[derive(IntoElement)]
     struct Moving(bool);
     impl RenderOnce for Moving {

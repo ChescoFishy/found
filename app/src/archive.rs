@@ -17,6 +17,7 @@ use std::{
 };
 
 mod extract;
+mod rar;
 mod search;
 mod tar;
 #[cfg(test)]
@@ -161,6 +162,7 @@ const ZIPS: [&str; 9] = [
     "zip", "jar", "war", "aar", "apk", "whl", "nupkg", "vsix", "ear",
 ];
 const TARS: [&str; 5] = ["tar", "tgz", "tbz", "tbz2", "txz"];
+const RAR: &str = "rar";
 const PACKED: [&str; 3] = [".tar.gz", ".tar.bz2", ".tar.xz"];
 
 /// Whether this is what archives are called. Asked for every step of every path
@@ -176,6 +178,7 @@ fn is_name(name: &[u8]) -> bool {
     }
     is(&ZIPS)
         || is(&TARS)
+        || is(&[RAR])
         || PACKED.iter().any(|e| {
             let at = name.len().checked_sub(e.len()).filter(|at| *at > 0);
             at.is_some_and(|at| name[at..].eq_ignore_ascii_case(e.as_bytes()))
@@ -195,6 +198,9 @@ fn stem(name: &str) -> &str {
 static ENTERS: AtomicBool = AtomicBool::new(true);
 pub fn set_entering(on: bool) {
     ENTERS.store(on, Relaxed)
+}
+pub fn enters_all() -> bool {
+    ENTERS.load(Relaxed)
 }
 /// Whether opening this goes inside it although it is a file.
 pub fn enters(e: &Entry) -> bool {
@@ -316,7 +322,7 @@ impl Archive {
         let n = file.read(&mut first)?;
         let packed = matches!(
             &first[..n],
-            [0x1F, 0x8B, ..] | [b'B', b'Z', b'h', ..] | [0xFD, b'7', b'z', b'X']
+            [0x1F, 0x8B, ..] | [b'B', b'Z', b'h', ..] | [0xFD, b'7', b'z', b'X'] | b"Rar!"
         );
         let is_zip = !packed && (first.starts_with(b"PK") || is_zip_name(&name(path)));
         let mut tree = Tree::new();

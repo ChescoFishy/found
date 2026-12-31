@@ -199,7 +199,7 @@ Found (built with --features snapshots) --out FILE.png [options]
   --theme NAME[,NAME…]|all   which themes (default Found)
   --dark | --light | --both  appearance (default light)
   --contrast                 as with Increase Contrast
-  --size WxH                 in points (default 1080x660, settings 620x520)
+  --size WxH                 in points (default 1080x660, settings 690x520)
   --scale N                  pixels per point (default 2)
   --folder PATH              what the window shows (default: home)
   --view icons|list|columns  how it shows it (default list)
@@ -307,7 +307,7 @@ fn parse() -> Result<Shot, String> {
         shot.size = match shot.page {
             Some(page) if page.ends_with(":find") => intro::ALONE.map(px),
             Some(page) if page.starts_with(intro::PAGE) => intro::SIZE.map(px),
-            Some(_) => size(px(620.), px(520.)),
+            Some(_) => settings::WINDOW.map(px),
             None => size(px(1080.), px(660.)),
         }
     }
@@ -475,6 +475,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
         cx.set_global(run::Runs::default());
         cx.set_global(update::Updates::default());
         cx.set_global(settings);
+        stand_in::start(false, cx);
         if shot.git {
             projects::init_git(cx)
         } else {

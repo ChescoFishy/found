@@ -12,11 +12,11 @@ gpui_platform = { version = "0.3.0", default-features = false, features = ["font
 found-core = { path = "../core" }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
-    "std", "block2", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDate", "NSDateFormatter", "NSByteCountFormatter", "NSFormatter", "NSDictionary",
-    "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObjCRuntime", "NSObject", "NSPathUtilities", "NSProcessInfo", "NSPropertyList", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUserDefaults", "NSValue",
+    "std", "block2", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDate", "NSDateFormatter", "NSByteCountFormatter", "NSFormatter", "NSDictionary",
+    "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSNotification", "NSObjCRuntime", "NSOperation", "NSObject", "NSPathUtilities", "NSProcessInfo", "NSPropertyList", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUserDefaults", "NSValue",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std", "block2", "bitflags", "objc2-core-foundation", "objc2-uniform-type-identifiers", "NSAccessibility", "NSAccessibilityConstants", "NSAppearance", "NSApplication", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSCursor", "NSBitmapImageRep", "NSCell", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSFontDescriptor",
+    "std", "block2", "bitflags", "objc2-core-foundation", "objc2-uniform-type-identifiers", "NSAccessibility", "NSAccessibilityConstants", "NSAlert", "NSAppearance", "NSApplication", "NSButton", "NSControl", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSCursor", "NSBitmapImageRep", "NSCell", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSFontDescriptor",
     "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "libc", "NSRunningApplication", "NSResponder", "NSScreen", "NSSharingService",
     "NSView", "NSWindow", "NSWorkspace",
 ] }
