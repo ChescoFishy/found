@@ -1487,4 +1487,7 @@
 "Git ignores a file that is only here: %@" = "Git ignora un archivo que solo está aquí: %@";
 "1 commit that is in no branch" = "1 confirmación que no está en ninguna rama";
 "%d commits that are in no branch" = "%d confirmaciones que no están en ninguna rama";
+"Has Git settings of its own" = "Tiene ajustes de Git propios";
+"Could not tell when it was used last" = "No se pudo saber cuándo se usó por última vez";
+"The rules changed. Look at the list again." = "Las reglas cambiaron. Revisa la lista de nuevo.";
 "Repositories" = "Repositorios";

@@ -47,10 +47,14 @@ impl Rules {
     pub fn change(&mut self, change: impl FnOnce(&mut Self)) {
         let before = self.clone();
         change(self);
+        self.own.retain(|_, own| *own != Own::default());
         if *self != before {
             self.agreed = false
         }
-        self.own.retain(|_, own| *own != Own::default());
+    }
+    /// Whether these rules match another set, ignoring whether someone agreed.
+    pub fn same_policy(&self, other: &Self) -> bool {
+        self.on == other.on && self.days == other.days && self.own == other.own
     }
 }
 
@@ -89,20 +93,35 @@ pub struct Removed {
     pub at: u64,
 }
 
-/// When it was used last, if its time has come.
-pub fn due(case: &Case, visits: &[(PathBuf, u64)]) -> Kept<u64> {
+/// When it was used last, if its time has come, along with any tree walk done.
+pub(super) fn due_with_walk(
+    case: &Case,
+    visits: &[(PathBuf, u64)],
+) -> Kept<(u64, Option<look::Walk>)> {
     let days = case.days.ok_or(Skip::Never)?;
-    let git = merge::own_dir(&case.root);
-    let (last, _) = look::last_use_in(&case.root, &git, visits, case.seen, true)?;
+    let git = git::own_dir(&case.root);
+    let (last, walk) = look::last_use_in(&case.root, &git, visits, case.seen, true)?;
+    if last == 0 {
+        return Err(Skip::Doubt(tr("Could not tell when it was used last")));
+    }
     // A date from the future is no reason to hurry.
     match now().checked_sub(last) {
-        Some(past) if past >= u64::from(days) * 86400 => Ok(last),
+        Some(past) if past >= u64::from(days) * 86400 => Ok((last, walk)),
         _ => Err(Skip::Recent(last, days)),
     }
 }
-/// Whether there is nothing in it that would be lost, and which branch it is
-/// on. Nothing in here changes anything.
-pub fn spare(root: &Path, id: &Path, world: &World) -> Kept<Option<String>> {
+/// When it was used last, if its time has come.
+pub fn due(case: &Case, visits: &[(PathBuf, u64)]) -> Kept<u64> {
+    due_with_walk(case, visits).map(|(last, _)| last)
+}
+/// Whether there is nothing in it that would be lost, and which branch and
+/// commit it is on. Nothing in here changes anything.
+fn spare(
+    root: &Path,
+    id: &Path,
+    world: &World,
+    pre_walk: Option<&look::Walk>,
+) -> Kept<(Option<String>, String)> {
     if look::is_protected(root, world) {
         return Err(Skip::Protected);
     }
@@ -128,20 +147,53 @@ pub fn spare(root: &Path, id: &Path, world: &World) -> Kept<Option<String>> {
     }
     let git = ask(root, &["rev-parse", "--absolute-git-dir"]).map_err(Skip::Doubt)?;
     let git = look::place(&git).canonicalize().map_err(doubt)?;
-    if git.parent() != Some(&*id.join("worktrees")) {
+    let worktrees_dir = id.join("worktrees");
+    if !is(&worktrees_dir, |m| m.is_dir())
+        || git.parent() != Some(&*worktrees_dir.canonicalize().map_err(doubt)?)
+    {
         return Err(Skip::Odd);
+    }
+    if git.join("locked").symlink_metadata().is_ok() {
+        return Err(Skip::Kept);
     }
     for lock in ["index.lock", "HEAD.lock", "config.worktree.lock"] {
         if git.join(lock).symlink_metadata().is_ok() {
             return Err(Skip::Locked);
         }
     }
+    for lock in ["config.lock", "packed-refs.lock", "shallow.lock"] {
+        if id.join(lock).symlink_metadata().is_ok() {
+            return Err(Skip::Locked);
+        }
+    }
+    for own in ["config.worktree", "info/sparse-checkout", "info/exclude"] {
+        if git.join(own).symlink_metadata().is_ok() {
+            return Err(Skip::OwnConfig);
+        }
+    }
     if let Some(what) = look::unfinished(&git) {
         return Err(Skip::Unfinished(what));
     }
+    // A submodule initialized earlier keeps its history under this worktree's
+    // git dir and would be destroyed with it.
+    if let Some(home) = look::stored_modules(&git.join("modules")).into_iter().next() {
+        let name = home.strip_prefix(git.join("modules")).unwrap_or(&home);
+        return Err(Skip::HasModule(name.to_owned()));
+    }
     for (tag, module, path) in look::tracked(root)? {
-        if module && root.join(&path).join(".git").symlink_metadata().is_ok() {
-            return Err(Skip::HasModule(path));
+        if module {
+            let sub = root.join(&path);
+            if sub.join(".git").symlink_metadata().is_ok() {
+                return Err(Skip::HasModule(path));
+            }
+            // Git ignores files inside an uninitialized submodule folder and
+            // `git worktree remove` deletes them without warning.
+            if sub.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                let mut entries = fs::read_dir(&sub).map_err(doubt)?;
+                if entries.next().is_some() {
+                    return Err(Skip::HasModule(path));
+                }
+            }
         }
         // Git was told not to look at these, so it would not say so either.
         let out = tag.eq_ignore_ascii_case(&b's');
@@ -149,7 +201,15 @@ pub fn spare(root: &Path, id: &Path, world: &World) -> Kept<Option<String>> {
             return Err(Skip::Hidden(path));
         }
     }
-    if let Some(nested) = look::walk(root)?.nested.first() {
+    let walked;
+    let walk = match pre_walk {
+        Some(w) => w,
+        None => {
+            walked = look::walk(root)?;
+            &walked
+        }
+    };
+    if let Some(nested) = walk.nested.first() {
         let inside = nested.strip_prefix(root).unwrap_or(nested);
         return Err(Skip::Nested(inside.to_owned()));
     }
@@ -171,11 +231,12 @@ pub fn spare(root: &Path, id: &Path, world: &World) -> Kept<Option<String>> {
     }
     history(root)
 }
-/// The branch, which stays, if every commit is in one or on a remote.
-fn history(root: &Path) -> Kept<Option<String>> {
-    if ask(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).is_err() {
-        return Err(Skip::NoCommits);
-    }
+/// The branch (which stays) and HEAD commit, if every commit is in a branch or
+/// on a remote.
+fn history(root: &Path) -> Kept<(Option<String>, String)> {
+    let head = ask(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])
+        .map_err(|_| Skip::NoCommits)?;
+    let head = line(&head);
     // These belong to the worktree and would go with it.
     let own = ["refs/worktree", "refs/bisect", "refs/rewritten"];
     let own = ask(root, &[&["for-each-ref", "--format=%(refname)"], &own[..]].concat());
@@ -185,12 +246,12 @@ fn history(root: &Path) -> Kept<Option<String>> {
     }
     let on = ask(root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
     if let Some(branch) = line(&on).strip_prefix("refs/heads/") {
-        return Ok(Some(branch.to_owned()));
+        return Ok((Some(branch.to_owned()), head));
     }
     let left = ["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"];
     let left: usize = line(&ask(root, &left).map_err(Skip::Doubt)?).parse().map_err(doubt)?;
     match left {
-        0 => Ok(None),
+        0 => Ok((None, head)),
         n => Err(Skip::Loose(n)),
     }
 }
@@ -210,9 +271,15 @@ fn free(root: &Path, world: &World, using: Option<&UsingSnapshot>) -> Kept<()> {
     }
 }
 /// What would happen to one whose time has come. Says nothing of its size.
-pub fn judge(case: &Case, last: u64, world: &World, using: Option<&UsingSnapshot>) -> Kept<Fit> {
+pub(super) fn judge_with_walk(
+    case: &Case,
+    last: u64,
+    pre_walk: Option<&look::Walk>,
+    world: &World,
+    using: Option<&UsingSnapshot>,
+) -> Kept<Fit> {
     free(&case.root, world, using)?;
-    let branch = spare(&case.root, &case.id, world)?;
+    let (branch, _) = spare(&case.root, &case.id, world, pre_walk)?;
     Ok(Fit {
         last,
         size: 0,
@@ -221,19 +288,36 @@ pub fn judge(case: &Case, last: u64, world: &World, using: Option<&UsingSnapshot
 }
 /// Take one away, if everything is still so.
 pub fn remove(case: &Case, visits: &[(PathBuf, u64)], world: &World) -> Kept<Fit> {
-    let last = due(case, visits)?;
-    take(case, last, world, || due(case, visits).map(drop))
+    let (last, walk) = due_with_walk(case, visits)?;
+    take(case, last, walk.as_ref(), world, || due_with_walk(case, visits).map(|(_, w)| w))
 }
-fn take(case: &Case, last: u64, world: &World, still: impl Fn() -> Kept<()>) -> Kept<Fit> {
-    let fit = judge(case, last, world, None)?;
+fn take(
+    case: &Case,
+    last: u64,
+    pre_walk: Option<&look::Walk>,
+    world: &World,
+    still: impl Fn() -> Kept<Option<look::Walk>>,
+) -> Kept<Fit> {
+    free(&case.root, world, None)?;
+    let (branch, head) = spare(&case.root, &case.id, world, pre_walk)?;
     // That took a while. What matters is how it is now.
-    still()?;
-    if spare(&case.root, &case.id, world)? != fit.branch {
+    let fresh_walk = still()?;
+    if spare(&case.root, &case.id, world, fresh_walk.as_ref())? != (branch.clone(), head) {
         return Err(Skip::Moved);
     }
     look::free(&case.root, world)?;
-    git::take_away(&case.root, &case.id).map_err(Skip::Doubt)?;
-    Ok(fit)
+    let mut cmd = look::calm(
+        git::Careful::load(&case.root, false)
+            .map_err(Skip::Doubt)?
+            .command(&case.id),
+    );
+    look::run(cmd.args(["worktree", "remove", "--"]).arg(&case.root), look::LOCAL)
+        .map_err(Skip::Doubt)?;
+    Ok(Fit {
+        last,
+        size: 0,
+        branch,
+    })
 }
 /// The folder again, from the branch that stayed.
 pub fn restore(gone: &Removed) -> git::Result<()> {

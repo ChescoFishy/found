@@ -14,7 +14,7 @@ use std::{
 };
 
 /// How long Git may take over something on this disk.
-const LOCAL: Duration = Duration::from_secs(90);
+pub(super) const LOCAL: Duration = Duration::from_secs(90);
 
 /// Why a repository stays.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -59,6 +59,8 @@ pub enum Skip {
     Ignored(PathBuf),
     /// So many commits are in no branch.
     Loose(usize),
+    /// Per-worktree Git configuration or sparse/exclude rules.
+    OwnConfig,
 }
 pub(super) type Kept<T> = Result<T, Skip>;
 pub(super) fn doubt(e: impl std::fmt::Display) -> Skip {
@@ -213,6 +215,10 @@ pub fn line(raw: &[u8]) -> String {
 }
 pub(super) fn place(raw: &[u8]) -> PathBuf {
     OsString::from_vec(raw.strip_suffix(b"\n").unwrap_or(raw).to_vec()).into()
+}
+/// Exact path from `-z` NUL-delimited Git output, preserving trailing newlines.
+pub(super) fn raw_path(raw: &[u8]) -> PathBuf {
+    OsString::from_vec(raw.to_vec()).into()
 }
 
 /// Whether an address is one of GitHub, also by a name from `~/.ssh/config`.
@@ -839,7 +845,7 @@ pub(super) fn tracked(root: &Path) -> Kept<Vec<(u8, bool, PathBuf)>> {
             Ok((
                 l[0],
                 l[1..tab].starts_with(b" 160000 "),
-                place(&l[tab + 1..]),
+                raw_path(&l[tab + 1..]),
             ))
         })
         .collect()
@@ -930,6 +936,8 @@ pub(in crate::projects) fn unfinished(git: &Path) -> Option<&'static str> {
         ("REVERT_HEAD", "Revert"),
         ("sequencer", "Rebase"),
         ("BISECT_LOG", "Bisect"),
+        ("BISECT_START", "Bisect"),
+        ("BISECT_HEAD", "Bisect"),
     ]
     .into_iter()
     .find(|(file, _)| git.join(file).symlink_metadata().is_ok())
@@ -953,7 +961,7 @@ pub(super) fn loose(root: &Path) -> Kept<(usize, usize, Vec<PathBuf>)> {
     let (mut changed, mut untracked, mut ignored) = (0, 0, vec![]);
     for l in status.split(|&b| b == 0).filter(|l| l.len() > 3) {
         match &l[..2] {
-            b"!!" => ignored.push(place(&l[3..])),
+            b"!!" => ignored.push(raw_path(&l[3..])),
             b"??" => untracked += 1,
             _ => changed += 1,
         }
@@ -993,7 +1001,7 @@ fn whole(root: &Path, pre_files: Option<&[(u8, bool, PathBuf)]>) -> Kept<Look> {
         let paths = paths.split(|&b| b == 0);
         declared.extend(paths.filter_map(|l| {
             let at = l.iter().position(|&b| b == b'\n')?;
-            Some(place(&l[at + 1..]))
+            Some(raw_path(&l[at + 1..]))
         }));
     }
     let mut homes = HashSet::new();
@@ -1062,7 +1070,7 @@ fn whole(root: &Path, pre_files: Option<&[(u8, bool, PathBuf)]>) -> Kept<Look> {
     look.keep.dedup();
     Ok(look)
 }
-fn stored_modules(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn stored_modules(dir: &Path) -> Vec<PathBuf> {
     let mut all = vec![];
     let mut queue = vec![dir.to_owned()];
     while let Some(dir) = queue.pop() {

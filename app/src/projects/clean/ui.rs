@@ -109,6 +109,7 @@ pub fn why(skip: &Skip) -> String {
         Skip::HasModule(path) => trf("Has a submodule: %@", &[&path.display()]),
         Skip::Ignored(path) => trf("Git ignores a file that is only here: %@", &[&path.display()]),
         Skip::Loose(n) => many(*n, "1 commit that is in no branch", "%d commits that are in no branch"),
+        Skip::OwnConfig => tr("Has Git settings of its own"),
         Skip::Moved => tr("It changed while Found was looking"),
         Skip::Doubt(e) => trf("It could not be checked: %@", &[&first_line(e)]),
     }

@@ -811,10 +811,25 @@ pub fn remove_checked(root: &Path, id: &Path, trees: &[Tree]) -> Result<()> {
     }
     take_away(root, id)
 }
+/// Where Git keeps what is only about this checkout.
+pub(super) fn own_dir(root: &Path) -> PathBuf {
+    let dot = root.join(".git");
+    // A linked checkout has a file that says where its own part is.
+    let own = fs::read(&dot).ok().and_then(|raw| {
+        let rest = raw.strip_prefix(b"gitdir:")?;
+        let rest = rest.trim_ascii_start();
+        let rest = rest.strip_suffix(b"\n").unwrap_or(rest);
+        let rest = rest.strip_suffix(b"\r").unwrap_or(rest);
+        (!rest.is_empty()).then(|| root.join(path(rest)))
+    });
+    own.unwrap_or(dot)
+}
+
 /// Never forced: Git looks once more for changes, and says no to a locked one.
 /// The branch stays.
 pub(super) fn take_away(root: &Path, id: &Path) -> Result<()> {
-    output(command(id).args(["worktree", "remove", "--"]).arg(root))?;
+    let mut cmd = Careful::load(root, false)?.command(id);
+    output(cmd.args(["worktree", "remove", "--"]).arg(root))?;
     Ok(())
 }
 

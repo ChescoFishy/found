@@ -39,10 +39,10 @@ impl Pair {
     }
     /// Its own part of the repository.
     fn git(&self) -> PathBuf {
-        merge::own_dir(self.root())
+        git::own_dir(self.root())
     }
     fn take_in(&self, world: &World) -> Kept<Fit> {
-        take(&self.case, 7, world, || Ok(()))
+        take(&self.case, 7, None, world, || Ok(None))
     }
     fn take(&self) -> Kept<Fit> {
         self.take_in(&self.lab.world())
@@ -233,12 +233,13 @@ fn one_that_changes_while_it_is_looked_at_stays() {
     let meanwhile = |act: &dyn Fn()| {
         let still = || {
             act();
-            Ok(())
+            Ok(None)
         };
-        take(&pair.case, 7, &world, still).unwrap_err()
+        take(&pair.case, 7, None, &world, still).unwrap_err()
     };
     let switch = || drop(run(pair.root(), &["switch", "-q", "-c", "another"]));
     assert_eq!(meanwhile(&switch), Skip::Moved);
+    assert_eq!(meanwhile(&|| commit(pair.root(), "adv", "1")), Skip::Moved);
     assert_eq!(meanwhile(&|| pair.write("new", "x")), Skip::Untracked(1));
     assert!(pair.root().join("new").exists());
 }
@@ -292,4 +293,127 @@ fn a_time_is_a_number_of_days_weeks_or_months() {
         assert!(days_in(wrong, 2).is_err(), "{wrong}");
     }
     assert!(days_in("3651", 0).is_err());
+}
+#[::core::prelude::v1::test]
+fn uninitialized_submodule_with_files_or_stored_history_stays() {
+    let pair = Pair::new();
+    let hub = pair.lab.0.join("hub/app");
+    // Add the submodule on main, then create a fresh linked worktree where
+    // `mod` is declared in the index (160000) but not initialized.
+    run(&pair.main, &["submodule", "--quiet", "add", hub.to_str().unwrap(), "mod"]);
+    run(&pair.main, &["commit", "-q", "-m", "add mod"]);
+    let wt = linked(&pair.main, &pair.lab.0.join("work/sub-uninit"), &["-b", "sub-uninit"]);
+    fs::write(wt.root.join("mod/secret.txt"), "keep").unwrap();
+    let world = pair.lab.world();
+    assert_eq!(
+        take(&wt, 7, None, &world, || Ok(None)),
+        Err(Skip::HasModule("mod".into()))
+    );
+    assert!(wt.root.join("mod/secret.txt").exists());
+    // Even after emptying `mod/`, a stored submodule gitdir inside this
+    // worktree's own git dir keeps it from being deleted.
+    fs::remove_file(wt.root.join("mod/secret.txt")).unwrap();
+    let stored = git::own_dir(&wt.root).join("modules/mod");
+    fs::create_dir_all(&stored).unwrap();
+    fs::write(stored.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert_eq!(
+        take(&wt, 7, None, &world, || Ok(None)),
+        Err(Skip::HasModule("mod".into()))
+    );
+}
+#[::core::prelude::v1::test]
+fn paths_ending_in_newline_are_not_truncated_or_deleted() {
+    let pair = Pair::new();
+    // Alongside a generated `target/` directory, an ignored file named
+    // `"target\n"` must not be stripped to `"target"` and discarded.
+    pair.write("target/debug/app", "bin");
+    fs::write(pair.root().join(".gitignore"), "target\ntarget*\n").unwrap();
+    run(pair.root(), &["add", ".gitignore"]);
+    run(pair.root(), &["commit", "-q", "-m", "ignore"]);
+    fs::write(pair.root().join("target\n"), "precious").unwrap();
+    assert_eq!(pair.why(), Skip::Ignored("target\n".into()));
+    assert!(pair.root().join("target\n").exists());
+    fs::remove_file(pair.root().join("target\n")).unwrap();
+    // A tracked skip-worktree file ending in `\n` must also be recognized.
+    fs::write(pair.root().join("note\n"), "keep").unwrap();
+    run(pair.root(), &["add", "note\n"]);
+    run(pair.root(), &["commit", "-q", "-m", "note"]);
+    run(pair.root(), &["update-index", "--skip-worktree", "note\n"]);
+    assert_eq!(pair.why(), Skip::Hidden("note\n".into()));
+}
+#[::core::prelude::v1::test]
+fn worktree_specific_config_and_bisect_and_common_locks_stay() {
+    let pair = Pair::new();
+    run(&pair.main, &["config", "extensions.worktreeConfig", "true"]);
+    run(pair.root(), &["config", "--worktree", "user.email", "wt@example.com"]);
+    assert_eq!(pair.why(), Skip::OwnConfig);
+    fs::remove_file(pair.git().join("config.worktree")).unwrap();
+
+    fs::write(pair.git().join("BISECT_START"), "main\n").unwrap();
+    assert_eq!(pair.why(), Skip::Unfinished("Bisect"));
+    fs::remove_file(pair.git().join("BISECT_START")).unwrap();
+
+    fs::write(pair.case.id.join("packed-refs.lock"), "").unwrap();
+    assert_eq!(pair.why(), Skip::Locked);
+    fs::remove_file(pair.case.id.join("packed-refs.lock")).unwrap();
+    assert!(pair.take().is_ok());
+}
+#[::core::prelude::v1::test]
+fn untrusted_repo_filter_does_not_run_during_worktree_removal() {
+    let pair = Pair::new();
+    let marker = pair.lab.0.join("filter-ran");
+    pair.write(".gitattributes", "*.rs filter=evil\n");
+    run(pair.root(), &["add", ".gitattributes"]);
+    run(pair.root(), &["commit", "-q", "-m", "attrs"]);
+    run(
+        pair.root(),
+        &[
+            "config",
+            "filter.evil.clean",
+            &format!("touch '{}' && cat", marker.display()),
+        ],
+    );
+    assert!(pair.take().is_ok());
+    assert!(!marker.exists(), "repo-local clean filter executed during removal");
+}
+#[::core::prelude::v1::test]
+fn process_is_detected_through_symlinked_ancestor() {
+    let pair = Pair::new();
+    let link = pair.lab.0.join("alias");
+    std::os::unix::fs::symlink(pair.lab.0.join("work"), &link).unwrap();
+    let aliased_root = link.join("linked");
+    let mut inside = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .current_dir(pair.root())
+        .spawn()
+        .unwrap();
+    let live = using::program(&aliased_root).unwrap();
+    let snap = using::snapshot(&[aliased_root.as_path()]).unwrap();
+    inside.kill().unwrap();
+    inside.wait().unwrap();
+    assert_eq!(live.as_deref(), Some("sleep"));
+    assert_eq!(snap.get(&aliased_root).and_then(|s| s.as_deref()), Some("sleep"));
+}
+#[::core::prelude::v1::test]
+fn rules_policy_check_detects_changes_and_ignores_agreement() {
+    let mut a = Rules {
+        on: true,
+        days: 30,
+        agreed: false,
+        own: HashMap::new(),
+    };
+    let mut b = a.clone();
+    b.agreed = true;
+    assert!(a.same_policy(&b));
+    // Re-applying default per-project settings does not invalidate agreement.
+    b.change(|r| {
+        let own = r.own.entry(PathBuf::from("/p/.git")).or_default();
+        own.never = false;
+        own.days = None;
+    });
+    assert!(b.agreed);
+    assert!(a.same_policy(&b));
+    // Changing days invalidates both agreement and policy match.
+    a.change(|r| r.days = 14);
+    assert!(!a.same_policy(&b));
 }

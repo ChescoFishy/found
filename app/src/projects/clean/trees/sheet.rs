@@ -198,7 +198,7 @@ impl Browser {
             ),
         };
         let label = tr("Remove…");
-        let go = if count > 0 && !state.looking && !index.busy {
+        let go = if count > 0 && !state.looking && !is_busy(cx) {
             main_button(label, QUESTION, cx)
         } else {
             disabled_button(label, QUESTION)
@@ -263,7 +263,7 @@ impl Browser {
                 let detail = trf("Removed: %@", &[&when]);
                 let detail = format!("{detail}   ·   {}", paths::short(&gone.root));
                 let back = gone.clone();
-                let can = gone.branch.is_some() && !self.projects.index.busy;
+                let can = gone.branch.is_some() && !is_busy(cx);
                 line("clock.arrow.circlepath", gone.title.clone(), detail, false)
                     .h(high)
                     .w_full()
@@ -328,7 +328,7 @@ impl Browser {
             ))
         }
         let label = tr("Remove Now");
-        let go = if count == 0 || s.index.busy {
+        let go = if count == 0 || is_busy(cx) {
             disabled_button(label, "Remove Now")
         } else {
             main_button(label, "Remove Now", cx)

@@ -54,7 +54,7 @@ pub fn tick(cx: &mut App) {
     let round = index.clean.saved.trees_round;
     let now = now();
     let due = round > now || now - round >= ROUND;
-    let free = !index.scanning && !index.busy && !index.clean.looking && !index.clean.trees.looking;
+    let free = !index.scanning && !is_busy(cx) && !index.clean.looking && !index.clean.trees.looking;
     if index.prefs.cleaning.trees.on && due && free && !cx.global::<jobs::Jobs>().is_busy() {
         review(true, cx)
     }
@@ -63,58 +63,68 @@ pub fn tick(cx: &mut App) {
 /// has agreed to that.
 pub fn review(alone: bool, cx: &mut App) {
     let index = cx.global::<Library>().index.clone();
-    if !index.clean.ready || index.clean.trees.looking || index.busy {
+    if !index.clean.ready || index.clean.trees.looking || is_busy(cx) {
         return;
     }
     let (turn, cancel) = show(cx, |s| s.trees.begin(true));
     let (cases, world) = (cases(&index), flow::world(&index, cx));
     let all: HashSet<PathBuf> = cases.iter().map(|c| c.root.clone()).collect();
-    let (tx, rx) = async_channel::unbounded::<(PathBuf, News)>();
+    let (tx, rx) = async_channel::unbounded::<Vec<(PathBuf, News)>>();
     std::thread::spawn(move || {
         let visits = flow::visits();
+        let mut early = vec![];
         let mut ready = vec![];
         for case in &cases {
             if cancel.is_cancelled() {
                 return;
             }
-            match due(case, &visits) {
-                Ok(last) => ready.push((case, last)),
-                Err(why) => {
-                    let _ = tx.send_blocking((case.root.clone(), News::Stays(why)));
-                }
+            match due_with_walk(case, &visits) {
+                Ok((last, walk)) => ready.push((case, last, walk)),
+                Err(why) => early.push((case.root.clone(), News::Stays(why))),
             }
         }
-        if ready.is_empty() {
+        if !early.is_empty() {
+            let _ = tx.send_blocking(early);
+        }
+        if ready.is_empty() || cancel.is_cancelled() {
             return;
         }
-        let roots: Vec<&Path> = ready.iter().map(|(case, _)| &*case.root).collect();
+        let roots: Vec<&Path> = ready.iter().map(|(case, _, _)| &*case.root).collect();
         let using = using::snapshot(&roots);
-        for (case, last) in ready {
+        for (case, last, walk) in ready {
             if cancel.is_cancelled() {
                 return;
             }
-            let news = match judge(case, last, &world, Some(&using)) {
+            let news = match judge_with_walk(case, last, walk.as_ref(), &world, Some(&using)) {
                 Ok(mut fit) => {
                     let _one = SIZE_GATE.lock().unwrap_or_else(|e| e.into_inner());
-                    fit.size = found_core::size::measure(&case.root, &cancel).unwrap_or(0);
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let Some(size) = found_core::size::measure(&case.root, &cancel) else {
+                        return;
+                    };
+                    fit.size = size;
                     News::Fits(fit)
                 }
                 Err(why) => News::Stays(why),
             };
-            let _ = tx.send_blocking((case.root.clone(), news));
+            let _ = tx.send_blocking(vec![(case.root.clone(), news)]);
         }
     });
     cx.spawn(async move |cx| {
         let mut fits = vec![];
-        while let Ok((root, news)) = rx.recv().await {
-            if let News::Fits(fit) = &news {
-                fits.push((root.clone(), fit.size))
+        while let Ok(batch) = rx.recv().await {
+            for (root, news) in &batch {
+                if let News::Fits(fit) = news {
+                    fits.push((root.clone(), fit.size))
+                }
             }
             let ours = cx.update(|cx| {
                 show(cx, |s| {
                     let ours = s.trees.turn == turn;
                     if ours {
-                        s.trees.news.insert(root, news);
+                        s.trees.news.extend(batch);
                     }
                     ours
                 })
@@ -139,8 +149,18 @@ pub fn review(alone: bool, cx: &mut App) {
             if !ours || !alone || fits.is_empty() {
                 return;
             }
-            // They may have been changed since this began.
-            let rules = &cx.global::<Library>().index.prefs.cleaning.trees;
+            // They may have been changed since this began (including Never Remove).
+            let index = cx.global::<Library>().index.clone();
+            let rules = &index.prefs.cleaning.trees;
+            let allowed: HashSet<PathBuf> = self::cases(&index)
+                .into_iter()
+                .filter(|c| c.days.is_some())
+                .map(|c| c.root)
+                .collect();
+            fits.retain(|(root, _)| allowed.contains(root));
+            if fits.is_empty() {
+                return;
+            }
             if rules.on && rules.agreed {
                 clean(fits, None, cx)
             } else if rules.on {
@@ -168,11 +188,14 @@ pub fn start_over(seen: bool, cx: &mut App) {
 /// Take these away, one after the other. Whoever was asked wants an answer.
 fn clean(these: Vec<(PathBuf, u64)>, who: Option<WeakEntity<Browser>>, cx: &mut App) {
     let index = cx.global::<Library>().index.clone();
-    if index.busy || !index.clean.ready {
+    if is_busy(cx) || !index.clean.ready {
         return;
     }
     let mut cases = cases(&index);
     cases.retain(|c| these.iter().any(|(root, _)| *root == c.root));
+    if cases.is_empty() {
+        return;
+    }
     let world = flow::world(&index, cx);
     Arc::make_mut(&mut cx.global_mut::<Library>().index).busy = true;
     let (tx, rx) = async_channel::unbounded();
@@ -268,6 +291,7 @@ pub fn clean_action(app: &mut Browser, cmd: &'static str, w: &mut Window, cx: &m
                 }
             });
             app.projects.asked_trees = fits.collect();
+            app.projects.asked_trees_rules = Some(index.prefs.cleaning.trees.clone());
             app.panel = QUESTION;
             w.focus(&app.focus, cx)
         }
@@ -279,17 +303,27 @@ pub fn clean_action(app: &mut Browser, cmd: &'static str, w: &mut Window, cx: &m
 }
 impl Browser {
     fn remove_asked(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.projects.index.busy || self.panel != QUESTION {
+        if is_busy(cx) || self.panel != QUESTION {
             return;
         }
         let these = std::mem::take(&mut self.projects.asked_trees);
+        let asked_rules = self.projects.asked_trees_rules.take();
         let these: Vec<_> = these.into_iter().map(|(case, fit)| (case.root, fit.size)).collect();
         self.dismiss(w, cx);
         if these.is_empty() {
             return;
         }
+        let current = &self.projects.index.prefs.cleaning.trees;
+        if asked_rules.as_ref().is_some_and(|shown| !shown.same_policy(current)) {
+            self.announce(
+                tr("The rules changed. Look at the list again."),
+                "exclamationmark.triangle",
+                cx,
+            );
+            return;
+        }
         // This was the list the rules lead to. From now on they are enough.
-        if self.projects.index.prefs.cleaning.trees.on {
+        if current.on {
             self.configure(cx, |p| p.cleaning.trees.agreed = true)
         }
         self.announce(tr("Removing worktrees…"), "sparkles", cx);
@@ -305,6 +339,9 @@ impl Browser {
         self.configure(cx, |p| {
             p.cleaning.trees.own.entry(id.clone()).or_default().never = true
         });
+        if let Some(rules) = &mut self.projects.asked_trees_rules {
+            rules.own.entry(id.clone()).or_default().never = true;
+        }
         self.projects.asked_trees.retain(|(case, _)| case.id != id);
         let these = cases(&self.projects.index).into_iter().filter(|c| c.id == id);
         let these: Vec<_> = these.map(|c| (c.root, News::Stays(Skip::Never))).collect();

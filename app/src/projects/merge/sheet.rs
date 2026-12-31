@@ -72,6 +72,9 @@ pub struct State {
     scroll: UniformListScrollHandle,
 }
 impl State {
+    pub(in crate::projects) fn is_at(&self, root: &Path) -> bool {
+        !self.root.as_os_str().is_empty() && self.root.starts_with(root)
+    }
     /// What there is to say about it in a test.
     #[cfg(feature = "snapshots")]
     pub fn told(&self) -> String {

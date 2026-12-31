@@ -323,6 +323,7 @@ pub struct State {
     by_hand: bool,
     /// The same for worktrees, and whether the sheet is about those.
     asked_trees: Vec<(clean::trees::Case, clean::trees::Fit)>,
+    asked_trees_rules: Option<clean::trees::Rules>,
     sees_trees: bool,
     /// What a time is counted in.
     unit: usize,

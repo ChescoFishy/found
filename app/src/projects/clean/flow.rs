@@ -655,12 +655,14 @@ fn clean(
 }
 
 impl Browser {
-    /// Whether one of its tabs is at this folder or inside of it.
+    /// Whether one of its tabs is at this folder or inside of it, or a merge is
+    /// open on it.
     pub fn has_open(&self, root: &Path) -> bool {
         self.panes
             .iter()
             .any(|p| p.path().starts_with(root) || p.base().starts_with(root))
             || self.tabs.are_in(root)
+            || self.panel == merge::PANEL && self.projects.merge.is_at(root)
     }
     pub(in crate::projects) fn clean_action(
         &mut self,
