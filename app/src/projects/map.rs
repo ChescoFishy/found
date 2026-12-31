@@ -121,6 +121,10 @@ impl Default for Map {
     }
 }
 impl Map {
+    /// Known once the history was read, also for a remote that is no web page.
+    pub(super) fn has_remote(&self) -> bool {
+        self.history.as_ref().is_some_and(|h| h.has_remote)
+    }
     pub(crate) fn history_editor(&self) -> Option<&Entity<inspector::editor::TextEditor>> {
         self.log.editor.as_ref()
     }
@@ -792,13 +796,17 @@ impl Browser {
                 }),
             )
         });
+        let own = (!self.is_about_git()).then(|| {
+            tool_button("map-window", "macwindow", tr("Open Git Window"), false)
+                .on_click(cx.listener(|app, _, w, cx| app.run("Open Git Window", w, cx)))
+        });
         Some(
             row()
                 .flex_shrink_0()
                 .justify_between()
                 .text_size(px(11.5))
                 .child(choices)
-                .children(fetch),
+                .child(row().gap(px(2.)).children(fetch).children(own)),
         )
     }
     fn map_choice(

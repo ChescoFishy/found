@@ -1349,7 +1349,7 @@ impl Browser {
         )
     }
 
-    fn tree_menu(&mut self, path: &Path, w: &Window, cx: &mut Cx) {
+    pub(super) fn tree_menu(&mut self, path: &Path, w: &Window, cx: &mut Cx) {
         let mut m = Choices::default();
         self.tree_choices(&mut m, path);
         m.open(w, cx)
@@ -1359,13 +1359,22 @@ impl Browser {
             return;
         };
         let target = path.to_owned();
-        for (label, mode) in [
+        let places = [
             ("Open", "here"),
             ("Open in New Tab", "tab"),
             ("Open Beside Current Folder", "beside"),
-        ] {
+        ];
+        // Only the tab makes sense from the window for its Git.
+        let here = if self.is_about_git() { 1..2 } else { 0..3 };
+        for &(label, mode) in &places[here] {
             let to = path.to_owned();
             m.add(tr(label), move |a, w, cx| a.open_tree(to, mode, w, cx));
+        }
+        if !self.is_about_git() {
+            let to = path.to_owned();
+            m.add(tr("Open Git Window"), move |_, _, cx| {
+                cx.defer(move |cx| open_window(&to, cx))
+            });
         }
         let to = path.to_owned();
         m.add(tr("Open in Terminal"), move |a, _, _| {
@@ -1568,31 +1577,8 @@ impl Browser {
                 }
             }
             _ => {
-                if let Some(state) = s.preview_list.clone() {
-                    let lines = s.preview.clone();
-                    let (added, danger, soft, ink) = (t.added, t.danger, t.soft, t.ink);
-                    let rows = gpui::list(state, move |i, _, _| {
-                        let line = &lines[i];
-                        let color = match line.as_bytes().first() {
-                            Some(b'+') => added,
-                            Some(b'-') => danger,
-                            Some(b'@') => soft,
-                            _ => ink,
-                        };
-                        div()
-                            .w_full()
-                            .text_color(color)
-                            .child(line.clone())
-                            .into_any_element()
-                    })
-                    .size_full();
-                    list = col()
-                        .id(self.panel)
-                        .flex_1()
-                        .min_h_0()
-                        .font_family("Menlo")
-                        .text_size(px(12.))
-                        .child(rows);
+                if let Some(lines) = self.git_lines() {
+                    list = lines
                 }
                 footer = footer.child(button(tr("Git Changes"), "Target Changes", cx));
             }
@@ -1600,7 +1586,39 @@ impl Browser {
         sheet.child(list).child(footer)
     }
 
-    fn change_row(&self, i: usize, change: &git::Change, cx: &mut Cx) -> Stateful<Div> {
+    /// The text of a diff or of the latest commits, once it is there.
+    pub(super) fn git_lines(&self) -> Option<Stateful<Div>> {
+        let state = self.projects.preview_list.clone()?;
+        let t = look();
+        let lines = self.projects.preview.clone();
+        let (added, danger, soft, ink) = (t.added, t.danger, t.soft, t.ink);
+        let rows = gpui::list(state, move |i, _, _| {
+            let line = &lines[i];
+            let color = match line.as_bytes().first() {
+                Some(b'+') => added,
+                Some(b'-') => danger,
+                Some(b'@') => soft,
+                _ => ink,
+            };
+            div()
+                .w_full()
+                .text_color(color)
+                .child(line.clone())
+                .into_any_element()
+        })
+        .size_full();
+        Some(
+            col()
+                .id(self.panel)
+                .flex_1()
+                .min_h_0()
+                .font_family("Menlo")
+                .text_size(px(12.))
+                .child(rows),
+        )
+    }
+
+    pub(super) fn change_row(&self, i: usize, change: &git::Change, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
         let hover = t.hover;
         let label = change.file.display().to_string();

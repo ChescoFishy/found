@@ -284,6 +284,9 @@ pub struct Windows {
     pub opening_settings: bool,
     pub intro: Option<AnyWindowHandle>,
     pub opening_intro: bool,
+    /// Those for the Git of a project, by its `Repo::id`. Without a window it
+    /// is only just being opened.
+    pub git: Vec<(PathBuf, Option<AnyWindowHandle>)>,
     pub access: Option<AnyWindowHandle>,
     /// To open once the introduction is over.
     pub waiting: Option<Vec<Tabs>>,
@@ -315,6 +318,8 @@ impl Windows {
             all.access = None
         } else if all.settings.is_some_and(|w| w.window_id() == id) {
             all.settings = None
+        } else if let Some(n) = all.git.iter().position(|(_, w)| w.is_some_and(|w| w.window_id() == id)) {
+            all.git.remove(n);
         } else if all.intro.is_some_and(|w| w.window_id() == id) {
             all.intro = None;
             // Quitting in the middle of it, it is there again next time.
@@ -326,8 +331,8 @@ impl Windows {
             Self::save_all(cx)
         }
         let all = cx.global::<Self>();
-        if !all.quitting && all.windows.is_empty() && all.settings.is_none() && all.intro.is_none()
-        {
+        let others = all.settings.is_some() || all.intro.is_some() || !all.git.is_empty();
+        if !all.quitting && all.windows.is_empty() && !others {
             menu::sync_windowless(cx);
         }
     }
@@ -435,6 +440,10 @@ impl Browser {
         self.load_tab(index, cx)
     }
     pub fn new_tab(&mut self, path: PathBuf, cx: &mut Cx) {
+        let to = path.clone();
+        if self.leaves_git(&path, cx, move |app, _, cx| app.new_tab(to.clone(), cx)) {
+            return;
+        }
         self.snapshot();
         self.tabs.open.push(Tab::new(path));
         self.load_tab(self.tabs.open.len() - 1, cx)

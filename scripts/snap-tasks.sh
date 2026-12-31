@@ -512,6 +512,23 @@ elsewhere="$(mktemp -d)"
 echo kept >"$elsewhere/probe"
 task "files of the real home stay" "$elsewhere" select:probe key:cmd-backspace wait:300 \
     'expect:panel "Error"'
+task "a project has one git window for all of its checkouts" $orbit --git wait:300 \
+    "offered:Open Git Window" "menu:Open Git Window" window:1 wait:300 \
+    'expect:git windows 1, in one' 'expect:* "Projects/orbit"' "expect:map Both of" \
+    window:0 go:Worktrees/orbit/docs wait:200 "menu:Open Git Window" wait:200 'expect:git windows 1' \
+    window:1 'expect:* "Worktrees/orbit/docs"' run:Close wait:100 'expect:!git windows'
+task "a git window has nothing of a window with files" $orbit --git wait:300 \
+    "menu:Open Git Window" window:1 wait:300 "offered:Fetch…" "offered:New Worktree…" \
+    "offered:!Rename" "offered:!Move to Trash" "offered:!New Tab" "offered:!Open Git Window" \
+    "run:Merge All Windows" wait:100 'expect:git windows 1, in one' 'expect:tab 1/1' \
+    window:0 "run:Merge All Windows" wait:100 'expect:git windows 1' 'expect:tab 1/1'
+task "a git window reads the diff of a file in place" $orbit --git wait:300 \
+    "menu:Open Git Window" window:1 wait:300 click:80,308 wait:300 'expect:panel "Git Diff"' \
+    key:escape 'expect:panel ""' click:80,248 wait:300 "run:Commit Staged" 'expect:panel "Git Form"'
+task "the menu of a project opens its git window" Projects --git wait:300 right:67,472 \
+    "pick:Open Git Window" wait:300 window:1 'expect:git windows 1, in one' \
+    'expect:* "Projects/lantern"'
+
 wait
 [[ "$(cat "$elsewhere/probe" 2>/dev/null)" == kept ]] || {
     echo "FAILED  a real file is gone"

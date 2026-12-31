@@ -485,6 +485,8 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
             projects::init_empty(cx)
         }
         menu::install(cx);
+        cx.on_window_closed(|cx, id| session::Windows::close(id, cx))
+            .detach();
         routines::start(cx);
     });
     let alone = shot.page.is_some_and(|p| p.ends_with(":find"));
@@ -520,6 +522,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     cx.simulate_window_scale_factor_change(any, shot.scale);
     let app = inside.unwrap();
     let mut stage = Stage {
+        scale: shot.scale,
         held: Modifiers::default(),
         cx,
         any,
@@ -570,6 +573,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     finish(picture, shot.scale, lights)
 }
 struct Stage {
+    scale: f32,
     /// Keys that are down during a click.
     held: Modifiers,
     // Before the context, which wants every entity back when it goes.
@@ -915,6 +919,11 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
     }
     if app.page == Some(intro::PAGE) {
         lines.push(app.intro.told())
+    }
+    let git = cx.global::<session::Windows>().git.len();
+    if git > 0 {
+        let own = if app.is_about_git() { ", in one" } else { "" };
+        lines.push(format!("git windows {git}{own}"))
     }
     let text = cx.read_from_clipboard().and_then(|c| c.text());
     if let Some(text) = text.filter(|_| app.clip.files == 0) {

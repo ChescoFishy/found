@@ -304,6 +304,10 @@ impl Browser {
         }
     }
     pub fn load(&mut self, i: usize, cx: &mut Cx) {
+        // The one row there is not one of its folder.
+        if self.is_about_git() {
+            return;
+        }
         if self.panes[i].searching() {
             return self.refresh_search(i, cx);
         }

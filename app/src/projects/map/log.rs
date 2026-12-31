@@ -18,6 +18,9 @@ const HEADER: f32 = 32.;
 const DIVIDER: f32 = 10.;
 const BODY: f32 = 42.;
 const WEIGHTS: [f32; 3] = [40., 24., 36.];
+/// From here on what a commit changed has room next to the commits.
+const BESIDE: f32 = 660.;
+const GAP: f32 = 12.;
 
 struct Layout {
     closed: [bool; 3],
@@ -27,6 +30,8 @@ struct Layout {
     floating: Option<Section>,
     weights: [f32; 3],
     height: Rc<Cell<f32>>,
+    /// The commits have a column of their own, beside the other two.
+    beside: bool,
 }
 
 impl Default for Layout {
@@ -39,29 +44,31 @@ impl Default for Layout {
             floating: None,
             weights: WEIGHTS,
             height: Default::default(),
+            beside: false,
         }
     }
 }
 
 impl Layout {
+    /// Whether it is one of those on top of each other.
+    fn stacked(&self, n: usize) -> bool {
+        !self.hidden[n] && !(self.beside && n == Section::Commits as usize)
+    }
     // A collapsed section keeps its share for when it opens again.
     fn neighbors(&self, split: usize) -> Option<(usize, usize)> {
-        let above = (0..split)
-            .rev()
-            .find(|&n| !self.closed[n] && !self.hidden[n])?;
-        let below = (split..3).find(|&n| !self.closed[n] && !self.hidden[n])?;
-        Some((above, below))
+        let open = |n: &usize| !self.closed[*n] && self.stacked(*n);
+        Some(((0..split).rev().find(open)?, (split..3).find(open)?))
     }
 
     fn resize(&mut self, split: usize, start: [f32; 3], delta: f32) {
         let Some((a, b)) = self.neighbors(split) else {
             return;
         };
-        let visible = self.hidden.iter().filter(|&&h| !h).count() as f32;
+        let visible = (0..3).filter(|&n| self.stacked(n)).count() as f32;
         let mut extra = self.height.get() - HEADER * visible - DIVIDER * (visible - 1.);
         let mut total = 0.;
         for (n, weight) in start.into_iter().enumerate() {
-            if !self.closed[n] && !self.hidden[n] {
+            if !self.closed[n] && self.stacked(n) {
                 extra -= BODY;
                 total += weight;
             }
@@ -386,13 +393,51 @@ impl Browser {
                     "No commits yet"
                 })));
         }
-        let height = log.layout.height.clone();
+        let beside = width >= BESIDE;
+        self.projects.maps[i].log.layout.beside = beside;
+        if !beside {
+            return self.history_stack(i, &SECTIONS, place, width, cx);
+        }
+        let shown = self.projects.maps[i].log.layout.headers;
+        if shown[1].max(shown[2]) == 0. {
+            return self.history_stack(i, &SECTIONS[..1], place, width, cx);
+        }
+        let first = (width * 0.4).round();
+        let rest = width - first - 2. * GAP - 1.;
+        row()
+            .size_full()
+            .gap(px(GAP))
+            .child(
+                self.history_stack(i, &SECTIONS[..1], place, first, cx)
+                    .w(px(first))
+                    .flex_shrink_0(),
+            )
+            .child(div().w(px(1.)).h_full().flex_shrink_0().bg(look().line))
+            .child(
+                self.history_stack(i, &SECTIONS[1..], place, rest, cx)
+                    .flex_1()
+                    .min_w_0(),
+            )
+    }
+
+    /// These sections on top of each other, with lines between them to drag.
+    fn history_stack(
+        &mut self,
+        i: usize,
+        sections: &[Section],
+        place: Place,
+        width: f32,
+        cx: &mut Cx,
+    ) -> Div {
+        let height = self.projects.maps[i].log.layout.height.clone();
         let mut panel = col()
             .relative()
             .size_full()
             .overflow_hidden()
-            .text_size(px(12.))
-            .child(
+            .text_size(px(12.));
+        // The one column that has a line to drag.
+        if sections.len() > 1 {
+            panel = panel.child(
                 canvas(
                     move |b, _, _| height.set(b.size.height.into()),
                     |_, _, _, _| {},
@@ -400,8 +445,9 @@ impl Browser {
                 .absolute()
                 .size_full(),
             );
+        }
         let mut above = 0f32;
-        for section in SECTIONS {
+        for &section in sections {
             let n = section as usize;
             let (shown, open, weight, floating) = {
                 let layout = &self.projects.maps[i].log.layout;

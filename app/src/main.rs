@@ -202,7 +202,7 @@ impl Browser {
             app.front = active || cfg!(feature = "snapshots");
             routines::window_activated(app.window_id, app.front);
             if active {
-                if app.page.is_none() {
+                if app.page.is_none() || app.is_about_git() {
                     projects::on_activation(cx);
                     for p in &app.panes {
                         projects::visit(p.path(), cx)

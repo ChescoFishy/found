@@ -228,6 +228,7 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("Add Scan Folder", "folder.badge.plus"),
     ("Clone Repository", "arrow.down.circle"),
     ("Initialize Repository", "plus.circle"),
+    ("Open Git Window", "macwindow"),
     ("New Worktree", projects::WORKTREES),
     ("Switch Branch", projects::BRANCH),
     ("Git Changes", "doc.text.magnifyingglass"),

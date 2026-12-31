@@ -62,7 +62,20 @@ pub(super) fn clone_repo(url: &str, dest: &Path) -> git::Result<()> {
 }
 
 impl Browser {
-    pub(super) fn open_tree(&mut self, to: PathBuf, mode: &str, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn open_tree(
+        &mut self,
+        to: PathBuf,
+        mode: &'static str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.is_about_git() && mode == "here" {
+            return self.show_checkout(&to, w, cx);
+        }
+        let root = to.clone();
+        if self.leaves_git(&to, cx, move |app, w, cx| app.open_tree(root.clone(), mode, w, cx)) {
+            return;
+        }
         let current = self.pane().path().to_owned();
         let relative = self
             .projects
@@ -216,6 +229,11 @@ impl Browser {
                     w,
                     cx,
                 )
+            }
+            "Open Git Window" => {
+                if let Some(path) = self.git_path().map(Path::to_owned) {
+                    cx.defer(move |cx| open_window(&path, cx))
+                }
             }
             "Target Commit" => self.tree_action("Commit Staged", w, cx),
             "Target History" => self.tree_action("Git History", w, cx),
@@ -664,7 +682,12 @@ impl Browser {
                             if let Some(editor) = editor {
                                 platform::open_with(editor.into(), vec![path.clone()])
                             }
-                            if matches!(cmd, "Clone Repository" | "New Worktree") {
+                            if app.is_about_git() {
+                                // A new one shows up in its list by itself.
+                                if app.pane().path() == base && cmd != "New Worktree" {
+                                    app.soon(cx, move |app, w, cx| app.show_checkout(&path, w, cx))
+                                }
+                            } else if matches!(cmd, "Clone Repository" | "New Worktree") {
                                 if app.pane().ticket == ticket && app.panel.is_empty() {
                                     app.new_tab(path, cx)
                                 } else {
@@ -700,6 +723,7 @@ impl Browser {
             "Git History"
         };
         w.focus(&self.focus, cx);
+        self.projects.diffed = change.as_ref().map(|c| c.file.clone());
         self.projects.serial += 1;
         let serial = self.projects.serial;
         let leash = archive::Leash::default();

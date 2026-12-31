@@ -445,6 +445,15 @@ impl Render for Browser {
         if self.page == Some(intro::PAGE) {
             return base.child(self.intro_window(w, cx));
         }
+        if self.is_about_git() {
+            self.dress(w);
+            // There is room for a diff in the window itself.
+            let over = (self.panel != "Git Diff").then(|| self.floating(w, cx));
+            return base
+                .child(self.git_window(w, cx))
+                .children(self.progress(w, cx))
+                .children(over.into_iter().flatten());
+        }
         if let Some(page) = self.page {
             return base
                 .child(self.settings_window(page, w, cx))

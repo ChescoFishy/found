@@ -762,7 +762,7 @@ impl Browser {
             .children(self.history_overlay(i, place, width, cx))
     }
     /// The middle: what changed in a file, or what is in it.
-    fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
+    pub fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
         if let Some(switch) = self.map_switch(i, cx) {
             let shown = if self.shows_map(i) {
                 self.map_view(i, place, width, cx)

@@ -233,6 +233,7 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Clone Repository…", ""),
             Item("Initialize Repository…", ""),
             Rule,
+            Item("Open Git Window", "alt-cmd-g"),
             Item("New Worktree…", ""),
             Item("Switch Branch…", ""),
             Item("Git Changes", ""),
@@ -871,6 +872,7 @@ impl Browser {
             "Stage Selection"
             | "Unstage Selection"
             | "Initialize Repository…"
+            | "Open Git Window"
             | "New Worktree…"
             | "Switch Branch…"
             | "Git Changes"
@@ -888,6 +890,9 @@ impl Browser {
     fn enabled_with(&self, cmd: &str, in_repo: bool, has_remote: bool) -> bool {
         if self.page == Some(intro::PAGE) {
             return GREETING.contains(&cmd);
+        }
+        if self.is_about_git() && projects::offers(cmd, in_repo, has_remote) {
+            return true;
         }
         if self.page.is_some() {
             // Settings have no files; what is about those goes elsewhere.
@@ -910,7 +915,7 @@ impl Browser {
             "Folders First" => !p.find.projects,
             "Branch" | "Changes" | "Location" | settings::PROJECT_ORDER => p.find.projects,
             projects::changed::ONLY => in_repo && !searching,
-            "New Worktree…" | "Switch Branch…" | "Git Changes" | "Git History"
+            "Open Git Window" | "New Worktree…" | "Switch Branch…" | "Git Changes" | "Git History"
             | "Copy Relative Path" | "Commit Staged…" | "Fetch…" | "Pull…" | "Push…" => in_repo,
             "Back" => p.find.projects || p.history.can(false),
             "Forward" => p.history.can(true),
@@ -1083,7 +1088,7 @@ impl Browser {
             }
             _ => None,
         };
-        let (in_repo, has_remote) = if self.page.is_none() {
+        let (in_repo, has_remote) = if self.page.is_none() || self.is_about_git() {
             self.git_state()
         } else {
             (false, false)
@@ -1170,6 +1175,7 @@ impl Browser {
             "Stage Selection"
             | "Unstage Selection"
             | "Initialize Repository…"
+            | "Open Git Window"
             | "New Worktree…"
             | "Switch Branch…"
             | "Git Changes"

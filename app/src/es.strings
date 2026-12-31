@@ -1365,3 +1365,10 @@
 "Pin Projects" = "Fijar proyectos";
 "Unpin Projects" = "Desfijar proyectos";
 "Hide Projects" = "Ocultar proyectos";
+
+/* The window for the Git of a project */
+"Open Git Window" = "Abrir ventana de Git";
+"This checkout is not there, or was not read yet." = "Esta copia de trabajo no está, o todavía no se leyó.";
+"Open in %@" = "Abrir en %@";
+"Stage All" = "Preparar todo";
+"Checkouts" = "Copias de trabajo";

@@ -8,9 +8,11 @@ mod icon;
 pub mod map;
 pub mod order;
 mod ui;
+mod window;
 pub use ui::{BRANCH, PROJECTS, WORKTREES};
 pub mod changed;
 pub use ui::{ChangeLayout, Part, UNCOMMITTED, is_first_place};
+pub use window::{offers, open as open_window};
 use super::*;
 use git::{Repo, Tree};
 use serde::{Deserialize, Serialize};
@@ -304,6 +306,8 @@ pub struct State {
     open_editor: bool,
     destination: Option<PathBuf>,
     selection: Vec<PathBuf>,
+    /// The file whose diff is on show.
+    diffed: Option<PathBuf>,
     preview: Arc<Vec<SharedString>>,
     preview_list: Option<ListState>,
     preview_leash: Option<archive::Leash>,

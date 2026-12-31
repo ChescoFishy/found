@@ -244,6 +244,9 @@ impl Browser {
         }
         let old = std::mem::replace(&mut self.projects.index, index);
         if self.page.is_some() {
+            if self.is_about_git() {
+                self.watch_git(cx)
+            }
             return cx.notify();
         }
         for i in 0..self.panes.len() {
