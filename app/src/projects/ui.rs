@@ -1554,10 +1554,11 @@ impl Browser {
                                 else {
                                     return Vec::new();
                                 };
+                                let merging = tree.merging.is_some();
                                 range
                                     .filter_map(|i| {
                                         let change = tree.changes.get(i)?;
-                                        Some(a.change_row(i, change, cx))
+                                        Some(a.change_row(i, change, merging, cx))
                                     })
                                     .collect::<Vec<_>>()
                             }),
@@ -1622,12 +1623,16 @@ impl Browser {
         )
     }
 
-    pub(super) fn change_row(&self, i: usize, change: &git::Change, cx: &mut Cx) -> Stateful<Div> {
+    pub(super) fn change_row(
+        &self,
+        i: usize,
+        change: &git::Change,
+        merging: bool,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let t = look();
         let hover = t.hover;
         let label = change.file.display().to_string();
-        let tree = self.projects.index.at(&self.projects.target);
-        let merging = tree.is_some_and(|(_, tree)| tree.merging.is_some());
         let mut line = row()
             .id(("change", i))
             .role(Role::Button)

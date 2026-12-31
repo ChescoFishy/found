@@ -361,7 +361,12 @@ impl Browser {
     /// Open a folder, or the folder of a file with the file chosen.
     pub fn show_file(&mut self, path: PathBuf, folder: bool, tab: bool, cx: &mut Cx) {
         let file = path.clone();
-        if self.leaves_git(&path, cx, move |app, _, cx| {
+        let dir = if folder {
+            path.as_path()
+        } else {
+            path.parent().unwrap_or(&path)
+        };
+        if self.leaves_git(dir, cx, move |app, _, cx| {
             app.show_file(file.clone(), folder, tab, cx)
         }) {
             return;

@@ -111,6 +111,7 @@ pub(super) fn due_with_walk(
     }
 }
 /// When it was used last, if its time has come.
+#[cfg(test)]
 pub fn due(case: &Case, visits: &[(PathBuf, u64)]) -> Kept<u64> {
     due_with_walk(case, visits).map(|(last, _)| last)
 }

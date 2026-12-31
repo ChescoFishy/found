@@ -140,13 +140,14 @@ impl Browser {
     fn settle_on(&mut self, root: PathBuf, w: &mut Window, cx: &mut Cx) {
         self.target_tree(&root);
         self.projects.changes_scroll = Default::default();
-        if let Some((repo, _)) = self.projects.index.at(&root) {
+        let known = self.projects.index.at(&root);
+        let merging = known.is_some_and(|(_, tree)| tree.merging.is_some());
+        if let Some((repo, _)) = known {
             w.set_window_title(&self.projects.index.prefs.title(repo))
         }
         visit(&root, cx);
         self.watch_git(cx);
-        let known = self.projects.index.at(&root);
-        if known.is_some_and(|(_, tree)| tree.merging.is_some()) {
+        if merging {
             self.open_merge(&root, None, w, cx)
         }
         let from = root.clone();
@@ -279,6 +280,10 @@ impl Browser {
         let root = self.pane().path().to_owned();
         let known = index.at(&root);
         let title = known.map_or_else(|| name(&root), |(repo, _)| index.prefs.title(repo));
+        let subtitle = known.map_or_else(
+            || SharedString::from(paths::short(&root)),
+            |(_, tree)| tree.short_root.clone(),
+        );
         let left = if w.is_fullscreen() { 16. } else { 88. };
         let names = moves_window(div().id("git-title"), cx)
             .h_full()
@@ -300,7 +305,7 @@ impl Browser {
                     .truncate()
                     .text_size(px(11.))
                     .text_color(t.soft)
-                    .child(paths::short(&root)),
+                    .child(subtitle),
             );
         let said = self.message.as_ref().map(|(text, icon)| {
             row()
@@ -396,12 +401,10 @@ impl Browser {
             .map(|(n, one)| self.checkout_row(n, repo, one, one.root == tree.root, cx))
             .collect();
         let count = tree.changes.len();
-        let loose: Vec<PathBuf> = tree
+        let has_loose = tree
             .changes
             .iter()
-            .filter(|c| c.code.as_bytes().get(1) != Some(&b'.') && !c.is_unmerged())
-            .flat_map(|c| std::iter::once(c.file.clone()).chain(c.from.clone()))
-            .collect();
+            .any(|c| c.code.as_bytes().get(1) != Some(&b'.') && !c.is_unmerged());
         let head = |text: String| {
             row()
                 .h(px(26.))
@@ -422,14 +425,25 @@ impl Browser {
         })
             .children(lines("+", tree.added, t.added))
             .children(lines("−", tree.removed, t.danger))
-            .when(!loose.is_empty(), |d| {
+            .when(has_loose, |d| {
                 d.child(tool(
                     "stage-all",
                     "plus.circle",
                     tr("Stage All"),
-                    move |a, w, cx| {
-                        a.projects.selection = loose.clone();
-                        a.submit_action("Stage Selection", String::new(), String::new(), w, cx)
+                    |a, w, cx| {
+                        let Some((_, tree)) = a.projects.index.at(a.pane().path()) else {
+                            return;
+                        };
+                        let loose: Vec<PathBuf> = tree
+                            .changes
+                            .iter()
+                            .filter(|c| c.code.as_bytes().get(1) != Some(&b'.') && !c.is_unmerged())
+                            .flat_map(|c| std::iter::once(c.file.clone()).chain(c.from.clone()))
+                            .collect();
+                        if !loose.is_empty() {
+                            a.projects.selection = loose;
+                            a.submit_action("Stage Selection", String::new(), String::new(), w, cx)
+                        }
                     },
                     cx,
                 ))
@@ -453,11 +467,12 @@ impl Browser {
                     let Some((_, tree)) = a.projects.index.at(a.pane().path()) else {
                         return Vec::new();
                     };
+                    let merging = tree.merging.is_some();
                     let shown = a.projects.diffed.as_ref().filter(|_| a.panel == "Git Diff");
                     let rows = range.filter_map(|i| {
                         let change = tree.changes.get(i)?;
                         let on = shown == Some(&change.file);
-                        let row = a.change_row(i, change, cx).w_full();
+                        let row = a.change_row(i, change, merging, cx).w_full();
                         Some(row.when(on, |d| d.bg(look().pressed)))
                     });
                     rows.collect::<Vec<_>>()
@@ -506,7 +521,7 @@ impl Browser {
         let main = repo.root() == tree.root;
         let (ink, soft) = if on { (t.accent_text, t.accent_text) } else { (t.ink, t.soft) };
         let says = ui::told(tree);
-        let hint = [vec![paths::short(&tree.root)], says].concat().join("\n");
+        let hint = [vec![tree.short_root.to_string()], says].concat().join("\n");
         let (to, menu) = (tree.root.clone(), tree.root.clone());
         row()
             .id(("git-checkout", n))

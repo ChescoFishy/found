@@ -509,6 +509,14 @@ impl Browser {
         m.rule();
         let rename_path = path.clone();
         m.add(tr("Rename"), move |app, _, cx| {
+            let target = rename_path.clone();
+            let dir = target.parent().unwrap_or(&target).to_owned();
+            if app.leaves_git(&dir, cx, move |app, _, cx| {
+                app.show_file(target.clone(), false, false, cx);
+                app.rename_after = Some(target.clone());
+            }) {
+                return;
+            }
             app.activate(i, cx);
             app.show_file(rename_path.clone(), false, false, cx);
             app.rename_after = Some(rename_path);

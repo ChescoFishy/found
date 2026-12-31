@@ -139,11 +139,7 @@ impl Index {
 /// Where Git writes when something is committed, staged, fetched or pushed, or
 /// when the branch is another one.
 fn written(root: &Path, branch: &str) -> Vec<PathBuf> {
-    let dot = root.join(".git");
-    // A linked checkout has a file that says where its own part is.
-    let own = fs::read_to_string(&dot).ok();
-    let own = own.and_then(|text| Some(root.join(text.strip_prefix("gitdir:")?.trim())));
-    let own = own.unwrap_or(dot);
+    let own = git::own_dir(root);
     let common = fs::read_to_string(own.join("commondir")).ok();
     let common = common.map_or(own.clone(), |text| own.join(text.trim()));
     // The folder of a branch such as "feature/one" is a deeper one.
@@ -245,6 +241,18 @@ impl Browser {
         let old = std::mem::replace(&mut self.projects.index, index);
         if self.page.is_some() {
             if self.is_about_git() {
+                if self.projects.index.at(self.pane().path()).is_none()
+                    && let Some(fallback) = self
+                        .projects
+                        .index
+                        .repos
+                        .iter()
+                        .find(|r| r.id == self.projects.id)
+                        .and_then(|r| r.checkouts().next())
+                        .map(|t| t.root.clone())
+                {
+                    self.soon(cx, move |app, w, cx| app.show_checkout(&fallback, w, cx));
+                }
                 self.watch_git(cx);
                 self.merge_came(Some(&old), cx)
             }
