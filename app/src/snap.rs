@@ -25,13 +25,28 @@ fn lost() -> usize {
 }
 /// Some thread did, whether or not anybody waits for it.
 static PANICKED: AtomicBool = AtomicBool::new(false);
+/// Room for the shadow of the panel of the menu bar.
+const AROUND: f32 = 24.;
 /// A desktop for whatever is glass to let through, already blurred.
 struct Desktop {
     window: Entity<Browser>,
     dark: bool,
+    /// Around the panel of the menu bar, which is not a whole window.
+    around: f32,
 }
 impl Render for Desktop {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // macOS draws the shadow of a window, and this one is not in one.
+        let panel = (self.around > 0.).then(|| {
+            div()
+                .absolute()
+                .top(px(self.around))
+                .left(px(self.around))
+                .right(px(self.around))
+                .h(px(self.window.read(cx).bar_height()))
+                .rounded(px(14.))
+                .shadow_lg()
+        });
         let [from, to] = if self.dark {
             [rgb(0x2A3A5C), rgb(0x4E3450)]
         } else {
@@ -39,6 +54,8 @@ impl Render for Desktop {
         };
         div()
             .size_full()
+            .p(px(self.around))
+            .children(panel)
             .child(self.window.clone())
             .bg(linear_gradient(
                 150.,
@@ -204,7 +221,8 @@ Found (built with --features snapshots) --out FILE.png [options]
   --folder PATH              what the window shows (default: home)
   --view icons|list|columns  how it shows it (default list)
   --page NAME                a Settings page: General, Themes, Sidebar, … or Welcome[:STEP|:find]
-  --settings JSON            merged over the default settings, as in settings.json
+                             or \"Menu Bar\"[:shelf|:FOLDER], the panel below that icon (of a folder)
+  --settings JSON            merged over the default settings, as in settings.json; \"~/… is the home
   --sheet N                  one picture with all shots, N next to each other
   --time N                   also say how long opening takes, and a frame out of N more
   --do STEP                  repeatable, in order; with a + before it (+key:tab)
@@ -214,6 +232,7 @@ Found (built with --features snapshots) --out FILE.png [options]
       pull:X,Y  drop:X,Y (on with that, and the end of it; a second window counts
       as being at once to the right of the first)
       +now  at the end: a picture of what still moves, without waiting
+      keep:PATH[,PATH…]  as if dropped on the icon in the menu bar
       select:NAME[,NAME…]  wait:MS  go:FOLDER (in the home)
       wheel:X,Y,BY[,ACROSS]  clip:TEXT (\\n is a new line) as if copied in another app
       tell:WORD  prints where each pane is, what is chosen, what is open and
@@ -311,6 +330,9 @@ fn parse() -> Result<Shot, String> {
         shot.size = match shot.page {
             Some(page) if page.ends_with(":find") => intro::ALONE.map(px),
             Some(page) if page.starts_with(intro::PAGE) => intro::SIZE.map(px),
+            Some(page) if page.starts_with(menubar_panel::PAGE) => {
+                size(px(menubar_panel::WIDTH + 2. * AROUND), px(480.))
+            }
             Some(_) => size(px(620.), px(520.)),
             None => size(px(1080.), px(660.)),
         }
@@ -441,7 +463,9 @@ fn settings(shot: &Shot, theme: usize) -> Settings {
     (plain.still, plain.no_updates, plain.no_restore) = (true, true, true);
     let mut json = serde_json::to_value(plain).unwrap();
     if let Some(more) = &shot.settings {
-        let more: serde_json::Value = serde_json::from_str(more).expect("--settings is not JSON");
+        // The home is another one each time.
+        let more = more.replace("\"~/", &format!("\"{}/", home().display()));
+        let more: serde_json::Value = serde_json::from_str(&more).expect("--settings is not JSON");
         merge(&mut json, more)
     }
     let mut settings: Settings = serde_json::from_value(json).expect("--settings does not fit");
@@ -492,6 +516,10 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
         Some((page, step)) => (Some(page), step.parse::<usize>().ok()),
         None => (None, None),
     };
+    let bar = page == Some(menubar_panel::PAGE);
+    let part = shot.page.and_then(|p| p.split_once(':')).map_or("", |p| p.1);
+    let around = if bar { AROUND } else { 0. };
+    let room = f32::from(shot.size.height) - 2. * around;
     let folder = shot.folder.clone();
     let mut inside = None;
     let start = Instant::now();
@@ -510,10 +538,13 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
                 if alone {
                     app.intro_alone(cx)
                 }
+                if bar {
+                    app.bar_pictured(part, room, cx)
+                }
                 app
             });
             inside = Some(window.clone());
-            cx.new(|_| Desktop { window, dark })
+            cx.new(|_| Desktop { window, dark, around })
         })
         .expect("no window");
     let any = window.into();
@@ -564,6 +595,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     let picture = stage.cx.capture_screenshot(stage.any).expect("no picture");
     let lights = match page {
         None => Some(stage.cx.read_entity(&stage.app, |app, _| app.lights)),
+        Some(menubar_panel::PAGE) => None,
         Some(intro::PAGE) => Some(point(px(14.), px(14.))),
         Some(_) => Some(point(px(12.), px(10.))),
     };
@@ -775,6 +807,10 @@ impl Stage {
                     cx.notify()
                 })
             }
+            "keep" => {
+                let files = rest.split(',').map(|p| home().join(p)).collect();
+                self.with(|_, _, cx| session::keep_dropped(files, cx))
+            }
             // As if chosen in the panel of the system, which is not there.
             "add" => {
                 let to = home().join(rest);
@@ -916,6 +952,9 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
     if app.page == Some(intro::PAGE) {
         lines.push(app.intro.told())
     }
+    if app.page == Some(menubar_panel::PAGE) {
+        lines.push(app.bar_told(cx))
+    }
     let text = cx.read_from_clipboard().and_then(|c| c.text());
     if let Some(text) = text.filter(|_| app.clip.files == 0) {
         lines.push(format!("clipboard {text:?}"))
@@ -1010,12 +1049,13 @@ fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
 }
 /// Add the buttons that macOS draws itself.
 fn finish(mut picture: RgbaImage, scale: f32, lights: Option<Point<Pixels>>) -> RgbaImage {
-    let lights = lights.unwrap_or_default();
-    for (offset, color) in [
+    let buttons = [
         (0., [255., 95., 87.]),
         (20., [254., 188., 46.]),
         (40., [40., 200., 64.]),
-    ] {
+    ];
+    let buttons = lights.into_iter().flat_map(|at| buttons.map(|b| (at, b)));
+    for (lights, (offset, color)) in buttons {
         let x = (f32::from(lights.x) + 7. + offset) * scale;
         let y = (f32::from(lights.y) + 7.) * scale;
         let reach = (7. * scale).ceil();

@@ -507,6 +507,33 @@ task "only what changed and back" $orbit --git wait:1500 wait:300 "run:Show Only
     key:cmd-a 'expect:chosen 4' "run:Show Only Changes" wait:500 key:cmd-a 'expect:chosen 15'
 task "find what changed" $orbit --git wait:1500 wait:300 key:cmd-f 'type:git:changed lib' wait:600 \
     key:enter 'expect:cursor "lib.rs"' key:escape 'expect:query ""'
+pins='{"menu_bar":{"folders":true,"shelf":true,"pins":[{"path":"~/Projects/orbit","own":true},{"path":"~/Documents"},{"path":"~/Pictures"},{"path":"~/Projects/gone"}]},"shelf_action":"Copy"}'
+task "the menu bar opens folders in place and goes into them" Documents --git --settings "$pins" --page "Menu Bar" \
+    wait:1500 'expect:rows ["orbit", "Documents", "Pictures", "gone"]' key:down key:right wait:200 \
+    'expect:rows ["orbit", "  assets"' key:down 'expect:cursor "assets"' key:left 'expect:cursor "orbit"' key:left \
+    'expect:rows ["orbit", "Documents"' key:enter wait:200 'expect:at Some("orbit")' type:src 'expect:cursor "src"' \
+    key:enter wait:200 'expect:at Some("src")' key:cmd-up 'expect:at Some("orbit")' 'expect:cursor "src"' \
+    key:backspace 'expect:at None' 'expect:cursor "orbit"' key:end key:enter wait:200 'expect:(Error(2))'
+task "the menu bar is changed from its own menu" Documents --settings "$pins" --page "Menu Bar" wait:300 \
+    right:150,118 "pick:Move Up" wait:100 'expect:rows ["Documents", "orbit"' right:150,118 \
+    "pick:Remove from Menu Bar" wait:100 'expect:rows ["Documents", "Pictures", "gone"]' \
+    right:150,146 "pick:Remove from Menu Bar" wait:100 'expect:rows ["Documents", "Pictures"]'
+task "a folder is added to the menu bar from a window" Documents --settings "$pins" --page "Menu Bar" wait:300 \
+    window:new go:Projects wait:300 right:400,150 "pick:Add to Menu Bar" 'expect:says "Added to the menu bar"' \
+    window:0 'expect:"gone", "field-notes"]' window:1 "run:Rename" key:cmd-a type:notes key:enter wait:500 \
+    window:0 'expect:"gone", "notes"]'
+task "the shelf of the menu bar is the one of the windows" Documents --settings "$pins" --page "Menu Bar:shelf" \
+    keep:Projects/orbit/README.md,Projects/orbit/src wait:200 'expect:shelf ["README.md", "src"]' window:new \
+    'expect:shelf 2' "run:Clear Shelf" 'expect:shelf 0' window:0 'expect:shelf []' keep:Documents/Travel wait:100 \
+    window:1 'expect:shelf 1' window:0 key:down key:backspace 'expect:shelf []' window:1 'expect:shelf 0'
+task "the shelf is copied from the menu bar and undone" Documents --settings "$pins" --page "Menu Bar" wait:300 \
+    keep:Projects/orbit/README.md click:150,118 wait:200 'expect:at Some("Documents")' click:330,383 wait:500 \
+    'expect:"README.md", "Résumé.pdf"' 'expect:with undo' menu:Undo wait:500 'expect:!"README.md", "Résumé.pdf"' \
+    'expect:shelf ["README.md"]'
+task "the menu bar asks about a name that is taken" Documents --settings "$pins" --page "Menu Bar" wait:300 \
+    keep:Projects/orbit/README.md right:150,118 "pick:Copy Shelf Here" wait:500 right:150,118 \
+    "pick:Copy Shelf Here" wait:500 'expect:panel "Confirm"' 'expect:high 432' key:enter wait:500 \
+    'expect:panel ""' 'expect:high 220' click:150,118 wait:300 'expect:"README 2.md"'
 # A picture can be of any folder, but changes only the made-up ones.
 elsewhere="$(mktemp -d)"
 echo kept >"$elsewhere/probe"
