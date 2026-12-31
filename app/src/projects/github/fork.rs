@@ -1,0 +1,286 @@
+//! A copy of somebody else's repository in one's own account, and what becomes
+//! of the checkout that is already here.
+use super::gh::{Hub, Slug, Trouble};
+use super::local::Remote;
+use super::*;
+use archive::Stop;
+use data::{Facts, Owner};
+use git::{command, output};
+use sheet::Progress;
+use std::sync::Mutex;
+
+pub struct Plan {
+    pub root: PathBuf,
+    pub of: Slug,
+    pub facts: Option<Result<Arc<Facts>, Trouble>>,
+    pub owner: usize,
+    /// This checkout goes on with the fork, instead of a new one next to it.
+    pub point: bool,
+    /// The folder a new checkout goes into.
+    pub place: PathBuf,
+    pub remotes: Vec<Remote>,
+    pub made: Arc<Mutex<Made>>,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Made {
+    pub slug: Option<Slug>,
+    pub folder: Option<PathBuf>,
+}
+/// Why there is nothing to fork, or what there is instead.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stand {
+    Asking,
+    Trouble(Trouble),
+    /// It belongs to the only account there is.
+    Own,
+    Forbidden,
+    /// There is one already, which GitHub would only hand out again.
+    Have(Slug),
+    Ready,
+}
+impl Plan {
+    /// The accounts a fork can go to: a repository never goes to its own.
+    pub fn owners(&self) -> Vec<&Owner> {
+        let facts = self.facts.as_ref().and_then(|f| f.as_ref().ok());
+        facts.map_or_default(|f| {
+            f.owners
+                .iter()
+                .filter(|o| !o.login.eq_ignore_ascii_case(&self.of.owner))
+                .collect()
+        })
+    }
+    pub fn owner(&self) -> Option<&Owner> {
+        self.owners().get(self.owner).copied()
+    }
+    pub fn stand(&self) -> Stand {
+        let facts = match &self.facts {
+            None => return Stand::Asking,
+            Some(Err(e)) => return Stand::Trouble(e.clone()),
+            Some(Ok(facts)) => facts,
+        };
+        let Some(owner) = self.owner() else {
+            return Stand::Own;
+        };
+        let have = facts
+            .forks
+            .iter()
+            .find(|f| f.owner.eq_ignore_ascii_case(&owner.login));
+        match have {
+            Some(fork) => Stand::Have(fork.clone()),
+            None if !facts.can_fork => Stand::Forbidden,
+            None => Stand::Ready,
+        }
+    }
+}
+
+/// A change of the remotes. None of them forgets an address that is not kept
+/// under another name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Rename(String, String),
+    Add(String, String),
+    Set(String, String),
+}
+/// So that `origin` is the fork, and the original is still there.
+pub fn edits(remotes: &[Remote], of: &Slug, fork: &Slug, ssh: bool) -> Vec<Edit> {
+    let names: Vec<_> = remotes.iter().map(|r| r.name.clone()).collect();
+    let is = |r: &Remote, slug: &Slug| r.slug().is_some_and(|s| s.is(slug));
+    let origin = remotes.iter().find(|r| r.name == "origin");
+    let other = remotes.iter().find(|r| r.name != "origin" && is(r, of));
+    let url = fork.remote(ssh);
+    let keep = || local::free_name(&names, "upstream", "original");
+    match (origin, other) {
+        (Some(origin), _) if is(origin, fork) => match other {
+            Some(_) => vec![],
+            None => vec![Edit::Add(keep(), of.remote(ssh))],
+        },
+        // Its address has a name of its own already.
+        (Some(origin), Some(_))
+            if is(origin, of) && origin.urls.len() == 1 && origin.sends.is_empty() =>
+        {
+            vec![Edit::Set("origin".into(), url)]
+        }
+        (Some(_), _) => vec![
+            Edit::Rename("origin".into(), keep()),
+            Edit::Add("origin".into(), url),
+        ],
+        (None, Some(_)) => vec![Edit::Add("origin".into(), url)],
+        (None, None) => vec![
+            Edit::Add("origin".into(), url),
+            Edit::Add(keep(), of.remote(ssh)),
+        ],
+    }
+}
+/// The remotes as they will be, to be shown before.
+pub fn after(remotes: &[Remote], edits: &[Edit]) -> Vec<(String, String)> {
+    let mut all: Vec<_> = remotes.iter().map(|r| (r.name.clone(), r.shown())).collect();
+    for edit in edits {
+        match edit {
+            Edit::Rename(from, to) => {
+                for r in all.iter_mut().filter(|r| r.0 == *from) {
+                    r.0 = to.clone()
+                }
+            }
+            Edit::Add(name, url) => all.push((name.clone(), url.clone())),
+            Edit::Set(name, url) => {
+                for r in all.iter_mut().filter(|r| r.0 == *name) {
+                    r.1 = url.clone()
+                }
+            }
+        }
+    }
+    all.sort();
+    all
+}
+pub(super) fn point(root: &Path, edits: &[Edit]) -> Result<(), Trouble> {
+    let run = |args: &[&str]| output(command(root).args(args)).map_err(|e| gh::judge_git(&e));
+    let mut renamed: Option<(&str, &str)> = None;
+    for edit in edits {
+        let done = match edit {
+            Edit::Rename(from, to) => {
+                let done = run(&["remote", "rename", "--no-progress", from, to]);
+                if done.is_ok() {
+                    renamed = Some((from, to))
+                }
+                done
+            }
+            Edit::Add(name, url) => run(&["remote", "add", "--", name, url]),
+            Edit::Set(name, url) => run(&["remote", "set-url", "--", name, url]),
+        };
+        if let Err(e) = done {
+            // As it was before, or `origin` would be missing.
+            if let Some((from, to)) = renamed {
+                let _ = run(&["remote", "rename", "--no-progress", to, from]);
+            }
+            return Err(e);
+        }
+    }
+    // New commits go to the fork, also from branches that follow the original.
+    if run(&["config", "--get", "remote.pushDefault"]).is_err() {
+        run(&["config", "--local", "remote.pushDefault", "origin"])?;
+    }
+    Ok(())
+}
+
+pub struct Job {
+    pub root: PathBuf,
+    pub of: Slug,
+    /// The one that is there already, or where and how to make one.
+    pub have: Option<Slug>,
+    pub owner: Owner,
+    pub name: String,
+    pub point: bool,
+    pub place: PathBuf,
+    /// How long GitHub gets to fill it.
+    pub patience: Duration,
+}
+pub fn go(
+    job: &Job,
+    made: &Mutex<Made>,
+    hub: &Hub,
+    step: &Progress,
+    stop: &Stop,
+) -> Result<Slug, Trouble> {
+    let so_far = || made.lock().unwrap_or_else(|e| e.into_inner());
+    let dest = job.place.join(job.have.as_ref().map_or(&job.name, |f| &f.name));
+    let cloned = so_far().folder.is_some();
+    if !job.point && !cloned && fs::symlink_metadata(&dest).is_ok() {
+        // Known before GitHub is asked for anything.
+        return Err(Trouble::Said(trf(
+            "There is already something at %@. Choose another folder.",
+            &[&paths::short(&dest)],
+        )));
+    }
+    let known = so_far().slug.clone().or_else(|| job.have.clone());
+    let fork = match known {
+        Some(fork) => {
+            step.begin(trf("Use the fork %@", &[&fork]));
+            fork
+        }
+        None => {
+            let name = format!("{}/{}", job.owner.login, job.name);
+            step.begin(trf("Create the fork %@", &[&name]));
+            data::fork(hub, &job.of, &job.owner, &job.name, stop)?
+        }
+    };
+    so_far().slug = Some(fork.clone());
+    wait(hub, &fork, job.patience, step, stop)?;
+    let remotes = local::remotes(&job.root);
+    let origin = remotes.iter().find(|r| r.name == "origin");
+    // The way this project already talks to GitHub, or else this Mac.
+    let ssh = match origin.and_then(|r| r.urls.first()) {
+        Some(url) => !url.starts_with("http"),
+        None => hub.uses_ssh(stop),
+    };
+    if job.point {
+        step.begin(tr("Change the remotes of this checkout"));
+        point(&job.root, &edits(&remotes, &job.of, &fork, ssh))?;
+        return Ok(fork);
+    }
+    step.begin(trf("Clone it to %@", &[&paths::short(&dest)]));
+    if !cloned {
+        clone(&fork.remote(ssh), &dest, stop)?;
+        so_far().folder = Some(dest.clone());
+    }
+    output(command(&dest).args(["remote", "add", "--", "upstream", &job.of.remote(ssh)]))
+        .map_err(|e| gh::judge_git(&e))?;
+    Ok(fork)
+}
+/// GitHub says yes at once and copies afterwards.
+fn wait(
+    hub: &Hub,
+    fork: &Slug,
+    patience: Duration,
+    step: &Progress,
+    stop: &Stop,
+) -> Result<(), Trouble> {
+    let path = format!("{}/branches", fork.api());
+    let began = Instant::now();
+    let mut told = false;
+    loop {
+        match hub.rest("GET", &path, None, stop) {
+            Ok(all) if all.as_array().is_some_and(|b| !b.is_empty()) => return Ok(()),
+            // Not there yet is no trouble, the first moments.
+            Ok(_) | Err(Trouble::Hidden) => {}
+            Err(e) => return Err(e),
+        }
+        if !told {
+            step.begin(tr("Wait until GitHub has copied it"));
+            told = true
+        }
+        if began.elapsed() >= patience {
+            return Err(Trouble::Said(tr(
+                "The fork was created, but GitHub is still copying it. Try again in a moment; it goes on from there.",
+            )));
+        }
+        for _ in 0..15 {
+            if stop.is_asked() {
+                return Err(Trouble::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(100).min(patience))
+        }
+    }
+}
+/// Next to where it goes and then there in one step, so that what is left of a
+/// clone that failed can be thrown away without a second thought.
+pub fn clone(url: &str, dest: &Path, stop: &Stop) -> Result<(), Trouble> {
+    let said = |e: std::io::Error| Trouble::Said(e.to_string());
+    let parent = dest.parent().ok_or(Trouble::Stopped)?;
+    fs::create_dir_all(parent).map_err(said)?;
+    let part = parent.join(format!(".{}.clone-{}", name(dest), std::process::id()));
+    fs::create_dir(&part).map_err(said)?;
+    let mut cmd = gh::signed(command(parent), false);
+    cmd.args(["clone", "--quiet", "--", url]).arg(&part);
+    let done = gh::transfer(&mut cmd, stop).and_then(|_| {
+        if fs::symlink_metadata(dest).is_ok() {
+            return Err(Trouble::Said(tr(
+                "Choose a new folder that does not exist yet.",
+            )));
+        }
+        fs::rename(&part, dest).map_err(said)
+    });
+    if done.is_err() {
+        let _ = fs::remove_dir_all(&part);
+    }
+    done
+}

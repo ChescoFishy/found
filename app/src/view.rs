@@ -35,19 +35,19 @@ pub fn button(label: impl Into<SharedString>, cmd: &'static str, cx: &mut Cx) ->
 /// Keep the label readable and remove the action while it is unavailable.
 pub fn disabled_button(label: impl Into<SharedString>, cmd: &'static str) -> theme::Highlight {
     let t = look();
-    button_body(label.into(), cmd)
+    button_body(label.into(), cmd.into())
         .aria_description(tr("Unavailable"))
         .text_color(t.soft)
         .highlight(t.button, t.button, false)
 }
 
 fn push(label: SharedString, cmd: &'static str, cx: &mut Cx) -> Stateful<Div> {
-    button_body(label, cmd).on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
+    button_body(label, cmd.into()).on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
 }
-fn button_body(label: SharedString, cmd: &'static str) -> Stateful<Div> {
+pub fn button_body(label: SharedString, id: SharedString) -> Stateful<Div> {
     let t = look();
     row()
-        .id(SharedString::from(cmd))
+        .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
         .justify_center()

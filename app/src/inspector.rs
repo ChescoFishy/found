@@ -667,7 +667,7 @@ impl Browser {
             .filter(|_| self.panes[i].selected.len() == 1)
             .and_then(|path| self.projects.index.info(path))
             .map(|text| ("Git", text));
-        let map = self.shows_map(i);
+        let map = self.shows_map(i) || self.shows_github(i);
         let facts: Vec<_> = git
             .iter()
             .chain(d.facts.iter())
@@ -764,7 +764,9 @@ impl Browser {
     /// The middle: what changed in a file, or what is in it.
     fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
         if let Some(switch) = self.map_switch(i, cx) {
-            let shown = if self.shows_map(i) {
+            let shown = if self.shows_github(i) {
+                self.github_view(i, width, cx)
+            } else if self.shows_map(i) {
                 self.map_view(i, place, width, cx)
             } else {
                 self.contents_now(i, place, width, cx)

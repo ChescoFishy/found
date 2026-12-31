@@ -191,7 +191,7 @@ pub struct Tree {
     /// Commits that are only here, whether or not the branch follows another.
     pub ahead: usize,
     pub behind: usize,
-    follows: bool,
+    pub(super) follows: bool,
     /// Lines in files Git knows, since the last commit.
     pub added: usize,
     pub removed: usize,

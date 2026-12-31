@@ -91,6 +91,9 @@ impl Browser {
         if self.panel == "Confirm" {
             self.answer("Cancel", cx)
         } else {
+            if self.panel == projects::github::PANEL {
+                self.leave_github_sheet(cx)
+            }
             self.panel = ""
         }
         self.edit.version += 1;
@@ -437,6 +440,11 @@ impl Browser {
                 _ => self.accept(w, cx),
             },
             "tab" if path => self.complete(w, cx),
+            "tab" if self.panel == projects::github::PANEL => {
+                if let Some(next) = self.github_field_after(k.modifiers.shift, w, cx) {
+                    w.focus(&next, cx)
+                }
+            }
             "tab"
                 if self.git_two_fields()
                     || (self.panel == "Batch Rename" && self.edit.mode != 1)
@@ -547,6 +555,7 @@ impl Browser {
             "Git Form" | "Git Changes" | "Git Diff" | "Git History" => {
                 self.project_sheet(w, cx).into_any_element()
             }
+            projects::github::PANEL => self.github_sheet(w, cx),
             projects::clean::PANEL | projects::clean::QUESTION => {
                 self.clean_sheet(w, cx).into_any_element()
             }

@@ -4,6 +4,7 @@ mod actions;
 pub mod clean;
 pub mod find;
 mod git;
+pub mod github;
 mod icon;
 pub mod map;
 pub mod order;
@@ -58,6 +59,8 @@ pub struct Preferences {
     map: map::View,
     map_hidden: bool,
     history: bool,
+    /// Its pull requests or issues, in the place of all of that.
+    github: github::Tab,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -87,6 +90,7 @@ impl Default for Preferences {
             map: Default::default(),
             map_hidden: false,
             history: false,
+            github: Default::default(),
         }
     }
 }
@@ -312,6 +316,7 @@ pub struct State {
     watched: changed::Watched,
     pub(crate) maps: [map::Map; 2],
     pub(crate) avatars: map::avatars::Cache,
+    pub(crate) github: github::State,
     /// What is about to be cleaned, and whether someone picked it.
     asked: Vec<(PathBuf, Option<clean::News>)>,
     by_hand: bool,
