@@ -12,7 +12,8 @@ pub use ui::{BRANCH, PROJECTS, WORKTREES};
 pub mod changed;
 pub use ui::{ChangeLayout, Part, UNCOMMITTED, is_first_place};
 use super::*;
-use git::{Repo, Tree};
+use git::Repo;
+pub use git::Tree;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -233,6 +234,16 @@ impl Index {
         let repo = &self.repos[ri];
         Some((repo, &repo.trees[ti]))
     }
+    /// The checkout that is this very folder, and what it is called.
+    pub fn named(&self, path: &Path) -> Option<(String, &Tree)> {
+        let &(ri, ti) = self.by_root.get(path)?;
+        let repo = &self.repos[ri];
+        let title = match ti {
+            0 => self.prefs.title(repo),
+            _ => name(path),
+        };
+        Some((title, &repo.trees[ti]))
+    }
     fn listed(&self) -> impl Iterator<Item = &Arc<Repo>> {
         self.repos
             .iter()
@@ -317,7 +328,7 @@ pub struct State {
     by_hand: bool,
 }
 pub struct Library {
-    index: Arc<Index>,
+    pub index: Arc<Index>,
     requests: mpsc::Sender<Request>,
     refreshed: Instant,
     scan_id: u64,

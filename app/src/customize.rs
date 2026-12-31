@@ -282,6 +282,11 @@ impl Layout {
     fn section_mut(&mut self, id: u64) -> Option<&mut Section> {
         self.sections.iter_mut().find(|s| s.id == id)
     }
+    /// What someone called a place, if they did.
+    pub fn name_of(&self, path: &Path) -> Option<String> {
+        let label = &self.item(path)?.label;
+        (!label.is_empty()).then(|| label.clone())
+    }
     fn item(&self, path: &Path) -> Option<&Place> {
         self.sections
             .iter()

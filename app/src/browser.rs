@@ -426,6 +426,9 @@ impl Browser {
         if snap::leaves(cmd) {
             return;
         }
+        if self.page == Some(menubar_panel::PAGE) {
+            return self.run_in_bar(cmd, w, cx);
+        }
         if self.page.is_some() {
             return self.run_in_settings(cmd, w, cx);
         }
@@ -528,6 +531,9 @@ impl Browser {
         }
         if self.page == Some(intro::PAGE) {
             return self.intro_key(k, w, cx);
+        }
+        if self.page == Some(menubar_panel::PAGE) {
+            return self.bar_key(k, w, cx);
         }
         if self.page.is_some() {
             if self.routine_key(k, w, cx) {

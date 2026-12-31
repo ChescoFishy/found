@@ -291,6 +291,7 @@ impl Browser {
                 };
                 f.status(String::new(), text, tr("Reset Views"), "Forget All", cx)
             })
+            .map(|form| self.menu_bar_form(form, cx))
             .section(tr("Interface"))
             .toggle(
                 "motion",
@@ -988,6 +989,7 @@ impl Browser {
                 }
             }
             "Dismiss" => self.dismiss(w, cx),
+            "Add to Menu Bar" => self.add_pins(w, cx),
             "Close" => w.remove_window(),
             "Welcome to Found" => cx.defer(|cx| intro::open(None, cx)),
             "Minimize" => w.minimize_window(),

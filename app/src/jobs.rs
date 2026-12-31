@@ -96,6 +96,20 @@ impl Jobs {
     pub fn begun(&self) -> u64 {
         self.next
     }
+    /// What a window does that takes a while: what it is, how far along, and
+    /// what stops it, as far as that is known.
+    pub fn of_window(&self, window: WindowId) -> Option<(String, Option<f32>, Option<Arc<State>>)> {
+        let job = self.running.iter().find(|j| j.window == window && !j.done)?;
+        let part = job.state.as_ref().and_then(|s| {
+            let of = |n: &std::sync::atomic::AtomicU64| n.load(Relaxed) as f32;
+            let (done, all) = match of(&s.bytes_total) {
+                0. => (of(&s.items_done), of(&s.items_total)),
+                all => (of(&s.bytes_done), all),
+            };
+            (all > 0.).then(|| (done / all).min(1.))
+        });
+        Some((job.title.clone(), part, job.state.clone()))
+    }
     /// Something is still being done to files.
     pub fn is_busy(&self) -> bool {
         self.running.iter().any(|j| !j.done)
@@ -489,7 +503,9 @@ impl Browser {
                 _ => {}
             }
         }
-        for i in 0..self.panes.len() {
+        // The panel of the menu bar has files, but none in a pane.
+        let shown = if self.page.is_some() { 0 } else { self.panes.len() };
+        for i in 0..shown {
             let p = &mut self.panes[i];
             // An open folder inside this one counts as shown too.
             let here: HashSet<_> = out

@@ -13,6 +13,17 @@ pub fn keep(mut files: Vec<(PathBuf, bool)>, cx: &mut App) {
     files.retain(|(p, _)| !archive::is_inside(p));
     cx.global_mut::<Shelf>().add(files);
 }
+/// Files that were dropped on the icon in the menu bar.
+pub fn keep_dropped(paths: Vec<PathBuf>, cx: &mut App) {
+    let task = cx
+        .background_executor()
+        .spawn(async move { paths.into_iter().map(platform::stored).collect() });
+    cx.spawn(async move |cx| {
+        let paths = task.await;
+        cx.update(|cx| keep_external(paths, cx))
+    })
+    .detach()
+}
 /// Put paths from an external drop on the shelf, resolving directory flags off
 /// the UI thread unless this drag came from another Found window.
 fn keep_external(paths: Vec<PathBuf>, cx: &mut App) {
@@ -72,7 +83,7 @@ impl Shelf {
             }
         }
     }
-    fn drag_all(&self) -> drag::Drag {
+    pub fn drag_all(&self) -> drag::Drag {
         drag::Drag::shelf(self.0.iter().cloned())
     }
 }

@@ -347,6 +347,8 @@ pub struct Settings {
     /// Older settings only recorded whether the default tab bar was hidden.
     pub tabs_customized: bool,
     pub shelf_action: ShelfAction,
+    /// What of Found stands in the menu bar of macOS.
+    pub menu_bar: menubar_panel::MenuBar,
     pub fresh_tabs: bool,
     pub start: Option<PathBuf>,
     pub last: Option<PathBuf>,
@@ -411,6 +413,7 @@ impl Default for Settings {
             hide_tabs: false,
             tabs_customized: false,
             shelf_action: ShelfAction::default(),
+            menu_bar: Default::default(),
             fresh_tabs: false,
             start: None,
             last: None,
@@ -611,6 +614,7 @@ impl Settings {
     }
     pub fn moved(&mut self, moves: &load::Moves) {
         self.layout.moved(moves);
+        self.menu_bar.moved(moves);
         relocate(&mut self.folders, moves);
         relocate(&mut self.commands, moves);
         found_core::access::relocate(|path| moves.place(path));
@@ -712,6 +716,7 @@ impl Settings {
             Some(list)
         }
         self.layout.normalize();
+        self.menu_bar.normalize();
         self.touches.normalize();
         if self.theme >= theme::all().count() {
             self.theme = 0;
@@ -908,6 +913,7 @@ impl Browser {
         self.custom.invalidate_used();
         let access_cleared = prev_epoch != self.settings.access_epoch;
         if self.page.is_some() {
+            self.bar_sync(cx);
             // No files are on show there, so there are none to read again.
             return cx.notify();
         }

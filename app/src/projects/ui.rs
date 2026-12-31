@@ -1445,6 +1445,7 @@ impl Browser {
                 app.move_project(&id, before.as_deref(), cx)
             });
         }
+        self.menu_bar_line(m, path);
         let hide = r.id.clone();
         let hidden = self.projects.index.prefs.excluded.contains(&hide);
         self.clean_choices(m, &hide);
