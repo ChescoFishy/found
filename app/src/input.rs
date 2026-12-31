@@ -3,6 +3,7 @@
 use gpui::{prelude::*, *};
 use std::ops::Range;
 use unicode_segmentation::*;
+mod area;
 actions!(
     text_input,
     [
@@ -13,6 +14,7 @@ actions!(
         Paste,
         Cut,
         Copy,
+        NewLine,
     ]
 );
 
@@ -22,6 +24,9 @@ pub enum Reach {
     Letter,
     Word,
     Line,
+    /// Only where there are several lines.
+    Row,
+    All,
 }
 /// Move the cursor, taking the selection along or not.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -45,6 +50,8 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     pub content: SharedString,
     placeholder: SharedString,
+    /// What it is called, if that is written next to it instead.
+    name: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -60,14 +67,22 @@ pub struct TextInput {
     was_typing: bool,
     /// The keys up and down belong to a list that goes with the field.
     pub has_list: bool,
+    /// How high it is, if it takes more than one line.
+    rows: Option<f32>,
+    page: area::Page,
+    /// How far right the cursor was before it went up or down.
+    column: Option<Pixels>,
 }
 
 impl TextInput {
     fn go(&mut self, to: &Go, window: &mut Window, cx: &mut Context<Self>) {
         self.was_typing = false;
+        if to.reach != Reach::Row {
+            self.column = None
+        }
         let selected = self.selected_range.clone();
         if to.select {
-            let at = self.reached(self.cursor_offset(), to.reach, to.back);
+            let at = self.reach(self.cursor_offset(), to.reach, to.back);
             self.select_to(at, window, cx)
         } else if to.reach == Reach::Letter && !selected.is_empty() {
             self.move_to(
@@ -80,14 +95,24 @@ impl TextInput {
                 cx,
             )
         } else {
-            let at = self.reached(self.cursor_offset(), to.reach, to.back);
-            self.move_to(at, window, cx)
+            let at = self.reach(self.cursor_offset(), to.reach, to.back);
+            let column = self.column;
+            self.move_to(at, window, cx);
+            // The next row goes back to where the first one was.
+            self.column = column.or(self.column).filter(|_| to.reach == Reach::Row)
+        }
+    }
+    fn reach(&mut self, from: usize, reach: Reach, back: bool) -> usize {
+        if self.rows.is_some() {
+            self.reached_in_page(from, reach, back)
+        } else {
+            self.reached(from, reach, back)
         }
     }
     fn erase(&mut self, what: &Erase, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let cursor = self.cursor_offset();
-            let at = self.reached(cursor, what.reach, what.back);
+            let at = self.reach(cursor, what.reach, what.back);
             if at == cursor {
                 return window.play_system_bell();
             }
@@ -100,8 +125,8 @@ impl TextInput {
             (Reach::Letter, true) => self.previous_boundary(from),
             (Reach::Letter, false) => self.next_boundary(from),
             (Reach::Word, _) => word(&self.content, from, back),
-            (Reach::Line, true) => 0,
-            (Reach::Line, false) => self.content.len(),
+            (_, true) => 0,
+            (_, false) => self.content.len(),
         }
     }
     /// Whether a command of the Edit menu would do something here.
@@ -208,7 +233,11 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let clean = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+            let clean = if self.rows.is_some() {
+                text.replace("\r\n", "\n").replace('\r', "\n")
+            } else {
+                text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+            };
             self.replace_text_in_range(None, &clean, window, cx);
         }
     }
@@ -232,6 +261,7 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        self.column = None;
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -249,6 +279,16 @@ impl TextInput {
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
         if self.content.is_empty() {
             return 0;
+        }
+        if self.rows.is_some() {
+            let Some(bounds) = self.last_bounds else {
+                return 0;
+            };
+            if self.page.len() != self.content.len() {
+                return self.cursor_offset();
+            }
+            let inside = position - bounds.origin + point(px(0.), self.scroll);
+            return self.page.letter(inside);
         }
 
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
@@ -341,6 +381,7 @@ impl TextInput {
             focus_handle: cx.focus_handle(),
             content: "".into(),
             placeholder: "".into(),
+            name: "".into(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -352,11 +393,63 @@ impl TextInput {
             future: vec![],
             was_typing: false,
             has_list: false,
+            rows: None,
+            page: Default::default(),
+            column: None,
         }
+    }
+    /// The text, or what an empty field asks for, and how it looks.
+    fn drawn(&self, style: &TextStyle) -> (SharedString, Vec<TextRun>) {
+        let (display_text, text_color) = if self.content.is_empty() {
+            let soft = crate::theme::look().soft;
+            (self.placeholder.clone(), soft.into())
+        } else {
+            (self.content.clone(), style.color)
+        };
+
+        let run = TextRun {
+            len: display_text.len(),
+            font: style.font(),
+            color: text_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = if let Some(marked_range) = self.marked_range.as_ref() {
+            vec![
+                TextRun {
+                    len: marked_range.start,
+                    ..run.clone()
+                },
+                TextRun {
+                    len: marked_range.end - marked_range.start,
+                    underline: Some(UnderlineStyle {
+                        color: Some(run.color),
+                        thickness: px(1.0),
+                        wavy: false,
+                    }),
+                    ..run.clone()
+                },
+                TextRun {
+                    len: display_text.len() - marked_range.end,
+                    ..run
+                },
+            ]
+            .into_iter()
+            .filter(|run| run.len > 0)
+            .collect()
+        } else {
+            vec![run]
+        };
+        (display_text, runs)
     }
     /// What an empty field asks for.
     pub fn hint(&mut self, text: String) {
         self.placeholder = text.into()
+    }
+    /// For who can't see the words next to it.
+    pub fn call(&mut self, name: impl Into<SharedString>) {
+        self.name = name.into()
     }
     /// Change the text of a field nobody is typing in.
     pub fn fill(&mut self, text: String) {
@@ -522,11 +615,21 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        let range = self.range_from_utf16(&range_utf16);
+        if self.rows.is_some() {
+            if self.page.len() != self.content.len() {
+                return None;
+            }
+            let at = self.page.place(range.start) - point(px(0.), self.scroll);
+            return Some(Bounds::new(
+                bounds.origin + at,
+                size(px(2.), self.page.row()),
+            ));
+        }
         let last_layout = self.last_layout.as_ref()?;
         if last_layout.text != self.content {
             return None;
         }
-        let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
                 bounds.left() - self.scroll + last_layout.x_for_index(range.start),
@@ -558,6 +661,10 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
+        if self.rows.is_some() {
+            let at = self.index_for_mouse_position(point);
+            return Some(self.offset_to_utf16(at));
+        }
         let last_layout = self.last_layout.as_ref()?;
 
         if last_layout.text != self.content {
@@ -615,51 +722,10 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let look = crate::theme::look();
         let input = self.input.read(cx);
-        let content = input.content.clone();
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
-
-        let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), look.soft.into())
-        } else {
-            (content, style.color)
-        };
-
-        let run = TextRun {
-            len: display_text.len(),
-            font: style.font(),
-            color: text_color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
-            vec![
-                TextRun {
-                    len: marked_range.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked_range.end - marked_range.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len() - marked_range.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
-        } else {
-            vec![run]
-        };
+        let (display_text, runs) = input.drawn(&style);
 
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window
@@ -757,10 +823,10 @@ impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
-            .key_context(if self.has_list {
-                "TextInput HasList"
-            } else {
-                "TextInput"
+            .key_context(match (self.has_list, self.rows) {
+                (true, _) => "TextInput HasList",
+                (false, None) => "TextInput",
+                (false, Some(_)) => "TextInput HasRows",
             })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
@@ -773,17 +839,31 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::new_line))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .id("editor")
-            .role(Role::TextInput)
-            .aria_label(self.placeholder.clone())
+            .role(if self.rows.is_some() {
+                Role::MultilineTextInput
+            } else {
+                Role::TextInput
+            })
+            .aria_label(if self.name.is_empty() {
+                self.placeholder.clone()
+            } else {
+                self.name.clone()
+            })
             .overflow_hidden()
             .w_full()
             .line_height(relative(1.3))
-            .child(TextElement { input: cx.entity() })
+            .map(|d| match self.rows {
+                Some(_) => d
+                    .on_scroll(cx.listener(Self::turn_wheel))
+                    .child(area::AreaElement { input: cx.entity() }),
+                None => d.child(TextElement { input: cx.entity() }),
+            })
     }
 }
 
@@ -809,7 +889,7 @@ fn word(text: &str, from: usize, back: bool) -> usize {
 }
 
 pub fn bind(cx: &mut App) {
-    use Reach::{Letter, Line, Word};
+    use Reach::{All, Letter, Line, Row, Word};
     let context = Some("TextInput");
     let go = |reach, back, select| Go {
         reach,
@@ -841,6 +921,25 @@ pub fn bind(cx: &mut App) {
         cx.bind_keys([KeyBinding::new(key, go(Line, back, false), alone)]);
         cx.bind_keys([KeyBinding::new(shifted, go(Line, back, true), context)])
     }
+    // With several lines these go from one to the next. Return writes one more.
+    let several = Some("TextInput && HasRows");
+    for (key, shifted, reach, back) in [
+        ("up", "shift-up", Row, true),
+        ("down", "shift-down", Row, false),
+        ("ctrl-p", "shift-ctrl-p", Row, true),
+        ("ctrl-n", "shift-ctrl-n", Row, false),
+        ("cmd-up", "shift-cmd-up", All, true),
+        ("cmd-down", "shift-cmd-down", All, false),
+    ] {
+        cx.bind_keys([
+            KeyBinding::new(key, go(reach, back, false), several),
+            KeyBinding::new(shifted, go(reach, back, true), several),
+        ])
+    }
+    cx.bind_keys([
+        KeyBinding::new("enter", NewLine, several),
+        KeyBinding::new("shift-enter", NewLine, several),
+    ]);
     for (key, reach, back) in [
         ("backspace", Letter, true),
         ("shift-backspace", Letter, true),
