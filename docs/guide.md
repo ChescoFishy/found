@@ -96,6 +96,7 @@ Found can also remember repositories as you browse. Project names, groups, pins 
   - Hover or click a commits badge on the map to unfold a scrollable wing of its commits to the right; click any commit there to open it directly in **History** on its branch. Click a node for its last commit, and to open the worktrees that are there. Click a commit in the bottom details to copy its ID.
   - **Local** has the branches and worktrees on your Mac, **Global** the branches of the remote as of the last fetch, and **Both** everything together. A dashed line with ↑ marks commits you haven’t pushed yet. A cloud marks a branch on the remote. Thin dashed arrows are the latest merges from one branch into another.
   - The two buttons on the right show or hide worktrees and versions. Versions are the Git tags with a number, such as `v0.3.5`. The arrow above the map fetches.
+  - The window button above the map, **Git → Open Git Window** (⌥⌘G) and the right-click menu of a project or checkout open all of this in a window of its own, with room for the map next to the changes. A project has one such window: opening it again brings it forward. It is not a file window, so it takes no tabs and **Merge All Windows** leaves it alone.
   - Commits of a branch that was merged and deleted are in the line where it came in. **Contents** shows the files instead of the map. Very long histories show the latest 40,000 commits.
 - Drag the Projects heading between sidebar sections, or move it in **Settings → Sidebar**. Click it to collapse or expand it, like any other section. Point at it and click **+** to add a project, clone one or initialize a repository. **Add Project** takes a repository, or a folder with several, which then becomes a scan folder. Drag a project to reorder it, or right-click it for **Move Up** and **Move Down**. This changes only the order in Found. Right-click the heading and choose **Reset Project Order** to sort by pins, group and name again.
 - Expand a project to see its checkouts, including ones created outside Found. Separate clones stay separate. The branch button in the path bar opens the worktree menu. **Refresh Projects** updates the library on demand.
@@ -103,6 +104,16 @@ Found can also remember repositories as you browse. Project names, groups, pins 
 - Right-click a checkout to create, move, lock or remove a linked worktree. New worktrees default to `~/Developer/.worktrees/<project>/<branch>` with slashes in the branch replaced by hyphens. Choose a different parent with the folder button. Copying `.env` is opt-in and never overwrites a file.
 - Removal keeps the branch and requires a clean, unlocked linked checkout on a branch. Found also checks for ignored files. **Hide Project** only changes the library and sidebar.
 - **Git Changes** shows staged and unstaged changes, deletions and untracked items. Click a row for a diff or use the plus and minus buttons to stage and unstage. **Commit Staged** commits the index. **Git History** shows the latest 100 commits.
+
+### Merging a branch
+
+**Git → Merge Branch…** brings another branch into the one that is checked out. It is also in the Git window, in the details of a branch in the map and in the right-click menu of a checkout.
+
+- Choose a branch to see what would come in before anything happens: from where to where, how many commits and files, and which files would be in conflict. Finding that out does not touch your files
+- A merge is refused, with the reason, if it would overwrite something that is not committed, if no branch is checked out, or if a rebase or something similar is under way. Found never forces a merge, never discards your work for one and never pushes
+- With conflicts you decide whether to go on. Then open each file in the editor from **Settings → Git** or in its default app, and save it without its conflict marks. Files that have no marks to go by, such as one deleted on one side, wait for **Mark as Resolved**. **Finish Merge** commits once no conflicts are left
+- **Abort Merge** goes back to how it was before, after asking
+- A merge that is already under way, also one from a terminal, shows in **Get Info** and in the Git window with the same list
 
 ### Changes next to the files
 
@@ -124,6 +135,13 @@ Found can also remember repositories as you browse. Project names, groups, pins 
 - **Coming back.** A cleaned repository stays in Projects with a cloud. **Clone Again** puts it in the same place, on the same branch and commit, with ignored files such as `.env` that Found kept. If something else is there by then, Found leaves it alone and says so
 
 Kept files are in `Cleaned Repositories`, in the folder with Found’s settings, and only your user can read them.
+
+**Worktrees** in the same sheet does this for linked worktrees. It has its own switch, off until you turn it on, and its own agreement.
+
+- **When.** After 1 month without use, or another time in days, weeks or months. A project can have its own time, or keep its worktrees for good: right-click it, then Worktree Cleanup
+- **What goes.** Only the folder, right away, with `git worktree remove` and never by force. The branch always stays, and **Make Again** brings the worktree back to the same place
+- **What never goes.** The main folder of a project, locked worktrees, and any with changes, files Git does not know, ignored files that no tool can make again (such as `.env`), commits that are in no branch, a submodule, or a merge, rebase or similar under way. Neither do those open in a tab or in use by a program. Any doubt counts as a no, everything is checked again right before, and the list gives the reason next to each one
+- **The first time** Found shows the list and waits for you to agree, and again whenever you change the rules
 
 The code is in `app/src/projects/changed.rs`, `app/src/inspector/diff.rs` and `app/src/projects/clean/`.
 

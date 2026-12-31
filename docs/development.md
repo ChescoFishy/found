@@ -91,7 +91,10 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 | `inspector.rs`, `inspector/` | Get Info panel, `code.rs` highlighting, `diff.rs` Git diff, `editor.rs` multiline atomic editor, `inside.rs` Contents selection, `text.rs`, `table.rs`, `table/sqlite.rs` |
 | `projects.rs`, `projects/` | Git project index, `ui.rs` Projects list/summary/columns, `order.rs`, `find.rs` deep home scan, `icon.rs`, `changed.rs`, `git.rs` (`passive`/`careful`), `actions.rs` |
 | `projects/map.rs`, `projects/map/` | Interactive history map (`graph.rs`, `paint.rs`), History branch browser (`log.rs`), GitHub avatar cache (`avatars.rs`) |
+| `projects/window.rs` | The Git window: a `Browser` that shows only the project section of Get Info. One per repository, in `session::Windows.git`, never in the session or `Merge All Windows` |
+| `projects/merge.rs`, `projects/merge/` | Merging: preview with `git merge-tree`, conflicts, finish and abort (`sheet.rs` is what one sees) |
 | `projects/clean.rs`, `projects/clean/` | Unused-repo cleanup rules, live GitHub check, active-process check, preserved ignored files, restore UI |
+| `projects/clean/trees.rs`, `projects/clean/trees/` | The same for linked worktrees: every reason to stay (`spare`), when they are looked at (`flow.rs`), list and question (`sheet.rs`) |
 | `run.rs`, `run/` | Per-project Run (`⌘R`) & Build (`⌘B`) auto-suggestion, PTY runner, output log, localhost link detection |
 | `archive.rs`, `archive/`, `inside.rs` | Read-only `.zip`/`.tar.*` browsing, bounds-checked tree/zip/tar parsers, search, safe extraction with undo |
 | `routines.rs`, `routines/` | Learned file-move habits, pattern matching, download-completion checks, folder watchers, Settings UI |
