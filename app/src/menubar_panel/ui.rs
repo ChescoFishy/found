@@ -970,7 +970,7 @@ fn add_folders(cx: &mut App) {
                 let s = cx.global_mut::<Settings>();
                 s.menu_bar.add(paths);
                 s.store();
-                open(Icon::Found, Some(Part::Folders), true, cx)
+                open(Icon::Found, Some(Part::Folders), true, None, cx)
             })
         }
     })

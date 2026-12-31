@@ -87,6 +87,7 @@ pub fn source(cell: Stateful<Div>, drag: Drag) -> Stateful<Div> {
                         let _ = handle.update(cx, |_, window, cx| {
                             cx.stop_active_drag(window);
                         });
+                        menubar_panel::drag_ended(cx);
                     }
                     if from_shelf && ended.is_some_and(|e| e.moved_or_deleted) {
                         session::prune_shelf_app(cx);

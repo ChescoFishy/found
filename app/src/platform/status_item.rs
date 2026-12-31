@@ -9,9 +9,10 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSCellImagePosition, NSDragOperation, NSDraggingInfo, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSPasteboardTypeFileURL, NSScreen,
-    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSView, NSWindow, NSWindowDelegate,
+    NSAccessibility, NSApplication, NSCellImagePosition, NSDragOperation, NSDraggingDestination,
+    NSDraggingInfo, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSImage,
+    NSPasteboardTypeFileURL, NSScreen, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSView, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -28,13 +29,17 @@ pub struct Item {
     pub takes_files: bool,
 }
 pub enum Event {
-    /// `other` is the button at the right.
+    /// `other` is the button at the right; `at` is where the pointer clicked, if any.
     Clicked {
         key: String,
         other: bool,
+        at: Option<[f64; 2]>,
     },
     /// A drag with files came over an icon that takes them, or left it.
-    Over(bool),
+    Over {
+        inside: bool,
+        at: Option<[f64; 2]>,
+    },
     Dropped(Vec<PathBuf>),
     /// Someone clicked in another app while the panel was open.
     Outside,
@@ -54,33 +59,33 @@ define_class!(
     unsafe impl NSObjectProtocol for Target {}
     unsafe impl NSWindowDelegate for Target {}
 
-    impl Target {
-        #[unsafe(method(clicked:))]
-        fn clicked(&self, _: Option<&AnyObject>) {
-            let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
-            // VoiceOver presses it without a mouse.
-            let other = event.is_some_and(|e| {
-                e.r#type() == NSEventType::RightMouseDown
-                    || e.r#type() == NSEventType::LeftMouseDown
-                        && e.modifierFlags().contains(NSEventModifierFlags::Control)
-            });
-            self.tell(Event::Clicked {
-                key: self.ivars().key.clone(),
-                other,
-            })
-        }
-        // The window of an icon leaves these to its delegate.
+    // The window of an icon leaves drag messages to its delegate.
+    unsafe impl NSDraggingDestination for Target {
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
             if file_drag::read_pasteboard_paths(&drag.draggingPasteboard()).is_empty() {
                 return NSDragOperation::None;
             }
-            self.tell(Event::Over(true));
+            let p = NSEvent::mouseLocation();
+            self.tell(Event::Over {
+                inside: true,
+                at: Some([p.x, p.y]),
+            });
             NSDragOperation::Copy
         }
         #[unsafe(method(draggingExited:))]
         fn dragging_exited(&self, _: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
-            self.tell(Event::Over(false))
+            self.tell(Event::Over {
+                inside: false,
+                at: None,
+            })
+        }
+        #[unsafe(method(draggingEnded:))]
+        fn dragging_ended(&self, _: &ProtocolObject<dyn NSDraggingInfo>) {
+            self.tell(Event::Over {
+                inside: false,
+                at: None,
+            })
         }
         #[unsafe(method(prepareForDragOperation:))]
         fn prepare(&self, _: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
@@ -94,6 +99,34 @@ define_class!(
                 self.tell(Event::Dropped(files))
             }
             any
+        }
+    }
+
+    impl Target {
+        #[unsafe(method(clicked:))]
+        fn clicked(&self, _: Option<&AnyObject>) {
+            let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+            // VoiceOver presses it without a mouse.
+            let mouse = event.as_ref().is_some_and(|e| {
+                matches!(
+                    e.r#type(),
+                    NSEventType::LeftMouseDown
+                        | NSEventType::RightMouseDown
+                        | NSEventType::LeftMouseUp
+                        | NSEventType::RightMouseUp
+                )
+            });
+            let other = event.is_some_and(|e| {
+                e.r#type() == NSEventType::RightMouseDown
+                    || e.r#type() == NSEventType::LeftMouseDown
+                        && e.modifierFlags().contains(NSEventModifierFlags::Control)
+            });
+            let at = mouse.then(NSEvent::mouseLocation).map(|p| [p.x, p.y]);
+            self.tell(Event::Clicked {
+                key: self.ivars().key.clone(),
+                other,
+                at,
+            })
         }
     }
 );
@@ -136,9 +169,10 @@ pub fn show(items: Vec<Item>) {
     };
     SHOWN.with_borrow_mut(|shown| {
         let bar = NSStatusBar::systemStatusBar();
-        shown.retain(|s| {
+        shown.retain_mut(|s| {
             let stays = items.iter().any(|i| i.key == s.key);
             if !stays {
+                s.detach(on_main);
                 bar.removeStatusItem(&s.item)
             }
             stays
@@ -184,6 +218,23 @@ impl Shown {
             label: String::new(),
             takes_files: false,
         })
+    }
+    /// Clear non-owning AppKit references before dropping `_target`.
+    fn detach(&mut self, on_main: MainThreadMarker) {
+        if let Some(button) = self.item.button(on_main) {
+            if self.takes_files
+                && let Some(window) = button.window()
+            {
+                window.unregisterDraggedTypes();
+                window.setDelegate(None);
+                self.takes_files = false;
+            }
+            // SAFETY: detaching target/action on the main thread before teardown.
+            unsafe {
+                button.setTarget(None);
+                button.setAction(None);
+            }
+        }
     }
     fn dress(&mut self, wanted: Item, new: bool) {
         let Some(button) = MainThreadMarker::new().and_then(|m| self.item.button(m)) else {
@@ -235,6 +286,9 @@ impl Shown {
 }
 /// The icon the panel is open below looks pressed.
 pub fn light(key: Option<&str>) {
+    if cfg!(feature = "snapshots") || cfg!(test) {
+        return;
+    }
     let Some(on_main) = MainThreadMarker::new() else {
         return;
     };
@@ -249,6 +303,12 @@ pub fn light(key: Option<&str>) {
 /// Hear of clicks in other apps, which the panel closes for. Without a click
 /// anywhere it would stay when it has no keyboard to lose.
 pub fn follow_clicks(on: bool) {
+    if cfg!(feature = "snapshots") || cfg!(test) {
+        return;
+    }
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
     let old = MONITOR.take();
     if let Some(old) = old {
         // SAFETY: what AppKit returned for it, only once.
@@ -273,21 +333,12 @@ pub struct Place {
     pub icon: [f64; 4],
     pub free: [f64; 4],
 }
-pub fn place_of(key: &str) -> Option<Place> {
+pub fn place_of(key: &str, mouse: Option<[f64; 2]>) -> Option<Place> {
     let on_main = MainThreadMarker::new()?;
     let window = SHOWN.with_borrow(|shown| {
         let item = &shown.iter().find(|s| s.key == key)?.item;
         item.button(on_main)?.window()
     })?;
-    let event = NSApplication::sharedApplication(on_main).currentEvent();
-    let mouse = event.is_some_and(|e| {
-        use NSEventType as T;
-        matches!(
-            e.r#type(),
-            T::LeftMouseDown | T::RightMouseDown | T::LeftMouseUp | T::LeftMouseDragged
-        )
-    });
-    let mouse = mouse.then(NSEvent::mouseLocation).map(|p| [p.x, p.y]);
     let screens: Vec<_> = NSScreen::screens(on_main)
         .iter()
         .map(|s| (four(s.frame()), four(s.visibleFrame())))
@@ -322,7 +373,8 @@ fn where_it_is(
             (icon, free)
         }
         (_, Some((at, (all, free)))) => {
-            let high = icon[3].max(24.);
+            let bar_high = (all[1] + all[3]) - (free[1] + free[3]);
+            let high = bar_high.max(icon[3]).max(24.);
             let left = at[0] - icon[2] / 2.;
             ([left, all[1] + all[3] - high, icon[2], high], free)
         }
@@ -363,6 +415,7 @@ impl Panel {
         panel.setFrame_display(frame, false);
         view.setNeedsDisplay(true);
         if keyboard {
+            panel.orderFrontRegardless();
             panel.makeKeyAndOrderFront(None)
         } else {
             panel.orderFrontRegardless()
@@ -396,14 +449,19 @@ mod tests {
         }
         // Clicked in the menu bar of the other one.
         let place = where_it_is(icon, Some([3000., 1130.]), &screens).unwrap();
-        assert_eq!(place.icon, [2985., 1116., 30., 24.]);
+        assert_eq!(place.icon, [2985., 1115., 30., 25.]);
         assert_eq!(place.free, right.1);
+        // Clicked on a notched display whose menu bar is taller than the icon window.
+        let notched = ([1440., 0., 1512., 982.], [1440., 0., 1512., 944.]);
+        let place = where_it_is(icon, Some([2400., 965.]), &[left, notched]).unwrap();
+        assert_eq!(place.icon, [2385., 944., 30., 38.]);
+        assert_eq!(place.free, notched.1);
         // macOS found no room for it, or has not placed it yet.
         for icon in [[-5000., 0., 30., 24.], [0., 0., 30., 0.]] {
             let place = where_it_is(icon, None, &screens).unwrap();
             assert_eq!((place.icon, place.free), ([1200., 876., 30., 24.], left.1));
             let place = where_it_is(icon, Some([800., 890.]), &screens).unwrap();
-            assert_eq!((place.icon, place.free), ([785., 876., 30., 24.], left.1));
+            assert_eq!((place.icon, place.free), ([785., 875., 30., 25.], left.1));
         }
         assert!(where_it_is(icon, None, &[]).is_none());
     }

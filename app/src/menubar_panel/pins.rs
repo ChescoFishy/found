@@ -322,15 +322,6 @@ impl Browser {
         self.projects.index.named(path)
     }
 }
-/// What a pin and its icon are called for those who only have its path.
-pub(super) fn label(path: &Path, cx: &App) -> String {
-    let index = &cx.global::<projects::Library>().index;
-    if let Some((title, _)) = index.named(path) {
-        return title;
-    }
-    let place = cx.global::<Settings>().layout.name_of(path);
-    place.unwrap_or_else(|| paths::shown(path))
-}
 pub(super) fn count_label(n: usize) -> String {
     match n {
         0 => tr("Shelf"),

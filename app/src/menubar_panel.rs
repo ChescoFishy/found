@@ -82,8 +82,10 @@ struct Bar {
     on_show: bool,
     opening: bool,
     closed: Option<(Icon, Instant)>,
-    /// A drag is over the icon.
+    /// A drag is over the icon, and where it entered.
     over: bool,
+    over_at: Option<[f64; 2]>,
+    over_turn: u64,
     /// The part that was in front before, to begin with again.
     last: Part,
 }
@@ -113,15 +115,19 @@ fn dressed(icon: &Icon, cx: &App) -> native::Item {
             ("folder", title, label)
         }
         Icon::Folder(path) => {
-            let title = pins::label(path, cx);
-            let symbol = match customize::place_symbol(path) {
-                _ if cx.global::<projects::Library>().index.has_root(path) => {
-                    "arrow.triangle.branch"
-                }
-                symbol => symbol,
+            let project = cx.global::<projects::Library>().index.named(path);
+            let is_project = project.is_some();
+            let title = project
+                .map(|(title, _)| title)
+                .or_else(|| s.layout.name_of(path))
+                .unwrap_or_else(|| paths::shown(path));
+            let symbol = if is_project {
+                projects::BRANCH
+            } else {
+                customize::place_symbol(path)
             };
             // Those of macOS are known by their symbol, the others by name.
-            let known = !matches!(symbol, "folder" | "arrow.triangle.branch");
+            let known = !matches!(symbol, "folder" | projects::BRANCH);
             let short = if known {
                 String::new()
             } else {
@@ -193,7 +199,7 @@ fn happened(event: Event, cx: &mut App) {
         icons.iter().find(|i| i.key() == key).cloned()
     };
     match event {
-        Event::Clicked { key, other } => {
+        Event::Clicked { key, other, at } => {
             let Some(icon) = find(&key, cx) else { return };
             if other {
                 return icon_menu(cx);
@@ -208,11 +214,17 @@ fn happened(event: Event, cx: &mut App) {
             if shown {
                 close(cx)
             } else if !just {
-                open(icon, None, true, cx)
+                open(icon, None, true, at, cx)
             }
         }
-        Event::Over(inside) => {
-            cx.global_mut::<Bar>().over = inside;
+        Event::Over { inside, at } => {
+            let turn = {
+                let bar = cx.global_mut::<Bar>();
+                bar.over = inside;
+                bar.over_at = at;
+                bar.over_turn += 1;
+                bar.over_turn
+            };
             if !inside {
                 return;
             }
@@ -220,15 +232,19 @@ fn happened(event: Event, cx: &mut App) {
                 cx.background_executor().timer(REST).await;
                 cx.update(|cx| {
                     let bar = cx.global::<Bar>();
-                    if bar.over && !bar.on_show {
-                        open(Icon::Found, Some(Part::Shelf), false, cx)
+                    if bar.over && bar.over_turn == turn && !bar.on_show {
+                        let at = bar.over_at;
+                        open(Icon::Found, Some(Part::Shelf), false, at, cx)
                     }
                 })
             })
             .detach()
         }
         Event::Dropped(files) => {
-            cx.global_mut::<Bar>().over = false;
+            let bar = cx.global_mut::<Bar>();
+            bar.over = false;
+            bar.over_at = None;
+            bar.over_turn += 1;
             session::keep_dropped(files, cx)
         }
         Event::Outside => left(cx),
@@ -320,13 +336,16 @@ fn below(icon: [f64; 4], free: [f64; 4], width: f64) -> (f64, f64, f64) {
 }
 
 /// Open the panel below an icon. Without the keyboard it is there for a drag.
-fn open(icon: Icon, part: Option<Part>, keyboard: bool, cx: &mut App) {
+fn open(icon: Icon, part: Option<Part>, keyboard: bool, at: Option<[f64; 2]>, cx: &mut App) {
     let bar = cx.global::<Bar>();
     if bar.opening {
         return;
     }
-    let at = bar.icons.iter().position(|i| *i == icon);
-    let place = at.and_then(|_| native::place_of(&icon.key()));
+    let place = bar
+        .icons
+        .contains(&icon)
+        .then(|| native::place_of(&icon.key(), at))
+        .flatten();
     let (x, top, high) = match place {
         Some(place) => below(place.icon, place.free, WIDTH.into()),
         None => return,
@@ -350,7 +369,7 @@ fn open(icon: Icon, part: Option<Part>, keyboard: bool, cx: &mut App) {
             })
             .is_ok()
     {
-        return present(kept, icon, x, top, keyboard, cx);
+        return present(kept, icon, x, top, highest, keyboard, cx);
     }
     cx.global_mut::<Bar>().opening = true;
     let bounds = Bounds::new(Point::default(), size(px(WIDTH), px(LOWEST)));
@@ -378,7 +397,7 @@ fn open(icon: Icon, part: Option<Part>, keyboard: bool, cx: &mut App) {
         cx.update(|cx| {
             cx.global_mut::<Bar>().opening = false;
             if let Ok(window) = opened {
-                present(window, icon, x, top, keyboard, cx)
+                present(window, icon, x, top, highest, keyboard, cx)
             }
         })
     })
@@ -389,6 +408,7 @@ fn present(
     icon: Icon,
     x: f64,
     top: f64,
+    highest: f32,
     keyboard: bool,
     cx: &mut App,
 ) {
@@ -397,8 +417,10 @@ fn present(
     bar.window = Some((window, icon));
     bar.on_show = true;
     bar.closed = None;
-    let Ok((panel, height)) = window.update(cx, |app, w, _| {
+    let Ok((panel, height)) = window.update(cx, |app, w, cx| {
         app.bar.was_front = false;
+        app.bar.highest = highest;
+        app.bar_fit(cx);
         (native::Panel::of(w), app.bar.height)
     }) else {
         return;
@@ -420,8 +442,8 @@ fn present(
     })
     .detach()
 }
-/// Someone went elsewhere. A question stays until it is answered, and Quick
-/// Look and what it shows belong together.
+/// Someone went elsewhere. A question stays until it is answered, Quick Look
+/// and what it shows belong together, and a native drag needs its source view.
 fn left(cx: &mut App) {
     let bar = cx.global::<Bar>();
     let Some((window, _)) = bar.window.as_ref().filter(|_| bar.on_show) else {
@@ -429,8 +451,30 @@ fn left(cx: &mut App) {
     };
     let window = *window;
     let asks = window.read(cx).is_ok_and(|app| !app.panel.is_empty());
-    if !asks && !platform::previewing() {
+    let dragging = platform::file_drag::current_generation() != 0;
+    if !asks && !dragging && !platform::previewing() {
         close(cx)
+    }
+}
+/// A native file drag finished: close or remove the panel if it was only kept
+/// alive for the drag session.
+pub fn drag_ended(cx: &mut App) {
+    if !cx.has_global::<Bar>() {
+        return;
+    }
+    let (on_show, window) = {
+        let bar = cx.global::<Bar>();
+        (bar.on_show, bar.window.as_ref().map(|(w, _)| *w))
+    };
+    if on_show {
+        let active = window
+            .and_then(|w| w.update(cx, |_, w, _| w.is_window_active()).ok())
+            .unwrap_or(false);
+        if !active {
+            left(cx)
+        }
+    } else {
+        put_away(cx)
     }
 }
 pub(super) fn close(cx: &mut App) {
@@ -451,7 +495,12 @@ pub(super) fn close(cx: &mut App) {
             return;
         }
         if let Ok(Some(panel)) = window.update(cx, |_, w, _| native::Panel::of(w)) {
-            cx.spawn(async move |_| panel.hide()).detach()
+            cx.spawn(async move |cx| {
+                if cx.update(|cx| !cx.global::<Bar>().on_show) {
+                    panel.hide()
+                }
+            })
+            .detach()
         }
         put_away(cx)
     })
@@ -466,11 +515,12 @@ fn put_away(cx: &mut App) {
         .global::<jobs::Jobs>()
         .of_window(window.window_id())
         .is_some();
+    let dragging = platform::file_drag::current_generation() != 0;
     let Ok(asks) = window.read(cx).map(|app| !app.panel.is_empty()) else {
         cx.global_mut::<Bar>().window = None;
         return;
     };
-    if busy {
+    if busy || dragging {
         return;
     }
     if !asks {
@@ -483,10 +533,21 @@ fn put_away(cx: &mut App) {
         .is_none_or(|(_, at)| at.elapsed() > SAME_CLICK)
     {
         // It could not be done without asking, or not at all.
-        let place = native::place_of(&icon.key());
-        if let Some(place) = place {
-            let (x, top, _) = below(place.icon, place.free, WIDTH.into());
-            present(window, icon, x, top, true, cx)
+        let target = native::place_of(&icon.key(), None)
+            .map(|place| (icon, place))
+            .or_else(|| native::place_of("Found", None).map(|place| (Icon::Found, place)));
+        if let Some((icon, place)) = target {
+            let (x, top, high) = below(place.icon, place.free, WIDTH.into());
+            present(window, icon, x, top, (high as f32).min(HIGHEST), true, cx)
+        } else {
+            // The menu bar icons were turned off while the job ran.
+            cx.global_mut::<Bar>().window = None;
+            window
+                .update(cx, |app, w, cx| {
+                    app.dismiss(w, cx);
+                    w.remove_window()
+                })
+                .ok();
         }
     }
 }
