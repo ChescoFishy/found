@@ -17,6 +17,7 @@ task() {
     local name="$1" folder="$2" steps=()
     shift 2
     if [[ "${1:-}" == --git ]]; then steps=(--git); shift; fi
+    if [[ "${1:-}" == --hub ]]; then steps=(--hub "$2"); shift 2; fi
     if [[ "${1:-}" == --size ]]; then steps+=(--size "$2"); shift 2; fi
     if [[ "${1:-}" == --settings ]]; then steps+=(--settings "$2"); shift 2; fi
     if [[ "${1:-}" == --page ]]; then steps+=(--page "$2"); shift 2; fi
@@ -507,6 +508,60 @@ task "only what changed and back" $orbit --git wait:1500 wait:300 "run:Show Only
     key:cmd-a 'expect:chosen 4' "run:Show Only Changes" wait:500 key:cmd-a 'expect:chosen 15'
 task "find what changed" $orbit --git wait:1500 wait:300 key:cmd-f 'type:git:changed lib' wait:600 \
     key:enter 'expect:cursor "lib.rs"' key:escape 'expect:query ""'
+# With a made-up GitHub, where what is changed stays changed.
+github=(--hub on --size 1240x760 wait:2500 run:Projects wait:400 select:orbit "run:Get Info" wait:900)
+task "pull requests are listed, opened and left" Documents "${github[@]}" \
+    'offered:Pull Requests' 'offered:Issues' 'offered:Fork…' 'offered:!Publish to GitHub…' \
+    "run:Pull Requests" wait:1500 'expect:github Pull Open rows #34 Open, #33 Open' 'expect:#29 Draft' \
+    show:github-34 wait:1500 'expect:open #34 Some((Open, 3))' key:escape wait:200 'expect:!open #34' \
+    run:Issues wait:1500 'expect:github Issue Open rows #35 Open'
+task "a merge asks first and return does not do it" Documents "${github[@]}" \
+    "run:Pull Requests" wait:1500 show:github-34 wait:1500 show:github-merge wait:300 \
+    'expect:sheet "Merge this pull request?"' key:enter wait:500 'expect:sheet "Merge this pull request?"' \
+    'expect:rows #34 Open' show:github-squash "run:GitHub Go" wait:1200 'expect:panel ""' \
+    'expect:Merged on GitHub' wait:1500 'expect:rows #33 Open' 'expect:open #34 Some((Merged'
+task "a pull request with conflicts can not be merged" Documents "${github[@]}" \
+    "run:Pull Requests" wait:1500 show:github-33 wait:1500 show:github-merge wait:300 "run:GitHub Go" wait:900 \
+    'expect:sheet "Merge this pull request?" busy false' 'expect:rows #34 Open, #33 Open'
+task "an issue is written, kept while away and sent once" Documents "${github[@]}" \
+    run:Issues wait:1500 show:github-issue wait:300 'expect:keys field 2' "run:GitHub Go" wait:300 \
+    'expect:sheet "New Issue" busy false' 'type:Rings of Saturn' key:tab type:They key:enter type:spin \
+    key:escape wait:300 'expect:panel ""' show:github-issue wait:300 'expect:"Rings of Saturn"' \
+    "run:GitHub Go" wait:1200 'expect:Issue #36 created' wait:1500 'expect:rows #36 Open' \
+    show:github-comment wait:300 type:Agreed "run:GitHub Go" wait:2500 'expect:open #36 Some((Open, 1))' \
+    show:github-close wait:300 "run:GitHub Go" wait:2500 'expect:open #36 Some((Completed, 1))'
+task "a branch that has a pull request gets no second one" Documents "${github[@]}" \
+    "run:Pull Requests" wait:1500 show:github-pull wait:1500 'expect:sheet "New Pull Request"' \
+    'type:Again' "run:GitHub Go" wait:900 'expect:sheet "New Pull Request" busy false' 'expect:rows #34 Open'
+task "a branch is pushed before its pull request, only when asked" Worktrees/orbit/docs --hub on \
+    --size 1240x760 wait:2500 "run:Pull Requests" wait:1500 show:github-pull wait:1500 \
+    "run:GitHub Go" wait:500 'expect:sheet "New Pull Request" busy false' click:393,429 wait:500 \
+    'expect:panel "Git Form"' "run:Git Apply" wait:3000 'expect:sheet "New Pull Request" busy false' \
+    "run:GitHub Go" wait:1200 'expect:Pull request #36 created' wait:1500 'expect:rows #36 Open'
+task "the branch of a pull request is checked out" Documents "${github[@]}" \
+    "run:Pull Requests" wait:1500 show:github-31 wait:1500 show:github-checkout wait:300 \
+    'expect:sheet "Check out this branch?"' "run:GitHub Go" wait:1500 'expect:“pr/31” is checked out'
+for state in signed-out:SignedOut missing:Missing offline:Offline limited:Limited hidden:Hidden; do
+    task "GitHub that says ${state%:*}" Documents --hub "${state%:*}" "${github[@]:2}" \
+        "run:Pull Requests" wait:1500 "expect:trouble ${state#*:}"
+done
+task "a new project is published" Documents --hub on --size 1240x760 wait:2500 run:Projects wait:400 \
+    "menu:New Project…" wait:300 'expect:sheet "New Project"' type:moon-base show:github-publish wait:1500 \
+    "run:GitHub Go" wait:3500 'expect:over "someone/moon-base is on GitHub."' 'expect:Upload the branch “main”'
+task "a name that is taken leaves the project and goes on" Documents --hub on --size 1240x760 wait:2500 \
+    run:Projects wait:400 "menu:New Project…" wait:300 type:taken show:github-publish wait:1500 \
+    "run:GitHub Go" wait:3000 'expect:sheet "Publish to GitHub" busy false' 'expect:name already exists' \
+    key:cmd-a type:free "run:GitHub Go" wait:3000 'expect:over "someone/free is on GitHub."'
+task "a project without a remote is published" Documents --hub on --size 1240x760 wait:2500 run:Projects \
+    wait:400 select:dotfiles 'offered:Publish to GitHub…' 'offered:!Fork…' "menu:Publish to GitHub…" wait:1500 \
+    'expect:sheet "Publish to GitHub"' "run:GitHub Go" wait:3000 'expect:over "someone/dotfiles is on GitHub."' \
+    key:escape wait:900 select:dotfiles 'offered:!Publish to GitHub…'
+task "a fork is cloned, or used in this checkout" Documents --hub on --size 1240x760 wait:2500 run:Projects \
+    wait:400 select:tide-api 'menu:Fork…' wait:1500 'expect:sheet "Fork"' show:github-point \
+    "run:GitHub Go" wait:4000 'expect:now belongs to your fork someone/tide-api'
+task "one's own repository goes to an organization" Documents --hub on --size 1240x760 wait:2500 \
+    run:Projects wait:400 select:orbit 'menu:Fork…' wait:1500 'expect:sheet "Fork"' "run:GitHub Go" wait:4000 \
+    'expect:over "Your fork orbit-club/orbit is in ~/Developer/orbit."'
 # A picture can be of any folder, but changes only the made-up ones.
 elsewhere="$(mktemp -d)"
 echo kept >"$elsewhere/probe"

@@ -223,7 +223,10 @@ Found (built with --features snapshots) --out FILE.png [options]
       save:FILE  as another app would
       show:WHAT, for what cannot be reached with a click: progress, done,
       update, loading, ready, failed, card, trouble, many, routines, cleanup-asks,
-      cleanup-cleaned, projects-found (all kept but lantern), welcome-SECONDS (the introduction, at that moment
+      cleanup-cleaned, projects-found (all kept but lantern), github-NUMBER (one
+      of the list), github-merge|comment|close|checkout|issue|pull (what its
+      buttons open), github-publish|public|squash|point (what is chosen there),
+      welcome-SECONDS (the introduction, at that moment
       of its step), welcome-turn-SECONDS (becoming the one for developers, or back)
       menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
       pick:TITLE  from the context menu a right click opened
@@ -233,6 +236,7 @@ Found (built with --features snapshots) --out FILE.png [options]
       random:SEED,COUNT[,room]  so many things someone could do;  undoall  redoall
   --steps FILE               the steps in a file, on lines that begin with do
   --git                      with real repositories, whose GitHub is a folder
+  --hub STATE                also with pull requests and issues; see scripts/snap.sh
   --check                    after each step, look whether all is as it has to
                              be; says BROKEN and ends with 4 if it is not
 Found --compare BEFORE AFTER   two pictures, or two folders of them:
@@ -871,6 +875,7 @@ impl Stage {
 fn told(app: &Browser, w: &Window, cx: &App) -> String {
     let field = [&app.input, &app.other].into_iter();
     let field = field
+        .chain(app.projects.github.fields())
         .enumerate()
         .find(|(_, f)| f.focus_handle(cx).is_focused(w));
     let keys = match field {
@@ -955,13 +960,14 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
             lines.push(format!("  counts in words {}", app.counts_in_words(i, w)))
         }
         lines.extend(app.details[i].preview_told(cx));
-        lines.extend(app.map_told(i))
+        lines.extend(app.map_told(i));
+        lines.extend(app.github_told(i))
     }
     lines.join("\n  ")
 }
 
 /// States that take a slow disk, a broken one or a new release to see.
-fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
+fn pretend(app: &mut Browser, what: &str, w: &mut Window, cx: &mut Cx) {
     let inside = |name: &str| home().join("Projects/orbit").join(name);
     match what {
         "routines" => routines::pretend(cx),
@@ -998,6 +1004,7 @@ fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
             app.intro_turn(!app.settings.developer, cx)
         }
         _ if let Some(at) = what.strip_prefix("welcome-") => app.intro.held = at.parse().ok(),
+        _ if let Some(what) = what.strip_prefix("github-") => app.pretend_github(what, w, cx),
         _ if let Some(what) = what.strip_prefix("cleanup-") => projects::clean::pretend(what, cx),
         _ => {
             update::pretend(what, cx);
