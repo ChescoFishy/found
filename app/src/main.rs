@@ -207,6 +207,7 @@ impl Browser {
                     for p in &app.panes {
                         projects::visit(p.path(), cx)
                     }
+                    app.merge_activated(cx)
                 }
                 app.check_clip(cx);
                 app.scan_places(cx);

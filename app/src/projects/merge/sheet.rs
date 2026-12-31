@@ -207,12 +207,32 @@ impl Browser {
         cx.notify()
     }
     /// Something changed in a checkout, maybe a file with a conflict in it.
-    pub(in crate::projects) fn merge_came(&mut self, cx: &mut Cx) {
+    pub(in crate::projects) fn merge_came(&mut self, old: Option<&Index>, cx: &mut Cx) {
         let state = &self.projects.merge;
         let waits = matches!(state.stage, Stage::Looking | Stage::Choosing);
-        if self.panel == PANEL && !is_busy(cx) && !waits {
-            self.look_at_merge(None, cx)
+        if self.panel != PANEL || is_busy(cx) || waits {
+            return;
         }
+        if let Some(old) = old
+            && let (Some((prev, _)), Some((now, _))) =
+                (old.at(&state.root), self.projects.index.at(&state.root))
+            && std::ptr::eq(prev, now)
+        {
+            return;
+        }
+        self.look_at_merge(None, cx)
+    }
+    /// Window regained focus: refresh an open merge sheet even if opened from
+    /// Projects or for another worktree.
+    pub fn merge_activated(&mut self, cx: &mut Cx) {
+        if self.panel != PANEL {
+            return;
+        }
+        let root = self.projects.merge.root.clone();
+        if !root.as_os_str().is_empty() {
+            visit(&root, cx);
+        }
+        self.merge_came(None, cx)
     }
     fn matching_sources(&self, cx: &App) -> Vec<Source> {
         let typed = self.input.read(cx).content.trim().to_lowercase();
@@ -270,7 +290,7 @@ impl Browser {
             "Abort Merge" | "Keep Merging" => state.stops = cmd == "Abort Merge",
             "Open Conflicts" => {
                 if let Stage::UnderWay(all) = &state.stage {
-                    let left = all.iter().filter(|c| c.standing != Standing::Ready);
+                    let left = all.iter().filter(|c| c.standing != Standing::Ready && c.there);
                     let files: Vec<_> = left.map(|c| root.join(&c.file)).collect();
                     self.edit_files(files)
                 }
@@ -700,6 +720,10 @@ impl Browser {
         }
         let finish = tr("Finish Merge");
         let editor = &self.projects.index.prefs.editor;
+        let openable = all
+            .iter()
+            .filter(|c| c.standing != Standing::Ready && c.there)
+            .count();
         sheet.child(
             row()
                 .flex_shrink_0()
@@ -709,7 +733,7 @@ impl Browser {
                     false => button(tr("Abort Merge…"), "Abort Merge", cx),
                 })
                 .child(div().flex_1())
-                .when(left > 1, |d| {
+                .when(openable > 1, |d| {
                     d.child(button(trf("Open All in %@", &[editor]), "Open Conflicts", cx))
                 })
                 .child(match left > 0 || busy {

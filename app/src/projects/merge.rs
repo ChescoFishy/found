@@ -70,18 +70,10 @@ fn file(raw: &[u8]) -> PathBuf {
 fn fields(raw: &[u8]) -> impl Iterator<Item = &[u8]> {
     raw.split(|&b| b == 0).filter(|f| !f.is_empty())
 }
-/// Where Git keeps what is only about this checkout.
-pub(super) fn own_dir(root: &Path) -> PathBuf {
-    let dot = root.join(".git");
-    // A linked checkout has a file that says where its own part is.
-    let own = fs::read_to_string(&dot).ok();
-    let own = own.and_then(|text| Some(root.join(text.strip_prefix("gitdir:")?.trim())));
-    own.unwrap_or(dot)
-}
 /// What someone began in this checkout and did not finish, whoever began it.
 /// For a merge also what is being merged.
 pub(super) fn under_way(root: &Path) -> (Option<&'static str>, Option<String>) {
-    let git = own_dir(root);
+    let git = git::own_dir(root);
     let doing = clean::unfinished(&git);
     // Git itself looks for this one first.
     let Ok(heads) = fs::read_to_string(git.join("MERGE_HEAD")) else {
@@ -340,7 +332,14 @@ pub fn merge(root: &Path, id: &Path, shown: &Preview) -> Result<Outcome> {
     }
     let mut cmd = command(root);
     // What someone has in their settings must not make another thing of it.
-    cmd.args(["merge", "--no-edit", "--commit", "--no-squash", "--no-autostash"]);
+    cmd.args([
+        "merge",
+        if now.forward { "--ff-only" } else { "--ff" },
+        "--no-edit",
+        "--commit",
+        "--no-squash",
+        "--no-autostash",
+    ]);
     cmd.args(["--no-overwrite-ignore", "-m", &now.source.message(&now.target)]);
     match output(cmd.args(["--", &now.tip])) {
         Ok(_) => Ok(Outcome::Merged),
@@ -351,7 +350,7 @@ pub fn merge(root: &Path, id: &Path, shown: &Preview) -> Result<Outcome> {
 
 /// What is being merged into this checkout.
 fn heads(root: &Path) -> Option<Vec<String>> {
-    let all = fs::read_to_string(own_dir(root).join("MERGE_HEAD")).ok()?;
+    let all = fs::read_to_string(git::own_dir(root).join("MERGE_HEAD")).ok()?;
     Some(all.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect())
 }
 
@@ -418,8 +417,8 @@ fn marks(path: &Path) -> Option<usize> {
             .is_some_and(|rest| matches!(rest.first(), None | Some(b' ' | b'\r')))
     };
     let count = |mark: &[u8]| data.split(|&b| b == b'\n').filter(|l| is(l, mark)).count();
-    // Someone may have taken out only one of the two.
-    Some(count(b"<<<<<<<").max(count(b">>>>>>>")))
+    // Someone may have taken out only one of the markers (including diff3 base).
+    Some(count(b"<<<<<<<").max(count(b"|||||||")).max(count(b">>>>>>>")))
 }
 /// The files with conflicts of a merge, or nothing if there is none going on.
 pub fn conflicts(root: &Path) -> Result<Option<Vec<Conflict>>> {
@@ -458,10 +457,20 @@ pub fn conflicts(root: &Path) -> Result<Option<Vec<Conflict>>> {
     }
     Ok(Some(all))
 }
+/// Whether `name` (relative to `root`) is covered by `path` (relative or absolute).
+fn covers(root: &Path, name: &Path, path: &Path) -> bool {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    if rel.as_os_str().is_empty() || rel == Path::new(".") {
+        return true;
+    }
+    name.starts_with(rel)
+}
 /// Whether any of these, or what is in them, still has both versions in it.
 fn refuse_marks(root: &Path, files: &[PathBuf]) -> Result<()> {
     for name in unmerged(root)?.into_keys() {
-        if files.iter().any(|f| name.starts_with(f)) && marks(&root.join(&name)).unwrap_or(0) > 0 {
+        if files.iter().any(|f| covers(root, &name, f))
+            && marks(&root.join(&name)).unwrap_or(0) > 0
+        {
             return Err(trf(
                 "“%@” still has conflict marks. Edit it first.",
                 &[&name.display()],
@@ -477,7 +486,7 @@ pub(super) fn refuse_conflicts(root: &Path, files: &[PathBuf], stage: bool) -> R
         return refuse_marks(root, files);
     }
     for name in unmerged(root)?.into_keys() {
-        if files.iter().any(|f| name.starts_with(f)) {
+        if files.iter().any(|f| covers(root, &name, f)) {
             return Err(trf(
                 "“%@” has a conflict. Resolve it in Merge Branch first.",
                 &[&name.display()],

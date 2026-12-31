@@ -406,3 +406,127 @@ fn a_message_says_what_is_merged() {
     assert_eq!(named_in("It's what 'they' said", head), "01234567");
     assert_eq!(named_in("", head), "01234567");
 }
+#[::core::prelude::v1::test]
+fn untrusted_merge_driver_does_not_run_during_preview_or_abort() {
+    let two = Two::apart();
+    let marker = two._f.0.join("driver-ran");
+    write(&two.root, ".gitattributes", "* merge=evil\n");
+    save(&two.root, "attrs");
+    run(
+        &two.root,
+        &[
+            "config",
+            "merge.evil.driver",
+            &format!("touch '{}' && false", marker.display()),
+        ],
+    );
+    let _ = two.preview().unwrap();
+    assert!(!marker.exists(), "repo-local merge driver ran during preview");
+    // Start a merge without triggering the driver (bypassing custom driver),
+    // then verify abort() does not trigger it during rehearse either.
+    let _ = output(
+        command(&two.root)
+            .args(["-c", "merge.evil.driver=", "merge", "--no-edit", "side"]),
+    );
+    assert!(heads(&two.root).is_some());
+    assert_eq!(abort(&two.root, &two.id), Ok(()));
+    assert!(!marker.exists(), "repo-local merge driver ran during abort");
+}
+#[::core::prelude::v1::test]
+fn refuse_conflicts_blocks_absolute_paths_parent_dirs_and_dot() {
+    let two = Two::apart();
+    assert_eq!(two.merge(), Ok(Outcome::Conflicts));
+    let abs_file = two.root.join("hello world");
+    let abs_root = two.root.clone();
+    let abs_clean = two.root.join("new there");
+    for stage in [true, false] {
+        assert!(refuse_conflicts(&two.root, std::slice::from_ref(&abs_file), stage).is_err());
+        assert!(refuse_conflicts(&two.root, std::slice::from_ref(&abs_root), stage).is_err());
+        assert!(refuse_conflicts(&two.root, &[".".into()], stage).is_err());
+        assert!(refuse_conflicts(&two.root, std::slice::from_ref(&abs_clean), stage).is_ok());
+    }
+}
+#[::core::prelude::v1::test]
+fn merge_ff_config_does_not_break_or_contradict_preview() {
+    // merge.ff = false must still fast-forward when preview promised forward
+    // (including with unrelated staged changes).
+    let ff = Two::new(|_| {}, |root| write(root, "new there", "x\n"));
+    run(&ff.root, &["config", "merge.ff", "false"]);
+    write(&ff.root, "other", "x\n");
+    run(&ff.root, &["add", "other"]);
+    let shown = ff.preview().unwrap();
+    assert!(shown.forward && shown.blocked.is_none());
+    assert_eq!(merge(&ff.root, &ff.id, &shown), Ok(Outcome::Merged));
+    assert_eq!(said(&ff.root, &["rev-parse", "HEAD"]), said(&ff.root, &["rev-parse", "side"]));
+
+    // merge.ff = only must still allow a non-FF merge commit.
+    let three_way = Two::new(
+        |root| {
+            write(root, "new here", "x\n");
+            save(root, "Here")
+        },
+        |root| write(root, "new there", "x\n"),
+    );
+    run(&three_way.root, &["config", "merge.ff", "only"]);
+    let shown = three_way.preview().unwrap();
+    assert!(!shown.forward && shown.blocked.is_none());
+    assert_eq!(merge(&three_way.root, &three_way.id, &shown), Ok(Outcome::Merged));
+    assert_eq!(said(&three_way.root, &["log", "-1", "--format=%P"]).split(' ').count(), 2);
+}
+#[::core::prelude::v1::test]
+fn diff3_base_marker_and_dash_branch_and_rename_conflicts_work_safely() {
+    let f = Fixture::new();
+    let file = f.0.join("diff3");
+    fs::write(&file, "a\n||||||| merged common ancestors\nbase\n=======\nb\n").unwrap();
+    assert_eq!(marks(&file), Some(1));
+
+    // Branch name starting with `-`.
+    let dash = Two::new(|_| {}, |root| write(root, "dash-file", "x\n"));
+    run(&dash.root, &["update-ref", "refs/heads/-weird", "side"]);
+    let src = Source::local("-weird");
+    let shown = preview(&dash.root, &dash.id, &src).unwrap();
+    assert_eq!(merge(&dash.root, &dash.id, &shown), Ok(Outcome::Merged));
+    assert!(dash.root.join("dash-file").exists());
+
+    // Rename/delete conflict is detected, marked, and finished cleanly.
+    let rd = Two::new(
+        |root| {
+            run(root, &["rm", "-q", "hello world"]);
+            save(root, "delete")
+        },
+        |root| {
+            run(root, &["mv", "hello world", "moved.txt"]);
+        },
+    );
+    assert_eq!(rd.merge(), Ok(Outcome::Conflicts));
+    let all = rd.conflicts();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].file, PathBuf::from("moved.txt"));
+    assert_eq!(all[0].standing, Standing::Asks);
+    assert!(finish(&rd.root, &rd.id).is_err());
+    assert_eq!(resolve(&rd.root, &rd.id, Path::new("moved.txt")), Ok(()));
+    assert_eq!(finish(&rd.root, &rd.id), Ok(()));
+}
+#[::core::prelude::v1::test]
+fn failing_pre_merge_hook_returns_error_and_allows_abort() {
+    use std::os::unix::fs::PermissionsExt;
+    let two = Two::new(
+        |root| {
+            write(root, "new here", "x\n");
+            save(root, "Here")
+        },
+        |root| write(root, "new there", "x\n"),
+    );
+    let hooks = two.root.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-merge-commit");
+    fs::write(&hook, "#!/bin/sh\necho 'hook blocked' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    run(&two.root, &["config", "--unset", "core.hooksPath"]);
+    let err = two.merge().unwrap_err();
+    assert!(err.contains("hook blocked"), "{err}");
+    assert!(heads(&two.root).is_some());
+    assert_eq!(two.conflicts(), []);
+    assert_eq!(abort(&two.root, &two.id), Ok(()));
+    assert!(heads(&two.root).is_none());
+}

@@ -75,9 +75,10 @@ pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     }
 }
 
-/// Discovered untrusted `filter.*` overrides for a checkout, computed once and
-/// reusable across multiple `git` invocations (`staged`/`unstaged` diff, or
-/// worktrees when `extensions.worktreeconfig` is disabled).
+/// Discovered untrusted `filter.*` and `merge.*.driver` overrides for a
+/// checkout, computed once and reusable across multiple `git` invocations
+/// (`staged`/`unstaged` diff, `merge-tree`, or worktrees when
+/// `extensions.worktreeconfig` is disabled).
 #[derive(Clone, Default)]
 pub struct Careful {
     overrides: Vec<(OsString, OsString)>,
@@ -86,9 +87,9 @@ pub struct Careful {
 impl Careful {
     pub fn load(root: &Path, check_worktree_config: bool) -> Result<Self> {
         let pattern = if check_worktree_config {
-            r"^(filter\.|extensions\.worktreeconfig$)"
+            r"^(filter\.|merge\..*\.driver$|extensions\.worktreeconfig$)"
         } else {
-            r"^filter\."
+            r"^(filter\.|merge\..*\.driver$)"
         };
         let args = ["config", "-z", "--show-scope", "--get-regexp", pattern];
         let raw = match output(command(root).args(args)) {
@@ -112,7 +113,9 @@ impl Careful {
                     || val == b"0");
                 continue;
             }
-            if !key.starts_with(b"filter.") {
+            let untrusted_hook = key.starts_with(b"filter.")
+                || (key.starts_with(b"merge.") && key.ends_with(b".driver"));
+            if !untrusted_hook {
                 continue;
             }
             if matches!(*scope, b"system" | b"global") {
