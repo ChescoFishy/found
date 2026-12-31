@@ -321,6 +321,11 @@ pub struct State {
     /// What is about to be cleaned, and whether someone picked it.
     asked: Vec<(PathBuf, Option<clean::News>)>,
     by_hand: bool,
+    /// The same for worktrees, and whether the sheet is about those.
+    asked_trees: Vec<(clean::trees::Case, clean::trees::Fit)>,
+    sees_trees: bool,
+    /// What a time is counted in.
+    unit: usize,
 }
 pub struct Library {
     index: Arc<Index>,

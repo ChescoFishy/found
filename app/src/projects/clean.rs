@@ -5,6 +5,7 @@
 mod flow;
 mod keep;
 mod look;
+pub mod trees;
 mod ui;
 mod using;
 use super::*;
@@ -44,6 +45,8 @@ pub struct Rules {
     /// Whether someone saw the list these rules lead to, and agreed.
     pub agreed: bool,
     pub own: HashMap<PathBuf, Own>,
+    /// Those for linked worktrees, which have nothing to do with the others.
+    pub trees: trees::Rules,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -54,6 +57,7 @@ impl Default for Rules {
             direct: false,
             agreed: false,
             own: HashMap::new(),
+            trees: Default::default(),
         }
     }
 }

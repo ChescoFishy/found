@@ -557,6 +557,25 @@ task "a merge in progress opens in the git window" $notes --git wait:900 "${clas
     'expect:merge under way ready 0/3' key:escape wait:200 'expect:panel ""' "run:Merge Branch…" wait:500 \
     'expect:merge under way ready 0/3'
 
+# The looking asks the windows what they have open, which takes a few turns.
+look=(wait:1200 wait:1200 wait:400 wait:400 wait:400 wait:400)
+trees=(wait:900 "run:Repository Cleanup" wait:300 click:330,129 wait:200)
+task "old worktrees go once someone agrees and can be made again" $orbit --git "${trees[@]}" \
+    'expect:worktrees on false after 30 agreed false' click:189,170 "${look[@]}" \
+    'expect:on true after 30 agreed false own [] fit 2 removed 0' "run:Remove Worktrees" wait:300 \
+    'expect:panel "Remove Worktrees"' "run:Remove Now" wait:100 'expect:panel ""' "${look[@]}" "${look[@]}" \
+    "run:Repository Cleanup" "${look[@]}" 'expect:agreed true own [] fit 0 removed 2' \
+    click:816,465 wait:1200 'expect:is back' "${look[@]}" files:Worktrees/orbit 'expect:removed 1'
+task "a custom time for worktrees asks again" $orbit --git "${trees[@]}" click:258,201 wait:300 \
+    "pick:Another Time…" wait:300 type:0 key:enter wait:200 'expect:panel "Error"' key:escape \
+    "${trees[@]:1}" click:258,201 wait:300 "pick:Another Time…" wait:300 type:18 click:385,381 key:enter "${look[@]}" 'expect:after 126 agreed false own [] fit 0' \
+    show:cleanup-agreed click:258,201 wait:300 "pick:1 week" wait:200 'expect:after 7 agreed false'
+task "worktrees of a project can be left alone" Projects --git wait:900 right:67,498 \
+    "pick:Never Remove" wait:200 "${trees[@]}" "${look[@]}" 'expect:own [(true, None)] fit 1'
+task "old worktrees wait for an answer and then go by themselves" $orbit --git wait:900 \
+    show:cleanup-hour "${look[@]}" 'expect:!worktrees can be' show:cleanup-agreed show:cleanup-hour "${look[@]}" "${look[@]}" \
+    "run:Repository Cleanup" click:330,129 "${look[@]}" 'expect:agreed true own [] fit 0 removed 2'
+
 wait
 [[ "$(cat "$elsewhere/probe" 2>/dev/null)" == kept ]] || {
     echo "FAILED  a real file is gone"

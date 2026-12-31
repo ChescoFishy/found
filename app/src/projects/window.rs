@@ -199,7 +199,7 @@ impl Browser {
                 self.aim();
                 self.project_action(cmd, w, cx);
             }
-            _ if self.panel == clean::PANEL || self.panel == clean::QUESTION => {
+            _ if [clean::PANEL, clean::QUESTION, clean::trees::QUESTION].contains(&self.panel) => {
                 if !self.clean_action(cmd, w, cx) {
                     self.run_in_settings(cmd, w, cx)
                 }

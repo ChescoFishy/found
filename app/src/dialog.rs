@@ -555,7 +555,9 @@ impl Browser {
                 self.project_sheet(w, cx).into_any_element()
             }
             projects::merge::PANEL => self.merge_sheet(w, cx).into_any_element(),
-            projects::clean::PANEL | projects::clean::QUESTION => {
+            projects::clean::PANEL
+            | projects::clean::QUESTION
+            | projects::clean::trees::QUESTION => {
                 self.clean_sheet(w, cx).into_any_element()
             }
             "Command Palette" => self.palette(w, cx).into_any_element(),

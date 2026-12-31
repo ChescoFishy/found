@@ -50,9 +50,18 @@ pub enum Skip {
     /// Something happened to it while it was being looked at.
     Moved,
     Doubt(String),
+    /// Only about a worktree: it is the folder the others come from.
+    Main,
+    /// Somebody locked it, so that it stays.
+    Kept,
+    HasModule(PathBuf),
+    /// A file that Git ignores, and nothing makes again.
+    Ignored(PathBuf),
+    /// So many commits are in no branch.
+    Loose(usize),
 }
-type Kept<T> = Result<T, Skip>;
-fn doubt(e: impl std::fmt::Display) -> Skip {
+pub(super) type Kept<T> = Result<T, Skip>;
+pub(super) fn doubt(e: impl std::fmt::Display) -> Skip {
     Skip::Doubt(e.to_string())
 }
 
@@ -135,7 +144,7 @@ fn feed(cmd: &mut Command, input: Vec<u8>, limit: Duration) -> Result<Vec<u8>, S
 pub fn quiet(root: &Path) -> Command {
     calm(git::command(root))
 }
-fn calm(mut cmd: Command) -> Command {
+pub(super) fn calm(mut cmd: Command) -> Command {
     for setting in [
         "core.hooksPath=/dev/null",
         "core.untrackedCache=false",
@@ -194,7 +203,7 @@ fn server(root: &Path, extra: &[&str], ssh: String) -> Command {
     .env_remove("GIT_NO_LAZY_FETCH");
     cmd
 }
-fn ask(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(super) fn ask(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     run(quiet(root).args(args), LOCAL)
 }
 pub fn line(raw: &[u8]) -> String {
@@ -202,7 +211,7 @@ pub fn line(raw: &[u8]) -> String {
         .trim_end_matches('\n')
         .to_owned()
 }
-fn place(raw: &[u8]) -> PathBuf {
+pub(super) fn place(raw: &[u8]) -> PathBuf {
     OsString::from_vec(raw.strip_suffix(b"\n").unwrap_or(raw).to_vec()).into()
 }
 
@@ -434,7 +443,7 @@ fn is_litter(name: &[u8]) -> bool {
     matches!(name, b".DS_Store" | b"Thumbs.db") || name.ends_with(b".pyc")
 }
 /// Files to keep of something Git ignores, one by one.
-fn gather(root: &Path, inside: &Path, keep: &mut Vec<PathBuf>) -> Kept<()> {
+pub(super) fn gather(root: &Path, inside: &Path, keep: &mut Vec<PathBuf>) -> Kept<()> {
     let path = root.join(inside);
     let meta = path.symlink_metadata().map_err(doubt)?;
     let kind = meta.file_type();
@@ -555,7 +564,7 @@ pub(super) struct Walk {
 /// Everything there is but what is generated, and Git's own.
 /// Uses `read_dir_bulk` and single-pass entry inspection so `.git`,
 /// `pyvenv.cfg`, `CACHEDIR.TAG`, and sibling build markers need no extra syscalls.
-fn walk(root: &Path) -> Kept<Walk> {
+pub(super) fn walk(root: &Path) -> Kept<Walk> {
     let mut all = Walk::default();
     let mut queue = vec![(root.to_owned(), 0u64)];
     let mut subdirs: Vec<(OsString, u64)> = Vec::new();
@@ -646,6 +655,16 @@ pub(super) fn last_use_with_walk(
     seen: u64,
     short_circuit_today: bool,
 ) -> Kept<(u64, Option<Walk>)> {
+    last_use_in(root, &root.join(".git"), visits, seen, short_circuit_today)
+}
+/// The same for a folder that has its part of Git somewhere else.
+pub(super) fn last_use_in(
+    root: &Path,
+    git: &Path,
+    visits: &[(PathBuf, u64)],
+    seen: u64,
+    short_circuit_today: bool,
+) -> Kept<(u64, Option<Walk>)> {
     let visited = visits.iter().filter(|(p, _)| p.starts_with(root));
     let visited = visited.map(|(_, at)| *at).max().unwrap_or(0);
     // The folders of pictures were all made a moment ago.
@@ -653,7 +672,7 @@ pub(super) fn last_use_with_walk(
     let moved = 0;
     #[cfg(any(not(feature = "snapshots"), test))]
     let moved = root.symlink_metadata().map_err(doubt)?.ctime().max(0) as u64;
-    let git = git_activity(&root.join(".git"));
+    let git = git_activity(git);
     let quick = visited.max(seen).max(moved).max(git);
     if short_circuit_today && now().saturating_sub(quick) < 86400 {
         return Ok((quick, None));
@@ -685,7 +704,7 @@ struct Standing {
 }
 
 /// What makes a folder one that may never go, whatever is in it.
-fn is_protected(root: &Path, world: &World) -> bool {
+pub(super) fn is_protected(root: &Path, world: &World) -> bool {
     let inside = |p: &Path| p.starts_with(root);
     root.components().count() < 4
         || inside(home_dir())
@@ -810,7 +829,7 @@ pub fn free(root: &Path, world: &World) -> Kept<()> {
 }
 
 /// One line of `git ls-files -v -s -z`: its letter, mode and path.
-fn tracked(root: &Path) -> Kept<Vec<(u8, bool, PathBuf)>> {
+pub(super) fn tracked(root: &Path) -> Kept<Vec<(u8, bool, PathBuf)>> {
     let raw = ask(root, &["ls-files", "-v", "-s", "-z"]).map_err(Skip::Doubt)?;
     raw.split(|&b| b == 0)
         .filter(|l| !l.is_empty())
@@ -917,12 +936,8 @@ pub(in crate::projects) fn unfinished(git: &Path) -> Option<&'static str> {
     .map(|(_, what)| what)
 }
 
-/// What the folder has that no commit has. Finds the files to keep too.
-fn whole(root: &Path, pre_files: Option<&[(u8, bool, PathBuf)]>) -> Kept<Look> {
-    let git = place(&ask(root, &["rev-parse", "--absolute-git-dir"]).map_err(Skip::Doubt)?);
-    if let Some(what) = unfinished(&git) {
-        return Err(Skip::Unfinished(what));
-    }
+/// How many files changed and how many Git does not know, and what it ignores.
+pub(super) fn loose(root: &Path) -> Kept<(usize, usize, Vec<PathBuf>)> {
     let mut cmd = calm(git::careful(root).map_err(Skip::Doubt)?);
     cmd.args([
         "status",
@@ -943,6 +958,15 @@ fn whole(root: &Path, pre_files: Option<&[(u8, bool, PathBuf)]>) -> Kept<Look> {
             _ => changed += 1,
         }
     }
+    Ok((changed, untracked, ignored))
+}
+/// What the folder has that no commit has. Finds the files to keep too.
+fn whole(root: &Path, pre_files: Option<&[(u8, bool, PathBuf)]>) -> Kept<Look> {
+    let git = place(&ask(root, &["rev-parse", "--absolute-git-dir"]).map_err(Skip::Doubt)?);
+    if let Some(what) = unfinished(&git) {
+        return Err(Skip::Unfinished(what));
+    }
+    let (changed, untracked, ignored) = loose(root)?;
     let (mut look, has_stash) = names(root)?;
     let owned_files;
     let files = match pre_files {

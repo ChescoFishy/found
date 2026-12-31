@@ -489,7 +489,7 @@ impl Browser {
                         );
                     });
                 }
-                "Cleanup Time" => self.accept_clean_time(&first, cx)?,
+                "Cleanup Time" | "Worktree Time" => self.accept_clean_time(&first, cx)?,
                 _ => return Ok(false),
             }
             Ok(true)
@@ -497,7 +497,8 @@ impl Browser {
         match result {
             Ok(true) => {
                 self.dismiss(w, cx);
-                if cmd == "Cleanup Time" {
+                if matches!(cmd, "Cleanup Time" | "Worktree Time") {
+                    self.projects.sees_trees = cmd == "Worktree Time";
                     self.run(clean::PANEL, w, cx)
                 }
             }

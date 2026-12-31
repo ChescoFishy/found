@@ -1458,6 +1458,9 @@ impl Browser {
         let hide = r.id.clone();
         let hidden = self.projects.index.prefs.excluded.contains(&hide);
         self.clean_choices(m, &hide);
+        if r.trees.len() > 1 {
+            self.tree_clean_choices(m, &hide)
+        }
         m.add(
             tr(if hidden {
                 "Show Project"
@@ -1731,6 +1734,9 @@ impl Browser {
                 ))
             }
             body = body.child(label).child(field(&self.input));
+            if matches!(s.action, "Cleanup Time" | "Worktree Time") {
+                body = body.child(self.time_units(cx))
+            }
             if self.git_two_fields() {
                 let mut label = row().gap(px(7.)).child(note(tr(s.other)));
                 if s.action == "Developer Folders" {
@@ -1783,7 +1789,7 @@ impl Browser {
             }
         }
         let label = tr(match s.action {
-            "Developer Folders" | "Developer Apps" | "Edit Project" | "Cleanup Time" => "Save",
+            "Developer Folders" | "Developer Apps" | "Edit Project" | "Cleanup Time" | "Worktree Time" => "Save",
             "New Worktree" => "Create",
             cmd => cmd,
         });

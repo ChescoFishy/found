@@ -6,10 +6,10 @@ use locale::trf;
 /// How often it is time to see whether something is due. The looking itself
 /// happens once a day.
 const PAUSE: Duration = Duration::from_secs(60 * 60);
-const ROUND: u64 = 20 * 60 * 60;
+pub(super) const ROUND: u64 = 20 * 60 * 60;
 /// Serializes `found_core::size::measure` calls (each uses up to 4 APFS walk
 /// threads) so `review()` workers don't spawn 3 × 4 = 12 APFS walk threads.
-static SIZE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static SIZE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The sheet with the rules and every repository, and the question before
 /// anything goes, as `panel` calls them.
 pub const PANEL: &str = "Repository Cleanup";
@@ -45,19 +45,24 @@ pub struct Shown {
     pub news: HashMap<PathBuf, News>,
     pub looking: bool,
     pub card: Option<Card>,
-    saved: Saved,
+    pub trees: trees::Shown,
+    pub(super) saved: Saved,
     turn: u64,
     cancel: Arc<found_core::job::State>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Saved {
-    /// When a repository was last seen open in a tab, or came back.
-    used: HashMap<PathBuf, u64>,
+pub(super) struct Saved {
+    /// When a repository was last seen open in a tab, or came back. A worktree
+    /// goes by its folder.
+    pub used: HashMap<PathBuf, u64>,
     round: u64,
+    /// The same for worktrees, and those that were removed.
+    pub trees_round: u64,
+    pub removed: Vec<trees::Removed>,
 }
 impl Saved {
-    fn save(&self) {
+    pub fn save(&self) {
         static WRITER: std::sync::LazyLock<mpsc::Sender<Saved>> =
             std::sync::LazyLock::new(|| settings::writer("cleanup.json"));
         let _ = WRITER.send(self.clone());
@@ -168,7 +173,7 @@ pub fn judge(case: &Case, visits: &[(PathBuf, u64)], by_hand: bool, world: &Worl
     judge_checked(case, last, walk, world, None, &cancel).unwrap_or(News::Stays(Skip::Working))
 }
 
-fn show<T>(cx: &mut App, change: impl FnOnce(&mut Shown) -> T) -> T {
+pub(super) fn show<T>(cx: &mut App, change: impl FnOnce(&mut Shown) -> T) -> T {
     let index = Arc::make_mut(&mut cx.global_mut::<Library>().index);
     change(Arc::make_mut(&mut index.clean))
 }
@@ -183,7 +188,7 @@ fn is_open(root: &Path, cx: &mut App) -> bool {
             w.read(cx).map_or(true, |app| app.has_open(root))
         })
 }
-fn world(index: &Index, cx: &mut App) -> World {
+pub(super) fn world(index: &Index, cx: &mut App) -> World {
     type Answer = mpsc::Sender<Result<(), Skip>>;
     let (ask, asked) = async_channel::unbounded::<(PathBuf, Answer)>();
     // The windows only answer on their own thread. The task ends with the
@@ -233,7 +238,7 @@ fn world(index: &Index, cx: &mut App) -> World {
 fn store() -> PathBuf {
     settings::data_dir().join("Cleaned Repositories")
 }
-fn visits() -> Vec<(PathBuf, u64)> {
+pub(super) fn visits() -> Vec<(PathBuf, u64)> {
     let all = found_core::access::snapshot().into_iter();
     all.map(|(p, s)| (p, (s.last_ms / 1000).max(0) as u64))
         .collect()
@@ -286,14 +291,19 @@ pub fn start(cx: &mut App) {
 }
 fn tick(cx: &mut App) {
     let index = cx.global::<Library>().index.clone();
-    if !index.clean.ready || !index.prefs.cleaning.on {
+    let rules = &index.prefs.cleaning;
+    if !index.clean.ready || !rules.on && !rules.trees.on {
         return;
     }
+    let linked = index.repos.iter().flat_map(|r| r.trees.iter().skip(1));
+    let linked = linked.filter(|t| is_open(&t.root, cx)).map(|t| t.root.clone());
+    let linked: Vec<_> = linked.collect();
     let open: Vec<_> = index
         .repos
         .iter()
         .filter(|r| r.trees.iter().any(|t| is_open(&t.root, cx)))
         .map(|r| r.id.clone())
+        .chain(linked)
         .collect();
     let now = now();
     let round = index.clean.saved.round;
@@ -306,9 +316,10 @@ fn tick(cx: &mut App) {
             s.saved.save()
         })
     }
-    if due && free && !cx.global::<jobs::Jobs>().is_busy() {
+    if index.prefs.cleaning.on && due && free && !cx.global::<jobs::Jobs>().is_busy() {
         review(true, cx)
     }
+    trees::tick(cx)
 }
 /// Refresh cached `in_trash` flags off the UI thread, only notifying windows
 /// if any record's Trash presence changed.
@@ -659,18 +670,24 @@ impl Browser {
     ) -> bool {
         match cmd {
             PANEL | "See Cleanup" => {
+                if cmd != PANEL {
+                    self.projects.sees_trees = false
+                }
                 if self.panel.is_empty() || self.panel != PANEL {
                     self.dismiss(w, cx)
                 }
                 self.panel = PANEL;
                 w.focus(&self.focus, cx);
                 show(cx, |s| s.card = None);
+                show(cx, |s| s.trees.card = None);
                 refresh_trash(cx);
-                review(false, cx)
+                review(false, cx);
+                trees::review(false, cx)
             }
             "Look Again" => {
                 refresh_trash(cx);
-                review(false, cx)
+                review(false, cx);
+                trees::review(false, cx)
             }
             "Hide Cleanup" => show(cx, |s| s.card = None),
             QUESTION => {
@@ -693,7 +710,7 @@ impl Browser {
                     self.bring_back(record, false, cx)
                 }
             }
-            _ => return false,
+            _ => return trees::clean_action(self, cmd, w, cx),
         }
         cx.notify();
         true
@@ -892,6 +909,12 @@ fn visit_found(root: &Path, cx: &App) {
 /// States of it that did not happen, for pictures.
 #[cfg(feature = "snapshots")]
 pub fn pretend(what: &str, cx: &mut App) {
+    match what {
+        "worktrees" => return trees::pretend(false, cx),
+        "agreed" => return trees::pretend(true, cx),
+        "hour" => return tick(cx),
+        _ => {}
+    }
     let at = now();
     show(cx, |s| {
         s.ready = true;

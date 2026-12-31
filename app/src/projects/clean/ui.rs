@@ -8,7 +8,7 @@ use projects::ui::{note, toggle, tool};
 use theme::look;
 use view::*;
 
-const TIMES: [(u32, &str); 7] = [
+pub(super) const TIMES: [(u32, &str); 7] = [
     (7, "1 week"),
     (14, "2 weeks"),
     (30, "1 month"),
@@ -21,16 +21,27 @@ const MODES: [(Mode, &str); 2] = [
     (Mode::BackedUp, "Only what is on GitHub"),
     (Mode::Everything, "Everything"),
 ];
-fn time(days: u32) -> String {
+pub(super) fn time(days: u32) -> String {
     match TIMES.iter().find(|(d, _)| *d == days) {
         Some((_, name)) => tr(name),
+        None if days.is_multiple_of(30) => trf("%d months", &[&(days / 30)]),
+        None if days.is_multiple_of(7) => trf("%d weeks", &[&(days / 7)]),
         None => many(days as usize, "1 day", "%d days"),
     }
+}
+/// What a time is counted in, and how many days that is.
+const UNITS: [(&str, u32); 3] = [("Days", 1), ("Weeks", 7), ("Months", 30)];
+/// How many days someone typed, in one of those.
+pub(super) fn days_in(text: &str, unit: usize) -> git::Result<u32> {
+    let number = text.trim().parse::<u32>().ok();
+    let days = number.and_then(|n| n.checked_mul(UNITS[unit].1));
+    let days = days.filter(|d| (1..=3650).contains(d));
+    days.ok_or_else(|| tr("Enter a whole number, for at most 10 years."))
 }
 fn mode(mode: Mode) -> String {
     tr(MODES.iter().find(|(m, _)| *m == mode).unwrap().1)
 }
-fn many(n: usize, one: &str, more: &str) -> String {
+pub(super) fn many(n: usize, one: &str, more: &str) -> String {
     if n == 1 { tr(one) } else { trf(more, &[&n]) }
 }
 fn first_line(text: &str) -> &str {
@@ -42,7 +53,7 @@ fn first_line(text: &str) -> &str {
     });
     lines.next().unwrap_or("Git")
 }
-fn days_since(at: u64) -> u64 {
+pub(super) fn days_since(at: u64) -> u64 {
     now().saturating_sub(at) / 86400
 }
 /// Why one stays, for the person it belongs to.
@@ -93,6 +104,11 @@ pub fn why(skip: &Skip) -> String {
             "Submodule %1$@: %2$@",
             &[&path.display(), &why(inner).to_lowercase()],
         ),
+        Skip::Main => tr("The folder the others come from"),
+        Skip::Kept => tr("Locked"),
+        Skip::HasModule(path) => trf("Has a submodule: %@", &[&path.display()]),
+        Skip::Ignored(path) => trf("Git ignores a file that is only here: %@", &[&path.display()]),
+        Skip::Loose(n) => many(*n, "1 commit that is in no branch", "%d commits that are in no branch"),
         Skip::Moved => tr("It changed while Found was looking"),
         Skip::Doubt(e) => trf("It could not be checked: %@", &[&first_line(e)]),
     }
@@ -149,7 +165,7 @@ pub(in crate::projects) fn act(
         }))
 }
 /// A value with the others behind it.
-fn choice(
+pub(super) fn choice(
     id: &'static str,
     label: String,
     fill: impl Fn(&mut Browser, &mut Choices) + 'static,
@@ -177,7 +193,7 @@ fn choice(
             m.open(w, cx)
         }))
 }
-fn line(icon: &str, title: String, detail: String, risk: bool) -> Div {
+pub(super) fn line(icon: &str, title: String, detail: String, risk: bool) -> Div {
     let t = look();
     row()
         .flex_shrink_0()
@@ -199,7 +215,7 @@ fn line(icon: &str, title: String, detail: String, risk: bool) -> Div {
                 ),
         )
 }
-fn size(bytes: u64) -> Div {
+pub(super) fn size(bytes: u64) -> Div {
     note(platform::bytes(Some(bytes)).to_string()).flex_shrink_0()
 }
 
@@ -262,16 +278,53 @@ impl Browser {
             Some(id) => rules.of(id).days.unwrap_or(rules.days),
             None => rules.days,
         };
-        let about = tr("Clean a repository after so many days without using it.");
+        let about = tr("Clean a repository after so long without using it.");
+        self.ask_time("Cleanup Time", about, days, id, w, cx)
+    }
+    /// A number, of days or of what they add up to.
+    pub(super) fn ask_time(
+        &mut self,
+        action: &'static str,
+        about: String,
+        days: u32,
+        id: Option<PathBuf>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         self.dismiss(w, cx);
         self.projects.id = id.unwrap_or_default();
-        self.form(
-            "Cleanup Time",
-            about,
-            ("Days", days.to_string()),
-            ("", String::new()),
-            w,
-            cx,
+        let unit = UNITS.iter().rposition(|(_, unit)| days.is_multiple_of(*unit));
+        self.projects.unit = unit.unwrap_or(0);
+        let number = days / UNITS[self.projects.unit].1;
+        self.form(action, about, ("How long", number.to_string()), ("", String::new()), w, cx)
+    }
+    pub(in crate::projects) fn time_units(&self, cx: &mut Cx) -> Div {
+        let t = look();
+        let units = UNITS.iter().enumerate().map(|(n, &(label, _))| {
+            let on = self.projects.unit == n;
+            row()
+                .id(label)
+                .role(Role::RadioButton)
+                .aria_label(tr(label))
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .h(px(22.))
+                .px(px(10.))
+                .rounded(theme::round(5.))
+                .when(on, |d| d.bg(t.pressed))
+                .when(!on, |d| d.text_color(t.soft).hover(|s| s.bg(look().hover)))
+                .child(tr(label))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.projects.unit = n;
+                    cx.notify()
+                }))
+        });
+        row().child(
+            row()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded(theme::round(7.))
+                .bg(t.button)
+                .children(units),
         )
     }
     pub(in crate::projects) fn accept_clean_time(
@@ -279,12 +332,11 @@ impl Browser {
         text: &str,
         cx: &mut Cx,
     ) -> git::Result<()> {
-        let days = text
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|d| (1..=3650).contains(d));
-        let days = days.ok_or_else(|| tr("Enter a number of days, from 1 to 3650."))?;
+        let days = days_in(text, self.projects.unit)?;
+        if self.projects.action == "Worktree Time" {
+            self.accept_tree_time(days, cx);
+            return Ok(());
+        }
         let id = self.projects.id.clone();
         self.clean_rules(cx, |r| {
             if id.as_os_str().is_empty() {
@@ -410,6 +462,9 @@ impl Browser {
         if self.panel == QUESTION {
             return self.clean_question(cx);
         }
+        if self.panel == trees::QUESTION {
+            return self.trees_question(cx);
+        }
         let t = look();
         let index = &self.projects.index;
         let (rules, state) = (&index.prefs.cleaning, &index.clean);
@@ -423,7 +478,7 @@ impl Browser {
             .child(symbol("arrow.3.trianglepath", 16., t.accent))
             .child(dialog::heading(tr(PANEL)))
             .child(div().flex_1())
-            .when(state.looking || index.busy, |d| {
+            .when(state.looking || state.trees.looking || index.busy, |d| {
                 d.child(note(tr(if index.busy {
                     "Working…"
                 } else {
@@ -444,6 +499,16 @@ impl Browser {
                 |app, w, cx| app.dismiss(w, cx),
                 cx,
             ));
+        let size_of = |sheet: Div| sheet.h(px((height - 52.).min(620.))).text_size(px(13.));
+        let head = col().flex_shrink_0().gap(px(12.)).child(head).child(self.clean_parts(cx));
+        if self.projects.sees_trees {
+            let (list, footer) = self.trees_list(cx);
+            return size_of(dialog::sheet((width - 44.).min(760.)))
+                .child(head)
+                .child(self.trees_settings(cx))
+                .child(list)
+                .child(footer);
+        }
         let all = rules.mode == Mode::Everything;
         let says = if all {
             tr(
@@ -665,13 +730,41 @@ impl Browser {
             } else {
                 disabled_button(label, QUESTION)
             });
-        dialog::sheet((width - 44.).min(760.))
-            .h(px((height - 52.).min(620.)))
-            .text_size(px(13.))
+        size_of(dialog::sheet((width - 44.).min(760.)))
             .child(head)
             .child(settings)
             .child(list)
             .child(footer)
+    }
+    /// Repositories or worktrees, and whether there is something to do.
+    fn clean_parts(&self, cx: &mut Cx) -> Div {
+        let t = look();
+        let choices = [(false, "Repositories"), (true, "Worktrees")].map(|(trees, label)| {
+            let on = self.projects.sees_trees == trees;
+            row()
+                .id(label)
+                .role(Role::RadioButton)
+                .aria_label(tr(label))
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .h(px(24.))
+                .px(px(12.))
+                .rounded(theme::round(6.))
+                .when(on, |d| d.bg(t.pressed))
+                .when(!on, |d| d.text_color(t.soft).hover(|s| s.bg(look().hover)))
+                .child(tr(label))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.projects.sees_trees = trees;
+                    cx.notify()
+                }))
+        });
+        row().child(
+            row()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded(theme::round(8.))
+                .bg(t.button)
+                .children(choices),
+        )
     }
     fn clean_menu(&self, id: &Path, w: &Window, cx: &mut Cx) {
         let mut m = Choices::default();
@@ -801,12 +894,16 @@ impl Browser {
     /// In the corner: that there is something to agree to, or what was cleaned.
     pub fn clean_card(&self, cx: &mut Cx) -> Option<AnyElement> {
         let t = look();
-        let card = self.projects.index.clean.card?;
-        if matches!(self.panel, PANEL | QUESTION) {
+        let clean = &self.projects.index.clean;
+        if matches!(self.panel, PANEL | QUESTION | trees::QUESTION) {
             return None;
         }
+        // One after the other, if there is something to say about both.
+        let trees = clean.card.is_none();
+        let card = clean.card.or(clean.trees.card)?;
         let bytes = |n| platform::bytes(Some(n));
         let (title, detail) = match card {
+            _ if trees => trees::card(card),
             Card::Asks(n, size) => (
                 many(
                     n,
@@ -835,7 +932,9 @@ impl Browser {
             .role(Role::Button)
             .aria_label(tr("Close"))
             .child(symbol("xmark.circle.fill", 16., t.soft))
-            .on_click(cx.listener(|app, _, w, cx| app.run("Hide Cleanup", w, cx)));
+            .on_click(cx.listener(move |app, _, w, cx| {
+                app.run(if trees { "Hide Worktrees" } else { "Hide Cleanup" }, w, cx)
+            }));
         let words = col()
             .flex_1()
             .min_w_0()
@@ -860,7 +959,7 @@ impl Browser {
             .shadow_lg()
             .occlude()
             .child(words)
-            .child(button(tr("See"), "See Cleanup", cx))
+            .child(button(tr("See"), if trees { "See Worktrees" } else { "See Cleanup" }, cx))
             .child(close);
         Some(theme::arrive(card, "cleanup", point(0., 7.), t.theme.standard).into_any_element())
     }

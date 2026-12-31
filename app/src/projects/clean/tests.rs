@@ -9,13 +9,13 @@ use std::os::unix::fs::PermissionsExt;
 
 const FILES: &[&str] = &["protocol.file.allow=always"];
 
-struct Lab(PathBuf);
+pub(super) struct Lab(pub PathBuf);
 impl Drop for Lab {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-fn run(root: &Path, args: &[&str]) -> String {
+pub(super) fn run(root: &Path, args: &[&str]) -> String {
     let mut cmd = command(root);
     cmd.args(["-c", "protocol.file.allow=always"]).args(args);
     String::from_utf8(output(&mut cmd).unwrap())
@@ -29,7 +29,7 @@ fn set_up(root: &Path) {
     run(root, &["config", "commit.gpgsign", "false"]);
     run(root, &["config", "core.hooksPath", "/dev/null"]);
 }
-fn commit(root: &Path, file: &str, text: &str) {
+pub(super) fn commit(root: &Path, file: &str, text: &str) {
     fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
     fs::write(root.join(file), text).unwrap();
     run(root, &["add", "-f", "--", file]);
@@ -43,7 +43,7 @@ fn bin(path: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(to))
 }
 impl Lab {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("found clean {} {n}", std::process::id()));
@@ -54,7 +54,7 @@ impl Lab {
         }
         lab
     }
-    fn world(&self) -> World {
+    pub fn world(&self) -> World {
         World {
             store: self.0.join("store"),
             others: vec![],
@@ -69,7 +69,7 @@ impl Lab {
         }
     }
     /// A repository on "GitHub" with a few commits, and a clone of it.
-    fn cloned(&self, name: &str) -> PathBuf {
+    pub fn cloned(&self, name: &str) -> PathBuf {
         let seed = self.0.join(format!("seed-{name}"));
         fs::create_dir(&seed).unwrap();
         run(&seed, &["init", "-q", "-b", "main"]);
@@ -126,7 +126,7 @@ impl Lab {
     }
 }
 /// Every file with what is in it.
-fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(super) fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut all = vec![];
     let mut queue = vec![root.to_owned()];
     while let Some(dir) = queue.pop() {

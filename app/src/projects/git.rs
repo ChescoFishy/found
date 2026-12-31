@@ -809,6 +809,11 @@ pub fn remove_checked(root: &Path, id: &Path, trees: &[Tree]) -> Result<()> {
             "This worktree contains changes, untracked or ignored files. Move or save them before removing it.",
         ));
     }
+    take_away(root, id)
+}
+/// Never forced: Git looks once more for changes, and says no to a locked one.
+/// The branch stays.
+pub(super) fn take_away(root: &Path, id: &Path) -> Result<()> {
     output(command(id).args(["worktree", "remove", "--"]).arg(root))?;
     Ok(())
 }

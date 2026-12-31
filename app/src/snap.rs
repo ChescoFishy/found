@@ -223,7 +223,9 @@ Found (built with --features snapshots) --out FILE.png [options]
       save:FILE  as another app would
       show:WHAT, for what cannot be reached with a click: progress, done,
       update, loading, ready, failed, card, trouble, many, routines, cleanup-asks,
-      cleanup-cleaned, projects-found (all kept but lantern), welcome-SECONDS (the introduction, at that moment
+      cleanup-cleaned, cleanup-worktrees, cleanup-agreed (to remove
+      worktrees), cleanup-hour (it is time to see what is due), projects-found
+      (all kept but lantern), welcome-SECONDS (the introduction, at that moment
       of its step), welcome-turn-SECONDS (becoming the one for developers, or back)
       menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
       pick:TITLE  from the context menu a right click opened
@@ -927,6 +929,9 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
     }
     if app.panel == projects::merge::PANEL {
         lines.push(format!("merge {}", app.projects.merge.told()))
+    }
+    if app.panel == projects::clean::PANEL {
+        lines.push(projects::clean::trees::told(cx))
     }
     let text = cx.read_from_clipboard().and_then(|c| c.text());
     if let Some(text) = text.filter(|_| app.clip.files == 0) {
