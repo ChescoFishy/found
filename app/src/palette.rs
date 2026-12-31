@@ -231,6 +231,7 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("Open Git Window", "macwindow"),
     ("New Worktree", projects::WORKTREES),
     ("Switch Branch", projects::BRANCH),
+    ("Merge Branch", projects::merge::SYMBOL),
     ("Git Changes", "doc.text.magnifyingglass"),
     ("Show Only Changes", "line.3.horizontal.decrease.circle"),
     ("Git History", "clock"),

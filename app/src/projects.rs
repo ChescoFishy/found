@@ -6,6 +6,7 @@ pub mod find;
 mod git;
 mod icon;
 pub mod map;
+pub mod merge;
 pub mod order;
 mod ui;
 mod window;
@@ -314,6 +315,7 @@ pub struct State {
     changes_scroll: UniformListScrollHandle,
     serial: u64,
     watched: changed::Watched,
+    pub(crate) merge: merge::State,
     pub(crate) maps: [map::Map; 2],
     pub(crate) avatars: map::avatars::Cache,
     /// What is about to be cleaned, and whether someone picked it.

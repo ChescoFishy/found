@@ -236,6 +236,7 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Open Git Window", "alt-cmd-g"),
             Item("New Worktree…", ""),
             Item("Switch Branch…", ""),
+            Item("Merge Branch…", ""),
             Item("Git Changes", ""),
             Item("Show Only Changes", ""),
             Item("Git History", ""),
@@ -875,6 +876,7 @@ impl Browser {
             | "Open Git Window"
             | "New Worktree…"
             | "Switch Branch…"
+            | "Merge Branch…"
             | "Git Changes"
             | projects::changed::ONLY
             | "Git History"
@@ -915,7 +917,7 @@ impl Browser {
             "Folders First" => !p.find.projects,
             "Branch" | "Changes" | "Location" | settings::PROJECT_ORDER => p.find.projects,
             projects::changed::ONLY => in_repo && !searching,
-            "Open Git Window" | "New Worktree…" | "Switch Branch…" | "Git Changes" | "Git History"
+            "Open Git Window" | "New Worktree…" | "Switch Branch…" | "Merge Branch…" | "Git Changes" | "Git History"
             | "Copy Relative Path" | "Commit Staged…" | "Fetch…" | "Pull…" | "Push…" => in_repo,
             "Back" => p.find.projects || p.history.can(false),
             "Forward" => p.history.can(true),
@@ -1178,6 +1180,7 @@ impl Browser {
             | "Open Git Window"
             | "New Worktree…"
             | "Switch Branch…"
+            | "Merge Branch…"
             | "Git Changes"
             | projects::changed::ONLY
             | "Git History"

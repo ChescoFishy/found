@@ -203,6 +203,9 @@ pub struct Tree {
     /// By folder. The one of the whole tree has no name.
     tallies: HashMap<PathBuf, Tally>,
     pub error: Option<String>,
+    /// What was begun here and not finished, and the branch if it is a merge.
+    pub doing: Option<&'static str>,
+    pub merging: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
@@ -214,6 +217,10 @@ impl Change {
     /// The last commit has it, but the disk does not.
     pub fn is_gone(&self) -> bool {
         matches!(self.code.as_bytes(), [_, b'D'] | [b'D', b'.'])
+    }
+    /// A merge left both versions of it.
+    pub fn is_unmerged(&self) -> bool {
+        matches!(self.code.as_bytes(), [b'U', _] | [_, b'U'] | b"AA" | b"DD")
     }
 }
 impl Tree {
@@ -592,6 +599,7 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
             }),
             Err(e) => Err(e.clone()),
         };
+        (tree.doing, tree.merging) = merge::under_way(&tree.root);
         match status {
             Ok(data) => changes(tree, &data),
             Err(e) => tree.error = Some(e),

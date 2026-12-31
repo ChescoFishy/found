@@ -901,7 +901,7 @@ fn names(root: &Path) -> Kept<(Look, bool)> {
     ))
 }
 
-fn unfinished(git: &Path) -> Option<&'static str> {
+pub(in crate::projects) fn unfinished(git: &Path) -> Option<&'static str> {
     [
         ("MERGE_HEAD", "Merge"),
         ("rebase-merge", "Rebase"),

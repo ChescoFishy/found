@@ -117,7 +117,7 @@ fn about(fit: &Fit) -> String {
     parts.join("   ·   ")
 }
 /// Words to click on.
-fn act(
+pub(in crate::projects) fn act(
     id: String,
     label: String,
     main: bool,

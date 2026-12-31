@@ -19,6 +19,7 @@ const OWN: &[&str] = &[
     "Refresh Projects",
     "New Worktree…",
     "Switch Branch…",
+    "Merge Branch…",
     "Fetch…",
     "Pull…",
     "Push…",
@@ -144,6 +145,10 @@ impl Browser {
         }
         visit(&root, cx);
         self.watch_git(cx);
+        let known = self.projects.index.at(&root);
+        if known.is_some_and(|(_, tree)| tree.merging.is_some()) {
+            self.open_merge(&root, None, w, cx)
+        }
         let from = root.clone();
         let task = cx
             .background_executor()
@@ -188,6 +193,7 @@ impl Browser {
             "About Found" => page(settings::about::PAGE, cx),
             // Its buttons and sheets have commands no menu has.
             _ if OWN.iter().any(|own| own.trim_end_matches('…') == cmd)
+                || merge::runs(cmd)
                 || matches!(cmd, "Git Apply" | "Target Commit" | "Target Changes" | "Target History") =>
             {
                 self.aim();
@@ -345,6 +351,7 @@ impl Browser {
             acts.push(act("Push", "arrow.up.to.line", with("Push", "↑", ahead)))
         }
         acts.push(act("Switch Branch", BRANCH, tr("Switch Branch…")));
+        acts.push(act("Merge Branch", merge::SYMBOL, tr("Merge Branch…")));
         head.child(space)
             .children(acts)
             .child(div().w(px(1.)).h(px(18.)).bg(t.line))
@@ -392,7 +399,7 @@ impl Browser {
         let loose: Vec<PathBuf> = tree
             .changes
             .iter()
-            .filter(|c| c.code.as_bytes().get(1) != Some(&b'.'))
+            .filter(|c| c.code.as_bytes().get(1) != Some(&b'.') && !c.is_unmerged())
             .flat_map(|c| std::iter::once(c.file.clone()).chain(c.from.clone()))
             .collect();
         let head = |text: String| {
@@ -465,7 +472,9 @@ impl Browser {
                 .child(self.scrolled("git-changes-bar", rows, scroll, cx))
         };
         let commit = tr("Commit Staged…");
-        let commit = if tree.has_staged && !is_busy(cx) {
+        let commit = if tree.merging.is_some() {
+            main_button(tr("Finish Merge…"), "Merge Branch", cx)
+        } else if tree.has_staged && !is_busy(cx) {
             main_button(commit, "Commit Staged", cx)
         } else {
             disabled_button(commit, "Commit Staged")

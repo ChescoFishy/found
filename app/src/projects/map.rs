@@ -447,7 +447,7 @@ impl Index {
 }
 impl Browser {
     /// The checkout this pane shows a map of, if what it is about is one.
-    fn mapped(&self, i: usize) -> Option<(&Repo, &Tree)> {
+    pub(super) fn mapped(&self, i: usize) -> Option<(&Repo, &Tree)> {
         let p = &self.panes[i];
         let path = match p.selected.len() {
             0 if !p.searching() && p.error.is_none() => p.path(),
@@ -796,9 +796,14 @@ impl Browser {
                 }),
             )
         });
+        // The folder it is about may only be chosen, and not be the one on show.
+        let shown = tree.root.clone();
         let own = (!self.is_about_git()).then(|| {
             tool_button("map-window", "macwindow", tr("Open Git Window"), false)
-                .on_click(cx.listener(|app, _, w, cx| app.run("Open Git Window", w, cx)))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let root = shown.clone();
+                    cx.defer(move |cx| open_window(&root, cx))
+                }))
         });
         Some(
             row()
@@ -1907,6 +1912,43 @@ impl Browser {
                     }))
             })
             .collect();
+        // What is at this commit can come into the branch of this checkout.
+        let merges: Vec<_> = node
+            .into_iter()
+            .flat_map(|n| &plan.nodes[n].cards)
+            .filter_map(|card| match card {
+                Card::Branch(name, here, _) => Some((name.to_string(), *here)),
+                _ => None,
+            })
+            .filter_map(|(name, here)| {
+                let (_, tree) = self.mapped(i)?;
+                let own = tree.detached || tree.doing.is_some() || here && name == tree.branch;
+                (!own).then(|| (name, here, tree.root.clone(), tree.branch.clone()))
+            })
+            .enumerate()
+            .map(|(n, (name, here, root, into))| {
+                let hover = t.hover;
+                let label = trf("Merge “%1$@” into “%2$@”…", &[&name, &into]);
+                row()
+                    .id(("map-merge", n))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .min_h(px(26.))
+                    .px(px(6.))
+                    .gap(px(7.))
+                    .rounded(theme::round(5.))
+                    .hover(move |s| s.bg(hover))
+                    .text_color(t.accent_text)
+                    .child(symbol(merge::SYMBOL, 11., t.accent_text))
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                    .tooltip(tip(label))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        let name = name.clone();
+                        app.activate(i, cx);
+                        app.open_merge(&root, Some(merge::Wanted { name, here }), w, cx)
+                    }))
+            })
+            .collect();
         let count = picked.len();
         let high = (count as f32).min(4.5) * LINE;
         let remote = self.mapped(i).and_then(|(repo, _)| repo.remote.clone());
@@ -1939,6 +1981,7 @@ impl Browser {
                 .text_size(px(11.5))
                 .child(head)
                 .children(trees)
+                .children(merges)
                 .child(div().h(px(high)).min_h_0().child(self.scrolled(
                     ("map-bar", i),
                     list,

@@ -392,6 +392,7 @@ impl Browser {
         let text = self.input.read(cx).content.to_string();
         let work = match self.panel {
             "Git Form" if self.git_accepts_return() => return self.submit_git(w, cx),
+            projects::merge::PANEL => return self.accept_merge(w, cx),
             "Go to Folder" => return self.accept_place(false, w, cx),
             run::SETUP => return self.save_commands(w, cx),
             "Rename" => {
@@ -553,6 +554,7 @@ impl Browser {
             "Git Form" | "Git Changes" | "Git Diff" | "Git History" => {
                 self.project_sheet(w, cx).into_any_element()
             }
+            projects::merge::PANEL => self.merge_sheet(w, cx).into_any_element(),
             projects::clean::PANEL | projects::clean::QUESTION => {
                 self.clean_sheet(w, cx).into_any_element()
             }

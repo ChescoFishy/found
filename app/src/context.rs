@@ -170,6 +170,7 @@ impl Browser {
                         "Git History",
                         "New Worktree…",
                         "Switch Branch…",
+                        "Merge Branch…",
                         "Copy Relative Path",
                         "Open in Editor",
                         "Open Remote",

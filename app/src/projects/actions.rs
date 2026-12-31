@@ -239,6 +239,7 @@ impl Browser {
             "Target History" => self.tree_action("Git History", w, cx),
             "Target Changes" => self.tree_action("Git Changes", w, cx),
             "Git Apply" => self.submit_git(w, cx),
+            _ if merge::runs(cmd) => self.merge_action(cmd, w, cx),
             "Open in Editor" => {
                 if let Some(path) = self.git_path() {
                     platform::open_with(
@@ -360,6 +361,7 @@ impl Browser {
                 visit(&root, cx)
             }
             "Git History" => self.read_git(None, w, cx),
+            "Merge Branch" => self.open_merge(&root, None, w, cx),
             "Edit Project" => {
                 let label = self
                     .projects
@@ -633,7 +635,9 @@ impl Browser {
                         output(command(&root).args(["switch", "--", &first]))?;
                     }
                     "Stage Selection" | "Unstage Selection" => {
-                        git::stage(&root, &files, cmd == "Stage Selection")?
+                        let stage = cmd == "Stage Selection";
+                        merge::refuse_conflicts(&root, &files, stage)?;
+                        git::stage(&root, &files, stage)?
                     }
                     "Commit Staged" => {
                         output(command(&root).args(["commit", "-m", &first]))?;

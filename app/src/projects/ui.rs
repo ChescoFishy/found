@@ -1391,6 +1391,7 @@ impl Browser {
             "Git History",
             "New Worktree",
             "Switch Branch",
+            "Merge Branch",
         ];
         if r.remote.is_some() {
             actions.push("Open Remote")
@@ -1622,6 +1623,8 @@ impl Browser {
         let t = look();
         let hover = t.hover;
         let label = change.file.display().to_string();
+        let tree = self.projects.index.at(&self.projects.target);
+        let merging = tree.is_some_and(|(_, tree)| tree.merging.is_some());
         let mut line = row()
             .id(("change", i))
             .role(Role::Button)
@@ -1643,6 +1646,10 @@ impl Browser {
             (false, "Unstage Selection", "minus.circle", "Unstage"),
         ] {
             let code = change.code.as_bytes();
+            // While merging these have a sheet of their own.
+            if merging && change.is_unmerged() {
+                continue;
+            }
             if (stage && code[1] == b'.') || (!stage && matches!(code[0], b'.' | b'?')) {
                 continue;
             }

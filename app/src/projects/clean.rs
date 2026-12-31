@@ -13,6 +13,8 @@ pub use flow::pretend;
 pub use flow::{Card, News, PANEL, QUESTION, Shown, start};
 pub use keep::Record;
 use look::Skip;
+pub(super) use look::unfinished;
+pub(super) use ui::act;
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]

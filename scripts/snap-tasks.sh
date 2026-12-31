@@ -529,6 +529,34 @@ task "the menu of a project opens its git window" Projects --git wait:300 right:
     "pick:Open Git Window" wait:300 window:1 'expect:git windows 1, in one' \
     'expect:* "Projects/lantern"'
 
+# Which files are in conflict is known before, and nothing is touched for that.
+notes=Projects/field-notes
+clash=("menu:Merge Branch…" wait:500 type:rewr key:enter wait:600)
+task "the button in the info of a chosen project opens its git window" Projects --git --size 1240x760 wait:900 \
+    select:field-notes "run:Get Info" wait:600 click:1216,162 wait:300 window:1 \
+    'expect:git windows 1, in one' 'expect:* "Projects/field-notes"'
+task "a merge is shown before it is made" $notes --git wait:900 "menu:Merge Branch…" wait:500 \
+    'expect:merge choosing of 3' type:moon key:enter wait:600 \
+    'expect:feature/moon → main commits 2 files 2 conflicts 0' "run:Another Branch" wait:500 \
+    'expect:merge choosing of 3' type:moon key:enter wait:600 key:enter wait:900 'expect:panel ""' \
+    'expect:“feature/moon” merged into “main”' 'expect:of 5' "menu:Merge Branch…" wait:500 \
+    type:moon key:enter wait:600 'expect:merge stuck'
+task "a merge with conflicts is resolved and finished" $notes --git wait:900 "${clash[@]}" \
+    'expect:commits 1 files 3 conflicts 3' key:enter wait:400 'expect:conflicts 3' "run:Merge Now" wait:900 \
+    'expect:merge under way ready 0/3' key:enter wait:300 'expect:ready 0/3' \
+    save:$notes/tides.md save:$notes/wind.md "run:Look at Merge" wait:500 'expect:ready 2/3' \
+    click:603,359 wait:900 'expect:ready 2/2' key:enter wait:900 'expect:panel ""' 'expect:Merge finished'
+task "a merge is stopped only after a question" $notes --git wait:900 "${clash[@]}" "run:Merge Now" wait:900 \
+    "run:Abort Merge" wait:100 key:enter wait:300 'expect:merge under way' "run:Keep Merging" wait:100 \
+    "run:Abort Merge" wait:100 "run:Abort Now" wait:900 'expect:Merge stopped' 'expect:panel ""'
+task "a branch in the map can be merged" $notes --git wait:900 "menu:Open Git Window" window:1 wait:600 \
+    click:925,421 wait:300 'expect:picked 1' click:430,669 wait:700 \
+    'expect:feature/rewrite → main commits 1 files 3 conflicts 3'
+task "a merge in progress opens in the git window" $notes --git wait:900 "${clash[@]}" "run:Merge Now" \
+    wait:900 key:escape "menu:Open Git Window" window:1 wait:600 'expect:git windows 1, in one' \
+    'expect:merge under way ready 0/3' key:escape wait:200 'expect:panel ""' "run:Merge Branch…" wait:500 \
+    'expect:merge under way ready 0/3'
+
 wait
 [[ "$(cat "$elsewhere/probe" 2>/dev/null)" == kept ]] || {
     echo "FAILED  a real file is gone"

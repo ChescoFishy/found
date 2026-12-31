@@ -68,7 +68,14 @@ begin tide-api
 truncate -s 9000000 fixtures.bin && save "Fixtures" && git push -q
 begin field-notes
 printf 'Tides\n' >tides.md && save "Tides"
-printf 'Wind\n' >wind.md && save "Wind"
+printf 'Wind\n' >wind.md && printf 'More\n' >>2026-12.md && save "Wind"
+# One branch that fits main, and one that is in conflict with it.
+git switch -q -c feature/moon && printf 'Moon\n' >moon.md && save "Moon"
+printf 'New\nFull\n' >moon.md && printf 'Stars\n' >stars.md && save "Stars"
+git switch -q -c feature/rewrite main~2
+printf 'High water\n' >tides.md && printf 'From the west\n' >wind.md && git rm -q 2026-12.md
+save "Say it in another way"
+git switch -q main
 elsewhere field-notes main
 cd "$HOME/Projects/dotfiles" && git init -q && save "Begin"
 for name in lantern tide-api field-notes dotfiles; do

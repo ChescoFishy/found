@@ -770,7 +770,10 @@ impl Browser {
                 self.contents_now(i, place, width, cx)
             };
             let room = col().flex_1().min_h_0().w_full().gap(px(8.));
-            return room.child(switch).child(shown.flex_1().min_h_0());
+            return room
+                .child(switch)
+                .children(self.merge_banner(i, cx))
+                .child(shown.flex_1().min_h_0());
         }
         let Some(switch) = self.diff_switch(i, cx) else {
             return self.contents_now(i, place, width, cx);

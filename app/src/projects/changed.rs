@@ -245,7 +245,8 @@ impl Browser {
         let old = std::mem::replace(&mut self.projects.index, index);
         if self.page.is_some() {
             if self.is_about_git() {
-                self.watch_git(cx)
+                self.watch_git(cx);
+                self.merge_came(cx)
             }
             return cx.notify();
         }
@@ -271,6 +272,7 @@ impl Browser {
             }
         }
         self.watch_git(cx);
+        self.merge_came(cx);
         cx.notify()
     }
     /// A commit in a terminal changes nothing in the folder on show.

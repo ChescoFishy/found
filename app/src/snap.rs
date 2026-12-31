@@ -925,6 +925,9 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         let own = if app.is_about_git() { ", in one" } else { "" };
         lines.push(format!("git windows {git}{own}"))
     }
+    if app.panel == projects::merge::PANEL {
+        lines.push(format!("merge {}", app.projects.merge.told()))
+    }
     let text = cx.read_from_clipboard().and_then(|c| c.text());
     if let Some(text) = text.filter(|_| app.clip.files == 0) {
         lines.push(format!("clipboard {text:?}"))
