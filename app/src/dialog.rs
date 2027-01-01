@@ -91,6 +91,11 @@ impl Browser {
         if self.panel == "Confirm" {
             self.answer("Cancel", cx)
         } else {
+            if self.panel == projects::github::PANEL {
+                self.leave_github_sheet(cx)
+            } else if self.panel == "Git Form" {
+                self.projects.github.clear_pushes()
+            }
             self.panel = ""
         }
         self.edit.version += 1;
@@ -360,6 +365,17 @@ impl Browser {
     }
     /// Open a folder, or the folder of a file with the file chosen.
     pub fn show_file(&mut self, path: PathBuf, folder: bool, tab: bool, cx: &mut Cx) {
+        let file = path.clone();
+        let dir = if folder {
+            path.as_path()
+        } else {
+            path.parent().unwrap_or(&path)
+        };
+        if self.leaves_git(dir, cx, move |app, _, cx| {
+            app.show_file(file.clone(), folder, tab, cx)
+        }) {
+            return;
+        }
         let open = if tab { Self::new_tab } else { Self::go };
         if folder {
             return open(self, path, cx);
@@ -386,6 +402,7 @@ impl Browser {
         let text = self.input.read(cx).content.to_string();
         let work = match self.panel {
             "Git Form" if self.git_accepts_return() => return self.submit_git(w, cx),
+            projects::merge::PANEL => return self.accept_merge(w, cx),
             "Go to Folder" => return self.accept_place(false, w, cx),
             run::SETUP => return self.save_commands(w, cx),
             "Rename" => {
@@ -437,6 +454,11 @@ impl Browser {
                 _ => self.accept(w, cx),
             },
             "tab" if path => self.complete(w, cx),
+            "tab" if self.panel == projects::github::PANEL => {
+                if let Some(next) = self.github_field_after(k.modifiers.shift, w, cx) {
+                    w.focus(&next, cx)
+                }
+            }
             "tab"
                 if self.git_two_fields()
                     || (self.panel == "Batch Rename" && self.edit.mode != 1)
@@ -547,7 +569,11 @@ impl Browser {
             "Git Form" | "Git Changes" | "Git Diff" | "Git History" => {
                 self.project_sheet(w, cx).into_any_element()
             }
-            projects::clean::PANEL | projects::clean::QUESTION => {
+            projects::merge::PANEL => self.merge_sheet(w, cx).into_any_element(),
+            projects::github::PANEL => self.github_sheet(w, cx),
+            projects::clean::PANEL
+            | projects::clean::QUESTION
+            | projects::clean::trees::QUESTION => {
                 self.clean_sheet(w, cx).into_any_element()
             }
             "Command Palette" => self.palette(w, cx).into_any_element(),

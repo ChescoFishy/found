@@ -4,15 +4,20 @@ mod actions;
 pub mod clean;
 pub mod find;
 mod git;
+pub mod github;
 mod icon;
 pub mod map;
+pub mod merge;
 pub mod order;
 mod ui;
+mod window;
 pub use ui::{BRANCH, PROJECTS, WORKTREES};
 pub mod changed;
 pub use ui::{ChangeLayout, Part, UNCOMMITTED, is_first_place};
+pub use window::{offers, open as open_window};
 use super::*;
-use git::{Repo, Tree};
+use git::Repo;
+pub use git::Tree;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -58,6 +63,8 @@ pub struct Preferences {
     map: map::View,
     map_hidden: bool,
     history: bool,
+    /// Its pull requests or issues, in the place of all of that.
+    github: github::Tab,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -87,6 +94,7 @@ impl Default for Preferences {
             map: Default::default(),
             map_hidden: false,
             history: false,
+            github: Default::default(),
         }
     }
 }
@@ -233,6 +241,25 @@ impl Index {
         let repo = &self.repos[ri];
         Some((repo, &repo.trees[ti]))
     }
+    /// The checkout that is this very folder, and what it is called.
+    pub fn named(&self, path: &Path) -> Option<(String, &Tree)> {
+        let &(ri, ti) = self.by_root.get(path)?;
+        let repo = &self.repos[ri];
+        let title = match ti {
+            0 => self.prefs.title(repo),
+            _ => name(path),
+        };
+        Some((title, &repo.trees[ti]))
+    }
+    /// The checkout that is this very folder, and its custom project icon if it
+    /// is the main checkout.
+    pub fn checkout(&self, path: &Path) -> Option<(&Tree, Option<&Path>)> {
+        let &(ri, ti) = self.by_root.get(path)?;
+        let repo = &self.repos[ri];
+        let tree = &repo.trees[ti];
+        let main = repo.checkouts().next().is_some_and(|m| m.root == tree.root);
+        Some((tree, main.then(|| repo.icon.as_deref()).flatten()))
+    }
     fn listed(&self) -> impl Iterator<Item = &Arc<Repo>> {
         self.repos
             .iter()
@@ -304,20 +331,30 @@ pub struct State {
     open_editor: bool,
     destination: Option<PathBuf>,
     selection: Vec<PathBuf>,
+    /// The file whose diff is on show.
+    diffed: Option<PathBuf>,
     preview: Arc<Vec<SharedString>>,
     preview_list: Option<ListState>,
     preview_leash: Option<archive::Leash>,
     changes_scroll: UniformListScrollHandle,
     serial: u64,
     watched: changed::Watched,
+    pub(crate) merge: merge::State,
     pub(crate) maps: [map::Map; 2],
     pub(crate) avatars: map::avatars::Cache,
+    pub(crate) github: github::State,
     /// What is about to be cleaned, and whether someone picked it.
     asked: Vec<(PathBuf, Option<clean::News>)>,
     by_hand: bool,
+    /// The same for worktrees, and whether the sheet is about those.
+    asked_trees: Vec<(clean::trees::Case, clean::trees::Fit)>,
+    asked_trees_rules: Option<clean::trees::Rules>,
+    sees_trees: bool,
+    /// What a time is counted in.
+    unit: usize,
 }
 pub struct Library {
-    index: Arc<Index>,
+    pub index: Arc<Index>,
     requests: mpsc::Sender<Request>,
     refreshed: Instant,
     scan_id: u64,

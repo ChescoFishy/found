@@ -87,6 +87,7 @@ pub fn source(cell: Stateful<Div>, drag: Drag) -> Stateful<Div> {
                         let _ = handle.update(cx, |_, window, cx| {
                             cx.stop_active_drag(window);
                         });
+                        menubar_panel::drag_ended(cx);
                     }
                     if from_shelf && ended.is_some_and(|e| e.moved_or_deleted) {
                         session::prune_shelf_app(cx);
@@ -325,6 +326,16 @@ fn wash() -> Rgba {
         a: 0.28,
         ..t.accent
     }
+}
+
+/// What a target looked like under the files, on its way out: they are in.
+pub fn glow(part: f32) -> Div {
+    let wash = wash();
+    let wash = Rgba {
+        a: wash.a * part,
+        ..wash
+    };
+    div().absolute().inset_0().bg(wash)
 }
 
 pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> {

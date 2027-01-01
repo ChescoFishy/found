@@ -35,19 +35,19 @@ pub fn button(label: impl Into<SharedString>, cmd: &'static str, cx: &mut Cx) ->
 /// Keep the label readable and remove the action while it is unavailable.
 pub fn disabled_button(label: impl Into<SharedString>, cmd: &'static str) -> theme::Highlight {
     let t = look();
-    button_body(label.into(), cmd)
+    button_body(label.into(), cmd.into())
         .aria_description(tr("Unavailable"))
         .text_color(t.soft)
         .highlight(t.button, t.button, false)
 }
 
 fn push(label: SharedString, cmd: &'static str, cx: &mut Cx) -> Stateful<Div> {
-    button_body(label, cmd).on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
+    button_body(label, cmd.into()).on_click(cx.listener(move |app, _, w, cx| app.run(cmd, w, cx)))
 }
-fn button_body(label: SharedString, cmd: &'static str) -> Stateful<Div> {
+pub fn button_body(label: SharedString, id: SharedString) -> Stateful<Div> {
     let t = look();
     row()
-        .id(SharedString::from(cmd))
+        .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
         .justify_center()
@@ -311,11 +311,15 @@ impl Browser {
     /// `.occlude()` overlays (like View Options or dialogs) and outside window bounds.
     fn grab_events(&self, cx: &mut Cx) -> impl IntoElement {
         let on_move = cx.listener(|app, e: &MouseMoveEvent, w, cx| {
+            app.carry_tab(e.position, w, cx);
             if app.grab.is_some() {
                 app.dragged(e, w, cx);
             }
         });
-        let on_up = cx.listener(|app, e: &MouseUpEvent, _, cx| {
+        let on_up = cx.listener(|app, e: &MouseUpEvent, w, cx| {
+            if e.button == MouseButton::Left {
+                app.let_go_of_tab(e.position, w, cx)
+            }
             if e.button == MouseButton::Left && app.grab.is_some() {
                 app.let_go(cx);
             }
@@ -441,6 +445,18 @@ impl Render for Browser {
         if self.page == Some(intro::PAGE) {
             return base.child(self.intro_window(w, cx));
         }
+        if self.is_about_git() {
+            self.dress(w);
+            // There is room for a diff in the window itself.
+            let over = (self.panel != "Git Diff").then(|| self.floating(w, cx));
+            return base
+                .child(self.git_window(w, cx))
+                .children(self.progress(w, cx))
+                .children(over.into_iter().flatten());
+        }
+        if self.page == Some(menubar_panel::PAGE) {
+            return base.child(self.bar_panel(w, cx));
+        }
         if let Some(page) = self.page {
             return base
                 .child(self.settings_window(page, w, cx))
@@ -448,6 +464,7 @@ impl Render for Browser {
         }
         if !cx.has_active_drag() {
             self.shelf_preview = None;
+            self.forget_carried(w, cx)
         }
         let show_sidebar = self.shows_sidebar(w);
         self.side_open = theme::opening("sidebar-slide", show_sidebar, w);
@@ -480,6 +497,9 @@ impl Render for Browser {
                 self.clear_inspector(i, cx)
             }
         }
+        if self.panes.len() < 2 {
+            self.leave_github(1);
+        }
         if self.pane().find.projects {
             if !self.titled.as_os_str().is_empty() {
                 self.titled.clear();
@@ -508,6 +528,21 @@ impl Render for Browser {
         let panes: Vec<_> = (0..self.panes.len())
             .map(|i| self.pane_view(i, w, cx))
             .collect();
+        // It comes out from under the toolbar, and pushes the files down.
+        let open = theme::opening("tab-strip", self.wants_strip(cx), w);
+        self.strip.open = open;
+        if open == 0. {
+            self.strip.forget()
+        }
+        let strip = (open > 0.).then(|| {
+            let bar = self.tab_bar(w, cx);
+            col()
+                .flex_shrink_0()
+                .h(px((strip::HEIGHT * open).round()))
+                .justify_end()
+                .when(open < 1., |d| d.overflow_hidden().opacity(open))
+                .child(bar)
+        });
         let sidebar = (side > 0.).then(|| {
             div()
                 .flex()
@@ -554,14 +589,7 @@ impl Render for Browser {
                             t.theme.quick,
                         ))
                     })
-                    .when(self.shows_tabs(), |d| {
-                        d.child(theme::arrive(
-                            self.tab_bar(cx),
-                            "tab-strip",
-                            point(0., -4.),
-                            t.theme.quick,
-                        ))
-                    })
+                    .children(strip)
                     .child(
                         div()
                             .relative()
@@ -624,7 +652,7 @@ impl Browser {
             w.set_traffic_light_position(lights)
         }
     }
-    fn shows_tabs(&self) -> bool {
+    pub fn shows_tabs(&self) -> bool {
         self.tabs.open.len() > 1 || self.settings.always_show_tabs()
     }
     /// Something new gets its name as soon as it is in the list.
@@ -645,11 +673,12 @@ impl Browser {
         self.rename(vec![made], w, cx)
     }
     /// Dialogs, popovers and the palette. What is typed in place has none.
-    fn floating(&self, w: &mut Window, cx: &mut Cx) -> Vec<AnyElement> {
+    pub fn floating(&self, w: &mut Window, cx: &mut Cx) -> Vec<AnyElement> {
         let quick = look().theme.quick;
         // The window can still be moved by its top with something over it. The
         // sheet for the toolbar begins below that.
         let top = match self.page {
+            Some(menubar_panel::PAGE) => 0.,
             Some(_) => 30.,
             None if self.panel == "Customize Toolbar" => 0.,
             None => self.top(),
@@ -784,7 +813,7 @@ impl Browser {
             8.
         };
         if bar.top {
-            let tabs = if self.shows_tabs() { 34. } else { 0. };
+            let tabs = (strip::HEIGHT * self.strip.open).round();
             let search = if self.needs_strip(w) { 38. } else { 0. };
             self.top() + tabs + search + height
         } else {

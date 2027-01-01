@@ -232,6 +232,7 @@ impl Browser {
         let paths = paths.chain(self.settings.viewed());
         let paths = paths
             .chain(self.settings.commands.keys())
+            .chain(self.settings.menu_bar.pins.iter().map(|p| &p.path))
             .cloned()
             .collect();
         let known = self.settings.known.clone();
@@ -639,6 +640,7 @@ impl Browser {
                     app.go(path.clone(), cx)
                 }
             }));
+        let cell = cell.children(self.vanish.glow_of(&place.path).map(drag::glow));
         drag::target(cell, place.path.clone(), cx)
     }
     /// Folders from outside dropped here get a shortcut in this section.
@@ -1053,6 +1055,9 @@ impl Browser {
             })
         }
         m.rule();
+        if path != trash() {
+            self.menu_bar_line(m, &path)
+        }
         let gone = on.clone();
         m.add(tr("Remove from Sidebar"), move |app, _, cx| {
             app.layout_edit(cx, |l| l.remove(&gone))

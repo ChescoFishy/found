@@ -209,23 +209,31 @@ fn lookup_via_gh(owner: &str, repo: &str, hash: &str) -> Option<String> {
         return None;
     }
     let endpoint = format!("repos/{owner}/{repo}/commits/{hash}");
-    for bin in ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "gh"] {
-        let out = Command::new(bin)
-            .env("GH_PROMPT_DISABLED", "1")
-            .args(["api", &endpoint, "--jq", ".author.avatar_url // empty"])
-            .stdin(Stdio::null())
-            .output();
-        if let Ok(out) = out {
-            if out.status.success() {
-                let raw = String::from_utf8_lossy(&out.stdout);
-                if let Some(url) = sized_avatar_url(&raw) {
-                    return Some(url);
-                }
-            }
-            return None;
-        }
+    let mut cmd = Command::new(github::find_gh()?);
+    cmd.current_dir("/")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1");
+    for key in ["GH_DEBUG", "DEBUG", "GH_HOST", "GH_REPO", "CLICOLOR_FORCE"] {
+        cmd.env_remove(key);
     }
-    None
+    let out = cmd
+        .args([
+            "api",
+            "--hostname",
+            "github.com",
+            &endpoint,
+            "--jq",
+            ".author.avatar_url // empty",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    sized_avatar_url(&String::from_utf8_lossy(&out.stdout))
 }
 
 fn lookup_via_api(owner: &str, repo: &str, hash: &str) -> Option<String> {
@@ -291,7 +299,7 @@ pub(crate) fn initials(author: &str, email: &str) -> String {
     if out.is_empty() { "?".into() } else { out }
 }
 
-fn tint_for(seed: &str, dark: bool) -> (Rgba, Rgba) {
+pub(crate) fn tint_for(seed: &str, dark: bool) -> (Rgba, Rgba) {
     const PALETTE: [u32; 8] = [
         0x3B82F6, // blue
         0x10B981, // emerald

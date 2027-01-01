@@ -67,14 +67,14 @@ fn list_fds(pid: i32, fd_buf: &mut Vec<Fd>) -> usize {
     let got = unsafe { libc::proc_pidinfo(pid, PIDLISTFDS, 0, fd_buf.as_mut_ptr().cast(), size) };
     (got.max(0) as usize / each).min(count)
 }
-fn holds(pid: i32, root: &[u8], fd_buf: &mut Vec<Fd>) -> bool {
+fn holds(pid: i32, roots: &[&[u8]], fd_buf: &mut Vec<Fd>) -> bool {
     // Its own folder, and the one it takes for `/`.
     let mut raw = [0u8; 2 * (INFO + PATH)];
     let size = raw.len() as i32;
     // SAFETY: macOS writes at most as many bytes as it is told there are.
     let got =
         unsafe { libc::proc_pidinfo(pid, PIDVNODEPATHINFO, 0, raw.as_mut_ptr().cast(), size) };
-    if got == size && within(path_at(&raw, INFO), root) {
+    if got == size && roots.iter().any(|root| within(path_at(&raw, INFO), root)) {
         return true;
     }
     let got = list_fds(pid, fd_buf);
@@ -94,7 +94,7 @@ fn holds(pid: i32, root: &[u8], fd_buf: &mut Vec<Fd>) -> bool {
                     fd_size,
                 )
             };
-            n == fd_size && within(path_at(&fd_raw, FILE + INFO), root)
+            n == fd_size && roots.iter().any(|root| within(path_at(&fd_raw, FILE + INFO), root))
         })
 }
 /// Whether a command mentions the folder or something in it.
@@ -135,7 +135,11 @@ fn ps_commands() -> Result<Vec<u8>, String> {
 pub fn program(root: &Path) -> Result<Option<String>, String> {
     let me = std::process::id() as i32;
     let pids = list_pids(me)?;
-    let bytes = root.as_os_str().as_bytes();
+    let canon = root.canonicalize().ok().filter(|p| p != root);
+    let mut roots_bytes = vec![root.as_os_str().as_bytes()];
+    if let Some(canon) = &canon {
+        roots_bytes.push(canon.as_os_str().as_bytes());
+    }
     let mut fd_buf = Vec::new();
     let mut name_buf = [0u8; 256];
     for pid in pids {
@@ -146,22 +150,35 @@ pub fn program(root: &Path) -> Result<Option<String>, String> {
         if is_reader(pname) {
             continue;
         }
-        if holds(pid, bytes, &mut fd_buf) {
+        if holds(pid, &roots_bytes, &mut fd_buf) {
             return Ok(Some(String::from_utf8_lossy(pname).into_owned()));
         }
     }
     // An editor may only have been told which folder to open.
-    let Some(root) = root.to_str() else {
+    let Some(root_str) = root.to_str() else {
         return Err(tr("Found can’t see which apps are running."));
     };
+    let canon_str = canon.as_deref().and_then(Path::to_str);
     let raw = ps_commands()?;
     let text = String::from_utf8_lossy(&raw);
     let line = text.lines().map(str::trim_start).find_map(|line| {
         let (pid, command) = line.split_once(' ')?;
         let other = pid.parse::<i32>().ok()? != me;
-        (other && mentions(command, root)).then_some(command.trim_start())
+        if !other {
+            return None;
+        }
+        let command = command.trim_start();
+        if mentions(command, root_str) {
+            Some((command, root_str))
+        } else if let Some(canon_str) = canon_str
+            && mentions(command, canon_str)
+        {
+            Some((command, canon_str))
+        } else {
+            None
+        }
     });
-    Ok(line.map(|command| program_from_command(command, root)))
+    Ok(line.map(|(command, matched)| program_from_command(command, matched)))
 }
 
 /// Batched read-only snapshot across multiple roots: scans system PIDs/vnodes
@@ -177,7 +194,16 @@ pub fn snapshot(roots: &[&Path]) -> Result<HashMap<PathBuf, Option<String>>, Str
     let own = name_bytes(me, &mut own_buf).to_vec();
     let is_transient = |pname: &[u8]| pname.is_empty() || pname == b"git" || pname == own.as_slice();
 
-    let roots_bytes: Vec<&[u8]> = roots.iter().map(|r| r.as_os_str().as_bytes()).collect();
+    let canons: Vec<Option<PathBuf>> = roots
+        .iter()
+        .map(|r| r.canonicalize().ok().filter(|c| c.as_path() != *r))
+        .collect();
+    let matches_vnode = |path: &[u8], idx: usize| {
+        within(path, roots[idx].as_os_str().as_bytes())
+            || canons[idx]
+                .as_ref()
+                .is_some_and(|c| within(path, c.as_os_str().as_bytes()))
+    };
     let mut found: Vec<Option<String>> = vec![None; roots.len()];
     let mut transient = vec![false; roots.len()];
     let mut remaining: Vec<usize> = (0..roots.len()).collect();
@@ -214,7 +240,7 @@ pub fn snapshot(roots: &[&Path]) -> Result<HashMap<PathBuf, Option<String>>, Str
         if got == vnode_size {
             let path = path_at(&vnode_buf, INFO);
             remaining.retain(|&idx| {
-                if within(path, roots_bytes[idx]) {
+                if matches_vnode(path, idx) {
                     if trans {
                         transient[idx] = true;
                         true
@@ -245,7 +271,7 @@ pub fn snapshot(roots: &[&Path]) -> Result<HashMap<PathBuf, Option<String>>, Str
             if n == fd_size {
                 let path = path_at(&fd_raw, FILE + INFO);
                 remaining.retain(|&idx| {
-                    if within(path, roots_bytes[idx]) {
+                    if matches_vnode(path, idx) {
                         if trans {
                             transient[idx] = true;
                             true
@@ -270,7 +296,8 @@ pub fn snapshot(roots: &[&Path]) -> Result<HashMap<PathBuf, Option<String>>, Str
             let Some(s) = roots[idx].to_str() else {
                 return Err(tr("Found can’t see which apps are running."));
             };
-            root_strs.push((idx, s));
+            let canon_s = canons[idx].as_deref().and_then(Path::to_str);
+            root_strs.push((idx, s, canon_s));
         }
         let raw = ps_commands()?;
         let text = String::from_utf8_lossy(&raw);
@@ -285,9 +312,14 @@ pub fn snapshot(roots: &[&Path]) -> Result<HashMap<PathBuf, Option<String>>, Str
                 continue;
             }
             let command = command.trim_start();
-            root_strs.retain(|&(idx, root_str)| {
-                if mentions(command, root_str) {
-                    let prog = program_from_command(command, root_str);
+            root_strs.retain(|&(idx, root_str, canon_str)| {
+                let matched = if mentions(command, root_str) {
+                    Some(root_str)
+                } else {
+                    canon_str.filter(|c| mentions(command, c))
+                };
+                if let Some(matched) = matched {
+                    let prog = program_from_command(command, matched);
                     if is_transient(prog.as_bytes()) {
                         transient[idx] = true;
                         true
@@ -301,7 +333,7 @@ pub fn snapshot(roots: &[&Path]) -> Result<HashMap<PathBuf, Option<String>>, Str
             });
         }
         // Retry any root that only matched a transient process (`git` or Found).
-        for (idx, _) in root_strs {
+        for (idx, _, _) in root_strs {
             if transient[idx] {
                 found[idx] = steadily(roots[idx])?;
             }

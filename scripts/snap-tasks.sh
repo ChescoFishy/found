@@ -17,6 +17,7 @@ task() {
     local name="$1" folder="$2" steps=()
     shift 2
     if [[ "${1:-}" == --git ]]; then steps=(--git); shift; fi
+    if [[ "${1:-}" == --hub ]]; then steps=(--hub "$2"); shift 2; fi
     if [[ "${1:-}" == --size ]]; then steps+=(--size "$2"); shift 2; fi
     if [[ "${1:-}" == --settings ]]; then steps+=(--settings "$2"); shift 2; fi
     if [[ "${1:-}" == --page ]]; then steps+=(--page "$2"); shift 2; fi
@@ -101,6 +102,34 @@ task "back skips a deleted folder" $orbit go: select:Projects key:cmd-backspace 
     key:cmd-[ wait:300 'expect:!Projects/orbit'
 task "another window goes with its folder" $orbit window:new go: select:Projects menu:Rename type:sun \
     key:enter wait:500 window:0 wait:300 'expect:* "sun/orbit" of 16'
+task "a tab dragged out gets a window" $orbit "run:New Tab" wait:200 go:Downloads wait:300 'expect:tab 2/2' \
+    drag:900,64,900,-90 wait:300 'expect:tab 1/1' 'expect:* "Projects/orbit"' \
+    window:1 wait:300 'expect:tab 1/1' 'expect:* "Downloads"'
+tabs=("run:New Tab" wait:200 go:Downloads "run:New Tab" wait:200 go:Documents wait:300 'expect:tab 3/3')
+task "a tab pulled aside changes its place" $orbit "${tabs[@]}" drag:900,64,300,70 wait:300 'expect:tab 1/3' \
+    'expect:* "Documents"' "run:Tab 2" wait:300 'expect:* "Projects/orbit"' "run:Tab 3" wait:300 'expect:* "Downloads"'
+task "a tab pulled a little stays" $orbit "${tabs[@]}" drag:900,64,880,95 wait:300 'expect:tab 3/3' 'expect:* "Documents"'
+task "a tab pulled down out of the strip gets a window" $orbit "${tabs[@]}" drag:900,64,900,400 wait:300 \
+    'expect:tab 2/2' 'expect:* "Downloads"' window:1 wait:300 'expect:tab 1/1' 'expect:* "Documents"'
+task "esc puts a tab back" $orbit "${tabs[@]}" hold:900,64,900,400 'expect:* "Downloads"' key:escape wait:300 \
+    'expect:tab 3/3' 'expect:* "Documents"' drop:900,400 wait:300 'expect:tab 3/3' 'expect:* "Documents"'
+task "a tab goes in among those of another window" $orbit "${tabs[@]}" window:new go:Pictures "run:New Tab" wait:200 \
+    go:Desktop window:0 hold:900,64,900,400 pull:1500,30 pull:1750,60 wait:200 'expect:tab 2/3' drop:1750,60 wait:300 \
+    'expect:tab 2/2' 'expect:* "Downloads"' window:1 wait:300 'expect:tab 2/3' 'expect:* "Documents"' \
+    "run:Tab 1" wait:300 'expect:* "Pictures"' "run:Tab 3" wait:300 'expect:* "Desktop"'
+task "a tab goes in where none were on show" $orbit "run:Always Show Tab Bar" "${tabs[@]}" window:new go:Pictures window:0 \
+    drag:900,64,2100,20 wait:300 window:1 wait:300 'expect:tab 2/2' 'expect:* "Documents"'
+task "through another window and back" $orbit "${tabs[@]}" window:new go:Pictures window:0 hold:900,64,1500,30 \
+    wait:200 pull:900,60 wait:200 drop:900,60 wait:300 'expect:tab 3/3' 'expect:* "Documents"' window:1 'expect:tab 1/1'
+task "the only tab goes into another window" $orbit window:new go:Pictures wait:200 \
+    window:0 drag:600,64,1400,64 wait:300 window:0 wait:300 'expect:tab 1/2' 'expect:* "Projects/orbit"' \
+    "run:Tab 2" wait:300 'expect:* "Pictures"' "run:New Tab" 'expect:tab 3/3'
+task "esc puts the only tab back" $orbit window:new go:Pictures window:0 hold:600,64,1400,64 wait:200 key:escape \
+    drop:1400,64 wait:300 'expect:tab 1/1' 'expect:* "Projects/orbit"' window:1 'expect:tab 1/1'
+task "closing the window of a tab in hand" $orbit "${tabs[@]}" window:new go:Pictures window:0 hold:900,64,1500,30 \
+    wait:200 key:shift-cmd-w wait:300 'expect:tab'
+task "the only tab stays in its window" $orbit \
+    drag:600,64,600,-90 wait:300 'expect:tab 1/1' 'expect:* "Projects/orbit"' window:1 'expect:* "Projects/orbit"'
 task "found in another window" $orbit key:cmd-f type:notes wait:900 window:new go:$orbit \
     select:notes.txt key:cmd-backspace wait:900 window:0 'expect:!notes.txt'
 task "no name for what moved away" $orbit select:notes.txt key:cmd-backspace "+run:Rename" wait:500 \
@@ -479,11 +508,172 @@ task "only what changed and back" $orbit --git wait:1500 wait:300 "run:Show Only
     key:cmd-a 'expect:chosen 4' "run:Show Only Changes" wait:500 key:cmd-a 'expect:chosen 15'
 task "find what changed" $orbit --git wait:1500 wait:300 key:cmd-f 'type:git:changed lib' wait:600 \
     key:enter 'expect:cursor "lib.rs"' key:escape 'expect:query ""'
+# With a made-up GitHub, where what is changed stays changed.
+github=(--hub on --size 1240x760 wait:2500 run:Projects wait:400 select:orbit "run:Get Info" wait:900)
+task "pull requests are listed, opened and left" Documents "${github[@]}" \
+    'offered:Pull Requests' 'offered:Issues' 'offered:Fork…' 'offered:!Publish to GitHub…' \
+    "run:Pull Requests" wait:1500 'expect:github Pull Open rows #34 Open, #33 Open' 'expect:#29 Draft' \
+    show:github-34 wait:1500 'expect:open #34 Some((Open, 3))' key:escape wait:200 'expect:!open #34' \
+    run:Issues wait:1500 'expect:github Issue Open rows #35 Open'
+task "a merge asks first and return does not do it" Documents "${github[@]}" \
+    "run:Pull Requests" wait:1500 show:github-34 wait:1500 show:github-merge wait:300 \
+    'expect:sheet "Merge this pull request?"' key:enter wait:500 'expect:sheet "Merge this pull request?"' \
+    'expect:rows #34 Open' show:github-squash "run:GitHub Go" wait:1200 'expect:panel ""' \
+    'expect:Merged on GitHub' wait:1500 'expect:rows #33 Open' 'expect:open #34 Some((Merged'
+task "a pull request with conflicts can not be merged" Documents "${github[@]}" \
+    "run:Pull Requests" wait:1500 show:github-33 wait:1500 show:github-merge wait:300 "run:GitHub Go" wait:900 \
+    'expect:sheet "Merge this pull request?" busy false' 'expect:rows #34 Open, #33 Open'
+task "an issue is written, kept while away and sent once" Documents "${github[@]}" \
+    run:Issues wait:1500 show:github-issue wait:300 'expect:keys field 2' "run:GitHub Go" wait:300 \
+    'expect:sheet "New Issue" busy false' 'type:Rings of Saturn' key:tab type:They key:enter type:spin \
+    key:escape wait:300 'expect:panel ""' show:github-issue wait:300 'expect:"Rings of Saturn"' \
+    "run:GitHub Go" wait:1200 'expect:Issue #36 created' wait:1500 'expect:rows #36 Open' \
+    show:github-comment wait:300 type:Agreed "run:GitHub Go" wait:2500 'expect:open #36 Some((Open, 1))' \
+    show:github-close wait:300 "run:GitHub Go" wait:2500 'expect:open #36 Some((Completed, 1))'
+task "a branch that has a pull request gets no second one" Documents "${github[@]}" \
+    "run:Pull Requests" wait:1500 show:github-pull wait:1500 'expect:sheet "New Pull Request"' \
+    'type:Again' "run:GitHub Go" wait:900 'expect:sheet "New Pull Request" busy false' 'expect:rows #34 Open'
+task "a branch is pushed before its pull request, only when asked" Worktrees/orbit/docs --hub on \
+    --size 1240x760 wait:2500 "run:Pull Requests" wait:1500 show:github-pull wait:1500 \
+    "run:GitHub Go" wait:500 'expect:sheet "New Pull Request" busy false' click:393,429 wait:500 \
+    'expect:panel "Git Form"' "run:Git Apply" wait:3000 'expect:sheet "New Pull Request" busy false' \
+    "run:GitHub Go" wait:1200 'expect:Pull request #36 created' wait:1500 'expect:rows #36 Open'
+task "the branch of a pull request is checked out" Documents "${github[@]}" \
+    "run:Pull Requests" wait:1500 show:github-31 wait:1500 show:github-checkout wait:300 \
+    'expect:sheet "Check out this branch?"' "run:GitHub Go" wait:1500 'expect:“pr/31” is checked out'
+for state in signed-out:SignedOut missing:Missing offline:Offline limited:Limited hidden:Hidden; do
+    task "GitHub that says ${state%:*}" Documents --hub "${state%:*}" "${github[@]:2}" \
+        "run:Pull Requests" wait:1500 "expect:trouble ${state#*:}"
+done
+task "a new project is published" Documents --hub on --size 1240x760 wait:2500 run:Projects wait:400 \
+    "menu:New Project…" wait:300 'expect:sheet "New Project"' type:moon-base show:github-publish wait:1500 \
+    "run:GitHub Go" wait:3500 'expect:over "someone/moon-base is on GitHub."' 'expect:Upload the branch “main”'
+task "a name that is taken leaves the project and goes on" Documents --hub on --size 1240x760 wait:2500 \
+    run:Projects wait:400 "menu:New Project…" wait:300 type:taken show:github-publish wait:1500 \
+    "run:GitHub Go" wait:3000 'expect:sheet "Publish to GitHub" busy false' 'expect:name already exists' \
+    key:cmd-a type:free "run:GitHub Go" wait:3000 'expect:over "someone/free is on GitHub."'
+task "a project without a remote is published" Documents --hub on --size 1240x760 wait:2500 run:Projects \
+    wait:400 select:dotfiles 'offered:Publish to GitHub…' 'offered:!Fork…' "menu:Publish to GitHub…" wait:1500 \
+    'expect:sheet "Publish to GitHub"' "run:GitHub Go" wait:3000 'expect:over "someone/dotfiles is on GitHub."' \
+    key:escape wait:900 select:dotfiles 'offered:!Publish to GitHub…'
+task "a fork is cloned, or used in this checkout" Documents --hub on --size 1240x760 wait:2500 run:Projects \
+    wait:400 select:tide-api 'menu:Fork…' wait:1500 'expect:sheet "Fork"' show:github-point \
+    "run:GitHub Go" wait:4000 'expect:now belongs to your fork someone/tide-api'
+task "a fork can stay on this mac, also without a login" Documents --hub signed-out --size 1240x760 wait:2500 \
+    run:Projects wait:400 select:tide-api 'menu:Fork…' wait:1500 'expect:sheet "Fork"' "run:GitHub Go" wait:300 \
+    'expect:sheet "Fork" busy false' show:github-publish wait:300 key:cmd-a type:my-tide "run:GitHub Go" wait:3000 \
+    'expect:panel ""' 'expect:* "Developer/my-tide"' 'offered:Publish to GitHub…' 'offered:!Fork…' \
+    run:Push wait:300 'expect:panel "Git Form"' "run:Git Apply" wait:900 'expect:panel "Error" Push'
+task "one's own repository goes to an organization" Documents --hub on --size 1240x760 wait:2500 \
+    run:Projects wait:400 select:orbit 'menu:Fork…' wait:1500 'expect:sheet "Fork"' "run:GitHub Go" wait:4000 \
+    'expect:over "Your fork orbit-club/orbit is in ~/Developer/orbit."'
+pins='{"menu_bar":{"folders":true,"shelf":true,"pins":[{"path":"~/Projects/orbit","own":true},{"path":"~/Documents"},{"path":"~/Pictures"},{"path":"~/Projects/gone"}]},"shelf_action":"Copy"}'
+task "the menu bar opens folders in place and goes into them" Documents --git --settings "$pins" --page "Menu Bar" \
+    wait:1500 'expect:rows ["orbit", "Documents", "Pictures", "gone"]' key:down key:right wait:200 \
+    'expect:rows ["orbit", "  assets"' key:down 'expect:cursor "assets"' key:left 'expect:cursor "orbit"' key:left \
+    'expect:rows ["orbit", "Documents"' key:enter wait:200 'expect:at Some("orbit")' type:src 'expect:cursor "src"' \
+    key:enter wait:200 'expect:at Some("src")' key:cmd-up 'expect:at Some("orbit")' 'expect:cursor "src"' \
+    key:cmd-down wait:200 'expect:at Some("src")' key:cmd-up 'expect:at Some("orbit")' 'expect:cursor "src"' \
+    key:backspace 'expect:at None' 'expect:cursor "orbit"' key:end key:enter wait:200 'expect:(Error(2))'
+task "the menu bar is changed from its own menu" Documents --settings "$pins" --page "Menu Bar" wait:300 \
+    right:150,118 "pick:Move Up" wait:100 'expect:rows ["Documents", "orbit"' right:150,118 \
+    "pick:Remove from Menu Bar" wait:100 'expect:rows ["Documents", "Pictures", "gone"]' \
+    right:150,146 "pick:Remove from Menu Bar" wait:100 'expect:rows ["Documents", "Pictures"]'
+task "a folder is added to the menu bar from a window" Documents --settings "$pins" --page "Menu Bar" wait:300 \
+    window:new go:Projects wait:300 right:400,150 "pick:Add to Menu Bar" 'expect:says "Added to the menu bar"' \
+    window:0 'expect:"gone", "field-notes"]' window:1 "run:Rename" key:cmd-a type:notes key:enter wait:500 \
+    window:0 'expect:"gone", "notes"]'
+task "the shelf of the menu bar is the one of the windows" Documents --settings "$pins" --page "Menu Bar:shelf" \
+    keep:Projects/orbit/README.md,Projects/orbit/src wait:200 'expect:shelf ["README.md", "src"]' window:new \
+    'expect:shelf 2' "run:Clear Shelf" 'expect:shelf 0' window:0 'expect:shelf []' keep:Documents/Travel wait:100 \
+    window:1 'expect:shelf 1' window:0 key:down key:backspace 'expect:shelf []' window:1 'expect:shelf 0'
+task "the shelf is copied from the menu bar and undone" Documents --settings "$pins" --page "Menu Bar" wait:300 \
+    keep:Projects/orbit/README.md click:150,118 wait:200 'expect:at Some("Documents")' click:330,383 wait:500 \
+    'expect:"README.md", "Résumé.pdf"' 'expect:with undo' menu:Undo wait:500 'expect:!"README.md", "Résumé.pdf"' \
+    'expect:shelf ["README.md"]'
+task "the menu bar asks about a name that is taken" Documents --settings "$pins" --page "Menu Bar" wait:300 \
+    keep:Projects/orbit/README.md right:150,118 "pick:Copy Shelf Here" wait:500 right:150,118 \
+    "pick:Copy Shelf Here" wait:500 'expect:panel "Confirm"' 'expect:high 432' key:enter wait:500 \
+    'expect:panel ""' 'expect:high 220' click:150,118 wait:300 'expect:"README 2.md"'
 # A picture can be of any folder, but changes only the made-up ones.
 elsewhere="$(mktemp -d)"
 echo kept >"$elsewhere/probe"
 task "files of the real home stay" "$elsewhere" select:probe key:cmd-backspace wait:300 \
     'expect:panel "Error"'
+task "a project has one git window for all of its checkouts" $orbit --git wait:300 \
+    "offered:Open Git Window" "menu:Open Git Window" window:1 wait:300 \
+    'expect:git windows 1, in one' 'expect:* "Projects/orbit"' "expect:map Both of" \
+    window:0 go:Worktrees/orbit/docs wait:200 "menu:Open Git Window" wait:200 'expect:git windows 1' \
+    window:1 'expect:* "Worktrees/orbit/docs"' run:Close wait:100 'expect:!git windows'
+task "a git window has nothing of a window with files" $orbit --git wait:300 \
+    "menu:Open Git Window" window:1 wait:300 "offered:Fetch…" "offered:New Worktree…" \
+    "offered:!Rename" "offered:!Move to Trash" "offered:!New Tab" "offered:!Open Git Window" \
+    "run:Merge All Windows" wait:100 'expect:git windows 1, in one' 'expect:tab 1/1' \
+    window:0 "run:Merge All Windows" wait:100 'expect:git windows 1' 'expect:tab 1/1'
+task "a git window reads the diff of a file in place" $orbit --git wait:300 \
+    "menu:Open Git Window" window:1 wait:300 click:80,308 wait:300 'expect:panel "Git Diff"' \
+    key:escape 'expect:panel ""' click:80,248 wait:300 "run:Commit Staged" 'expect:panel "Git Form"'
+task "the menu of a project opens its git window" Projects --git wait:300 right:67,472 \
+    "pick:Open Git Window" wait:300 window:1 'expect:git windows 1, in one' \
+    'expect:* "Projects/lantern"'
+
+# Which files are in conflict is known before, and nothing is touched for that.
+notes=Projects/field-notes
+clash=("menu:Merge Branch…" wait:500 type:rewr key:enter wait:600)
+task "the button in the info of a chosen project opens its git window" Projects --git --size 1240x760 wait:900 \
+    select:field-notes "run:Get Info" wait:600 click:1216,162 wait:300 window:1 \
+    'expect:git windows 1, in one' 'expect:* "Projects/field-notes"'
+task "a merge is shown before it is made" $notes --git wait:900 "menu:Merge Branch…" wait:500 \
+    'expect:merge choosing of 3' type:moon key:enter wait:600 \
+    'expect:feature/moon → main commits 2 files 2 conflicts 0' "run:Another Branch" wait:500 \
+    'expect:merge choosing of 3' type:moon key:enter wait:600 key:enter wait:900 'expect:panel ""' \
+    'expect:“feature/moon” merged into “main”' 'expect:of 5' "menu:Merge Branch…" wait:500 \
+    type:moon key:enter wait:600 'expect:merge stuck'
+task "a merge with conflicts is resolved and finished" $notes --git wait:900 "${clash[@]}" \
+    'expect:commits 1 files 3 conflicts 3' key:enter wait:400 'expect:conflicts 3' "run:Merge Now" wait:900 \
+    'expect:merge under way ready 0/3' key:enter wait:300 'expect:ready 0/3' \
+    save:$notes/tides.md save:$notes/wind.md "run:Look at Merge" wait:500 'expect:ready 2/3' \
+    click:603,359 wait:900 'expect:ready 2/2' key:enter wait:900 'expect:panel ""' 'expect:Merge finished'
+task "a merge is stopped only after a question" $notes --git wait:900 "${clash[@]}" "run:Merge Now" wait:900 \
+    "run:Abort Merge" wait:100 key:enter wait:300 'expect:merge under way' "run:Keep Merging" wait:100 \
+    "run:Abort Merge" wait:100 "run:Abort Now" wait:900 'expect:Merge stopped' 'expect:panel ""'
+task "a branch in the map can be merged" $notes --git wait:900 "menu:Open Git Window" window:1 wait:600 \
+    click:925,421 wait:300 'expect:picked 1' click:430,669 wait:700 \
+    'expect:feature/rewrite → main commits 1 files 3 conflicts 3'
+task "a merge in progress opens in the git window" $notes --git wait:900 "${clash[@]}" "run:Merge Now" \
+    wait:900 key:escape "menu:Open Git Window" window:1 wait:600 'expect:git windows 1, in one' \
+    'expect:merge under way ready 0/3' key:escape wait:200 'expect:panel ""' "run:Merge Branch…" wait:500 \
+    'expect:merge under way ready 0/3'
+
+# The looking asks the windows what they have open, which takes a few turns.
+look=(wait:1200 wait:1200 wait:400 wait:400 wait:400 wait:400)
+trees=(wait:900 "run:Repository Cleanup" wait:300 click:330,129 wait:200)
+task "old worktrees go once someone agrees and can be made again" $orbit --git "${trees[@]}" \
+    'expect:worktrees on false after 30 agreed false' click:189,170 "${look[@]}" \
+    'expect:on true after 30 agreed false own [] fit 2 removed 0' "run:Remove Worktrees" wait:300 \
+    'expect:panel "Remove Worktrees"' "run:Remove Now" wait:100 'expect:panel ""' "${look[@]}" "${look[@]}" \
+    "run:Repository Cleanup" "${look[@]}" 'expect:agreed true own [] fit 0 removed 2' \
+    click:816,465 wait:1200 'expect:is back' "${look[@]}" files:Worktrees/orbit 'expect:removed 1'
+task "a custom time for worktrees asks again" $orbit --git "${trees[@]}" click:258,201 wait:300 \
+    "pick:Another Time…" wait:300 type:0 key:enter wait:200 'expect:panel "Error"' key:escape \
+    "${trees[@]:1}" click:258,201 wait:300 "pick:Another Time…" wait:300 type:18 click:385,381 key:enter "${look[@]}" 'expect:after 126 agreed false own [] fit 0' \
+    show:cleanup-agreed click:258,201 wait:300 "pick:1 week" wait:200 'expect:after 7 agreed false'
+task "worktrees of a project can be left alone" Projects --git wait:900 right:67,498 \
+    "pick:Never Remove" wait:200 "${trees[@]}" "${look[@]}" 'expect:own [(true, None)] fit 1'
+task "old worktrees wait for an answer and then go by themselves" $orbit --git wait:900 \
+    show:cleanup-hour "${look[@]}" 'expect:!worktrees can be' show:cleanup-agreed show:cleanup-hour "${look[@]}" "${look[@]}" \
+    "run:Repository Cleanup" click:330,129 "${look[@]}" 'expect:agreed true own [] fit 0 removed 2'
+
+task "a worktree in the menu bar is left alone" $orbit --git \
+    --settings '{"menu_bar":{"pins":[{"path":"~/Worktrees/orbit/docs"}]}}' "${trees[@]}" click:189,170 "${look[@]}" \
+    'expect:on true after 30 agreed false own [] fit 1'
+task "the Git window has the pull requests too" Documents "${github[@]}" "run:Open Git Window" wait:1500 window:1 \
+    'expect:git windows 1, in one' 'offered:Pull Requests' 'offered:Fork…' 'offered:!Publish to GitHub…' \
+    "run:Pull Requests" wait:1500 'expect:github Pull Open rows #34 Open' show:github-34 wait:1500 \
+    'expect:open #34 Some((Open, 3))' show:github-merge wait:300 'expect:sheet "Merge this pull request?"' \
+    show:github-squash "run:GitHub Go" wait:1200 'expect:panel ""' wait:1500 'expect:rows #33 Open' \
+    run:Issues wait:1500 'expect:github Issue Open rows #35 Open'
+
 wait
 [[ "$(cat "$elsewhere/probe" 2>/dev/null)" == kept ]] || {
     echo "FAILED  a real file is gone"

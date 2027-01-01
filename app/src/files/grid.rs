@@ -319,7 +319,7 @@ impl Browser {
             .w(px(g.width))
             .h(px(g.height))
             .items_center()
-            .when_some(self.vanish.left_of(&e.path), |d, left| d.opacity(left))
+            .when_some(self.vanish.opacity_of(&e.path), |d, left| d.opacity(left))
             .child(if chosen {
                 theme::emphasize(plate, "icon-selection")
             } else {

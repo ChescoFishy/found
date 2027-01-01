@@ -57,12 +57,25 @@ pub(super) fn clone_repo(url: &str, dest: &Path) -> git::Result<()> {
     if fs::symlink_metadata(dest).is_ok() {
         return Err(tr("Choose a new folder that does not exist yet."));
     }
-    output(command(&home()).args(["clone", "--", url]).arg(dest))?;
+    output(github::signed(command(&home()), true).args(["clone", "--", url]).arg(dest))?;
     Ok(())
 }
 
 impl Browser {
-    pub(super) fn open_tree(&mut self, to: PathBuf, mode: &str, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn open_tree(
+        &mut self,
+        to: PathBuf,
+        mode: &'static str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.is_about_git() && mode == "here" {
+            return self.show_checkout(&to, w, cx);
+        }
+        let root = to.clone();
+        if self.leaves_git(&to, cx, move |app, w, cx| app.open_tree(root.clone(), mode, w, cx)) {
+            return;
+        }
         let current = self.pane().path().to_owned();
         let relative = self
             .projects
@@ -217,10 +230,16 @@ impl Browser {
                     cx,
                 )
             }
+            "Open Git Window" => {
+                if let Some(path) = self.git_path().map(Path::to_owned) {
+                    cx.defer(move |cx| open_window(&path, cx))
+                }
+            }
             "Target Commit" => self.tree_action("Commit Staged", w, cx),
             "Target History" => self.tree_action("Git History", w, cx),
             "Target Changes" => self.tree_action("Git Changes", w, cx),
             "Git Apply" => self.submit_git(w, cx),
+            _ if merge::runs(cmd) => self.merge_action(cmd, w, cx),
             "Open in Editor" => {
                 if let Some(path) = self.git_path() {
                     platform::open_with(
@@ -247,7 +266,7 @@ impl Browser {
                 self.target_tree(&root);
                 self.tree_action(cmd, w, cx);
             }
-            _ => return self.clean_action(cmd, w, cx),
+            _ => return self.github_action(cmd, w, cx) || self.clean_action(cmd, w, cx),
         }
         cx.notify();
         true
@@ -342,6 +361,7 @@ impl Browser {
                 visit(&root, cx)
             }
             "Git History" => self.read_git(None, w, cx),
+            "Merge Branch" => self.open_merge(&root, None, w, cx),
             "Edit Project" => {
                 let label = self
                     .projects
@@ -382,6 +402,13 @@ impl Browser {
                     "Remove this folder and its checkout? The branch will be kept. This cannot be undone.",
                 );
                 self.form(cmd, format!("{detail}\n{warning}"), no.clone(), no, w, cx)
+            }
+            "Push" if !tree.follows && !tree.detached => {
+                let new = trf(
+                    "The branch “%@” will be created at the remote and followed from now on.",
+                    &[&tree.branch],
+                );
+                self.form(cmd, format!("{detail}\n{new}"), no.clone(), no, w, cx)
             }
             "Lock Worktree" | "Unlock Worktree" | "Fetch" | "Pull" | "Push" => {
                 self.form(cmd, detail, no.clone(), no, w, cx)
@@ -469,7 +496,7 @@ impl Browser {
                         );
                     });
                 }
-                "Cleanup Time" => self.accept_clean_time(&first, cx)?,
+                "Cleanup Time" | "Worktree Time" => self.accept_clean_time(&first, cx)?,
                 _ => return Ok(false),
             }
             Ok(true)
@@ -477,7 +504,8 @@ impl Browser {
         match result {
             Ok(true) => {
                 self.dismiss(w, cx);
-                if cmd == "Cleanup Time" {
+                if matches!(cmd, "Cleanup Time" | "Worktree Time") {
+                    self.projects.sees_trees = cmd == "Worktree Time";
                     self.run(clean::PANEL, w, cx)
                 }
             }
@@ -517,6 +545,10 @@ impl Browser {
             None
         };
         let ticket = self.pane().ticket;
+        let pushed = (cmd == "Push")
+            .then(|| self.projects.github.pushes.take())
+            .flatten()
+            .filter(|p| p.root == base);
         self.dismiss(w, cx);
         cx.global_mut::<Library>().busy = true;
         self.announce(format!("{}…", tr(cmd)), "arrow.triangle.2.circlepath", cx);
@@ -615,19 +647,27 @@ impl Browser {
                         output(command(&root).args(["switch", "--", &first]))?;
                     }
                     "Stage Selection" | "Unstage Selection" => {
-                        git::stage(&root, &files, cmd == "Stage Selection")?
+                        let stage = cmd == "Stage Selection";
+                        merge::refuse_conflicts(&root, &files, stage)?;
+                        git::stage(&root, &files, stage)?
                     }
                     "Commit Staged" => {
                         output(command(&root).args(["commit", "-m", &first]))?;
                     }
                     "Fetch" => {
-                        output(command(&root).arg("fetch"))?;
+                        output(github::signed(command(&root), true).arg("fetch"))?;
                     }
                     "Pull" => {
-                        output(command(&root).args(["pull", "--ff-only"]))?;
+                        output(github::signed(command(&root), true).args(["pull", "--ff-only"]))?;
                     }
                     "Push" => {
-                        output(command(&root).args(["push", "--no-force"]))?;
+                        if github::is_unpublished(&root) {
+                            return Err(tr(
+                                "This project has no place of its own to push to yet. Use Publish to GitHub first.",
+                            ));
+                        }
+                        let args = github::push_args(&root);
+                        output(github::signed(command(&root), true).args(args))?;
                     }
                     _ => return Err(tr("Unknown Git operation")),
                 }
@@ -664,7 +704,12 @@ impl Browser {
                             if let Some(editor) = editor {
                                 platform::open_with(editor.into(), vec![path.clone()])
                             }
-                            if matches!(cmd, "Clone Repository" | "New Worktree") {
+                            if app.is_about_git() {
+                                // A new one shows up in its list by itself.
+                                if app.pane().path() == base && cmd != "New Worktree" {
+                                    app.soon(cx, move |app, w, cx| app.show_checkout(&path, w, cx))
+                                }
+                            } else if matches!(cmd, "Clone Repository" | "New Worktree") {
                                 if app.pane().ticket == ticket && app.panel.is_empty() {
                                     app.new_tab(path, cx)
                                 } else {
@@ -681,7 +726,10 @@ impl Browser {
                         {
                             app.panel = from
                         }
-                        app.announce(format!("{} ✓", tr(cmd)), "checkmark", cx)
+                        app.announce(format!("{} ✓", tr(cmd)), "checkmark", cx);
+                        if let Some(pushed) = pushed {
+                            app.pushed(pushed, cx)
+                        }
                     }
                 }
                 cx.notify()
@@ -700,6 +748,7 @@ impl Browser {
             "Git History"
         };
         w.focus(&self.focus, cx);
+        self.projects.diffed = change.as_ref().map(|c| c.file.clone());
         self.projects.serial += 1;
         let serial = self.projects.serial;
         let leash = archive::Leash::default();

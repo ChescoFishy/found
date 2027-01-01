@@ -170,6 +170,7 @@ impl Browser {
                         "Git History",
                         "New Worktree…",
                         "Switch Branch…",
+                        "Merge Branch…",
                         "Copy Relative Path",
                         "Open in Editor",
                         "Open Remote",
@@ -310,6 +311,11 @@ impl Browser {
         }
         if folders > 0 {
             m.command(self, "Add to Sidebar");
+        }
+        if let [path] = &paths[..]
+            && folders == 1
+        {
+            self.menu_bar_line(&mut m, path)
         }
         if !self.pane().find.projects && self.in_repo() {
             m.sub(tr("Git"), |m| {
@@ -508,6 +514,14 @@ impl Browser {
         m.rule();
         let rename_path = path.clone();
         m.add(tr("Rename"), move |app, _, cx| {
+            let target = rename_path.clone();
+            let dir = target.parent().unwrap_or(&target).to_owned();
+            if app.leaves_git(&dir, cx, move |app, _, cx| {
+                app.show_file(target.clone(), false, false, cx);
+                app.rename_after = Some(target.clone());
+            }) {
+                return;
+            }
             app.activate(i, cx);
             app.show_file(rename_path.clone(), false, false, cx);
             app.rename_after = Some(rename_path);

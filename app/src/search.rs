@@ -808,6 +808,11 @@ impl Browser {
             }
         }
         match k.key.as_str() {
+            // Nothing to clear here, so it goes back in the details next to it.
+            "escape"
+                if self.pane().find.projects
+                    && self.input.read(cx).content.is_empty()
+                    && self.close_github(self.active, cx) => {}
             "escape" => {
                 self.dismiss(w, cx);
                 self.end_search(cx)

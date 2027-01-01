@@ -67,7 +67,7 @@ pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
         } else {
             out.stderr
         };
-        Err(String::from_utf8_lossy(&msg)
+        Err(github::hide_secrets(&String::from_utf8_lossy(&msg))
             .trim()
             .chars()
             .take(1600)
@@ -75,9 +75,10 @@ pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     }
 }
 
-/// Discovered untrusted `filter.*` overrides for a checkout, computed once and
-/// reusable across multiple `git` invocations (`staged`/`unstaged` diff, or
-/// worktrees when `extensions.worktreeconfig` is disabled).
+/// Discovered untrusted `filter.*` and `merge.*.driver` overrides for a
+/// checkout, computed once and reusable across multiple `git` invocations
+/// (`staged`/`unstaged` diff, `merge-tree`, or worktrees when
+/// `extensions.worktreeconfig` is disabled).
 #[derive(Clone, Default)]
 pub struct Careful {
     overrides: Vec<(OsString, OsString)>,
@@ -86,9 +87,9 @@ pub struct Careful {
 impl Careful {
     pub fn load(root: &Path, check_worktree_config: bool) -> Result<Self> {
         let pattern = if check_worktree_config {
-            r"^(filter\.|extensions\.worktreeconfig$)"
+            r"^(filter\.|merge\..*\.driver$|extensions\.worktreeconfig$)"
         } else {
-            r"^filter\."
+            r"^(filter\.|merge\..*\.driver$)"
         };
         let args = ["config", "-z", "--show-scope", "--get-regexp", pattern];
         let raw = match output(command(root).args(args)) {
@@ -112,7 +113,9 @@ impl Careful {
                     || val == b"0");
                 continue;
             }
-            if !key.starts_with(b"filter.") {
+            let untrusted_hook = key.starts_with(b"filter.")
+                || (key.starts_with(b"merge.") && key.ends_with(b".driver"));
+            if !untrusted_hook {
                 continue;
             }
             if matches!(*scope, b"system" | b"global") {
@@ -191,7 +194,7 @@ pub struct Tree {
     /// Commits that are only here, whether or not the branch follows another.
     pub ahead: usize,
     pub behind: usize,
-    follows: bool,
+    pub(super) follows: bool,
     /// Lines in files Git knows, since the last commit.
     pub added: usize,
     pub removed: usize,
@@ -203,6 +206,9 @@ pub struct Tree {
     /// By folder. The one of the whole tree has no name.
     tallies: HashMap<PathBuf, Tally>,
     pub error: Option<String>,
+    /// What was begun here and not finished, and the branch if it is a merge.
+    pub doing: Option<&'static str>,
+    pub merging: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
@@ -214,6 +220,10 @@ impl Change {
     /// The last commit has it, but the disk does not.
     pub fn is_gone(&self) -> bool {
         matches!(self.code.as_bytes(), [_, b'D'] | [b'D', b'.'])
+    }
+    /// A merge left both versions of it.
+    pub fn is_unmerged(&self) -> bool {
+        matches!(self.code.as_bytes(), [b'U', _] | [_, b'U'] | b"AA" | b"DD")
     }
 }
 impl Tree {
@@ -592,6 +602,7 @@ pub fn inspect(root: &Path, id: PathBuf) -> Result<Repo> {
             }),
             Err(e) => Err(e.clone()),
         };
+        (tree.doing, tree.merging) = merge::under_way(&tree.root);
         match status {
             Ok(data) => changes(tree, &data),
             Err(e) => tree.error = Some(e),
@@ -801,7 +812,27 @@ pub fn remove_checked(root: &Path, id: &Path, trees: &[Tree]) -> Result<()> {
             "This worktree contains changes, untracked or ignored files. Move or save them before removing it.",
         ));
     }
-    output(command(id).args(["worktree", "remove", "--"]).arg(root))?;
+    take_away(root, id)
+}
+/// Where Git keeps what is only about this checkout.
+pub(super) fn own_dir(root: &Path) -> PathBuf {
+    let dot = root.join(".git");
+    // A linked checkout has a file that says where its own part is.
+    let own = fs::read(&dot).ok().and_then(|raw| {
+        let rest = raw.strip_prefix(b"gitdir:")?;
+        let rest = rest.trim_ascii_start();
+        let rest = rest.strip_suffix(b"\n").unwrap_or(rest);
+        let rest = rest.strip_suffix(b"\r").unwrap_or(rest);
+        (!rest.is_empty()).then(|| root.join(path(rest)))
+    });
+    own.unwrap_or(dot)
+}
+
+/// Never forced: Git looks once more for changes, and says no to a locked one.
+/// The branch stays.
+pub(super) fn take_away(root: &Path, id: &Path) -> Result<()> {
+    let mut cmd = Careful::load(root, false)?.command(id);
+    output(cmd.args(["worktree", "remove", "--"]).arg(root))?;
     Ok(())
 }
 
@@ -990,7 +1021,7 @@ fn stream_output(
         Ok((buf, false))
     } else {
         let msg = if err_buf.is_empty() { buf } else { err_buf };
-        Err(String::from_utf8_lossy(&msg)
+        Err(github::hide_secrets(&String::from_utf8_lossy(&msg))
             .trim()
             .chars()
             .take(1600)

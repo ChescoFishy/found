@@ -250,7 +250,7 @@ fn edged(page: u32, shapes: &str) -> String {
 /// a square of 24. Only their shape counts, `platform::symbol` gives the color.
 /// No symbol of macOS has a hyphen in its name.
 #[allow(dead_code)]
-pub fn signs() -> [(&'static str, String); 4] {
+pub fn signs() -> [(&'static str, String); 9] {
     [
         (
             "folder-git-2",
@@ -259,6 +259,26 @@ pub fn signs() -> [(&'static str, String); 4] {
         (
             "git-branch",
             r#"<path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>"#,
+        ),
+        (
+            "git-fork",
+            r#"<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>"#,
+        ),
+        (
+            "git-merge",
+            r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>"#,
+        ),
+        (
+            "git-pull-request",
+            r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/>"#,
+        ),
+        (
+            "git-pull-request-closed",
+            r#"<circle cx="6" cy="6" r="3"/><path d="M6 9v12"/><path d="m21 3-6 6"/><path d="m21 9-6-6"/><path d="M18 11.5V15"/><circle cx="18" cy="18" r="3"/>"#,
+        ),
+        (
+            "git-pull-request-draft",
+            r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M18 6V5"/><path d="M18 11v-1"/><path d="M6 9v12"/>"#,
         ),
         (
             "folder-code",

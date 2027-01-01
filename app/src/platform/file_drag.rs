@@ -334,7 +334,7 @@ fn clear_incoming_for_host(host: usize) {
     });
 }
 
-fn read_pasteboard_paths(pb: &NSPasteboard) -> Vec<PathBuf> {
+pub(super) fn read_pasteboard_paths(pb: &NSPasteboard) -> Vec<PathBuf> {
     autoreleasepool(|_| {
         // Prefer NSFilenamesPboardType first for speed on large multi-file drags
         // and exact parity with GPUI's ExternalPaths decoding.

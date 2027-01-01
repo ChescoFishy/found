@@ -68,9 +68,17 @@ begin tide-api
 truncate -s 9000000 fixtures.bin && save "Fixtures" && git push -q
 begin field-notes
 printf 'Tides\n' >tides.md && save "Tides"
-printf 'Wind\n' >wind.md && save "Wind"
+printf 'Wind\n' >wind.md && printf 'More\n' >>2026-12.md && save "Wind"
+# One branch that fits main, and one that is in conflict with it.
+git switch -q -c feature/moon && printf 'Moon\n' >moon.md && save "Moon"
+printf 'New\nFull\n' >moon.md && printf 'Stars\n' >stars.md && save "Stars"
+git switch -q -c feature/rewrite main~2
+printf 'High water\n' >tides.md && printf 'From the west\n' >wind.md && git rm -q 2026-12.md
+save "Say it in another way"
+git switch -q main
 elsewhere field-notes main
 cd "$HOME/Projects/dotfiles" && git init -q && save "Begin"
+git worktree add -q -b try/fish "$HOME/Worktrees/dotfiles/try-fish"
 for name in lantern tide-api field-notes dotfiles; do
     find "$HOME/Projects/$name" -exec touch -h -t 202609020900 {} +
 done
@@ -100,3 +108,11 @@ cd "$HOME/Worktrees/orbit/fix-gravity"
 printf 'Falling is only slow.\n' >>README.md
 cd ../docs
 printf 'How to look at it.\n' >docs/look.md && save "How to look"
+# Nobody used these for a while either. Only docs and try/fish
+# have nothing to lose.
+find "$HOME/Worktrees" -exec touch -h -t 202609020900 {} +
+for tree in "$HOME/Worktrees"/*/*; do
+    # Or a diff writes the new dates down, and that is a use.
+    git -C "$tree" update-index -q --refresh || true
+done
+find "$HOME/Projects"/{dotfiles,lantern,orbit}/.git/worktrees -exec touch -h -t 202609020900 {} +

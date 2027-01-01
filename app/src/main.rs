@@ -20,6 +20,7 @@ mod jobs;
 mod load;
 mod locale;
 mod menu;
+mod menubar_panel;
 mod operations;
 mod palette;
 mod panes;
@@ -33,11 +34,13 @@ mod session;
 mod settings;
 #[cfg(feature = "snapshots")]
 mod snap;
+mod strip;
 #[cfg(test)]
 mod svg_art;
 mod swipe;
 mod theme;
 mod update;
+mod tear;
 mod vanish;
 mod view;
 use browser::Pane;
@@ -113,7 +116,9 @@ struct Browser {
     shelf: usize,
     shelf_preview: Option<Bounds<Pixels>>,
     shelf_scroll: ScrollHandle,
-    tab_scroll: ScrollHandle,
+    /// The panel in the menu bar of macOS, if this window is that.
+    bar: menubar_panel::State,
+    strip: strip::Strip,
     looks: theme::Picker,
     clip: platform::Clipboard,
     /// Goes up with each path to be copied that has to be looked for first.
@@ -200,15 +205,19 @@ impl Browser {
             app.front = active || cfg!(feature = "snapshots");
             routines::window_activated(app.window_id, app.front);
             if active {
-                if app.page.is_none() {
+                app.bar.was_front = true;
+                if app.page.is_none() || app.is_about_git() {
                     projects::on_activation(cx);
+                    app.github_activated(cx);
                     for p in &app.panes {
                         projects::visit(p.path(), cx)
                     }
+                    app.merge_activated(cx)
                 }
                 app.check_clip(cx);
                 app.scan_places(cx);
             } else {
+                app.bar_left(cx);
                 app.pinch = None;
                 if app.hotkeys.is_recording() {
                     app.hotkeys.cancel();
@@ -223,6 +232,7 @@ impl Browser {
                 app.shelf_scroll.scroll_to_item(count - 1);
             }
             app.shelf = count;
+            app.bar_shelf_changed(cx);
             cx.notify()
         })
         .detach();
@@ -291,7 +301,8 @@ impl Browser {
             details: Default::default(),
             shelf_preview: None,
             shelf_scroll: ScrollHandle::new(),
-            tab_scroll: ScrollHandle::new(),
+            bar: Default::default(),
+            strip: Default::default(),
             looks: Default::default(),
             shelf: cx.global::<session::Shelf>().0.len(),
             clip: platform::clipboard(),
@@ -336,7 +347,7 @@ impl Browser {
         };
         if page.is_none() {
             platform::file_drag::install_drop_host(w);
-        } else {
+        } else if page != Some(menubar_panel::PAGE) {
             let this = cx.weak_entity();
             let id = w.window_handle().window_id();
             let sub = cx.intercept_keystrokes(move |e, w, cx| {
@@ -394,15 +405,22 @@ fn entry_name(e: &Entry) -> std::borrow::Cow<'_, str> {
     }
 }
 fn launch(tabs: Tabs, cx: &mut App) {
-    launch_with(tabs, None, None, cx);
+    launch_with(tabs, None, None, None, cx);
 }
 fn launch_and(tabs: Tabs, cmd: Option<&'static str>, cx: &mut App) {
-    launch_with(tabs, cmd, None, cx);
+    launch_with(tabs, cmd, None, None, cx);
 }
 fn launch_selecting(tabs: Tabs, file: PathBuf, cx: &mut App) {
-    launch_with(tabs, None, Some(file), cx);
+    launch_with(tabs, None, Some(file), None, cx);
 }
-fn launch_with(tabs: Tabs, cmd: Option<&'static str>, select: Option<PathBuf>, cx: &mut App) {
+/// With a `grip` it opens where the pointer is, which has hold of it there.
+fn launch_with(
+    tabs: Tabs,
+    cmd: Option<&'static str>,
+    select: Option<PathBuf>,
+    grip: Option<Point<Pixels>>,
+    cx: &mut App,
+) {
     let bounds = match tabs.place {
         Some([x, y, width, height]) => {
             Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
@@ -422,6 +440,9 @@ fn launch_with(tabs: Tabs, cmd: Option<&'static str>, select: Option<PathBuf>, c
             ..Default::default()
         },
         move |w, cx| {
+            if let Some(grip) = grip {
+                platform::windows::put_under_pointer(w, grip)
+            }
             cx.new(|cx| {
                 let mut app = Browser::new(tabs, w, cx);
                 if let Some(file) = select {
@@ -523,6 +544,7 @@ fn main() {
                 menu::install(cx);
                 update::start(cx);
                 routines::start(cx);
+                menubar_panel::start(cx);
                 if greet {
                     return intro::open(Some(windows), cx);
                 }

@@ -9,7 +9,7 @@ pub const PAGE: &str = "About";
 /// The sheet, as `panel` calls it.
 pub const LICENSES: &str = "Licenses";
 const FOUND_LICENSE: &str = "Found License";
-const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
+pub(crate) const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
 const WEBSITE: &str = "https://found-explorer.vercel.app";
 const SOURCE: &str = "https://github.com/ChescoFishy/found";
 const ISSUES: &str = "https://github.com/ChescoFishy/found/issues";
@@ -50,6 +50,15 @@ impl Licenses {
         }
         lines
     }
+}
+/// The Apache license as it is meant to be copied, from what Found is made with.
+pub(crate) fn apache_license() -> Option<String> {
+    let all = Licenses::read()?.texts;
+    let mut whole = all.into_iter().filter(|t| {
+        t.trim_start().starts_with("Apache License")
+            && t.contains("Copyright [yyyy] [name of copyright owner]")
+    });
+    Some(whole.next()?.trim_end().to_owned() + "\n")
 }
 /// A line in pieces of at most `WIDE` letters, between words where there are any.
 fn folded(line: &str) -> Vec<SharedString> {

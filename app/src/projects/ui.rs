@@ -974,6 +974,7 @@ impl Browser {
             &[
                 "Find Projects…",
                 "Add Project…",
+                "New Project…",
                 "Clone Repository…",
                 "Initialize Repository…",
             ],
@@ -1349,7 +1350,7 @@ impl Browser {
         )
     }
 
-    fn tree_menu(&mut self, path: &Path, w: &Window, cx: &mut Cx) {
+    pub(super) fn tree_menu(&mut self, path: &Path, w: &Window, cx: &mut Cx) {
         let mut m = Choices::default();
         self.tree_choices(&mut m, path);
         m.open(w, cx)
@@ -1359,13 +1360,22 @@ impl Browser {
             return;
         };
         let target = path.to_owned();
-        for (label, mode) in [
+        let places = [
             ("Open", "here"),
             ("Open in New Tab", "tab"),
             ("Open Beside Current Folder", "beside"),
-        ] {
+        ];
+        // Only the tab makes sense from the window for its Git.
+        let here = if self.is_about_git() { 1..2 } else { 0..3 };
+        for &(label, mode) in &places[here] {
             let to = path.to_owned();
             m.add(tr(label), move |a, w, cx| a.open_tree(to, mode, w, cx));
+        }
+        if !self.is_about_git() {
+            let to = path.to_owned();
+            m.add(tr("Open Git Window"), move |_, _, cx| {
+                cx.defer(move |cx| open_window(&to, cx))
+            });
         }
         let to = path.to_owned();
         m.add(tr("Open in Terminal"), move |a, _, _| {
@@ -1382,6 +1392,7 @@ impl Browser {
             "Git History",
             "New Worktree",
             "Switch Branch",
+            "Merge Branch",
         ];
         if r.remote.is_some() {
             actions.push("Open Remote")
@@ -1416,6 +1427,7 @@ impl Browser {
                 a.tree_action(cmd, w, cx)
             });
         }
+        self.github_choices(m, r, path);
         let id = r.id.clone();
         let pinned = self.projects.index.is_pinned(&id);
         let edit_root = target.clone();
@@ -1445,9 +1457,13 @@ impl Browser {
                 app.move_project(&id, before.as_deref(), cx)
             });
         }
+        self.menu_bar_line(m, path);
         let hide = r.id.clone();
         let hidden = self.projects.index.prefs.excluded.contains(&hide);
         self.clean_choices(m, &hide);
+        if r.trees.len() > 1 {
+            self.tree_clean_choices(m, &hide)
+        }
         m.add(
             tr(if hidden {
                 "Show Project"
@@ -1541,10 +1557,11 @@ impl Browser {
                                 else {
                                     return Vec::new();
                                 };
+                                let merging = tree.merging.is_some();
                                 range
                                     .filter_map(|i| {
                                         let change = tree.changes.get(i)?;
-                                        Some(a.change_row(i, change, cx))
+                                        Some(a.change_row(i, change, merging, cx))
                                     })
                                     .collect::<Vec<_>>()
                             }),
@@ -1568,31 +1585,8 @@ impl Browser {
                 }
             }
             _ => {
-                if let Some(state) = s.preview_list.clone() {
-                    let lines = s.preview.clone();
-                    let (added, danger, soft, ink) = (t.added, t.danger, t.soft, t.ink);
-                    let rows = gpui::list(state, move |i, _, _| {
-                        let line = &lines[i];
-                        let color = match line.as_bytes().first() {
-                            Some(b'+') => added,
-                            Some(b'-') => danger,
-                            Some(b'@') => soft,
-                            _ => ink,
-                        };
-                        div()
-                            .w_full()
-                            .text_color(color)
-                            .child(line.clone())
-                            .into_any_element()
-                    })
-                    .size_full();
-                    list = col()
-                        .id(self.panel)
-                        .flex_1()
-                        .min_h_0()
-                        .font_family("Menlo")
-                        .text_size(px(12.))
-                        .child(rows);
+                if let Some(lines) = self.git_lines() {
+                    list = lines
                 }
                 footer = footer.child(button(tr("Git Changes"), "Target Changes", cx));
             }
@@ -1600,7 +1594,45 @@ impl Browser {
         sheet.child(list).child(footer)
     }
 
-    fn change_row(&self, i: usize, change: &git::Change, cx: &mut Cx) -> Stateful<Div> {
+    /// The text of a diff or of the latest commits, once it is there.
+    pub(super) fn git_lines(&self) -> Option<Stateful<Div>> {
+        let state = self.projects.preview_list.clone()?;
+        let t = look();
+        let lines = self.projects.preview.clone();
+        let (added, danger, soft, ink) = (t.added, t.danger, t.soft, t.ink);
+        let rows = gpui::list(state, move |i, _, _| {
+            let line = &lines[i];
+            let color = match line.as_bytes().first() {
+                Some(b'+') => added,
+                Some(b'-') => danger,
+                Some(b'@') => soft,
+                _ => ink,
+            };
+            div()
+                .w_full()
+                .text_color(color)
+                .child(line.clone())
+                .into_any_element()
+        })
+        .size_full();
+        Some(
+            col()
+                .id(self.panel)
+                .flex_1()
+                .min_h_0()
+                .font_family("Menlo")
+                .text_size(px(12.))
+                .child(rows),
+        )
+    }
+
+    pub(super) fn change_row(
+        &self,
+        i: usize,
+        change: &git::Change,
+        merging: bool,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let t = look();
         let hover = t.hover;
         let label = change.file.display().to_string();
@@ -1625,6 +1657,10 @@ impl Browser {
             (false, "Unstage Selection", "minus.circle", "Unstage"),
         ] {
             let code = change.code.as_bytes();
+            // While merging these have a sheet of their own.
+            if merging && change.is_unmerged() {
+                continue;
+            }
             if (stage && code[1] == b'.') || (!stage && matches!(code[0], b'.' | b'?')) {
                 continue;
             }
@@ -1706,6 +1742,9 @@ impl Browser {
                 ))
             }
             body = body.child(label).child(field(&self.input));
+            if matches!(s.action, "Cleanup Time" | "Worktree Time") {
+                body = body.child(self.time_units(cx))
+            }
             if self.git_two_fields() {
                 let mut label = row().gap(px(7.)).child(note(tr(s.other)));
                 if s.action == "Developer Folders" {
@@ -1758,7 +1797,7 @@ impl Browser {
             }
         }
         let label = tr(match s.action {
-            "Developer Folders" | "Developer Apps" | "Edit Project" | "Cleanup Time" => "Save",
+            "Developer Folders" | "Developer Apps" | "Edit Project" | "Cleanup Time" | "Worktree Time" => "Save",
             "New Worktree" => "Create",
             cmd => cmd,
         });

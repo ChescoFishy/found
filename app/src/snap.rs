@@ -25,13 +25,28 @@ fn lost() -> usize {
 }
 /// Some thread did, whether or not anybody waits for it.
 static PANICKED: AtomicBool = AtomicBool::new(false);
+/// Room for the shadow of the panel of the menu bar.
+const AROUND: f32 = 24.;
 /// A desktop for whatever is glass to let through, already blurred.
 struct Desktop {
     window: Entity<Browser>,
     dark: bool,
+    /// Around the panel of the menu bar, which is not a whole window.
+    around: f32,
 }
 impl Render for Desktop {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // macOS draws the shadow of a window, and this one is not in one.
+        let panel = (self.around > 0.).then(|| {
+            div()
+                .absolute()
+                .top(px(self.around))
+                .left(px(self.around))
+                .right(px(self.around))
+                .h(px(self.window.read(cx).bar_height()))
+                .rounded(px(14.))
+                .shadow_lg()
+        });
         let [from, to] = if self.dark {
             [rgb(0x2A3A5C), rgb(0x4E3450)]
         } else {
@@ -39,6 +54,8 @@ impl Render for Desktop {
         };
         div()
             .size_full()
+            .p(px(self.around))
+            .children(panel)
             .child(self.window.clone())
             .bg(linear_gradient(
                 150.,
@@ -204,13 +221,18 @@ Found (built with --features snapshots) --out FILE.png [options]
   --folder PATH              what the window shows (default: home)
   --view icons|list|columns  how it shows it (default list)
   --page NAME                a Settings page: General, Themes, Sidebar, … or Welcome[:STEP|:find]
-  --settings JSON            merged over the default settings, as in settings.json
+                             or \"Menu Bar\"[:shelf|:FOLDER], the panel below that icon (of a folder)
+  --settings JSON            merged over the default settings, as in settings.json; \"~/… is the home
   --sheet N                  one picture with all shots, N next to each other
   --time N                   also say how long opening takes, and a frame out of N more
   --do STEP                  repeatable, in order; with a + before it (+key:tab)
                              before anything can answer the one before:
       run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
       move:X,Y  drag:X1,Y1,X2,Y2  hold:X1,Y1,X2,Y2 (a drag not let go)
+      pull:X,Y  drop:X,Y (on with that, and the end of it; a second window counts
+      as being at once to the right of the first)
+      +now  at the end: a picture of what still moves, without waiting
+      keep:PATH[,PATH…]  as if dropped on the icon in the menu bar
       select:NAME[,NAME…]  wait:MS  go:FOLDER (in the home)
       wheel:X,Y,BY[,ACROSS]  clip:TEXT (\\n is a new line) as if copied in another app
       tell:WORD  prints where each pane is, what is chosen, what is open and
@@ -220,15 +242,22 @@ Found (built with --features snapshots) --out FILE.png [options]
       save:FILE  as another app would
       show:WHAT, for what cannot be reached with a click: progress, done,
       update, loading, ready, failed, card, trouble, many, routines, cleanup-asks,
-      cleanup-cleaned, projects-found (all kept but lantern), welcome-SECONDS (the introduction, at that moment
+      cleanup-cleaned, cleanup-worktrees, cleanup-agreed (to remove
+      worktrees), cleanup-hour (it is time to see what is due), projects-found
+      (all kept but lantern), github-NUMBER (one of the list),
+      github-merge|comment|close|checkout|issue|pull (what its buttons open),
+      github-publish|public|squash|point (what is chosen there),
+      welcome-SECONDS (the introduction, at that moment
       of its step), welcome-turn-SECONDS (becoming the one for developers, or back)
       menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
       pick:TITLE  from the context menu a right click opened
-      window:N  goes on in another window, window:new in a new one
+      window:N  goes on in another window, window:new in a new one;
+      window:hand at the end, for a picture of the tab that is pulled out
       cmd-click:X,Y  shift-click:X,Y
       random:SEED,COUNT[,room]  so many things someone could do;  undoall  redoall
   --steps FILE               the steps in a file, on lines that begin with do
   --git                      with real repositories, whose GitHub is a folder
+  --hub STATE                also with pull requests and issues; see scripts/snap.sh
   --check                    after each step, look whether all is as it has to
                              be; says BROKEN and ends with 4 if it is not
 Found --compare BEFORE AFTER   two pictures, or two folders of them:
@@ -307,6 +336,9 @@ fn parse() -> Result<Shot, String> {
         shot.size = match shot.page {
             Some(page) if page.ends_with(":find") => intro::ALONE.map(px),
             Some(page) if page.starts_with(intro::PAGE) => intro::SIZE.map(px),
+            Some(page) if page.starts_with(menubar_panel::PAGE) => {
+                size(px(menubar_panel::WIDTH + 2. * AROUND), px(480.))
+            }
             Some(_) => size(px(620.), px(520.)),
             None => size(px(1080.), px(660.)),
         }
@@ -437,7 +469,9 @@ fn settings(shot: &Shot, theme: usize) -> Settings {
     (plain.still, plain.no_updates, plain.no_restore) = (true, true, true);
     let mut json = serde_json::to_value(plain).unwrap();
     if let Some(more) = &shot.settings {
-        let more: serde_json::Value = serde_json::from_str(more).expect("--settings is not JSON");
+        // The home is another one each time.
+        let more = more.replace("\"~/", &format!("\"{}/", home().display()));
+        let more: serde_json::Value = serde_json::from_str(&more).expect("--settings is not JSON");
         merge(&mut json, more)
     }
     let mut settings: Settings = serde_json::from_value(json).expect("--settings does not fit");
@@ -481,6 +515,8 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
             projects::init_empty(cx)
         }
         menu::install(cx);
+        cx.on_window_closed(|cx, id| session::Windows::close(id, cx))
+            .detach();
         routines::start(cx);
     });
     let alone = shot.page.is_some_and(|p| p.ends_with(":find"));
@@ -488,6 +524,10 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
         Some((page, step)) => (Some(page), step.parse::<usize>().ok()),
         None => (None, None),
     };
+    let bar = page == Some(menubar_panel::PAGE);
+    let part = shot.page.and_then(|p| p.split_once(':')).map_or("", |p| p.1);
+    let around = if bar { AROUND } else { 0. };
+    let room = f32::from(shot.size.height) - 2. * around;
     let folder = shot.folder.clone();
     let mut inside = None;
     let start = Instant::now();
@@ -506,16 +546,20 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
                 if alone {
                     app.intro_alone(cx)
                 }
+                if bar {
+                    app.bar_pictured(part, room, cx)
+                }
                 app
             });
             inside = Some(window.clone());
-            cx.new(|_| Desktop { window, dark })
+            cx.new(|_| Desktop { window, dark, around })
         })
         .expect("no window");
     let any = window.into();
     cx.simulate_window_scale_factor_change(any, shot.scale);
     let app = inside.unwrap();
     let mut stage = Stage {
+        scale: shot.scale,
         held: Modifiers::default(),
         cx,
         any,
@@ -535,12 +579,13 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     let steps: &[String] = if shot.check { &[] } else { &shot.steps };
     for (n, step) in steps.iter().enumerate() {
         stage.act(step.strip_prefix('+').unwrap_or(step));
-        if !steps.get(n + 1).is_some_and(|s| s.starts_with('+')) {
+        if step != "+now" && !steps.get(n + 1).is_some_and(|s| s.starts_with('+')) {
             stage.settle(120);
         }
     }
     // Icons and previews come from threads of macOS.
-    for _ in 0..6 {
+    let moving = steps.last().is_some_and(|s| s == "+now");
+    for _ in 0..if moving { 0 } else { 6 } {
         std::thread::sleep(Duration::from_millis(25));
         stage.settle(60);
     }
@@ -556,15 +601,17 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
         let at = |part: f32| all[((all.len() - 1) as f32 * part) as usize];
         println!("frame: {:.2} ms, slowest tenth {:.2} ms", at(0.5), at(0.9))
     }
-    let picture = stage.cx.capture_screenshot(any).expect("no picture");
+    let picture = stage.cx.capture_screenshot(stage.any).expect("no picture");
     let lights = match page {
         None => Some(stage.cx.read_entity(&stage.app, |app, _| app.lights)),
+        Some(menubar_panel::PAGE) => None,
         Some(intro::PAGE) => Some(point(px(14.), px(14.))),
         Some(_) => Some(point(px(12.), px(10.))),
     };
     finish(picture, shot.scale, lights)
 }
 struct Stage {
+    scale: f32,
     /// Keys that are down during a click.
     held: Modifiers,
     // Before the context, which wants every entity back when it goes.
@@ -693,6 +740,11 @@ impl Stage {
                 });
                 done.expect("the window closed")
             }
+            "window" if rest == "hand" => {
+                let all = self.cx.update(|cx| cx.windows());
+                let hand = all.into_iter().find(|w| w.downcast::<tear::Ghost>().is_some());
+                self.any = hand.expect("no tab in hand")
+            }
             "window" => self.turn_to(rest.parse().ok()),
             "key" => rest.split(' ').for_each(|k| self.keys(k)),
             "type" => {
@@ -709,7 +761,11 @@ impl Stage {
                     })
                 }
             }
+            "now" => {}
             "move" => self.point_to(at(0), None),
+            // On with what `hold` has in hand, and the end of that.
+            "pull" => self.point_to(at(0), Some(MouseButton::Left)),
+            "drop" => self.release(at(0), MouseButton::Left, 1),
             "click" | "right" | "double" | "cmd-click" | "shift-click" => {
                 self.held = match what {
                     "cmd-click" => Modifiers::command(),
@@ -760,6 +816,10 @@ impl Stage {
                     app.follow(cx);
                     cx.notify()
                 })
+            }
+            "keep" => {
+                let files = rest.split(',').map(|p| home().join(p)).collect();
+                self.with(|_, _, cx| session::keep_dropped(files, cx))
             }
             // As if chosen in the panel of the system, which is not there.
             "add" => {
@@ -857,6 +917,7 @@ impl Stage {
 fn told(app: &Browser, w: &Window, cx: &App) -> String {
     let field = [&app.input, &app.other].into_iter();
     let field = field
+        .chain(app.projects.github.fields())
         .enumerate()
         .find(|(_, f)| f.focus_handle(cx).is_focused(w));
     let keys = match field {
@@ -902,6 +963,20 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
     if app.page == Some(intro::PAGE) {
         lines.push(app.intro.told())
     }
+    let git = cx.global::<session::Windows>().git.len();
+    if git > 0 {
+        let own = if app.is_about_git() { ", in one" } else { "" };
+        lines.push(format!("git windows {git}{own}"))
+    }
+    if app.panel == projects::merge::PANEL {
+        lines.push(format!("merge {}", app.projects.merge.told()))
+    }
+    if app.panel == projects::clean::PANEL {
+        lines.push(projects::clean::trees::told(cx))
+    }
+    if app.page == Some(menubar_panel::PAGE) {
+        lines.push(app.bar_told(cx))
+    }
     let text = cx.read_from_clipboard().and_then(|c| c.text());
     if let Some(text) = text.filter(|_| app.clip.files == 0) {
         lines.push(format!("clipboard {text:?}"))
@@ -941,13 +1016,14 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
             lines.push(format!("  counts in words {}", app.counts_in_words(i, w)))
         }
         lines.extend(app.details[i].preview_told(cx));
-        lines.extend(app.map_told(i))
+        lines.extend(app.map_told(i));
+        lines.extend(app.github_told(i))
     }
     lines.join("\n  ")
 }
 
 /// States that take a slow disk, a broken one or a new release to see.
-fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
+fn pretend(app: &mut Browser, what: &str, w: &mut Window, cx: &mut Cx) {
     let inside = |name: &str| home().join("Projects/orbit").join(name);
     match what {
         "routines" => routines::pretend(cx),
@@ -984,6 +1060,7 @@ fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
             app.intro_turn(!app.settings.developer, cx)
         }
         _ if let Some(at) = what.strip_prefix("welcome-") => app.intro.held = at.parse().ok(),
+        _ if let Some(what) = what.strip_prefix("github-") => app.pretend_github(what, w, cx),
         _ if let Some(what) = what.strip_prefix("cleanup-") => projects::clean::pretend(what, cx),
         _ => {
             update::pretend(what, cx);
@@ -996,12 +1073,13 @@ fn pretend(app: &mut Browser, what: &str, _: &mut Window, cx: &mut Cx) {
 }
 /// Add the buttons that macOS draws itself.
 fn finish(mut picture: RgbaImage, scale: f32, lights: Option<Point<Pixels>>) -> RgbaImage {
-    let lights = lights.unwrap_or_default();
-    for (offset, color) in [
+    let buttons = [
         (0., [255., 95., 87.]),
         (20., [254., 188., 46.]),
         (40., [40., 200., 64.]),
-    ] {
+    ];
+    let buttons = lights.into_iter().flat_map(|at| buttons.map(|b| (at, b)));
+    for (lights, (offset, color)) in buttons {
         let x = (f32::from(lights.x) + 7. + offset) * scale;
         let y = (f32::from(lights.y) + 7.) * scale;
         let reach = (7. * scale).ceil();

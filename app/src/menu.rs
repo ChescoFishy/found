@@ -230,11 +230,14 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Find Projects…", ""),
             Item("Add Project…", ""),
             Item("Add Scan Folder…", ""),
+            Item("New Project…", ""),
             Item("Clone Repository…", ""),
             Item("Initialize Repository…", ""),
             Rule,
+            Item("Open Git Window", "alt-cmd-g"),
             Item("New Worktree…", ""),
             Item("Switch Branch…", ""),
+            Item("Merge Branch…", ""),
             Item("Git Changes", ""),
             Item("Show Only Changes", ""),
             Item("Git History", ""),
@@ -248,6 +251,11 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Open Remote", ""),
             Item("Open in Editor", ""),
             Item("Copy Relative Path", ""),
+            Rule,
+            Item("Pull Requests", ""),
+            Item("Issues", ""),
+            Item("Fork…", ""),
+            Item("Publish to GitHub…", ""),
             Rule,
             Item("Repository Cleanup…", ""),
             Item("Developer Settings…", ""),
@@ -871,8 +879,10 @@ impl Browser {
             "Stage Selection"
             | "Unstage Selection"
             | "Initialize Repository…"
+            | "Open Git Window"
             | "New Worktree…"
             | "Switch Branch…"
+            | "Merge Branch…"
             | "Git Changes"
             | projects::changed::ONLY
             | "Git History"
@@ -889,7 +899,16 @@ impl Browser {
         if self.page == Some(intro::PAGE) {
             return GREETING.contains(&cmd);
         }
+        if self.is_about_git()
+            && (projects::offers(cmd, in_repo, has_remote)
+                || self.github_enabled(cmd) == Some(true))
+        {
+            return true;
+        }
         if self.page.is_some() {
+            if self.page == Some(menubar_panel::PAGE) {
+                return self.bar_can(cmd);
+            }
             // Settings have no files; what is about those goes elsewhere.
             return ALWAYS.contains(&cmd) || theme::index(cmd).is_some();
         }
@@ -899,6 +918,9 @@ impl Browser {
         let icons = p.opts.mode == 0 && !searching;
         if self.is_sealed(cmd) {
             return false;
+        }
+        if let Some(can) = self.github_enabled(cmd) {
+            return can;
         }
         match cmd {
             "Stage Selection" | "Unstage Selection" => n > 0 && in_repo && !p.find.projects,
@@ -910,7 +932,7 @@ impl Browser {
             "Folders First" => !p.find.projects,
             "Branch" | "Changes" | "Location" | settings::PROJECT_ORDER => p.find.projects,
             projects::changed::ONLY => in_repo && !searching,
-            "New Worktree…" | "Switch Branch…" | "Git Changes" | "Git History"
+            "Open Git Window" | "New Worktree…" | "Switch Branch…" | "Merge Branch…" | "Git Changes" | "Git History"
             | "Copy Relative Path" | "Commit Staged…" | "Fetch…" | "Pull…" | "Push…" => in_repo,
             "Back" => p.find.projects || p.history.can(false),
             "Forward" => p.history.can(true),
@@ -1083,7 +1105,7 @@ impl Browser {
             }
             _ => None,
         };
-        let (in_repo, has_remote) = if self.page.is_none() {
+        let (in_repo, has_remote) = if self.page.is_none() || self.is_about_git() {
             self.git_state()
         } else {
             (false, false)
@@ -1151,6 +1173,7 @@ impl Browser {
     fn typing_in(&self, w: &Window, cx: &App) -> Option<&Entity<input::TextInput>> {
         [&self.input, &self.other]
             .into_iter()
+            .chain(self.projects.github.fields())
             .find(|f| f.focus_handle(cx).is_focused(w))
     }
     /// While text is being edited, the Edit menu belongs to the text and the
@@ -1170,8 +1193,10 @@ impl Browser {
             "Stage Selection"
             | "Unstage Selection"
             | "Initialize Repository…"
+            | "Open Git Window"
             | "New Worktree…"
             | "Switch Branch…"
+            | "Merge Branch…"
             | "Git Changes"
             | projects::changed::ONLY
             | "Git History"
@@ -1226,6 +1251,13 @@ impl Browser {
             _ if self.panel == "Find"
                 && self.pane().find.projects
                 && (settings::titled(cmd).is_some() || cmd == settings::PROJECT_ORDER) =>
+            {
+                true
+            }
+            // The project is the one chosen in the list below.
+            _ if self.panel == "Find"
+                && self.pane().find.projects
+                && self.github_enabled(cmd) == Some(true) =>
             {
                 true
             }

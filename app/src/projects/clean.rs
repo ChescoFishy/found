@@ -5,6 +5,7 @@
 mod flow;
 mod keep;
 mod look;
+pub mod trees;
 mod ui;
 mod using;
 use super::*;
@@ -13,6 +14,8 @@ pub use flow::pretend;
 pub use flow::{Card, News, PANEL, QUESTION, Shown, start};
 pub use keep::Record;
 use look::Skip;
+pub(super) use look::unfinished;
+pub(super) use ui::act;
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -42,6 +45,8 @@ pub struct Rules {
     /// Whether someone saw the list these rules lead to, and agreed.
     pub agreed: bool,
     pub own: HashMap<PathBuf, Own>,
+    /// Those for linked worktrees, which have nothing to do with the others.
+    pub trees: trees::Rules,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -52,6 +57,7 @@ impl Default for Rules {
             direct: false,
             agreed: false,
             own: HashMap::new(),
+            trees: Default::default(),
         }
     }
 }

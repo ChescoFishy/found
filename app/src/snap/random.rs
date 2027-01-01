@@ -241,7 +241,9 @@ impl Stage {
             all = self.all_windows()
         }
         let n = n.unwrap_or(all.len() - 1) % all.len();
-        (self.any, self.app) = all.swap_remove(n)
+        (self.any, self.app) = all.swap_remove(n);
+        // The first one has it already, but another opens with that of a screen.
+        self.cx.simulate_window_scale_factor_change(self.any, self.scale)
     }
     /// The window can have closed with the last step.
     pub fn keep_window(&mut self) {

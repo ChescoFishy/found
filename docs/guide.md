@@ -29,10 +29,21 @@ The [README](../README.md) is the short version of this page.
 - Cut and paste files with ⌘X and ⌘V, or paste with the button that appears next to the path
 - Undo for moves, copies, renames and trash, also with a button right after each
 - What is deleted fades away. **Settings > General > What you delete** can send its icon flying to the Trash instead. In the Trash, ⌘⌫ asks and then deletes for good
+- What you move, copy or paste fades in where it lands, in every window that shows it. A folder that isn't open glows for a moment instead. When it is done you hear the sound Finder makes, unless "Play user interface sound effects" is off in System Settings > Sound. Settings > General > Animate changes turns off the fading
 - When a name is taken, Found shows both files with the newer and the larger one marked, and says what each answer does
 - Copy the path of a file (⌥⌘C), or only its name, or the path from your home, the project or the other pane
 - New file (⌥⌘N), open in Terminal (⌥⌘T). Duplicate is ⌘U, not ⌘D as in Finder; any shortcut can be changed in Settings > Shortcuts
 - Gather files with ⇧⌘S or drop them on the Shelf toolbar icon. Its badge counts each folder once. Drag one item, or the handle in front to drag the whole shelf. Choose Copy, Move, or Ask Every Time in Settings > Files > Shelf. Hold Option while dragging to copy
+
+## The menu bar of macOS
+
+Found can have an icon at the top of the screen, with your folders and projects below it and the Shelf. Turn on either or both in **Settings > General > Menu Bar**; both are off at first.
+
+- Right-click a folder, a place in the sidebar or a project and choose **Add to Menu Bar**, or use Add Folder… in Settings. There, or with a right click in the panel, you change the order, take one out, or give it an icon of its own
+- The panel shows the icon, branch and number of uncommitted changes of a project. The arrow opens a folder in place, a click goes into it, and a file opens in its app. ⌘-click shows either in a Found window. Drag files out, press Space for Quick Look, and right-click for the rest
+- With the keyboard: ↑ and ↓, → and ← to open and close, Return to go in, ⌘↑ or Delete to go back, letters to jump to a name, Tab for the Shelf, Esc to close
+- The Shelf is the same one as in the toolbar. Drop files from any app on the icon, or rest them there a moment to open the panel. The number next to the icon is how many it holds. Drag out one or all, send them to one of your folders, or go into a folder and choose Copy Here or Move Here, as set in Settings > Files > Shelf
+- The icon stays when the last window is closed, until you quit Found. Right-click it for Open Found, Settings and Quit
 
 ## Archives
 
@@ -66,6 +77,7 @@ Dragging from an archive to another app does not work yet. Take the file out fir
 ## The window
 
 - Tabs for folders: middle-click one anywhere, drop files on a tab, reopen closed tabs (⇧⌘T). Each keeps its selection and place, and windows and tabs come back at the next launch
+- Drag a tab along the strip and the others make room for it. Pull it out and it becomes a small window at the pointer: let go, and it is a window of its own. Over the tabs or the toolbar of another Found window it goes in among the tabs there before you let go, so you see where it will be. The only tab of a window works the same: it joins the other window, or moves its own to where you let go. Esc puts it back
 - A toolbar with the buttons you choose: every command, tags, sharing, the shelf and folders of your own (View > Customize Toolbar…)
 - Choose several rows of the sidebar with ⌘-click, or all between two with ⇧-click, and right-click one of them to open them in tabs, copy their paths, color them, move them to another section or take them out. Projects can be pinned and hidden together. Places that are chosen are dragged together. Esc or a click lets go of them
 - Customize the sidebar in Settings > Sidebar or View > Edit Sidebar. Drag folders and sections or use the arrows to reorder them. Choose icon style, size, row spacing and how many folders appear in Most Used. Select a folder to change its sidebar name, symbol or color
@@ -94,6 +106,7 @@ Found can also remember repositories as you browse. Project names, groups, pins 
   - Hover or click a commits badge on the map to unfold a scrollable wing of its commits to the right; click any commit there to open it directly in **History** on its branch. Click a node for its last commit, and to open the worktrees that are there. Click a commit in the bottom details to copy its ID.
   - **Local** has the branches and worktrees on your Mac, **Global** the branches of the remote as of the last fetch, and **Both** everything together. A dashed line with ↑ marks commits you haven’t pushed yet. A cloud marks a branch on the remote. Thin dashed arrows are the latest merges from one branch into another.
   - The two buttons on the right show or hide worktrees and versions. Versions are the Git tags with a number, such as `v0.3.5`. The arrow above the map fetches.
+  - The window button above the map, **Git → Open Git Window** (⌥⌘G) and the right-click menu of a project or checkout open all of this in a window of its own, with room for the map next to the changes. A project has one such window: opening it again brings it forward. It is not a file window, so it takes no tabs and **Merge All Windows** leaves it alone.
   - Commits of a branch that was merged and deleted are in the line where it came in. **Contents** shows the files instead of the map. Very long histories show the latest 40,000 commits.
 - Drag the Projects heading between sidebar sections, or move it in **Settings → Sidebar**. Click it to collapse or expand it, like any other section. Point at it and click **+** to add a project, clone one or initialize a repository. **Add Project** takes a repository, or a folder with several, which then becomes a scan folder. Drag a project to reorder it, or right-click it for **Move Up** and **Move Down**. This changes only the order in Found. Right-click the heading and choose **Reset Project Order** to sort by pins, group and name again.
 - Expand a project to see its checkouts, including ones created outside Found. Separate clones stay separate. The branch button in the path bar opens the worktree menu. **Refresh Projects** updates the library on demand.
@@ -102,6 +115,16 @@ Found can also remember repositories as you browse. Project names, groups, pins 
 - Removal keeps the branch and requires a clean, unlocked linked checkout on a branch. Found also checks for ignored files. **Hide Project** only changes the library and sidebar.
 - **Git Changes** shows staged and unstaged changes, deletions and untracked items. Click a row for a diff or use the plus and minus buttons to stage and unstage. **Commit Staged** commits the index. **Git History** shows the latest 100 commits.
 
+### Merging a branch
+
+**Git → Merge Branch…** brings another branch into the one that is checked out. It is also in the Git window, in the details of a branch in the map and in the right-click menu of a checkout.
+
+- Choose a branch to see what would come in before anything happens: from where to where, how many commits and files, and which files would be in conflict. Finding that out does not touch your files
+- A merge is refused, with the reason, if it would overwrite something that is not committed, if no branch is checked out, or if a rebase or something similar is under way. Found never forces a merge, never discards your work for one and never pushes
+- With conflicts you decide whether to go on. Then open each file in the editor from **Settings → Git** or in its default app, and save it without its conflict marks. Files that have no marks to go by, such as one deleted on one side, wait for **Mark as Resolved**. **Finish Merge** commits once no conflicts are left
+- **Abort Merge** goes back to how it was before, after asking
+- A merge that is already under way, also one from a terminal, shows in **Get Info** and in the Git window with the same list
+
 ### Changes next to the files
 
 - The path bar says which branch you are on and how many files changed. `2/5` means two in this folder and five in the whole checkout. The branch opens the worktree menu
@@ -109,6 +132,17 @@ Found can also remember repositories as you browse. Project names, groups, pins 
 - Files have the letter of Git next to their name (M, A, D, R, or ? for one it does not know) in the list, in icons and in columns. A dot marks a folder with changes inside, also a whole checkout seen from the folder it is in
 - Choose a changed file to read its diff in Info (⌘I) or in the last column. `git:changed` in a search finds changes anywhere below the folder, together with words and other filters
 - What you do in a terminal shows by itself: commits, staging, another branch. Found never runs programs that a repository names in its own settings just because you look at it
+
+### Pull requests, issues, new repositories and forks
+
+For projects on github.com, Found works with your GitHub account through [GitHub CLI](https://cli.github.com) (`gh`) and the login it keeps. Install it and run `gh auth login` once. Found never sees or keeps a token. If `gh` is missing, nobody is signed in or there is no network, the same place says so and what to do.
+
+- **Pull Requests** and **Issues** are next to the map in the details of a project (⌘I), and in the Git menu. Filter by open, closed or merged. Each row has its labels, author, date, and for pull requests the checks and the review. Click one to read its description and comments; with enough width it opens beside the list. In a fork you can switch between your fork and the original
+- **New Issue…**, **New Pull Request…**, **Comment…**, **Close…**, **Reopen…** and **Merge…** open a sheet that says what will happen. Return never sends anything, only the button does. What you wrote is kept until you quit if you leave the sheet. A pull request is made from the current branch. If that branch is not on GitHub, the sheet says so and offers to push it first. A merge is of exactly the commits you saw: if someone pushed since then, GitHub refuses
+- **Check Out…** gets the branch of a pull request and switches to it. Those that come from a fork get a branch called `pr/` and the number. Commits and changes that are only on your Mac are never overwritten
+- **New Project…** (the **+** in Projects, or the Git menu) makes a folder with a Git repository, and a README, `.gitignore` and license if you want. Turn on **Publish to GitHub** to put it there too
+- **Publish to GitHub…** makes a new repository for a project with no remote, private unless you choose public, and uploads the current branch. Before that it lists what will be uploaded and where, what stays here, and files whose name looks like a password or key. If a step fails, the project stays as it is and **Try Again** goes on from there
+- **Fork…** (right-click a project, or the Git menu) makes your own copy of a project on github.com. With **Publish to GitHub** on, it is a fork in your account or in an organization. Clone it as a separate project, or let this checkout use it: `origin` becomes the fork and the original stays as `upstream`. The sheet shows the remotes before and after. With it off, the copy is only on your Mac, made from what the original has on GitHub, and nobody has to be signed in. The original is `upstream` there, nothing is pushed to it, and **Publish to GitHub…** can give the copy a repository of its own later
 
 ### Cleaning repositories you don’t use
 
@@ -122,6 +156,13 @@ Found can also remember repositories as you browse. Project names, groups, pins 
 - **Coming back.** A cleaned repository stays in Projects with a cloud. **Clone Again** puts it in the same place, on the same branch and commit, with ignored files such as `.env` that Found kept. If something else is there by then, Found leaves it alone and says so
 
 Kept files are in `Cleaned Repositories`, in the folder with Found’s settings, and only your user can read them.
+
+**Worktrees** in the same sheet does this for linked worktrees. It has its own switch, off until you turn it on, and its own agreement.
+
+- **When.** After 1 month without use, or another time in days, weeks or months. A project can have its own time, or keep its worktrees for good: right-click it, then Worktree Cleanup
+- **What goes.** Only the folder, right away, with `git worktree remove` and never by force. The branch always stays, and **Make Again** brings the worktree back to the same place
+- **What never goes.** The main folder of a project, locked worktrees, and any with changes, files Git does not know, ignored files that no tool can make again (such as `.env`), commits that are in no branch, a submodule, or a merge, rebase or similar under way. Neither do those open in a tab or in use by a program. Any doubt counts as a no, everything is checked again right before, and the list gives the reason next to each one
+- **The first time** Found shows the list and waits for you to agree, and again whenever you change the rules
 
 The code is in `app/src/projects/changed.rs`, `app/src/inspector/diff.rs` and `app/src/projects/clean/`.
 

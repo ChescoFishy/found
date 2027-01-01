@@ -316,6 +316,10 @@ pub fn replace_rows(p: &mut Pane, rows: Arc<Vec<Entry>>, cx: &mut Cx) {
 }
 impl Browser {
     pub fn go(&mut self, to: PathBuf, cx: &mut Cx) {
+        let there = to.clone();
+        if self.leaves_git(&to, cx, move |app, _, cx| app.go(there.clone(), cx)) {
+            return;
+        }
         let p = self.current();
         let from = p.path().to_owned();
         let seen = p.seen();
@@ -426,6 +430,12 @@ impl Browser {
         if snap::leaves(cmd) {
             return;
         }
+        if self.is_about_git() {
+            return self.run_in_git(cmd, w, cx);
+        }
+        if self.page == Some(menubar_panel::PAGE) {
+            return self.run_in_bar(cmd, w, cx);
+        }
         if self.page.is_some() {
             return self.run_in_settings(cmd, w, cx);
         }
@@ -523,8 +533,17 @@ impl Browser {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
+        if key == "escape" && self.put_back(w, cx) {
+            return;
+        }
         if self.page == Some(intro::PAGE) {
             return self.intro_key(k, w, cx);
+        }
+        if self.is_about_git() {
+            return self.git_key(k, w, cx);
+        }
+        if self.page == Some(menubar_panel::PAGE) {
+            return self.bar_key(k, w, cx);
         }
         if self.page.is_some() {
             if self.routine_key(k, w, cx) {
@@ -585,6 +604,9 @@ impl Browser {
         }
         if key == "escape" && self.has_history_overlay(self.active) && self.restore_history(self.active) {
             return cx.notify();
+        }
+        if key == "escape" && self.close_github(self.active, cx) {
+            return;
         }
         if key == "escape" && self.close_map_wing(self.active) {
             return cx.notify();

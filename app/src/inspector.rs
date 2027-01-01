@@ -290,6 +290,7 @@ impl Browser {
     pub fn clear_inspector(&mut self, i: usize, cx: &mut Cx) {
         self.projects.maps[i].clear_history_editor();
         self.stop_map(i);
+        self.leave_github(i);
         if self.details[i].stamp.is_some()
             || self.details[i].measuring.is_some()
             || self.details[i].reading.is_some()
@@ -667,7 +668,7 @@ impl Browser {
             .filter(|_| self.panes[i].selected.len() == 1)
             .and_then(|path| self.projects.index.info(path))
             .map(|text| ("Git", text));
-        let map = self.shows_map(i);
+        let map = self.shows_map(i) || self.shows_github(i);
         let facts: Vec<_> = git
             .iter()
             .chain(d.facts.iter())
@@ -762,15 +763,20 @@ impl Browser {
             .children(self.history_overlay(i, place, width, cx))
     }
     /// The middle: what changed in a file, or what is in it.
-    fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
+    pub fn contents(&mut self, i: usize, place: Place, width: f32, cx: &mut Cx) -> Div {
         if let Some(switch) = self.map_switch(i, cx) {
-            let shown = if self.shows_map(i) {
+            let shown = if self.shows_github(i) {
+                self.github_view(i, width, cx)
+            } else if self.shows_map(i) {
                 self.map_view(i, place, width, cx)
             } else {
                 self.contents_now(i, place, width, cx)
             };
             let room = col().flex_1().min_h_0().w_full().gap(px(8.));
-            return room.child(switch).child(shown.flex_1().min_h_0());
+            return room
+                .child(switch)
+                .children(self.merge_banner(i, cx))
+                .child(shown.flex_1().min_h_0());
         }
         let Some(switch) = self.diff_switch(i, cx) else {
             return self.contents_now(i, place, width, cx);
