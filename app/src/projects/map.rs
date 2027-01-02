@@ -823,7 +823,14 @@ impl Browser {
         let t = look();
         let hover = t.hover;
         let root = tree.root.clone();
-        let is_linked = repo.root() != root.as_path();
+        // The project heading and its first checkout share a folder path.
+        let pane = &self.panes[i];
+        let worktree = repo.root() != root.as_path()
+            || (pane.find.projects
+                && pane.cursor.is_some_and(|j| {
+                    pane.rows.get(j).is_some_and(|row| row.path == root)
+                        && is_first_place(&pane.rows, j)
+                }));
         let in_here = !self.panes[i].find.projects && self.panes[i].path() == root.as_path();
         let open_root = root.clone();
         let title_el = row()
@@ -897,7 +904,12 @@ impl Browser {
                 tool_button("head-more", "ellipsis", tr("More"), false).on_click(cx.listener(
                     move |app, _, w, cx| {
                         cx.stop_propagation();
-                        app.inspector_more_menu(i, &menu_root, w, cx);
+                        app.activate(i, cx);
+                        if worktree {
+                            app.inspector_worktree_menu(&menu_root, w, cx);
+                        } else {
+                            app.tree_menu(&menu_root, w, cx);
+                        }
                     },
                 )),
             );
@@ -989,7 +1001,7 @@ impl Browser {
                 }))
         });
 
-        let kind_word = is_linked.then(|| tr("Worktree"));
+        let kind_word = worktree.then(|| tr("Worktree"));
         let meta = [
             kind_word.as_deref(),
             (!size.is_empty()).then_some(size),

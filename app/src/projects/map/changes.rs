@@ -13,6 +13,64 @@ const DIVIDER: f32 = 10.;
 const INSET: f32 = 5.;
 const DEFAULT_SPLIT: f32 = 0.5;
 
+/// The index and working tree can have different statuses for the same path.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Status {
+    #[default]
+    All,
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Copied,
+    Untracked,
+    Conflicted,
+    TypeChanged,
+}
+
+impl Status {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Modified => "Modified",
+            Self::Added => "Added",
+            Self::Deleted => "Deleted",
+            Self::Renamed => "Renamed",
+            Self::Copied => "Copied",
+            Self::Untracked => "Untracked",
+            Self::Conflicted => "Conflicted",
+            Self::TypeChanged => "Type Changed",
+        }
+    }
+
+    fn matches(self, change: &Change, staged: bool) -> bool {
+        if self == Self::All {
+            return true;
+        }
+        if matches!(
+            &*change.code,
+            "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU"
+        ) {
+            return self == Self::Conflicted;
+        }
+        let mark = if staged {
+            change.staged_mark()
+        } else {
+            change.unstaged_mark()
+        };
+        self == match mark {
+            "M" => Self::Modified,
+            "A" => Self::Added,
+            "D" => Self::Deleted,
+            "R" => Self::Renamed,
+            "C" => Self::Copied,
+            "?" => Self::Untracked,
+            "T" => Self::TypeChanged,
+            _ => return false,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Row {
     Heading {
@@ -37,6 +95,7 @@ pub(super) struct ChangesView {
     selected: Option<(PathBuf, bool)>,
     preview: Option<git::Result<Preview>>,
     file_editable: bool,
+    filter: Status,
     files_scroll: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
     reading: Option<archive::Leash>,
@@ -57,6 +116,7 @@ impl Default for ChangesView {
             selected: None,
             preview: None,
             file_editable: false,
+            filter: Status::All,
             files_scroll: Default::default(),
             diff_scroll: Default::default(),
             reading: None,
@@ -86,6 +146,11 @@ impl ChangesView {
     }
 
     pub fn reset(&mut self) {
+        self.filter = Status::All;
+        self.close_diff();
+    }
+
+    fn close_diff(&mut self) {
         self.clear_editor();
         self.selected = None;
         self.preview = None;
@@ -107,8 +172,13 @@ impl ChangesView {
 
     #[cfg(feature = "snapshots")]
     pub fn told(&self, tree: &Tree) -> String {
-        let staged = tree.changes.iter().filter(|c| c.is_staged()).count();
-        let unstaged = tree.changes.iter().filter(|c| c.is_unstaged()).count();
+        let (rows, _, visible) = grouped_rows(&tree.changes, self.filter);
+        let count = |side| {
+            rows.iter()
+                .filter(|r| matches!(r, Row::File { staged, .. } if *staged == side))
+                .count()
+        };
+        let (staged, unstaged) = (count(true), count(false));
         let picked = match &self.selected {
             Some((rel, is_staged)) => {
                 let side = if *is_staged { "staged" } else { "unstaged" };
@@ -123,22 +193,26 @@ impl ChangesView {
             None => String::new(),
         };
         format!(
-            "changes {} staged {} unstaged {}{picked}",
-            tree.changes.len(),
-            staged,
-            unstaged
+            "changes {visible} staged {staged} unstaged {unstaged}{picked} filter {}",
+            self.filter.label()
         )
     }
 }
 
-fn grouped_rows(changes: &[Change]) -> (Vec<Row>, usize, usize) {
+fn grouped_rows(changes: &[Change], filter: Status) -> (Vec<Row>, usize, usize) {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
+    let mut total_staged = 0;
+    let mut visible = 0;
     for change in changes {
-        if change.is_staged() {
+        let index = change.is_staged() && filter.matches(change, true);
+        let working = change.is_unstaged() && filter.matches(change, false);
+        total_staged += usize::from(change.is_staged());
+        visible += usize::from(index || working);
+        if index {
             staged.push(change.clone());
         }
-        if change.is_unstaged() {
+        if working {
             unstaged.push(change.clone());
         }
     }
@@ -167,7 +241,22 @@ fn grouped_rows(changes: &[Change]) -> (Vec<Row>, usize, usize) {
             staged: false,
         }));
     }
-    (rows, staged_count, unstaged_count)
+    (rows, total_staged, visible)
+}
+
+fn group_paths(rows: &[Row], side: bool) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for row in rows {
+        if let Row::File { change, staged } = row
+            && *staged == side
+        {
+            paths.push(change.file.clone());
+            if change.staged_mark() == "R" && side {
+                paths.extend(change.from.clone());
+            }
+        }
+    }
+    paths
 }
 
 fn mark_color(mark: &str, t: &theme::Look) -> Rgba {
@@ -443,6 +532,42 @@ impl Browser {
         m.open(w, cx);
     }
 
+    fn changes_filter_menu(&self, i: usize, w: &Window, cx: &mut Cx) {
+        let map = &self.projects.maps[i];
+        let mut menu = Choices::default();
+        for status in [
+            Status::All,
+            Status::Modified,
+            Status::Added,
+            Status::Deleted,
+            Status::Renamed,
+            Status::Copied,
+            Status::Untracked,
+            Status::Conflicted,
+            Status::TypeChanged,
+        ] {
+            let current = map.working.filter == status;
+            let root = map.root.clone();
+            menu.line(
+                tr(status.label()),
+                true,
+                Some(current),
+                None,
+                move |app, _, _| {
+                    let map = &mut app.projects.maps[i];
+                    if map.root == root {
+                        map.working.filter = if current { Status::All } else { status };
+                        map.working.files_scroll = Default::default();
+                    }
+                },
+            );
+            if status == Status::All {
+                menu.rule();
+            }
+        }
+        menu.open(w, cx);
+    }
+
     pub(super) fn changes_view(
         &mut self,
         i: usize,
@@ -466,11 +591,16 @@ impl Browser {
         let t = look();
 
         // Keep selected file valid and refresh its diff whenever git status changes.
-        let current_selected = self.projects.maps[i].working.selected.clone();
+        let view = &self.projects.maps[i].working;
+        let filter = view.filter;
+        let filtered = filter != Status::All;
+        let current_selected = view.selected.clone();
         let active_change = current_selected.as_ref().and_then(|(rel, staged)| {
             changes
                 .iter()
                 .find(|c| c.file == *rel && if *staged { c.is_staged() } else { c.is_unstaged() })
+                // Keep an open editor alive even if its row is filtered out.
+                .filter(|c| view.editor.is_some() || filter.matches(c, *staged))
                 .map(|c| (c.clone(), *staged))
         });
         if current_selected.is_some() && active_change.is_none() {
@@ -490,6 +620,7 @@ impl Browser {
         }
 
         if changes.is_empty() {
+            self.projects.maps[i].working.filter = Status::All;
             self.projects.maps[i].working.selecting = false;
             let push_root = root.clone();
             let pull_root = root.clone();
@@ -582,7 +713,7 @@ impl Browser {
                 );
         }
 
-        let (rows, staged_count, _) = grouped_rows(&changes);
+        let (rows, staged_count, visible) = grouped_rows(&changes, filter);
         let rows_arc = Arc::new(rows);
         let row_count = rows_arc.len();
         let selected_key = self.projects.maps[i].working.selected.clone();
@@ -590,27 +721,25 @@ impl Browser {
         let list_root = root.clone();
 
         // Top summary strip with quick actions.
-        let only_root = root.clone();
-        let summary_label = counted(
-            changes.len(),
-            "1 uncommitted change",
-            "%d uncommitted changes",
-        );
-        let only_btn = tool_button(
-            "changes-only-pane",
+        let summary_label = if filtered {
+            let count = trf("%1$@ of %2$@", &[&visible, &changes.len()]);
+            format!("{} · {count}", tr(filter.label()))
+        } else {
+            counted(
+                changes.len(),
+                "1 uncommitted change",
+                "%d uncommitted changes",
+            )
+        };
+        let filter_btn = tool_button(
+            "changes-filter",
             "line.3.horizontal.decrease.circle",
-            tr(changed::ONLY),
-            self.panes[i].only_changes() && self.panes[i].path().starts_with(&root),
+            tr("Filter Changes by Status"),
+            filtered,
         )
         .on_click(cx.listener(move |app, _, w, cx| {
             cx.stop_propagation();
-            app.activate(i, cx);
-            if app.panes[i].find.projects || !app.panes[i].path().starts_with(&only_root) {
-                app.open_tree(only_root.clone(), "here", w, cx);
-            }
-            if !app.panes[i].only_changes() {
-                app.only_action(cx);
-            }
+            app.changes_filter_menu(i, w, cx);
         }));
         let selecting = self.projects.maps[i].working.selecting;
         let select_label = tr(if selecting { "Done" } else { "Select" });
@@ -669,7 +798,7 @@ impl Browser {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(summary_label),
             )
-            .when(added > 0, |d| {
+            .when(!filtered && added > 0, |d| {
                 d.child(
                     div()
                         .flex_shrink_0()
@@ -678,7 +807,7 @@ impl Browser {
                         .child(format!("+{added}")),
                 )
             })
-            .when(removed > 0, |d| {
+            .when(!filtered && removed > 0, |d| {
                 d.child(
                     div()
                         .flex_shrink_0()
@@ -687,8 +816,8 @@ impl Browser {
                         .child(format!("−{removed}")),
                 )
             })
-            .child(select_btn)
-            .child(only_btn);
+            .child(filter_btn)
+            .child(select_btn);
 
         let list = uniform_list(
             ("changes-list", i),
@@ -713,8 +842,13 @@ impl Browser {
                                     "{} ({count})",
                                     tr(if staged { "Staged" } else { "Changes" })
                                 );
-                                let action_label =
-                                    tr(if staged { "Unstage All" } else { "Stage All" });
+                                let action_label = tr(match (filtered, staged) {
+                                    (false, true) => "Unstage All",
+                                    (false, false) => "Stage All",
+                                    (true, true) => "Unstage Visible",
+                                    (true, false) => "Stage Visible",
+                                });
+                                let group = rows_arc.clone();
                                 let action_root = list_root.clone();
                                 let ink = t.ink;
                                 Some(
@@ -762,12 +896,23 @@ impl Browser {
                                                 .child(action_label)
                                                 .on_click(cx.listener(move |app, _, w, cx| {
                                                     cx.stop_propagation();
-                                                    app.stage_all_now(
-                                                        action_root.clone(),
-                                                        !staged,
-                                                        w,
-                                                        cx,
-                                                    );
+                                                    if filtered {
+                                                        let files = group_paths(&group, staged);
+                                                        app.stage_files_now(
+                                                            action_root.clone(),
+                                                            files,
+                                                            !staged,
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    } else {
+                                                        app.stage_all_now(
+                                                            action_root.clone(),
+                                                            !staged,
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    }
                                                 })),
                                         )
                                         .into_any_element(),
@@ -926,14 +1071,18 @@ impl Browser {
         let section = col()
             .flex_1()
             .min_h_0()
-            .max_h(px(HEADER + row_count as f32 * ROW_H + INSET + 2.))
+            .max_h(px(HEADER + row_count.max(1) as f32 * ROW_H + INSET + 2.))
             .overflow_hidden()
             .pb(px(INSET))
             .rounded(theme::round(8.))
             .border_1()
             .border_color(t.line)
             .child(top)
-            .child(div().flex_1().min_h_0().child(files_list));
+            .when_else(
+                row_count == 0,
+                |d| d.child(changes_message(tr("No matching changes"))),
+                |d| d.child(div().flex_1().min_h_0().child(files_list)),
+            );
 
         // Middle area: files list, plus resizable diff section when a file is selected.
         let height_cell = self.projects.maps[i].working.height.clone();
@@ -1161,7 +1310,7 @@ impl Browser {
                 tool_button("changes-diff-close", "minus", tr("Close"), false)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         cx.stop_propagation();
-                        app.projects.maps[i].working.reset();
+                        app.projects.maps[i].working.close_diff();
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -1422,4 +1571,68 @@ fn changes_message(text: String) -> Div {
         .text_size(px(11.5))
         .text_color(look().soft)
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(code: &'static str, path: &str) -> Change {
+        Change {
+            code: code.into(),
+            file: path.into(),
+            from: None,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn status_is_filtered_per_side_and_the_commit_total_is_preserved() {
+        let changes = [
+            change("AM", "added"),
+            change("MM", "modified"),
+            change("D.", "deleted"),
+            change("??", "new"),
+        ];
+        let (rows, staged, visible) = grouped_rows(&changes, Status::Modified);
+        assert_eq!((staged, visible), (3, 2));
+        assert_eq!(group_paths(&rows, true), [PathBuf::from("modified")]);
+        assert_eq!(
+            group_paths(&rows, false),
+            [PathBuf::from("added"), PathBuf::from("modified")]
+        );
+        for (status, side, path) in [
+            (Status::Added, true, "added"),
+            (Status::Deleted, true, "deleted"),
+            (Status::Untracked, false, "new"),
+        ] {
+            let (rows, staged, visible) = grouped_rows(&changes, status);
+            assert_eq!((staged, visible), (3, 1));
+            assert_eq!(group_paths(&rows, side), [PathBuf::from(path)]);
+            assert!(group_paths(&rows, !side).is_empty());
+        }
+        assert!(grouped_rows(&changes, Status::Renamed).0.is_empty());
+        assert_eq!(grouped_rows(&changes, Status::All).2, 4);
+    }
+
+    #[::core::prelude::v1::test]
+    fn conflicts_and_renames_are_distinct_from_additions_and_deletions() {
+        for code in ["DD", "AU", "UD", "UA", "DU", "AA", "UU"] {
+            let conflict = change(code, "conflicted");
+            for side in [true, false] {
+                assert!(Status::Conflicted.matches(&conflict, side));
+                assert!(!Status::Deleted.matches(&conflict, side));
+                assert!(!Status::Added.matches(&conflict, side));
+            }
+        }
+        let mut renamed = change("RM", "after");
+        renamed.from = Some("before".into());
+        let (rows, _, _) = grouped_rows(&[renamed], Status::Renamed);
+        assert_eq!(
+            group_paths(&rows, true),
+            [PathBuf::from("after"), PathBuf::from("before")]
+        );
+        assert!(group_paths(&rows, false).is_empty());
+        assert!(Status::Copied.matches(&change("C.", "copy"), true));
+        assert!(Status::TypeChanged.matches(&change(".T", "link"), false));
+    }
 }

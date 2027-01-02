@@ -12,6 +12,14 @@ pub(super) fn absolute(value: &str) -> git::Result<PathBuf> {
         .ok_or_else(|| tr("Enter an absolute folder path."))
 }
 
+pub(super) fn rename_destination(root: &Path, folder: &str) -> git::Result<PathBuf> {
+    if matches!(folder, "" | "." | "..") || folder.contains(['/', '\0']) || root.parent().is_none()
+    {
+        return Err(tr("Enter a single folder name."));
+    }
+    Ok(root.with_file_name(folder))
+}
+
 pub(super) fn destination(
     parent: &Path,
     root: &Path,
@@ -384,6 +392,46 @@ impl Browser {
                 w,
                 cx,
             ),
+            "Rename Worktree" => {
+                let folder = root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let hint = tr("Renames the worktree folder and keeps the branch name.");
+                self.form(
+                    cmd,
+                    format!("{detail}\n{hint}"),
+                    ("New name", folder),
+                    no,
+                    w,
+                    cx,
+                )
+            }
+            "Fork Worktree" => {
+                let source = if tree.detached {
+                    format!("worktree-{}", tree.head.chars().take(8).collect::<String>())
+                } else {
+                    tree.branch.clone()
+                };
+                let mut branch = format!("{source}-fork");
+                let mut n = 2;
+                while repo.branches.contains(&branch) {
+                    branch = format!("{source}-fork-{n}");
+                    n += 1;
+                }
+                let hint = tr(
+                    "Creates a local branch at this commit and copies staged, unstaged and untracked changes. Ignored files stay here.",
+                );
+                self.form(
+                    cmd,
+                    format!("{detail}\n{hint}"),
+                    ("Branch", branch),
+                    no,
+                    w,
+                    cx,
+                )
+            }
             "Move Worktree" => {
                 self.form(cmd, detail, ("Destination", paths::short(&root)), no, w, cx)
             }
@@ -426,7 +474,7 @@ impl Browser {
                     if a.panel != "Git Form" || a.projects.action != action {
                         return;
                     }
-                    if action == "New Worktree" {
+                    if matches!(action, "New Worktree" | "Fork Worktree") {
                         a.projects.destination = Some(path.clone())
                     } else {
                         let field = if second { &a.other } else { &a.input };
@@ -527,8 +575,8 @@ impl Browser {
         let existing = self.projects.existing;
         let env = self.projects.copy_env;
         let custom = self.projects.destination.clone();
-        let editor =
-            (cmd == "New Worktree" && self.projects.open_editor).then(|| prefs.editor.clone());
+        let editor = (matches!(cmd, "New Worktree" | "Fork Worktree") && self.projects.open_editor)
+            .then(|| prefs.editor.clone());
         let files = std::mem::take(&mut self.projects.selection);
         let branch_target = self.projects.branch_target.take();
         let discard_target = self.projects.discard_target.take();
@@ -575,7 +623,9 @@ impl Browser {
                     return Ok(Some(root));
                 }
                 git::validate(&root, &id)?;
-                let trees = if expected.is_some() || matches!(cmd, "New Worktree" | "Remove Worktree") {
+                let trees = if expected.is_some()
+                    || matches!(cmd, "New Worktree" | "Fork Worktree" | "Remove Worktree")
+                {
                     Some(git::list_worktrees(&root)?)
                 } else {
                     None
@@ -584,30 +634,30 @@ impl Browser {
                     git::check_branch_in(trees, &root, &expected)?;
                 }
                 match cmd {
-                    "New Worktree" => {
+                    "New Worktree" | "Fork Worktree" => {
                         let dest = destination(
                             &prefs.worktrees,
                             name_root_in(trees.as_deref().unwrap_or(&[]))?,
                             &first,
                             custom.as_deref(),
                         );
-                        git::add(&root, &first, (!existing).then_some(second.as_str()), &dest)?;
-                        if env {
-                            copy_env(&root, &dest)?
+                        if cmd == "Fork Worktree" {
+                            git::fork_worktree(&root, &first, &dest)?;
+                        } else {
+                            git::add(&root, &first, (!existing).then_some(second.as_str()), &dest)?;
+                            if env {
+                                copy_env(&root, &dest)?
+                            }
                         }
                         return Ok(Some(dest));
                     }
-                    "Move Worktree" => {
-                        let dest = absolute(&first)?;
-                        if fs::symlink_metadata(&dest).is_ok() {
-                            return Err(tr("Choose a new folder that does not exist yet."));
-                        }
-                        output(
-                            command(&id)
-                                .args(["worktree", "move", "--"])
-                                .arg(&root)
-                                .arg(&dest),
-                        )?;
+                    "Move Worktree" | "Rename Worktree" => {
+                        let dest = if cmd == "Rename Worktree" {
+                            rename_destination(&root, &first)?
+                        } else {
+                            absolute(&first)?
+                        };
+                        git::move_worktree(&id, &root, &dest)?;
                         return Ok(Some(dest));
                     }
                     "Remove Worktree" => {
@@ -689,8 +739,25 @@ impl Browser {
         let clear_commit = cmd == "Commit Staged";
         cx.spawn_in(w, async move |this, cx| {
             let result = task.await;
+            let renamed = match &result {
+                Ok(Some(path)) if cmd == "Rename Worktree" => Some(load::Moves::new(
+                    &vec![(base.clone(), path.clone())],
+                    vec![],
+                )),
+                _ => None,
+            };
             let _ = cx.update(|_, cx| {
                 cx.global_mut::<Library>().busy = false;
+                if let Some(moves) = &renamed {
+                    jobs::follow_moves(moves, cx);
+                    for other in cx.global::<jobs::Jobs>().windows.clone() {
+                        if other != this {
+                            other
+                                .update(cx, |app, cx| app.changed_elsewhere(moves, cx))
+                                .ok();
+                        }
+                    }
+                }
                 let path = result
                     .as_ref()
                     .ok()
@@ -724,7 +791,14 @@ impl Browser {
                             if let Some(editor) = editor {
                                 platform::open_with(editor.into(), vec![path.clone()])
                             }
-                            if matches!(cmd, "Clone Repository" | "New Worktree") {
+                            if let Some(moves) = &renamed {
+                                for i in app.follow_moves(moves, cx) {
+                                    app.load(i, cx);
+                                }
+                            } else if matches!(
+                                cmd,
+                                "Clone Repository" | "New Worktree" | "Fork Worktree"
+                            ) {
                                 if app.pane().ticket == ticket && app.panel.is_empty() {
                                     app.new_tab(path, cx)
                                 } else {

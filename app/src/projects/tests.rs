@@ -113,6 +113,87 @@ fn groups_linked_worktrees_and_distinguishes_other_clones() {
 }
 
 #[::core::prelude::v1::test]
+fn rename_worktree_only_changes_the_folder() {
+    let f = Fixture::new();
+    let root = f.init();
+    let linked = f.0.join("linked");
+    let id = git::common(&root).unwrap();
+    git::add(&root, "feature/one", Some("HEAD"), &linked).unwrap();
+    fs::write(linked.join("hello world"), "edited").unwrap();
+    for name in ["", ".", "..", "../moved", "dir/file", "/absolute"] {
+        assert!(actions::rename_destination(&linked, name).is_err());
+    }
+    assert!(git::move_worktree(&id, &linked, &root).is_err());
+    let renamed = actions::rename_destination(&linked, "new name").unwrap();
+    git::move_worktree(&id, &linked, &renamed).unwrap();
+    assert!(!linked.exists());
+    git::validate(&renamed, &id).unwrap();
+    assert_eq!(inspect(&root).trees[1].branch, "feature/one");
+    assert_eq!(
+        fs::read_to_string(renamed.join("hello world")).unwrap(),
+        "edited"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn fork_preserves_index_working_files_and_source() {
+    let f = Fixture::new();
+    let root = f.init();
+    let linked = f.0.join("linked");
+    git::add(&root, "feature/one", Some("HEAD"), &linked).unwrap();
+    run(&linked, &["commit", "--allow-empty", "-m", "only here"]);
+    fs::write(linked.join("hello world"), "staged\n").unwrap();
+    fs::write(linked.join("binary"), [0, 1, 2]).unwrap();
+    run(&linked, &["add", "."]);
+    fs::write(linked.join("hello world"), "unstaged\n").unwrap();
+    fs::create_dir(linked.join("nested")).unwrap();
+    fs::write(linked.join("nested/new file"), [0, 3, 4]).unwrap();
+    std::os::unix::fs::symlink("hello world", linked.join("alias")).unwrap();
+    fs::write(linked.join(".env"), "ignored").unwrap();
+    let snapshot = |at: &Path| {
+        [
+            output(command(at).args(["rev-parse", "HEAD"])).unwrap(),
+            output(command(at).args(["diff", "--cached", "--binary"])).unwrap(),
+            output(command(at).args(["diff", "--binary"])).unwrap(),
+            output(command(at).args(["status", "--porcelain", "-uall"])).unwrap(),
+        ]
+    };
+    let before = snapshot(&linked);
+    let fork = f.0.join("fork");
+    git::fork_worktree(&linked, "feature/one-fork", &fork).unwrap();
+    assert_eq!(snapshot(&linked), before);
+    assert_eq!(snapshot(&fork), before);
+    assert_eq!(fs::read(fork.join("nested/new file")).unwrap(), [0, 3, 4]);
+    assert_eq!(
+        fs::read_link(fork.join("alias")).unwrap(),
+        Path::new("hello world")
+    );
+    assert!(!fork.join(".env").exists());
+    git::check_branch(&fork, "feature/one-fork").unwrap();
+    assert!(
+        output(command(&root).args(["stash", "list"]))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[::core::prelude::v1::test]
+fn fork_detached_checkout_keeps_the_source_detached() {
+    let f = Fixture::new();
+    let root = f.init();
+    run(&root, &["switch", "--detach"]);
+    let fork = f.0.join("fork");
+    assert!(git::fork_worktree(&root, "main", &fork).is_err());
+    assert!(!fork.exists());
+    git::fork_worktree(&root, "fork", &fork).unwrap();
+    let repo = inspect(&root);
+    assert!(repo.trees[0].detached);
+    assert_eq!(repo.trees[0].head, repo.trees[1].head);
+    assert_eq!(repo.trees[1].branch, "fork");
+    assert!(repo.trees[1].changes.is_empty());
+}
+
+#[::core::prelude::v1::test]
 fn removal_checks_current_disk_state_including_ignored_files_and_locks() {
     let f = Fixture::new();
     let root = f.init();

@@ -1649,62 +1649,35 @@ impl Browser {
         m.open(w, cx);
     }
 
-    /// Lean overflow menu for the Inspector header `…` button: omits actions
-    /// that are already 1-click controls right next to it (Open, Terminal,
-    /// Editor, Remote, Branch switcher, Inspector tabs, and Fetch).
-    pub(super) fn inspector_more_menu(&mut self, i: usize, path: &Path, w: &Window, cx: &mut Cx) {
+    pub(super) fn inspector_worktree_menu(&self, path: &Path, w: &Window, cx: &mut Cx) {
         let Some((r, t)) = self.projects.index.at(path) else {
             return;
         };
+        let linked = path != r.root();
         let target = path.to_owned();
         let mut m = Choices::default();
-
         for (label, mode) in [
             ("Open in New Tab", "tab"),
             ("Open Beside Current Folder", "beside"),
         ] {
             let to = target.clone();
             m.add(tr(label), move |a, w, cx| {
-                a.activate(i, cx);
                 a.open_tree(to, mode, w, cx);
             });
         }
         let copy = path.display().to_string();
         m.add(tr("Copy Path"), move |a, _, cx| a.copy_text(copy, cx));
 
-        m.rule();
-        let checkouts: Vec<_> = r.trees.iter().filter(|t| t.available()).collect();
-        if checkouts.len() > 1 {
-            m.sub(tr("Worktrees"), |m| {
-                for other in checkouts {
-                    let to = other.root.clone();
-                    let label = format!(
-                        "{}  •  {}",
-                        worktree_name(r, &other.root),
-                        other.branch
-                    );
-                    m.line(label, to != path, Some(to == path), None, move |a, w, cx| {
-                        a.activate(i, cx);
-                        a.open_tree(to, "here", w, cx);
-                    });
-                }
-                m.rule();
-                let nw_root = target.clone();
-                m.add(tr("New Worktree…"), move |a, w, cx| {
-                    a.target_tree(&nw_root);
-                    a.tree_action("New Worktree", w, cx);
-                });
-            });
-        } else {
-            let nw_root = target.clone();
-            m.add(tr("New Worktree…"), move |a, w, cx| {
-                a.target_tree(&nw_root);
-                a.tree_action("New Worktree", w, cx);
+        if !t.detached {
+            let branch = t.branch.clone();
+            m.add(tr("Copy Branch Name"), move |a, _, cx| {
+                a.copy_told(vec![branch], cx);
             });
         }
 
         let has_remote = r.remote.is_some() || t.ahead > 0 || t.behind > 0;
-        if has_remote {
+        if has_remote && !t.detached {
+            m.rule();
             let pull_root = target.clone();
             let pull_label = if t.behind > 0 {
                 format!("{} (↓{})", tr("Pull…"), t.behind)
@@ -1727,61 +1700,29 @@ impl Browser {
             });
         }
 
-        if path != r.root() {
-            let mut wt_actions = Vec::new();
+        m.rule();
+        let mut action = |cmd: &'static str, label: &str| {
+            let root = target.clone();
+            m.add(tr(label), move |a, w, cx| {
+                a.target_tree(&root);
+                a.tree_action(cmd, w, cx);
+            });
+        };
+        if linked && !t.locked {
+            action("Rename Worktree", "Rename Worktree…");
+        }
+        action("Fork Worktree", "Fork Worktree…");
+        if linked {
             if t.locked {
-                wt_actions.push("Unlock Worktree");
+                action("Unlock Worktree", "Unlock Worktree");
             } else {
-                wt_actions.extend(["Lock Worktree", "Move Worktree"]);
+                action("Move Worktree", "Move Worktree");
+                action("Lock Worktree", "Lock Worktree");
                 if !t.detached {
-                    wt_actions.push("Remove Worktree");
-                }
-            }
-            if !wt_actions.is_empty() {
-                m.rule();
-                for cmd in wt_actions {
-                    let root = target.clone();
-                    m.add(tr(cmd), move |a, w, cx| {
-                        a.target_tree(&root);
-                        a.tree_action(cmd, w, cx);
-                    });
+                    action("Remove Worktree", "Remove Worktree");
                 }
             }
         }
-
-        let id = r.id.clone();
-        let pinned = self.projects.index.is_pinned(&id);
-        let edit_root = target;
-        m.rule()
-            .add(tr("Edit Project"), move |a, w, cx| {
-                a.target_tree(&edit_root);
-                a.tree_action("Edit Project", w, cx);
-            })
-            .add(
-                tr(if pinned {
-                    "Unpin Project"
-                } else {
-                    "Pin Project"
-                }),
-                move |a, _, cx| a.configure(cx, |p| p.pin(id, !pinned)),
-            );
-        let hide = r.id.clone();
-        let hidden = self.projects.index.prefs.excluded.contains(&hide);
-        self.clean_choices(&mut m, &hide);
-        m.add(
-            tr(if hidden {
-                "Show Project"
-            } else {
-                "Hide Project"
-            }),
-            move |a, _, cx| {
-                a.configure(cx, |p| {
-                    if !p.excluded.remove(&hide) {
-                        p.excluded.insert(hide);
-                    }
-                })
-            },
-        );
         m.open(w, cx);
     }
 
@@ -2278,6 +2219,7 @@ impl Browser {
             body = body.child(note(s.description.clone()))
         }
         let new = s.action == "New Worktree";
+        let fork = s.action == "Fork Worktree";
         if new {
             body = body.child(toggle(
                 "Use an existing branch",
@@ -2434,7 +2376,9 @@ impl Browser {
                     valid &= !self.other.read(cx).content.trim().is_empty();
                 }
             }
-            if new && let Some((r, _)) = s.index.at(&s.target) {
+            if (new || fork)
+                && let Some((r, _)) = s.index.at(&s.target)
+            {
                 let dest = actions::destination(
                     &s.index.prefs.worktrees,
                     r.root(),
@@ -2460,19 +2404,22 @@ impl Browser {
                         |a, _| a.projects.open_editor ^= true,
                         cx,
                     ))
-                    .child(toggle(
-                        "Copy .env from this worktree",
-                        s.copy_env,
-                        |a, _| a.projects.copy_env ^= true,
-                        cx,
-                    ));
-                valid &= s.existing || !self.other.read(cx).content.trim().is_empty();
+                    .when(new, |body| {
+                        body.child(toggle(
+                            "Copy .env from this worktree",
+                            s.copy_env,
+                            |a, _| a.projects.copy_env ^= true,
+                            cx,
+                        ))
+                    });
+                valid &= fork || s.existing || !self.other.read(cx).content.trim().is_empty();
             }
         }
         let label = tr(match s.action {
             "Developer Folders" | "Developer Apps" | "Edit Project" | "Cleanup Time" => "Save",
             "New Worktree" | "New Branch" => "Create",
-            "Rename Branch" => "Rename",
+            "Rename Branch" | "Rename Worktree" => "Rename",
+            "Fork Worktree" => "Fork",
             "Delete Branch" => "Delete",
             "Discard Changes" => "Discard",
             cmd => cmd,

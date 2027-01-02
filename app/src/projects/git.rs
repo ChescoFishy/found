@@ -876,6 +876,75 @@ pub fn remove(root: &Path, id: &Path) -> Result<()> {
     remove_checked(root, id, &trees)
 }
 
+pub fn move_worktree(id: &Path, root: &Path, dest: &Path) -> Result<()> {
+    if fs::symlink_metadata(dest).is_ok() {
+        return Err(tr("Choose a new folder that does not exist yet."));
+    }
+    output(
+        command(id)
+            .args(["worktree", "move", "--"])
+            .arg(root)
+            .arg(dest),
+    )?;
+    Ok(())
+}
+
+/// Capture the index and working tree together without cleaning the source or
+/// changing refs/stash. Git's stash create excludes untracked files.
+pub fn fork_worktree(root: &Path, branch: &str, dest: &Path) -> Result<()> {
+    let head = text(&output(command(root).args([
+        "rev-parse",
+        "--verify",
+        "HEAD",
+    ]))?);
+    let snapshot = text(&output(command(root).args(["stash", "create"]))?);
+    let others = output(command(root).args(["ls-files", "-z", "--others", "--exclude-standard"]))?;
+    let mut files = Vec::new();
+    for raw in others.split(|&c| c == 0).filter(|raw| !raw.is_empty()) {
+        let rel = path(raw);
+        let meta = root
+            .join(&rel)
+            .symlink_metadata()
+            .map_err(|e| e.to_string())?;
+        if !meta.is_file() && !meta.is_symlink() {
+            return Err(format!(
+                "{} • {}",
+                tr("Cannot copy this untracked item"),
+                rel.display()
+            ));
+        }
+        files.push(rel);
+    }
+    add(root, branch, Some(head.trim()), dest)?;
+    let copy = || -> Result<()> {
+        if !snapshot.trim().is_empty() {
+            output(command(dest).args(["stash", "apply", "--index", snapshot.trim()]))?;
+        }
+        for rel in files {
+            // Never follow a directory symlink created by checkout or a hook.
+            let mut parent = dest.to_owned();
+            for part in rel.parent().unwrap_or(Path::new("")).iter() {
+                parent.push(part);
+                if let Err(e) = fs::create_dir(&parent)
+                    && !parent.symlink_metadata().is_ok_and(|m| m.is_dir())
+                {
+                    return Err(format!("{} • {e}", parent.display()));
+                }
+            }
+            found_core::sys::copy_file(&root.join(&rel), &dest.join(&rel), &mut |_| true)
+                .map_err(|e| format!("{} • {e}", rel.display()))?;
+        }
+        Ok(())
+    };
+    copy().map_err(|e| {
+        let msg = crate::locale::trf(
+            "Created the worktree at %@, but could not copy all changes.",
+            &[&dest.display()],
+        );
+        format!("{msg}\n{e}")
+    })
+}
+
 pub fn add(root: &Path, branch: &str, base: Option<&str>, dest: &Path) -> Result<()> {
     if branch.starts_with('-') || branch.is_empty() || branch.starts_with("@{") {
         return Err(tr("Enter a branch name."));

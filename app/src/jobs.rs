@@ -320,11 +320,7 @@ impl Browser {
                     jobs.redo.clear()
                 }
                 if !out.moved.is_empty() {
-                    jobs.follow(&moves);
-                    cx.global_mut::<run::Runs>().follow(&moves);
-                    let settings = cx.global_mut::<Settings>();
-                    settings.moved(&moves);
-                    settings.store();
+                    follow_moves(&moves, cx);
                 }
                 routines::done(&work, step, then.routine.as_ref(), &out, &moves, &this, cx);
                 let ticks = shown && out.errors.is_empty() && !out.cancelled && out.ask.is_none();
@@ -759,6 +755,14 @@ impl Browser {
                 .when(busy, |d| d.child(card)),
         )
     }
+}
+/// Git can also rename a worktree outside the file operations queue.
+pub fn follow_moves(moves: &Moves, cx: &mut App) {
+    cx.global_mut::<Jobs>().follow(moves);
+    cx.global_mut::<run::Runs>().follow(moves);
+    let settings = cx.global_mut::<Settings>();
+    settings.moved(moves);
+    settings.store();
 }
 /// How far a job is, as its card shows it.
 #[derive(Clone, Copy, PartialEq)]

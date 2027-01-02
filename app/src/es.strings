@@ -1413,3 +1413,25 @@
 "Open Commit in Browser" = "Abrir confirmación en el navegador";
 "Select" = "Seleccionar";
 "Select files to stage or unstage" = "Seleccionar archivos para preparar o retirar";
+
+"Filter Changes by Status" = "Filtrar cambios por estado";
+"Added" = "Agregado";
+"Deleted" = "Eliminado";
+"Renamed" = "Renombrado";
+"Copied" = "Copiado";
+"Conflicted" = "En conflicto";
+"Type Changed" = "Tipo modificado";
+"No matching changes" = "No hay cambios que coincidan";
+"Stage Visible" = "Preparar visibles";
+"Unstage Visible" = "Retirar visibles";
+
+"Rename Worktree…" = "Renombrar árbol de trabajo…";
+"Rename Worktree" = "Renombrar árbol de trabajo";
+"Fork Worktree…" = "Bifurcar árbol de trabajo…";
+"Fork Worktree" = "Bifurcar árbol de trabajo";
+"Renames the worktree folder and keeps the branch name." = "Cambia el nombre de la carpeta del árbol de trabajo y conserva el nombre de la rama.";
+"Creates a local branch at this commit and copies staged, unstaged and untracked changes. Ignored files stay here." = "Crea una rama local desde este commit y copia los cambios preparados, sin preparar y sin seguimiento. Los archivos ignorados quedan aquí.";
+"Enter a single folder name." = "Ingresa solo el nombre de una carpeta.";
+"Fork" = "Bifurcar";
+"Cannot copy this untracked item" = "No se puede copiar este elemento sin seguimiento";
+"Created the worktree at %@, but could not copy all changes." = "Se creó el árbol de trabajo en %@, pero no se pudieron copiar todos los cambios.";
