@@ -327,6 +327,16 @@ fn wash() -> Rgba {
     }
 }
 
+/// What a target looked like under the files, on its way out: they are in.
+pub fn glow(part: f32) -> Div {
+    let wash = wash();
+    let wash = Rgba {
+        a: wash.a * part,
+        ..wash
+    };
+    div().absolute().inset_0().bg(wash)
+}
+
 pub fn target(cell: Stateful<Div>, path: PathBuf, cx: &mut Cx) -> Stateful<Div> {
     let [inner, outer, hover, drop] = [path.clone(), path.clone(), path.clone(), path.clone()];
     let show = |style: StyleRefinement, fits: bool| {

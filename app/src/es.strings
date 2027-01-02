@@ -11,6 +11,7 @@
 "Go" = "Ir";
 "Window" = "Ventana";
 "New Window" = "Nueva ventana";
+"Move Window" = "Mover ventana";
 "New Found Window" = "Nueva ventana de Found";
 "New Tab" = "Nueva pestaña";
 "New Folder" = "Nueva carpeta";
