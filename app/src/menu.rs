@@ -233,6 +233,7 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Clone Repository…", ""),
             Item("Initialize Repository…", ""),
             Rule,
+            Item("New Branch…", ""),
             Item("New Worktree…", ""),
             Item("Switch Branch…", ""),
             Item("Git Changes", ""),
@@ -242,7 +243,7 @@ const BAR: &[(&str, &[Line])] = &[
             Item("Unstage Selection", ""),
             Item("Commit Staged…", ""),
             Rule,
-            Item("Fetch…", ""),
+            Item("Fetch", ""),
             Item("Pull…", ""),
             Item("Push…", ""),
             Item("Open Remote", ""),
@@ -871,6 +872,7 @@ impl Browser {
             "Stage Selection"
             | "Unstage Selection"
             | "Initialize Repository…"
+            | "New Branch…"
             | "New Worktree…"
             | "Switch Branch…"
             | "Git Changes"
@@ -878,7 +880,7 @@ impl Browser {
             | "Git History"
             | "Copy Relative Path"
             | "Commit Staged…"
-            | "Fetch…"
+            | "Fetch"
             | "Pull…"
             | "Push…" => (self.in_repo(), false),
             _ => (false, false),
@@ -910,8 +912,8 @@ impl Browser {
             "Folders First" => !p.find.projects,
             "Branch" | "Changes" | "Location" | settings::PROJECT_ORDER => p.find.projects,
             projects::changed::ONLY => in_repo && !searching,
-            "New Worktree…" | "Switch Branch…" | "Git Changes" | "Git History"
-            | "Copy Relative Path" | "Commit Staged…" | "Fetch…" | "Pull…" | "Push…" => in_repo,
+            "New Branch…" | "New Worktree…" | "Switch Branch…" | "Git Changes" | "Git History"
+            | "Copy Relative Path" | "Commit Staged…" | "Fetch" | "Pull…" | "Push…" => in_repo,
             "Back" => p.find.projects || p.history.can(false),
             "Forward" => p.history.can(true),
             "Enclosing Folder" => p.path().parent().is_some(),
@@ -1149,8 +1151,9 @@ impl Browser {
         self.run(cmd, w, cx)
     }
     fn typing_in(&self, w: &Window, cx: &App) -> Option<&Entity<input::TextInput>> {
-        [&self.input, &self.other]
+        [Some(&self.input), Some(&self.other), self.projects.commit_input.as_ref()]
             .into_iter()
+            .flatten()
             .find(|f| f.focus_handle(cx).is_focused(w))
     }
     /// While text is being edited, the Edit menu belongs to the text and the
@@ -1170,6 +1173,7 @@ impl Browser {
             "Stage Selection"
             | "Unstage Selection"
             | "Initialize Repository…"
+            | "New Branch…"
             | "New Worktree…"
             | "Switch Branch…"
             | "Git Changes"
@@ -1177,7 +1181,7 @@ impl Browser {
             | "Git History"
             | "Copy Relative Path"
             | "Commit Staged…"
-            | "Fetch…"
+            | "Fetch"
             | "Pull…"
             | "Push…" => (self.in_repo(), false),
             _ => (false, false),

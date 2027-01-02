@@ -228,6 +228,18 @@ fn version(tag: &str) -> Option<SharedString> {
         .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()));
     (first && second).then(|| number.to_owned().into())
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RefKind {
+    Local,
+    Remote,
+    Tag,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitRef {
+    pub name: String,
+    pub kind: RefKind,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Branch {
     pub name: String,
@@ -235,6 +247,40 @@ pub struct Branch {
 }
 
 impl History {
+    pub fn refs_at(&self, commit: u32) -> Vec<CommitRef> {
+        let mut out = Vec::new();
+        for r in &self.refs {
+            if r.at != commit {
+                continue;
+            }
+            let kind = match r.kind {
+                Kind::Local => RefKind::Local,
+                Kind::Remote => RefKind::Remote,
+                Kind::Tag => RefKind::Tag,
+            };
+            out.push(CommitRef {
+                name: r.name.clone(),
+                kind,
+            });
+        }
+        out
+    }
+
+    /// Resolve a display label on a remote branch card back to its full remote
+    /// ref name (e.g. `"feature/foo"` -> `"origin/feature/foo"`).
+    pub fn remote_ref_for(&self, commit: u32, label: &str) -> Option<String> {
+        self.of(Kind::Remote)
+            .find(|r| r.at == commit && (r.name == label || short(&r.name) == label))
+            .map(|r| r.name.clone())
+    }
+
+    pub fn commit_for_hash(&self, hash: &str) -> Option<u32> {
+        self.commits
+            .iter()
+            .position(|c| c.hash.as_ref() == hash)
+            .map(|i| i as u32)
+    }
+
     pub fn branches(&self) -> impl Iterator<Item = Branch> + '_ {
         self.refs
             .iter()
@@ -1144,6 +1190,32 @@ mod tests {
         assert_eq!(
             h.branch_for(&root, main_commit, &plan, Some(main_edge.to)),
             None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn refs_at_and_remote_ref_lookup_match_commits() {
+        let f = Fixture::new();
+        let root = f.init();
+        let hub = f.0.join("hub.git");
+        run(&root, &["branch", "far"]);
+        run(&root, &["tag", "v1.0.0"]);
+        run(&root, &["clone", "--bare", ".", hub.to_str().unwrap()]);
+        run(&root, &["branch", "-D", "far"]);
+        run(&root, &["remote", "add", "origin", hub.to_str().unwrap()]);
+        run(&root, &["fetch"]);
+        let h = history(&root);
+        let tip = h.commit_for_hash(&h.commits[0].hash).unwrap();
+        let refs = h.refs_at(tip);
+        assert!(refs.iter().any(|r| r.kind == RefKind::Local && r.name == "main"));
+        assert!(refs.iter().any(|r| r.kind == RefKind::Tag && r.name == "v1.0.0"));
+        assert_eq!(
+            h.remote_ref_for(tip, "far").as_deref(),
+            Some("origin/far")
+        );
+        assert_eq!(
+            h.remote_ref_for(tip, "origin/far").as_deref(),
+            Some("origin/far")
         );
     }
 }

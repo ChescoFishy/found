@@ -113,6 +113,87 @@ fn groups_linked_worktrees_and_distinguishes_other_clones() {
 }
 
 #[::core::prelude::v1::test]
+fn rename_worktree_only_changes_the_folder() {
+    let f = Fixture::new();
+    let root = f.init();
+    let linked = f.0.join("linked");
+    let id = git::common(&root).unwrap();
+    git::add(&root, "feature/one", Some("HEAD"), &linked).unwrap();
+    fs::write(linked.join("hello world"), "edited").unwrap();
+    for name in ["", ".", "..", "../moved", "dir/file", "/absolute"] {
+        assert!(actions::rename_destination(&linked, name).is_err());
+    }
+    assert!(git::move_worktree(&id, &linked, &root).is_err());
+    let renamed = actions::rename_destination(&linked, "new name").unwrap();
+    git::move_worktree(&id, &linked, &renamed).unwrap();
+    assert!(!linked.exists());
+    git::validate(&renamed, &id).unwrap();
+    assert_eq!(inspect(&root).trees[1].branch, "feature/one");
+    assert_eq!(
+        fs::read_to_string(renamed.join("hello world")).unwrap(),
+        "edited"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn fork_preserves_index_working_files_and_source() {
+    let f = Fixture::new();
+    let root = f.init();
+    let linked = f.0.join("linked");
+    git::add(&root, "feature/one", Some("HEAD"), &linked).unwrap();
+    run(&linked, &["commit", "--allow-empty", "-m", "only here"]);
+    fs::write(linked.join("hello world"), "staged\n").unwrap();
+    fs::write(linked.join("binary"), [0, 1, 2]).unwrap();
+    run(&linked, &["add", "."]);
+    fs::write(linked.join("hello world"), "unstaged\n").unwrap();
+    fs::create_dir(linked.join("nested")).unwrap();
+    fs::write(linked.join("nested/new file"), [0, 3, 4]).unwrap();
+    std::os::unix::fs::symlink("hello world", linked.join("alias")).unwrap();
+    fs::write(linked.join(".env"), "ignored").unwrap();
+    let snapshot = |at: &Path| {
+        [
+            output(command(at).args(["rev-parse", "HEAD"])).unwrap(),
+            output(command(at).args(["diff", "--cached", "--binary"])).unwrap(),
+            output(command(at).args(["diff", "--binary"])).unwrap(),
+            output(command(at).args(["status", "--porcelain", "-uall"])).unwrap(),
+        ]
+    };
+    let before = snapshot(&linked);
+    let fork = f.0.join("fork");
+    git::fork_worktree(&linked, "feature/one-fork", &fork).unwrap();
+    assert_eq!(snapshot(&linked), before);
+    assert_eq!(snapshot(&fork), before);
+    assert_eq!(fs::read(fork.join("nested/new file")).unwrap(), [0, 3, 4]);
+    assert_eq!(
+        fs::read_link(fork.join("alias")).unwrap(),
+        Path::new("hello world")
+    );
+    assert!(!fork.join(".env").exists());
+    git::check_branch(&fork, "feature/one-fork").unwrap();
+    assert!(
+        output(command(&root).args(["stash", "list"]))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[::core::prelude::v1::test]
+fn fork_detached_checkout_keeps_the_source_detached() {
+    let f = Fixture::new();
+    let root = f.init();
+    run(&root, &["switch", "--detach"]);
+    let fork = f.0.join("fork");
+    assert!(git::fork_worktree(&root, "main", &fork).is_err());
+    assert!(!fork.exists());
+    git::fork_worktree(&root, "fork", &fork).unwrap();
+    let repo = inspect(&root);
+    assert!(repo.trees[0].detached);
+    assert_eq!(repo.trees[0].head, repo.trees[1].head);
+    assert_eq!(repo.trees[1].branch, "fork");
+    assert!(repo.trees[1].changes.is_empty());
+}
+
+#[::core::prelude::v1::test]
 fn removal_checks_current_disk_state_including_ignored_files_and_locks() {
     let f = Fixture::new();
     let root = f.init();
@@ -726,6 +807,99 @@ fn everything_found_is_chosen_until_taken_out() {
     assert_eq!(search.chosen(), 3);
     search.toggle_all();
     assert_eq!(search.chosen(), 0);
+}
+
+#[::core::prelude::v1::test]
+fn branch_lifecycle_stage_all_discard_and_part_diffs() {
+    let f = Fixture::new();
+    let root = f.init();
+    // Create, rename, and safely delete a local branch.
+    git::create_branch(&root, "feature/ux", "HEAD").unwrap();
+    assert_eq!(inspect(&root).trees[0].branch, "feature/ux");
+    git::rename_branch(&root, "feature/ux", "feature/interconnected").unwrap();
+    assert_eq!(inspect(&root).trees[0].branch, "feature/interconnected");
+    run(&root, &["switch", "--", "main"]);
+    git::delete_branch(&root, "feature/interconnected").unwrap();
+    assert!(!inspect(&root)
+        .branches
+        .iter()
+        .any(|b| b == "feature/interconnected"));
+
+    // Checkout a remote-only branch creates a tracking local branch.
+    let hub = f.0.join("hub.git");
+    run(&root, &["branch", "remote-only"]);
+    run(&root, &["clone", "--bare", ".", hub.to_str().unwrap()]);
+    run(&root, &["branch", "-D", "remote-only"]);
+    run(&root, &["remote", "add", "origin", hub.to_str().unwrap()]);
+    run(&root, &["fetch"]);
+    let local = git::checkout_remote(&root, "origin/remote-only").unwrap();
+    assert_eq!(local, "remote-only");
+    assert_eq!(inspect(&root).trees[0].branch, "remote-only");
+
+    // Stage all, unstage all, partial staged/unstaged diff, and discard tracked edits.
+    fs::write(root.join("hello world"), "staged line\n").unwrap();
+    git::stage_all(&root, true).unwrap();
+    fs::write(root.join("hello world"), "staged line\nunstaged line\n").unwrap();
+    fs::write(root.join("brand-new.txt"), "untracked\n").unwrap();
+    let repo = inspect(&root);
+    let tree = &repo.trees[0];
+    let hw = tree
+        .changes
+        .iter()
+        .find(|c| c.file == Path::new("hello world"))
+        .unwrap();
+    assert!(hw.is_staged() && hw.is_unstaged());
+    assert_eq!((hw.staged_mark(), hw.unstaged_mark()), ("M", "M"));
+    let stop = archive::Stop::default();
+    let staged_diff = git::diff_part_with_stop(&root, hw, true, &stop).unwrap();
+    let unstaged_diff = git::diff_part_with_stop(&root, hw, false, &stop).unwrap();
+    assert!(staged_diff.contains("+staged line") && !staged_diff.contains("+unstaged line"));
+    assert!(unstaged_diff.contains("+unstaged line"));
+
+    // Untracked files cannot be discarded; tracked unstaged changes can.
+    let new_file = tree
+        .changes
+        .iter()
+        .find(|c| c.file == Path::new("brand-new.txt"))
+        .unwrap();
+    assert!(new_file.is_untracked());
+    assert!(git::discard_file(&root, new_file).is_err());
+    git::discard_file(&root, hw).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("hello world")).unwrap(),
+        "staged line\n"
+    );
+    git::stage_all(&root, false).unwrap();
+    assert!(!inspect(&root).trees[0].has_staged);
+}
+
+#[::core::prelude::v1::test]
+fn commit_urls_and_project_tabs_behave_consistently() {
+    assert_eq!(
+        git::commit_url("https://github.com/org/repo", "abcdef123456").as_deref(),
+        Some("https://github.com/org/repo/commit/abcdef123456")
+    );
+    assert_eq!(
+        git::commit_url("https://gitlab.com/org/repo", "abcdef123456").as_deref(),
+        Some("https://gitlab.com/org/repo/-/commit/abcdef123456")
+    );
+    assert_eq!(
+        git::commit_url("https://bitbucket.org/org/repo", "abcdef123456").as_deref(),
+        Some("https://bitbucket.org/org/repo/commits/abcdef123456")
+    );
+    assert_eq!(git::commit_url("https://github.com/org/repo", "not-hex!"), None);
+
+    let mut prefs = Preferences::default();
+    assert_eq!(prefs.project_tab(), ProjectTab::Map);
+    for tab in [
+        ProjectTab::History,
+        ProjectTab::Contents,
+        ProjectTab::Changes,
+        ProjectTab::Map,
+    ] {
+        prefs.set_project_tab(tab);
+        assert_eq!(prefs.project_tab(), tab);
+    }
 }
 /// How long the real home takes: cargo test the_real_home -- --ignored --nocapture
 #[::core::prelude::v1::test]

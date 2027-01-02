@@ -723,24 +723,107 @@ impl Browser {
             line.child(div().truncate().child(status))
         } else {
             let worded = self.counts_in_words(i, w);
+            let active_states: Vec<_> = p
+                .query
+                .split_whitespace()
+                .filter_map(project_state)
+                .collect();
+            let hover = t.hover;
             let counts = index.counts().into_iter().enumerate().map(|(n, count)| {
+                let state = match count.sign {
+                    UNCOMMITTED => Some("git:changed"),
+                    "↑" => Some("git:push"),
+                    "↓" => Some("git:pull"),
+                    _ => None,
+                };
+                let lit = state.is_some_and(|s| active_states.contains(&s));
+                let ink = if lit { t.accent_text } else { t.soft };
                 let sign = match count.sign {
                     "↑" | "↓" => div().child(count.sign),
-                    icon => symbol(icon, 11., t.soft),
+                    icon => symbol(icon, 11., ink),
                 };
                 let words = SharedString::from(count.words);
+                let clickable = state.is_some()
+                    || matches!(count.sign, PROJECTS | WORKTREES);
+                let kind = count.sign;
+                let tip_text = match kind {
+                    PROJECTS if !active_states.is_empty() => {
+                        format!("{words}\n{}", tr("Show all projects"))
+                    }
+                    WORKTREES => format!("{words}\n{}", tr("Expand or collapse worktrees")),
+                    UNCOMMITTED | "↑" | "↓" => format!("{words}\n{}", tr("Filter Projects")),
+                    _ => words.to_string(),
+                };
                 row()
                     .id(count.sign)
-                    .role(Role::Label)
+                    .role(if clickable { Role::Button } else { Role::Label })
                     .aria_label(words.clone())
                     .h(px(20.))
                     .gap(px(SIGN))
                     .flex_shrink_0()
                     .whitespace_nowrap()
+                    .text_color(ink)
+                    .when(clickable, |d| {
+                        d.px(px(4.))
+                            .mx(px(-4.))
+                            .rounded(theme::round(5.))
+                            .cursor_pointer()
+                            .when(lit, |d| d.bg(t.pressed))
+                            .when(!lit, |d| d.hover(move |s| s.bg(hover)))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                cx.stop_propagation();
+                                app.activate(i, cx);
+                                if let Some(target) = state {
+                                    let now = app.pane().query
+                                        .split_whitespace()
+                                        .filter_map(project_state)
+                                        .any(|s| s == target);
+                                    let words: Vec<_> = app
+                                        .pane()
+                                        .query
+                                        .split_whitespace()
+                                        .filter(|word| project_state(word).is_none())
+                                        .chain((!now).then_some(target))
+                                        .collect();
+                                    app.retype(words.join(" "), w, cx);
+                                } else if kind == PROJECTS {
+                                    let words: Vec<_> = app
+                                        .pane()
+                                        .query
+                                        .split_whitespace()
+                                        .filter(|word| project_state(word).is_none())
+                                        .collect();
+                                    app.retype(words.join(" "), w, cx);
+                                } else if kind == WORKTREES {
+                                    let roots: Vec<PathBuf> = app
+                                        .projects
+                                        .index
+                                        .listed()
+                                        .filter(|r| r.checkouts().count() > 1)
+                                        .map(|r| r.root().to_owned())
+                                        .collect();
+                                    let all_open = !roots.is_empty()
+                                        && roots
+                                            .iter()
+                                            .all(|r| app.panes[i].expanded.contains(r));
+                                    if all_open {
+                                        for r in roots {
+                                            app.panes[i].expanded.remove(&r);
+                                        }
+                                    } else {
+                                        for r in roots {
+                                            app.panes[i].expanded.insert(r);
+                                        }
+                                    }
+                                    app.refresh_search(i, cx);
+                                    cx.notify();
+                                }
+                            }))
+                    })
                     .child(sign)
                     .map(|d| match n < worded {
-                        true => d.child(words),
-                        false => d.child(count.n.to_string()).tooltip(tip(words)),
+                        true => d.child(words).when(clickable, |d| d.tooltip(tip(tip_text))),
+                        false => d.child(count.n.to_string()).tooltip(tip(tip_text)),
                     })
             });
             // What does not fit whole is left out.
@@ -891,30 +974,104 @@ impl Browser {
         )
     }
     /// Only expandable project titles summarize branches. Every checkout shows its name.
-    pub fn branch_cell(&self, path: &Path, part: Part, ink: Rgba) -> AnyElement {
+    /// Clicking the branch chip opens the quick branch & worktree menu.
+    pub fn branch_cell(
+        &self,
+        i: usize,
+        j: usize,
+        path: &Path,
+        part: Part,
+        ink: Rgba,
+        cx: &mut Cx,
+    ) -> AnyElement {
         let Some((repo, tree)) = self.projects.index.at(path) else {
             return div().into_any_element();
         };
+        let t = look();
+        let hover = t.hover;
+        let target = path.to_owned();
         if part != Part::Title {
-            return div().truncate().child(tree.branch.clone()).into_any_element();
+            let label = tree.branch.clone();
+            return row()
+                .w_full()
+                .child(
+                    row()
+                        .id(("row-branch", j))
+                        .role(Role::Button)
+                        .aria_label(format!("{label} · {}", tr("Switch Branch")))
+                        .flex_initial()
+                        .min_w_0()
+                        .max_w_full()
+                        .h(px(18.))
+                        .px(px(4.))
+                        .mx(px(-4.))
+                        .rounded(theme::round(4.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(div().min_w_0().truncate().child(label.clone()))
+                        .tooltip(tip(format!("{label}\n{}", tr("Switch Branch"))))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |app, _, w, cx| {
+                                cx.stop_propagation();
+                                app.activate(i, cx);
+                                app.panes[i].select(j, Modifiers::default());
+                                app.follow(cx);
+                                app.branch_quick_menu(i, &target, w, cx);
+                            }),
+                        ),
+                )
+                .into_any_element();
         }
         let n = repo.active_branches();
+        let tip_text = format!(
+            "{}\n{}",
+            counted(n, "1 branch", "%d branches"),
+            tr("Switch Branch")
+        );
         row()
-            .id("branches")
-            .gap(px(3.))
-            .child(symbol(BRANCH, 10., ink))
-            .child(n.to_string())
-            .tooltip(tip(counted(n, "1 branch", "%d branches")))
+            .w_full()
+            .child(
+                row()
+                    .id(("row-branches", j))
+                    .role(Role::Button)
+                    .aria_label(tip_text.clone())
+                    .flex_initial()
+                    .h(px(18.))
+                    .px(px(4.))
+                    .mx(px(-4.))
+                    .gap(px(3.))
+                    .rounded(theme::round(4.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(symbol(BRANCH, 10., ink))
+                    .child(n.to_string())
+                    .tooltip(tip(tip_text))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |app, _, w, cx| {
+                            cx.stop_propagation();
+                            app.activate(i, cx);
+                            app.panes[i].select(j, Modifiers::default());
+                            app.follow(cx);
+                            app.branch_quick_menu(i, &target, w, cx);
+                        }),
+                    ),
+            )
             .into_any_element()
     }
     /// Files that are not committed, the lines in them, and commits that are
-    /// only here or only there.
+    /// only here or only there. Clicking opens Changes (or Map) in the inspector.
+    #[allow(clippy::too_many_arguments)]
     pub fn changes_cell(
         &self,
+        i: usize,
+        j: usize,
         path: &Path,
         part: Part,
         chosen: Option<Rgba>,
         numbers: usize,
+        cx: &mut Cx,
     ) -> AnyElement {
         let t = look();
         let Some((repo, tree)) = self.projects.index.at(path) else {
@@ -937,35 +1094,80 @@ impl Browser {
         }
         let size = theme::detail_size(self.settings.zoom);
         let line = (size * 1.6).ceil();
-        let part = |text: String, color: Rgba| {
+        let mark_part = |text: String, color: Rgba| {
             div()
                 .flex_shrink_0()
                 .text_color(chosen.unwrap_or(color))
                 .child(text)
         };
-        let marks = sum.marks().enumerate().map(|(i, mark)| {
+        let marks = sum.marks().enumerate().map(|(k, mark)| {
             let (sign, n) = mark.parts();
             let (icon, ink) = match mark {
-                Mark::Push(_) | Mark::Pull(_) => (part(sign.into(), t.git_arrow), t.ink),
+                Mark::Push(_) | Mark::Pull(_) => (mark_part(sign.into(), t.git_arrow), t.ink),
                 Mark::Files(_) => (symbol(sign, size - 1., chosen.unwrap_or(t.soft)), t.ink),
-                Mark::Added(_) => (part(sign.into(), t.added), t.added),
-                Mark::Removed(_) => (part(sign.into(), t.danger), t.danger),
+                Mark::Added(_) => (mark_part(sign.into(), t.added), t.added),
+                Mark::Removed(_) => (mark_part(sign.into(), t.danger), t.danger),
             };
             row()
                 .flex_shrink_0()
                 .when(sign == UNCOMMITTED, |d| d.gap(px(FILE_GAP)))
                 .child(icon)
-                .when(i < numbers, |d| d.child(part(brief(n), ink)))
+                .when(k < numbers, |d| d.child(mark_part(brief(n), ink)))
         });
+        let hover = t.hover;
+        let has_files = sum.files > 0;
+        // If this is a project title whose own main tree is clean, jump directly
+        // to the first linked worktree that actually has changes.
+        let target = if part == Part::Title && tree.changes.is_empty() && has_files {
+            repo.checkouts()
+                .find(|other| !other.changes.is_empty())
+                .map_or_else(|| path.to_owned(), |other| other.root.clone())
+        } else {
+            path.to_owned()
+        };
+        let main_to_expand = (part == Part::Title && target != path).then(|| path.to_owned());
+        let tab = if has_files {
+            ProjectTab::Changes
+        } else {
+            ProjectTab::Map
+        };
+        let mut tip_lines = lines.clone();
+        tip_lines.push(tr(if has_files {
+            "View Changes"
+        } else {
+            "Show on Map"
+        }));
         row()
-            .id("changes")
             .w_full()
             .h(px(line))
-            .gap(px(PARTS))
-            .role(Role::Label)
-            .aria_label(lines.join(", "))
-            .children(marks)
-            .tooltip(tip(lines.join("\n")))
+            .child(
+                row()
+                    .id(("row-changes", j))
+                    .flex_initial()
+                    .h(px(line))
+                    .px(px(4.))
+                    .mx(px(-4.))
+                    .gap(px(PARTS))
+                    .rounded(theme::round(4.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .role(Role::Button)
+                    .aria_label(lines.join(", "))
+                    .children(marks)
+                    .tooltip(tip(tip_lines.join("\n")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |app, _, w, cx| {
+                            cx.stop_propagation();
+                            if let Some(expand_root) = main_to_expand.clone()
+                                && app.panes[i].expanded.insert(expand_root)
+                            {
+                                app.refresh_search(i, cx);
+                            }
+                            app.open_inspector_tab(i, target.clone(), tab, w, cx);
+                        }),
+                    ),
+            )
             .into_any_element()
     }
     pub fn add_project_choices(&self, m: &mut Choices) {
@@ -1365,7 +1567,182 @@ impl Browser {
         )
     }
 
-    fn tree_menu(&mut self, path: &Path, w: &Window, cx: &mut Cx) {
+    /// Focused branch switcher popup (used by inspector header branch pill and
+    /// Projects list Branch column). Strictly about branches: switching,
+    /// creating, renaming, and deleting — without unrelated views or remote ops.
+    pub(super) fn branch_quick_menu(&mut self, i: usize, path: &Path, w: &Window, cx: &mut Cx) {
+        let Some((repo, tree)) = self.projects.index.at(path) else {
+            return;
+        };
+        let root = tree.root.clone();
+        let current = tree.branch.clone();
+        let detached = tree.detached;
+        let mut m = Choices::default();
+
+        // 1-click branch switching (opens the linked worktree when checked out there).
+        let branches: Vec<String> = repo.branches.clone();
+        let many = branches.len() > 8;
+        let add_branch = |m: &mut Choices, branch: String| {
+            let is_here = !detached && branch == current;
+            let other_wt = repo
+                .checkout_of(&branch)
+                .filter(|other| other.root != root)
+                .map(|other| (other.root.clone(), worktree_name(repo, &other.root)));
+            if let Some((wt_root, wt_name)) = other_wt {
+                m.line(
+                    format!("{branch}  •  {wt_name}"),
+                    true,
+                    Some(false),
+                    None,
+                    move |app, w, cx| {
+                        app.activate(i, cx);
+                        app.open_tree(wt_root, "here", w, cx);
+                    },
+                );
+            } else {
+                let sw_root = root.clone();
+                let sw_branch = branch.clone();
+                m.line(branch, !is_here, Some(is_here), None, move |app, w, cx| {
+                    app.switch_branch_now(sw_root, sw_branch, w, cx);
+                });
+            }
+        };
+        if branches.len() <= 15 {
+            for branch in branches {
+                add_branch(&mut m, branch);
+            }
+        } else {
+            // Keep the menu compact on repos with many branches.
+            if !detached {
+                m.line(current.clone(), false, Some(true), None, |_, _, _| {});
+            }
+            m.sub(tr("Local branches"), |m| {
+                for branch in branches {
+                    add_branch(m, branch);
+                }
+            });
+        }
+
+        // Branch lifecycle actions only.
+        m.rule();
+        if many {
+            let r = root.clone();
+            m.add(tr("Switch Branch…"), move |a, w, cx| {
+                a.target_tree(&r);
+                a.tree_action("Switch Branch", w, cx);
+            });
+        }
+        {
+            let r = root.clone();
+            m.add(tr("New Branch…"), move |a, w, cx| {
+                a.target_tree(&r);
+                a.tree_action("New Branch", w, cx);
+            });
+        }
+        if !detached {
+            let r = root.clone();
+            m.add(tr("Rename Branch…"), move |a, w, cx| {
+                a.target_tree(&r);
+                a.tree_action("Rename Branch", w, cx);
+            });
+        }
+        let deletable: Vec<String> = repo
+            .branches
+            .iter()
+            .filter(|b| repo.checkout_of(b).is_none())
+            .cloned()
+            .collect();
+        if !deletable.is_empty() {
+            m.sub(tr("Delete Branch"), |m| {
+                for b in deletable {
+                    let r = root.clone();
+                    m.add(b.clone(), move |a, w, cx| {
+                        a.delete_branch_prompt(r, b, w, cx);
+                    });
+                }
+            });
+        }
+        m.open(w, cx);
+    }
+
+    pub(super) fn inspector_worktree_menu(&self, path: &Path, w: &Window, cx: &mut Cx) {
+        let Some((r, t)) = self.projects.index.at(path) else {
+            return;
+        };
+        let linked = path != r.root();
+        let target = path.to_owned();
+        let mut m = Choices::default();
+        for (label, mode) in [
+            ("Open in New Tab", "tab"),
+            ("Open Beside Current Folder", "beside"),
+        ] {
+            let to = target.clone();
+            m.add(tr(label), move |a, w, cx| {
+                a.open_tree(to, mode, w, cx);
+            });
+        }
+        let copy = path.display().to_string();
+        m.add(tr("Copy Path"), move |a, _, cx| a.copy_text(copy, cx));
+
+        if !t.detached {
+            let branch = t.branch.clone();
+            m.add(tr("Copy Branch Name"), move |a, _, cx| {
+                a.copy_told(vec![branch], cx);
+            });
+        }
+
+        let has_remote = r.remote.is_some() || t.ahead > 0 || t.behind > 0;
+        if has_remote && !t.detached {
+            m.rule();
+            let pull_root = target.clone();
+            let pull_label = if t.behind > 0 {
+                format!("{} (↓{})", tr("Pull…"), t.behind)
+            } else {
+                tr("Pull…")
+            };
+            m.add(pull_label, move |a, w, cx| {
+                a.target_tree(&pull_root);
+                a.tree_action("Pull", w, cx);
+            });
+            let push_root = target.clone();
+            let push_label = if t.ahead > 0 {
+                format!("{} (↑{})", tr("Push…"), t.ahead)
+            } else {
+                tr("Push…")
+            };
+            m.add(push_label, move |a, w, cx| {
+                a.target_tree(&push_root);
+                a.tree_action("Push", w, cx);
+            });
+        }
+
+        m.rule();
+        let mut action = |cmd: &'static str, label: &str| {
+            let root = target.clone();
+            m.add(tr(label), move |a, w, cx| {
+                a.target_tree(&root);
+                a.tree_action(cmd, w, cx);
+            });
+        };
+        if linked && !t.locked {
+            action("Rename Worktree", "Rename Worktree…");
+        }
+        action("Fork Worktree", "Fork Worktree…");
+        if linked {
+            if t.locked {
+                action("Unlock Worktree", "Unlock Worktree");
+            } else {
+                action("Move Worktree", "Move Worktree");
+                action("Lock Worktree", "Lock Worktree");
+                if !t.detached {
+                    action("Remove Worktree", "Remove Worktree");
+                }
+            }
+        }
+        m.open(w, cx);
+    }
+
+    pub(super) fn tree_menu(&mut self, path: &Path, w: &Window, cx: &mut Cx) {
         let mut m = Choices::default();
         self.tree_choices(&mut m, path);
         m.open(w, cx)
@@ -1375,6 +1752,7 @@ impl Browser {
             return;
         };
         let target = path.to_owned();
+        let active = self.active;
         for (label, mode) in [
             ("Open", "here"),
             ("Open in New Tab", "tab"),
@@ -1393,16 +1771,66 @@ impl Browser {
         });
         let to = path.display().to_string();
         m.add(tr("Copy Path"), move |a, _, cx| a.copy_text(to, cx));
-        let mut actions = vec![
-            "Git Changes",
-            "Git History",
-            "New Worktree",
-            "Switch Branch",
-        ];
-        if r.remote.is_some() {
-            actions.push("Open Remote")
-        }
+
+        // Direct 1-click branch switching submenu.
         m.rule();
+        let current = t.branch.clone();
+        let detached = t.detached;
+        let root = t.root.clone();
+        m.sub(tr("Switch Branch"), |m| {
+            for branch in &r.branches {
+                let is_here = !detached && *branch == current;
+                let other_wt = r
+                    .checkout_of(branch)
+                    .filter(|other| other.root != root)
+                    .map(|other| (other.root.clone(), worktree_name(r, &other.root)));
+                if let Some((wt_root, wt_name)) = other_wt {
+                    m.line(
+                        format!("{branch}  •  {wt_name}"),
+                        true,
+                        Some(false),
+                        None,
+                        move |a, w, cx| a.open_tree(wt_root, "here", w, cx),
+                    );
+                } else {
+                    let sw_root = root.clone();
+                    let sw_b = branch.clone();
+                    m.line(branch.clone(), !is_here, Some(is_here), None, move |a, w, cx| {
+                        a.switch_branch_now(sw_root, sw_b, w, cx);
+                    });
+                }
+            }
+            m.rule();
+            let nb_root = root.clone();
+            m.add(tr("New Branch…"), move |a, w, cx| {
+                a.target_tree(&nb_root);
+                a.tree_action("New Branch", w, cx);
+            });
+            if !detached {
+                let rn_root = root.clone();
+                m.add(tr("Rename Branch…"), move |a, w, cx| {
+                    a.target_tree(&rn_root);
+                    a.tree_action("Rename Branch", w, cx);
+                });
+            }
+            let deletable: Vec<String> = r
+                .branches
+                .iter()
+                .filter(|b| r.checkout_of(b).is_none())
+                .cloned()
+                .collect();
+            if !deletable.is_empty() {
+                m.sub(tr("Delete Branch"), |m| {
+                    for b in deletable {
+                        let del_root = root.clone();
+                        m.add(b.clone(), move |a, w, cx| {
+                            a.delete_branch_prompt(del_root, b, w, cx);
+                        });
+                    }
+                });
+            }
+        });
+
         m.sub(tr("Worktrees"), |m| {
             for other in r.trees.iter().filter(|t| t.available()) {
                 let to = other.root.clone();
@@ -1414,7 +1842,32 @@ impl Browser {
                     move |a, w, cx| a.open_tree(to, "here", w, cx),
                 );
             }
+            m.rule();
+            let nw_root = target.clone();
+            m.add(tr("New Worktree…"), move |a, w, cx| {
+                a.target_tree(&nw_root);
+                a.tree_action("New Worktree", w, cx);
+            });
         });
+
+        m.sub(tr("Show in Inspector"), |m| {
+            for (label, tab) in [
+                ("Map", ProjectTab::Map),
+                ("History", ProjectTab::History),
+                ("Changes", ProjectTab::Changes),
+                ("Contents", ProjectTab::Contents),
+            ] {
+                let r = root.clone();
+                m.add(tr(label), move |a, w, cx| {
+                    a.open_inspector_tab(active, r, tab, w, cx);
+                });
+            }
+        });
+
+        let mut actions = vec!["Git Changes", "Git History"];
+        if r.remote.is_some() {
+            actions.extend(["Fetch", "Pull", "Push", "Open Remote"]);
+        }
         if path != r.root() {
             if t.locked {
                 actions.push("Unlock Worktree")
@@ -1553,15 +2006,18 @@ impl Browser {
                             "changes",
                             count,
                             cx.processor(|a, range: std::ops::Range<usize>, _, cx| {
-                                let Some((_, tree)) = a.projects.index.at(&a.projects.target)
-                                else {
-                                    return Vec::new();
+                                let items: Vec<_> = {
+                                    let Some((_, tree)) = a.projects.index.at(&a.projects.target)
+                                    else {
+                                        return Vec::new();
+                                    };
+                                    range
+                                        .filter_map(|i| Some((i, tree.changes.get(i)?.clone())))
+                                        .collect()
                                 };
-                                range
-                                    .filter_map(|i| {
-                                        let change = tree.changes.get(i)?;
-                                        Some(a.change_row(i, change, cx))
-                                    })
+                                items
+                                    .into_iter()
+                                    .map(|(i, change)| a.change_row(i, &change, cx))
                                     .collect::<Vec<_>>()
                             }),
                         )
@@ -1570,9 +2026,72 @@ impl Browser {
                         let rows = self.scrolled("changes-scroll", rows, &s.changes_scroll, cx);
                         list = col().id("changed-files").min_h_0().flex_1().child(rows);
                     }
+                    let has_unstaged = tree.changes.iter().any(|c| c.is_unstaged());
+                    let root_for_stage = s.target.clone();
+                    let root_for_unstage = s.target.clone();
+                    let root_for_info = s.target.clone();
+                    let active = self.active;
                     footer = footer
                         .child(note(tr("Select a file to see its diff.")).truncate())
                         .child(div().flex_1())
+                        .when(has_unstaged, |d| {
+                            d.child(
+                                row()
+                                    .id("sheet-stage-all")
+                                    .role(Role::Button)
+                                    .aria_label(tr("Stage All"))
+                                    .h(px(24.))
+                                    .px(px(10.))
+                                    .rounded(theme::pill())
+                                    .bg(t.button)
+                                    .hover(|s| s.bg(look().pressed))
+                                    .cursor_pointer()
+                                    .child(tr("Stage All"))
+                                    .on_click(cx.listener(move |a, _, w, cx| {
+                                        a.stage_all_now(root_for_stage.clone(), true, w, cx);
+                                    })),
+                            )
+                        })
+                        .when(tree.has_staged, |d| {
+                            d.child(
+                                row()
+                                    .id("sheet-unstage-all")
+                                    .role(Role::Button)
+                                    .aria_label(tr("Unstage All"))
+                                    .h(px(24.))
+                                    .px(px(10.))
+                                    .rounded(theme::pill())
+                                    .bg(t.button)
+                                    .hover(|s| s.bg(look().pressed))
+                                    .cursor_pointer()
+                                    .child(tr("Unstage All"))
+                                    .on_click(cx.listener(move |a, _, w, cx| {
+                                        a.stage_all_now(root_for_unstage.clone(), false, w, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            row()
+                                .id("sheet-open-info")
+                                .role(Role::Button)
+                                .aria_label(tr("Show in Inspector"))
+                                .h(px(24.))
+                                .px(px(10.))
+                                .rounded(theme::pill())
+                                .bg(t.button)
+                                .hover(|s| s.bg(look().pressed))
+                                .cursor_pointer()
+                                .child(tr("Show in Inspector"))
+                                .on_click(cx.listener(move |a, _, w, cx| {
+                                    a.open_inspector_tab(
+                                        active,
+                                        root_for_info.clone(),
+                                        ProjectTab::Changes,
+                                        w,
+                                        cx,
+                                    );
+                                })),
+                        )
                         .child(button(tr("Git History"), "Target History", cx))
                         .child(if tree.has_staged {
                             main_button(tr("Commit Staged…"), "Target Commit", cx)
@@ -1610,32 +2129,75 @@ impl Browser {
                         .text_size(px(12.))
                         .child(rows);
                 }
-                footer = footer.child(button(tr("Git Changes"), "Target Changes", cx));
+                let root_for_info = s.target.clone();
+                let active = self.active;
+                let info_tab = if self.panel == "Git Diff" {
+                    ProjectTab::Changes
+                } else {
+                    ProjectTab::History
+                };
+                footer = footer
+                    .child(button(tr("Git Changes"), "Target Changes", cx))
+                    .child(div().flex_1())
+                    .child(
+                        row()
+                            .id("sheet-hist-info")
+                            .role(Role::Button)
+                            .aria_label(tr("Show in Inspector"))
+                            .h(px(24.))
+                            .px(px(10.))
+                            .rounded(theme::pill())
+                            .bg(t.button)
+                            .hover(|s| s.bg(look().pressed))
+                            .cursor_pointer()
+                            .child(tr("Show in Inspector"))
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                a.open_inspector_tab(active, root_for_info.clone(), info_tab, w, cx);
+                            })),
+                    );
             }
         }
         sheet.child(list).child(footer)
     }
 
-    fn change_row(&self, i: usize, change: &git::Change, cx: &mut Cx) -> Stateful<Div> {
+    fn change_row(&mut self, i: usize, change: &git::Change, cx: &mut Cx) -> Stateful<Div> {
         let t = look();
         let hover = t.hover;
-        let label = change.file.display().to_string();
+        let full = self.projects.target.join(&change.file);
+        let label = match &change.from {
+            Some(old) => format!("{} → {}", old.display(), change.file.display()),
+            None => change.file.display().to_string(),
+        };
+        let code_color = if change.is_untracked() || change.code.starts_with('A') {
+            t.added
+        } else if change.is_gone() || change.code.contains('U') {
+            t.danger
+        } else {
+            t.accent_text
+        };
+        let icon = self.picture_at(&full, 15., cx);
         let mut line = row()
             .id(("change", i))
             .role(Role::Button)
             .aria_label(format!("{}   {}", change.code, label))
             .h(px(30.))
-            .gap(px(9.))
+            .gap(px(8.))
             .px(px(6.))
             .rounded(theme::round(5.))
+            .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(
                 div()
-                    .font_family("Menlo")
-                    .text_color(t.accent_text)
+                    .w(px(20.))
+                    .flex_shrink_0()
+                    .font_family(theme::MONO)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(code_color)
                     .child(shared_code(&change.code)),
             )
-            .child(div().flex_1().truncate().child(label));
+            .child(icon)
+            .child(div().flex_1().min_w_0().truncate().child(label));
         for (stage, cmd, symbol, label) in [
             (true, "Stage Selection", "plus.circle", "Stage"),
             (false, "Unstage Selection", "minus.circle", "Unstage"),
@@ -1673,6 +2235,7 @@ impl Browser {
             body = body.child(note(s.description.clone()))
         }
         let new = s.action == "New Worktree";
+        let fork = s.action == "Fork Worktree";
         if new {
             body = body.child(toggle(
                 "Use an existing branch",
@@ -1722,6 +2285,97 @@ impl Browser {
                 ))
             }
             body = body.child(label).child(field(&self.input));
+            // Quick-pick branch list when switching branches or attaching an existing branch.
+            if (s.existing || s.action == "Switch Branch")
+                && let Some((r, t)) = s.index.at(&s.target)
+                && !r.branches.is_empty()
+            {
+                let query = value.to_lowercase();
+                let current_root = t.root.clone();
+                let current_branch = t.branch.clone();
+                let is_switch = s.action == "Switch Branch";
+                let look_t = look();
+                let hover = look_t.hover;
+                let matching: Vec<_> = r
+                    .branches
+                    .iter()
+                    .filter(|b| query.is_empty() || b.to_lowercase().contains(&query))
+                    .take(12)
+                    .map(|branch| {
+                        let used_here = branch == &current_branch;
+                        let other_wt = r
+                            .checkout_of(branch)
+                            .filter(|o| o.root != current_root)
+                            .map(|o| (o.root.clone(), worktree_name(r, &o.root)));
+                        let b_val = branch.clone();
+                        let b_switch = branch.clone();
+                        let sw_root = current_root.clone();
+                        let muted = used_here || other_wt.is_some();
+                        row()
+                            .id(SharedString::from(format!("pick-b-{branch}")))
+                            .role(Role::Button)
+                            .h(px(24.))
+                            .px(px(7.))
+                            .gap(px(6.))
+                            .rounded(theme::round(5.))
+                            .text_size(px(12.))
+                            .when(!used_here, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
+                            .text_color(if muted { look_t.soft } else { look_t.ink })
+                            .child(symbol(
+                                BRANCH,
+                                11.,
+                                if used_here {
+                                    look_t.accent
+                                } else {
+                                    look_t.soft
+                                },
+                            ))
+                            .child(div().flex_1().min_w_0().truncate().child(branch.clone()))
+                            .when(used_here, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(look_t.accent_text)
+                                        .child(tr("Current")),
+                                )
+                            })
+                            .when_some(other_wt.clone(), |d, (_, wt_name)| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(look_t.soft)
+                                        .child(wt_name),
+                                )
+                            })
+                            .when(!used_here, |d| {
+                                d.on_click(cx.listener(move |a, e: &ClickEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    if let Some((wt_root, _)) = other_wt.clone() {
+                                        a.open_tree(wt_root, "here", w, cx);
+                                    } else if is_switch && e.click_count() >= 2 {
+                                        a.switch_branch_now(sw_root.clone(), b_switch.clone(), w, cx);
+                                    } else {
+                                        let val = b_val.clone();
+                                        a.input.update(cx, |input, cx| input.set(val, 0, w, cx));
+                                    }
+                                }))
+                            })
+                    })
+                    .collect();
+                if !matching.is_empty() {
+                    body = body.child(
+                        col()
+                            .max_h(px(172.))
+                            .id("branch-pick-list")
+                            .overflow_y_scroll()
+                            .p(px(3.))
+                            .rounded(theme::round(6.))
+                            .bg(look_t.button)
+                            .gap(px(1.))
+                            .children(matching),
+                    );
+                }
+            }
             if self.git_two_fields() {
                 let mut label = row().gap(px(7.)).child(note(tr(s.other)));
                 if s.action == "Developer Folders" {
@@ -1734,11 +2388,13 @@ impl Browser {
                     ))
                 }
                 body = body.child(label).child(field(&self.other));
-                if matches!(s.action, "Developer Folders" | "Developer Apps") {
+                if matches!(s.action, "Developer Folders" | "Developer Apps" | "New Branch") {
                     valid &= !self.other.read(cx).content.trim().is_empty();
                 }
             }
-            if new && let Some((r, _)) = s.index.at(&s.target) {
+            if (new || fork)
+                && let Some((r, _)) = s.index.at(&s.target)
+            {
                 let dest = actions::destination(
                     &s.index.prefs.worktrees,
                     r.root(),
@@ -1764,23 +2420,32 @@ impl Browser {
                         |a, _| a.projects.open_editor ^= true,
                         cx,
                     ))
-                    .child(toggle(
-                        "Copy .env from this worktree",
-                        s.copy_env,
-                        |a, _| a.projects.copy_env ^= true,
-                        cx,
-                    ));
-                valid &= s.existing || !self.other.read(cx).content.trim().is_empty();
+                    .when(new, |body| {
+                        body.child(toggle(
+                            "Copy .env from this worktree",
+                            s.copy_env,
+                            |a, _| a.projects.copy_env ^= true,
+                            cx,
+                        ))
+                    });
+                valid &= fork || s.existing || !self.other.read(cx).content.trim().is_empty();
             }
         }
         let label = tr(match s.action {
             "Developer Folders" | "Developer Apps" | "Edit Project" | "Cleanup Time" => "Save",
-            "New Worktree" => "Create",
+            "New Worktree" | "New Branch" => "Create",
+            "Rename Branch" | "Rename Worktree" => "Rename",
+            "Fork Worktree" => "Fork",
+            "Delete Branch" => "Delete",
+            "Discard Changes" => "Discard",
             cmd => cmd,
         });
         let apply = if !valid {
             disabled_button(label, "Git Apply")
-        } else if s.action == "Remove Worktree" {
+        } else if matches!(
+            s.action,
+            "Remove Worktree" | "Delete Branch" | "Discard Changes"
+        ) {
             dialog::risky(button(label, "Git Apply", cx))
         } else {
             main_button(label, "Git Apply", cx)

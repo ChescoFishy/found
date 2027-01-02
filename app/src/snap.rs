@@ -102,9 +102,10 @@ pub fn leaves(cmd: &str) -> bool {
     }
     leaves
 }
-/// A context menu that is open, which only `pick` can see.
+/// The open context menu, for `pick` and `menu-has`.
 #[derive(Default)]
 struct Menu {
+    submenus: Vec<String>,
     titles: Vec<String>,
     ids: Vec<usize>,
     answer: Option<async_channel::Sender<usize>>,
@@ -122,7 +123,10 @@ pub fn popup(lines: Vec<platform::Line>) -> async_channel::Receiver<usize> {
                     menu.titles.push(title);
                     menu.ids.push(id)
                 }
-                platform::Line::Sub(_, lines) => add(lines, menu),
+                platform::Line::Sub(title, lines) => {
+                    menu.submenus.push(title);
+                    add(lines, menu);
+                }
                 _ => {}
             }
         }
@@ -226,6 +230,7 @@ Found (built with --features snapshots) --out FILE.png [options]
       cleanup-cleaned, projects-found (all kept but lantern), welcome-SECONDS (the introduction, at that moment
       of its step), welcome-turn-SECONDS (becoming the one for developers, or back)
       menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
+      menu-has:TITLE  check for a menu item or submenu, prefix ! for absence
       pick:TITLE  from the context menu a right click opened
       window:N  goes on in another window, window:new in a new one;
       window:hand at the end, for a picture of the tab that is pulled out
@@ -678,6 +683,16 @@ impl Stage {
                 let cmd = menu::entries().find(|e| e.cmd == rest);
                 let cmd = cmd.unwrap_or_else(|| panic!("{step}: no menu has it")).cmd;
                 self.with(|app, w, cx| app.dispatch(&menu::Run(cmd), w, cx))
+            }
+            "menu-has" => {
+                let (title, wanted) = rest.strip_prefix('!').map_or((rest, true), |t| (t, false));
+                MENU.with_borrow(|m| {
+                    let found = m.titles.iter().chain(&m.submenus).any(|t| t == title);
+                    if found != wanted {
+                        println!("{step} failed, menu was {:?} {:?}", m.titles, m.submenus);
+                        std::process::exit(3);
+                    }
+                });
             }
             "pick" => {
                 let menu = MENU.take();

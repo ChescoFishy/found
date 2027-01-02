@@ -168,6 +168,7 @@ impl Browser {
                         projects::changed::ONLY,
                         "Git Changes",
                         "Git History",
+                        "New Branch…",
                         "New Worktree…",
                         "Switch Branch…",
                         "Copy Relative Path",

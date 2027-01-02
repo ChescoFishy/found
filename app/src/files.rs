@@ -642,49 +642,62 @@ impl Browser {
             .text_size(px(name_size))
             .child(icon.when(faint, |d| d.opacity(0.45)))
             .child(field);
-        let details = fields.into_iter().map(|(field, width)| {
-            let text: SharedString = match field {
-                BRANCH | CHANGES => "".into(),
-                settings::LOCATION if part == projects::Part::Title => "".into(),
-                1 => platform::date(e.modified, self.settings.dates),
-                2 => platform::date(e.created, self.settings.dates),
-                3 if e.is_dir && !show_sizes && table => "--".into(),
-                3 if e.is_dir && !show_sizes => {
-                    items.map_or("–".into(), |n| counts::words(n).into())
-                }
-                3 if table && e.size == Some(0) && !e.size_estimated => tr("Zero bytes").into(),
-                3 => platform::size_text(e.size, e.size_estimated),
-                4 if project.is_some() => part.kind().into(),
-                4 => SharedString::from(platform::kind(e)),
-                5 => platform::date(e.accessed, self.settings.dates),
-                6 if e.opens == 0 => "–".into(),
-                6 => e.opens.to_string().into(),
-                _ => location(e, self.panes[i].path()).into(),
-            };
-            let ends = field == 3 || field == 6;
-            let content = match field {
-                BRANCH => self.branch_cell(&e.path, part, soft),
-                CHANGES => {
-                    let chosen = (shade == Shade::Chosen).then_some(soft);
-                    let room = width - ending(table, false);
-                    self.changes_cell(&e.path, part, chosen, self.panes[i].changes.numbers(j, room))
-                }
-                _ => text.into_any_element(),
-            };
-            div()
-                .w(px(width))
-                .flex_shrink_0()
-                .pr(px(ending(table, ends)))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .font_family(t.theme.details)
-                .text_size(px(detail_size))
-                .text_color(soft)
-                .font_features(even_digits())
-                .when(ends, |d| d.text_right())
-                .child(content)
-        });
+        let details: Vec<_> = fields
+            .into_iter()
+            .map(|(field, width)| {
+                let text: SharedString = match field {
+                    BRANCH | CHANGES => "".into(),
+                    settings::LOCATION if part == projects::Part::Title => "".into(),
+                    1 => platform::date(e.modified, self.settings.dates),
+                    2 => platform::date(e.created, self.settings.dates),
+                    3 if e.is_dir && !show_sizes && table => "--".into(),
+                    3 if e.is_dir && !show_sizes => {
+                        items.map_or("–".into(), |n| counts::words(n).into())
+                    }
+                    3 if table && e.size == Some(0) && !e.size_estimated => {
+                        tr("Zero bytes").into()
+                    }
+                    3 => platform::size_text(e.size, e.size_estimated),
+                    4 if project.is_some() => part.kind().into(),
+                    4 => SharedString::from(platform::kind(e)),
+                    5 => platform::date(e.accessed, self.settings.dates),
+                    6 if e.opens == 0 => "–".into(),
+                    6 => e.opens.to_string().into(),
+                    _ => location(e, self.panes[i].path()).into(),
+                };
+                let ends = field == 3 || field == 6;
+                let content = match field {
+                    BRANCH => self.branch_cell(i, j, &e.path, part, soft, cx),
+                    CHANGES => {
+                        let chosen = (shade == Shade::Chosen).then_some(soft);
+                        let room = width - ending(table, false);
+                        self.changes_cell(
+                            i,
+                            j,
+                            &e.path,
+                            part,
+                            chosen,
+                            self.panes[i].changes.numbers(j, room),
+                            cx,
+                        )
+                    }
+                    _ => text.into_any_element(),
+                };
+                div()
+                    .w(px(width))
+                    .flex_shrink_0()
+                    .pr(px(ending(table, ends)))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(t.theme.details)
+                    .text_size(px(detail_size))
+                    .text_color(soft)
+                    .font_features(even_digits())
+                    .when(ends, |d| d.text_right())
+                    .child(content)
+            })
+            .collect();
         let shape = |color: Rgba| theme::plate(mark, t.theme.list.gap, color, None, [false; 2]);
         let hover = t.hover;
         // Finder's own table has none.
@@ -985,7 +998,7 @@ impl Browser {
                 if mode == 1 {
                     self.scrolled_both(i, rows, cx)
                 } else {
-                    self.scrolled(("files-bar", i), rows, &p.scroll, cx)
+                    self.scrolled_overlay(("files-bar", i), rows, &p.scroll, cx)
                 }
                 .children(self.outline(i))
             }

@@ -215,6 +215,44 @@ impl Change {
     pub fn is_gone(&self) -> bool {
         matches!(self.code.as_bytes(), [_, b'D'] | [b'D', b'.'])
     }
+    /// Has changes staged in the index.
+    pub fn is_staged(&self) -> bool {
+        !matches!(self.code.as_bytes().first(), None | Some(b'.' | b'?'))
+    }
+    /// Has changes in the working tree (or is untracked).
+    pub fn is_unstaged(&self) -> bool {
+        !matches!(self.code.as_bytes().get(1), None | Some(b'.'))
+    }
+    pub fn is_untracked(&self) -> bool {
+        self.code == "??"
+    }
+    pub fn staged_mark(&self) -> &'static str {
+        match self.code.as_bytes().first().copied().unwrap_or(b'.') {
+            b'M' => "M",
+            b'A' => "A",
+            b'D' => "D",
+            b'R' => "R",
+            b'C' => "C",
+            b'T' => "T",
+            b'U' => "U",
+            _ => "",
+        }
+    }
+    pub fn unstaged_mark(&self) -> &'static str {
+        if self.is_untracked() {
+            return "?";
+        }
+        match self.code.as_bytes().get(1).copied().unwrap_or(b'.') {
+            b'M' => "M",
+            b'A' => "A",
+            b'D' => "D",
+            b'R' => "R",
+            b'C' => "C",
+            b'T' => "T",
+            b'U' => "U",
+            _ => "",
+        }
+    }
 }
 impl Tree {
     /// Git names a folder it does not know once, for all that is in it.
@@ -509,6 +547,11 @@ impl Repo {
     pub fn checkouts(&self) -> impl Iterator<Item = &Tree> {
         self.trees.iter().filter(|t| t.available())
     }
+    /// The available checkout that currently has `branch` checked out.
+    pub fn checkout_of(&self, branch: &str) -> Option<&Tree> {
+        self.checkouts()
+            .find(|t| !t.detached && t.branch == branch)
+    }
 }
 
 pub fn common(root: &Path) -> Result<PathBuf> {
@@ -728,6 +771,27 @@ pub(super) fn web_url(raw: &str) -> Option<String> {
     Some(url.into())
 }
 
+/// Web URL for viewing a commit on common Git hosts (GitHub, GitLab, Bitbucket, Codeberg).
+pub fn commit_url(remote: &str, hash: &str) -> Option<String> {
+    if !(4..=64).contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let url = url::Url::parse(remote).ok()?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let base = remote.trim_end_matches('/');
+    let segment = if host == "bitbucket.org" {
+        "commits"
+    } else if host == "gitlab.com" || host.contains("gitlab") {
+        "-/commit"
+    } else {
+        "commit"
+    };
+    Some(format!("{base}/{segment}/{hash}"))
+}
+
 pub fn validate(root: &Path, id: &Path) -> Result<()> {
     if !root.join(".git").exists() {
         return Err(tr("Worktree registration changed"));
@@ -812,6 +876,75 @@ pub fn remove(root: &Path, id: &Path) -> Result<()> {
     remove_checked(root, id, &trees)
 }
 
+pub fn move_worktree(id: &Path, root: &Path, dest: &Path) -> Result<()> {
+    if fs::symlink_metadata(dest).is_ok() {
+        return Err(tr("Choose a new folder that does not exist yet."));
+    }
+    output(
+        command(id)
+            .args(["worktree", "move", "--"])
+            .arg(root)
+            .arg(dest),
+    )?;
+    Ok(())
+}
+
+/// Capture the index and working tree together without cleaning the source or
+/// changing refs/stash. Git's stash create excludes untracked files.
+pub fn fork_worktree(root: &Path, branch: &str, dest: &Path) -> Result<()> {
+    let head = text(&output(command(root).args([
+        "rev-parse",
+        "--verify",
+        "HEAD",
+    ]))?);
+    let snapshot = text(&output(command(root).args(["stash", "create"]))?);
+    let others = output(command(root).args(["ls-files", "-z", "--others", "--exclude-standard"]))?;
+    let mut files = Vec::new();
+    for raw in others.split(|&c| c == 0).filter(|raw| !raw.is_empty()) {
+        let rel = path(raw);
+        let meta = root
+            .join(&rel)
+            .symlink_metadata()
+            .map_err(|e| e.to_string())?;
+        if !meta.is_file() && !meta.is_symlink() {
+            return Err(format!(
+                "{} • {}",
+                tr("Cannot copy this untracked item"),
+                rel.display()
+            ));
+        }
+        files.push(rel);
+    }
+    add(root, branch, Some(head.trim()), dest)?;
+    let copy = || -> Result<()> {
+        if !snapshot.trim().is_empty() {
+            output(command(dest).args(["stash", "apply", "--index", snapshot.trim()]))?;
+        }
+        for rel in files {
+            // Never follow a directory symlink created by checkout or a hook.
+            let mut parent = dest.to_owned();
+            for part in rel.parent().unwrap_or(Path::new("")).iter() {
+                parent.push(part);
+                if let Err(e) = fs::create_dir(&parent)
+                    && !parent.symlink_metadata().is_ok_and(|m| m.is_dir())
+                {
+                    return Err(format!("{} • {e}", parent.display()));
+                }
+            }
+            found_core::sys::copy_file(&root.join(&rel), &dest.join(&rel), &mut |_| true)
+                .map_err(|e| format!("{} • {e}", rel.display()))?;
+        }
+        Ok(())
+    };
+    copy().map_err(|e| {
+        let msg = crate::locale::trf(
+            "Created the worktree at %@, but could not copy all changes.",
+            &[&dest.display()],
+        );
+        format!("{msg}\n{e}")
+    })
+}
+
 pub fn add(root: &Path, branch: &str, base: Option<&str>, dest: &Path) -> Result<()> {
     if branch.starts_with('-') || branch.is_empty() || branch.starts_with("@{") {
         return Err(tr("Enter a branch name."));
@@ -860,6 +993,98 @@ pub fn stage(root: &Path, files: &[PathBuf], stage: bool) -> Result<()> {
         cmd.args(["rm", "--cached", "-r"]);
     }
     output(cmd.arg("--").args(files))?;
+    Ok(())
+}
+
+pub fn stage_all(root: &Path, stage: bool) -> Result<()> {
+    let mut cmd = command(root);
+    if stage {
+        cmd.args(["add", "-A"]);
+    } else if output(command(root).args(["rev-parse", "--verify", "HEAD"])).is_ok() {
+        cmd.args(["restore", "--staged", "--", "."]);
+    } else {
+        cmd.args(["rm", "--cached", "-r", "--", "."]);
+    }
+    output(&mut cmd)?;
+    Ok(())
+}
+
+pub fn create_branch(root: &Path, branch: &str, base: &str) -> Result<()> {
+    if branch.starts_with('-') || branch.is_empty() || branch.starts_with("@{") {
+        return Err(tr("Enter a branch name."));
+    }
+    output(command(root).args(["check-ref-format", &format!("refs/heads/{branch}")]))
+        .map_err(|_| tr("Enter a valid branch name."))?;
+    let commit = output(command(root).args([
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{base}^{{commit}}"),
+    ]))?;
+    output(command(root).args(["switch", "-c", branch, "--", text(&commit).trim()]))?;
+    Ok(())
+}
+
+pub fn checkout_remote(root: &Path, remote_ref: &str) -> Result<String> {
+    output(command(root).args([
+        "show-ref",
+        "--verify",
+        "--quiet",
+        &format!("refs/remotes/{remote_ref}"),
+    ]))
+    .map_err(|_| tr("Remote branch not found."))?;
+    let local = remote_ref
+        .split_once('/')
+        .map_or(remote_ref, |(_, branch)| branch);
+    if local.is_empty() || local.starts_with('-') || local.starts_with("@{") {
+        return Err(tr("Enter a valid branch name."));
+    }
+    output(command(root).args(["check-ref-format", &format!("refs/heads/{local}")]))
+        .map_err(|_| tr("Enter a valid branch name."))?;
+    let exists = output(command(root).args([
+        "show-ref",
+        "--verify",
+        "--quiet",
+        &format!("refs/heads/{local}"),
+    ]))
+    .is_ok();
+    if exists {
+        output(command(root).args(["switch", "--", local]))?;
+    } else {
+        output(command(root).args(["switch", "-c", local, "--track", "--", remote_ref]))?;
+    }
+    Ok(local.to_owned())
+}
+
+pub fn rename_branch(root: &Path, old: &str, new: &str) -> Result<()> {
+    if new.starts_with('-') || new.is_empty() || new.starts_with("@{") {
+        return Err(tr("Enter a branch name."));
+    }
+    output(command(root).args(["check-ref-format", &format!("refs/heads/{new}")]))
+        .map_err(|_| tr("Enter a valid branch name."))?;
+    output(command(root).args(["branch", "-m", "--", old, new]))?;
+    Ok(())
+}
+
+pub fn delete_branch(root: &Path, branch: &str) -> Result<()> {
+    output(command(root).args([
+        "show-ref",
+        "--verify",
+        "--quiet",
+        &format!("refs/heads/{branch}"),
+    ]))
+    .map_err(|_| tr("Choose an existing local branch."))?;
+    output(command(root).args(["branch", "-d", "--", branch]))?;
+    Ok(())
+}
+
+pub fn discard_file(root: &Path, change: &Change) -> Result<()> {
+    if change.is_untracked() {
+        return Err(tr("Untracked files cannot be discarded here."));
+    }
+    let mut cmd = command(root);
+    cmd.args(["restore", "--worktree", "--"]).arg(&change.file);
+    output(&mut cmd)?;
     Ok(())
 }
 
@@ -1046,7 +1271,7 @@ pub fn diff_with_stop(root: &Path, change: &Change, stop: &archive::Stop) -> Res
             let remaining = CAP.saturating_sub(data.len());
             let (raw, hit_cap) = stream_output(&mut cmd, remaining, stop)?;
             if !raw.is_empty() {
-                data.extend_from_slice(tr(if staged { "Staged" } else { "Unstaged" }).as_bytes());
+                data.extend_from_slice(tr(if staged { "Staged" } else { "Changes" }).as_bytes());
                 data.push(b'\n');
                 data.extend_from_slice(&raw);
                 if data.len() > CAP {
@@ -1065,6 +1290,41 @@ pub fn diff_with_stop(root: &Path, change: &Change, stop: &archive::Stop) -> Res
     let mut value = text(slice);
     if truncated {
         value.push_str(&format!("\n{}", tr("Preview truncated")))
+    }
+    Ok(value)
+}
+
+/// Read only the staged or only the unstaged diff for a single changed file.
+pub fn diff_part_with_stop(
+    root: &Path,
+    change: &Change,
+    staged: bool,
+    stop: &archive::Stop,
+) -> Result<String> {
+    const CAP: usize = 256 * 1024;
+    if stop.is_asked() {
+        return Err(String::new());
+    }
+    if change.is_untracked() {
+        return diff_with_stop(root, change, stop);
+    }
+    let careful = Careful::load(root, false)?;
+    let mut cmd = careful.command(root);
+    cmd.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
+    cmd.args(["--submodule=short", "--ignore-submodules=dirty"]);
+    if staged {
+        cmd.arg("--cached");
+    }
+    cmd.arg("--").arg(&change.file).args(&change.from);
+    let (raw, hit_cap) = stream_output(&mut cmd, CAP, stop)?;
+    let slice = if hit_cap {
+        truncate_utf8(&raw[..raw.len().min(CAP)])
+    } else {
+        &raw
+    };
+    let mut value = text(slice);
+    if hit_cap {
+        value.push_str(&format!("\n{}", tr("Preview truncated")));
     }
     Ok(value)
 }

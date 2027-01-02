@@ -378,7 +378,48 @@ task "history file changes can be edited directly with the pencil button" Docume
 task "map commits wing opens a commit directly in history" Documents "${map[@]}" \
     click:890,340 wait:600 'expect:picked 6 +5 -0' \
     click:1040,306 wait:600 'expect:history Wick, step 3 files 1 no preview'
+task "map node details open history and show on map jumps back" Documents "${map[@]}" \
+    click:890,302 wait:600 'expect:picked 1 +1 -0' \
+    click:850,655 wait:600 'expect:history Glass, step 4 files 1 no preview' \
+    click:1151,196 wait:500 'expect:map Both' 'expect:picked 1'
+task "inspector changes tab previews diffs and stages files" Documents "${map[@]}" \
+    select:orbit wait:600 click:1002,162 wait:500 'expect:changes 4 staged 2 unstaged 2' \
+    click:860,330 wait:500 'expect:file src/lib.rs (unstaged)' \
+    click:850,253 wait:500 'expect:file config.json (staged)'
+task "inspector changes filter stays on a linked worktree" Documents --git --size 1240x760 \
+    wait:2500 run:Projects wait:400 click:318,250 wait:400 select:fix-gravity "run:Get Info" wait:900 \
+    click:1002,162 wait:450 click:1156,198 pick:Deleted wait:300 \
+    'expect:changes 0 staged 0 unstaged 0 filter Deleted' 'expect:inspector true' \
+    'expect:cursor "fix-gravity"' 'expect:projects dotfiles field-notes lantern orbit orbit docs fix-gravity tide-api' \
+    click:1156,198 pick:Modified wait:300 'expect:changes 1 staged 0 unstaged 1 filter Modified' \
+    click:1156,198 pick:All wait:300 'expect:changes 1 staged 0 unstaged 1 filter All' 'expect:cursor "fix-gravity"'
+task "inspector changes filter stages only matching rows" Documents "${map[@]}" \
+    select:orbit wait:600 click:1002,162 wait:500 click:850,278 wait:450 'expect:file notes.txt (staged)' \
+    click:1156,198 pick:Modified wait:350 'expect:changes 2 staged 1 unstaged 1 filter Modified' \
+    'expect:!file notes.txt' click:1180,281 wait:2000 'expect:changes 2 staged 2 unstaged 0 filter Modified' \
+    click:1156,198 pick:All wait:350 'expect:changes 4 staged 3 unstaged 1 filter All' 'expect:cursor "orbit"'
 columns=(--git --size 1240x760 wait:2500 run:Projects wait:400)
+more=("run:Get Info" wait:900 click:1218,110 wait:150)
+checkout=('menu-has:Fork Worktree…' 'menu-has:!Edit Project' 'menu-has:!Pin Project' \
+    'menu-has:!Cleanup' 'menu-has:!Hide Project' 'menu-has:!Worktrees')
+task "inspector menu for a project" Documents "${columns[@]}" select:orbit "${more[@]}" \
+    'menu-has:Edit Project' 'menu-has:Pin Project' menu-has:Cleanup 'menu-has:Hide Project' \
+    menu-has:Worktrees 'menu-has:!Rename Worktree…' 'menu-has:!Fork Worktree…'
+task "inspector menu for the main checkout" Documents "${columns[@]}" click:318,250 wait:400 \
+    click:350,278 "${more[@]}" "${checkout[@]}" 'menu-has:!Rename Worktree…' 'menu-has:!Move Worktree'
+linked=("${columns[@]}" click:318,250 wait:400 select:fix-gravity "${more[@]}" "${checkout[@]}")
+task "inspector menu renames a linked worktree" Documents "${linked[@]}" \
+    'menu-has:Lock Worktree' 'menu-has:Move Worktree' 'menu-has:Remove Worktree' \
+    'pick:Rename Worktree…' wait:300 'expect:panel "Git Form"' key:cmd-a type:renamed key:enter wait:2000 \
+    'expect:cursor "renamed"' 'expect:projects dotfiles field-notes lantern orbit orbit docs renamed tide-api'
+task "inspector menu forks a linked worktree" Documents "${linked[@]}" \
+    'pick:Fork Worktree…' wait:300 'expect:panel "Git Form"' key:cmd-a type:forked key:enter wait:2000 \
+    'expect:tab 2/2' 'expect:* "Developer/.worktrees/orbit/forked"'
+task "clicking summary bar counts filters projects" Documents "${columns[@]}" \
+    click:545,101 wait:400 'expect:query "git:changed"' 'expect:projects lantern orbit' \
+    click:959,101 wait:100 pick:All wait:400 'expect:query ""' 'expect:of 5'
+task "clicking a project changes cell opens the changes inspector" Documents "${columns[@]}" \
+    click:625,250 wait:600 'expect:inspector true' 'expect:changes 4 staged 2 unstaged 2'
 task "a column of projects is made narrower and wider" Documents "${columns[@]}" \
     'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80, Kind 140' \
     drag:390,132,370,132 'expect:shows Branch 200, Changes 172, Location 200, Date Modified 160, Size 80' \

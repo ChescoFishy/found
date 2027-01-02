@@ -583,10 +583,26 @@ impl Browser {
         if self.editing_text(w, cx).is_some() {
             return;
         }
+        if let Some(commit) = self.projects.commit_input.as_ref()
+            && commit.focus_handle(cx).is_focused(w)
+        {
+            match key {
+                "enter" if !m.modified() => self.commit_from_inspector(self.active, w, cx),
+                "escape" => w.focus(&self.focus, cx),
+                _ => {}
+            }
+            return;
+        }
         if key == "escape" && self.forget_marks(cx) {
             return;
         }
         if key == "escape" && self.has_history_overlay(self.active) && self.restore_history(self.active) {
+            return cx.notify();
+        }
+        if key == "escape" && self.has_changes_overlay(self.active) && self.restore_changes(self.active) {
+            return cx.notify();
+        }
+        if key == "escape" && self.exit_changes_select(self.active) {
             return cx.notify();
         }
         if key == "escape" && self.close_map_wing(self.active) {
