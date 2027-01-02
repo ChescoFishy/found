@@ -918,6 +918,14 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         app.side_open > 0.,
         app.info_open > 0.,
     )];
+    // Where the lines between the parts are, and which of them is held.
+    let side = app.side_width();
+    let across = app.panes.iter().scan(side, |x, p| {
+        *x += p.width;
+        Some(format!(" {x}"))
+    });
+    let held = app.grab.as_ref().map_or("nothing", |g| g.line().unwrap_or("something else"));
+    lines.push(format!("lines {side}{} held {held}", across.collect::<String>()));
     if let Some(id) = app.palette.preview_theme
         && let Some(theme) = theme::all().nth(id)
     {

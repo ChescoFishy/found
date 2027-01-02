@@ -200,18 +200,12 @@ impl Browser {
     fn edge(&self, i: usize, field: usize, cx: &mut Cx) -> impl IntoElement {
         let t = look();
         let table = t.theme.chrome.table;
-        div()
+        view::grip(if table { 0. } else { -6. })
             .id(("edge", field))
-            .absolute()
-            .left(px(if table { -6. } else { -9. }))
-            .top_0()
-            .bottom_0()
-            .w(px(9.))
-            .cursor_ew_resize()
             .child(
                 div()
                     .absolute()
-                    .left(px(if table { 6. } else { 3. }))
+                    .left(px(view::REACH))
                     .top(px(if table { 6. } else { 7. }))
                     .bottom(px(if table { 5. } else { 7. }))
                     .w(px(1.))

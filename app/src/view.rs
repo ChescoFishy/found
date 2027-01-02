@@ -122,11 +122,13 @@ pub enum Slider {
 pub enum Grab {
     /// The strip at the top, which moves the window.
     Window,
-    Sidebar,
+    /// The lines between the parts of the window, and how far to the right of
+    /// each it was grabbed: the line stays as far from the pointer.
+    Sidebar(f32),
     /// The left edge of the inspector.
-    Info,
+    Info(f32),
     /// The line between two panes.
-    Split,
+    Split(f32),
     /// The left edge of a column: its pane, whether it was Projects, its place
     /// in the list, where it was grabbed, and how wide it was then.
     Column(usize, bool, usize, f32, f32),
@@ -145,6 +147,32 @@ pub enum Grab {
     Scroll(UniformListScrollHandle, f32),
     /// The bar below the list of a pane, and where in it.
     Sideways(usize, f32),
+}
+
+impl Grab {
+    /// What the pointer looks like all the while this is held, also where it is
+    /// no longer over it: a line stops at its limit and the pointer goes on.
+    fn cursor(&self) -> Option<CursorStyle> {
+        match self {
+            Grab::Sidebar(_) | Grab::Info(_) | Grab::Split(_) | Grab::Column(..) => {
+                Some(CursorStyle::ResizeLeftRight)
+            }
+            Grab::History(..) | Grab::Changes(..) => Some(CursorStyle::ResizeUpDown),
+            _ => None,
+        }
+    }
+    /// Which line between two parts this is, if it is one.
+    #[cfg(feature = "snapshots")]
+    pub fn line(&self) -> Option<&'static str> {
+        match self {
+            Grab::Sidebar(_) => Some("sidebar"),
+            Grab::Info(_) => Some("info"),
+            Grab::Split(_) => Some("split"),
+            Grab::Column(..) => Some("column"),
+            Grab::History(..) | Grab::Changes(..) => Some("section"),
+            _ => None,
+        }
+    }
 }
 
 const SIDEBAR: std::ops::RangeInclusive<f32> = 150.0..=340.;
@@ -221,7 +249,8 @@ impl Browser {
                 }
                 return;
             }
-            Grab::Sidebar => {
+            Grab::Sidebar(from) => {
+                let x = x - from;
                 self.settings.side_resized = true;
                 let mut most = *SIDEBAR.end();
                 if self.inspector && self.fits_info(w) {
@@ -229,7 +258,8 @@ impl Browser {
                 }
                 self.settings.side_width = x.clamp(*SIDEBAR.start(), most.max(*SIDEBAR.start()))
             }
-            Grab::Info => {
+            Grab::Info(from) => {
+                let x = x - from;
                 let right = f32::from(w.viewport_size().width);
                 let wide = (right - x).clamp(*INFO.start(), *INFO.end());
                 if self.pane().find.projects {
@@ -238,7 +268,8 @@ impl Browser {
                     self.settings.info_width = wide
                 }
             }
-            Grab::Split => {
+            Grab::Split(from) => {
+                let x = x - from;
                 let [a, b] = self.pane_widths(w);
                 if a + b > 0. {
                     self.split = ((x - self.side_width()) / (a + b)).clamp(0.2, 0.8);
@@ -288,7 +319,7 @@ impl Browser {
     }
     fn let_go(&mut self, cx: &mut Cx) {
         match self.grab.take() {
-            Some(Grab::Sidebar | Grab::Info | Grab::Zoom(_) | Grab::Level(..)) => self.save(cx),
+            Some(Grab::Sidebar(_) | Grab::Info(_) | Grab::Zoom(_) | Grab::Level(..)) => self.save(cx),
             Some(Grab::Column(i, projects, ..)) => {
                 if let Some(p) = self.panes.get_mut(i) {
                     let names = p.let_go_of_column();
@@ -301,7 +332,7 @@ impl Browser {
                     }
                 }
             }
-            Some(Grab::Split) => {
+            Some(Grab::Split(_)) => {
                 self.settings.split = self.split;
                 self.save(cx)
             }
@@ -332,9 +363,13 @@ impl Browser {
                 cx.notify();
             }
         });
+        let cursor = self.grab.as_ref().and_then(Grab::cursor);
         canvas(
             |_, _, _| {},
             move |_, _, w, _| {
+                if let Some(cursor) = cursor {
+                    w.set_window_cursor_style(cursor)
+                }
                 w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                     if phase == DispatchPhase::Capture {
                         on_move(e, w, cx);
@@ -355,29 +390,41 @@ impl Browser {
         .absolute()
         .size_0()
     }
-    /// A thin place to take hold of, over the line between two parts.
-    fn handle(&self, id: &'static str, left: f32, grab: Grab, cx: &mut Cx) -> Stateful<Div> {
-        div()
-            .id(id)
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(px(left - 3.))
-            .w(px(6.))
-            .cursor_ew_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, e: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    if matches!(grab, Grab::Split) && e.click_count == 2 {
-                        app.split = 0.5;
-                        app.grab = Some(Grab::Split);
-                        return app.let_go(cx);
-                    }
-                    app.grab = Some(grab.clone())
-                }),
-            )
+    /// The place to take hold of the line between two parts. `x` is where that
+    /// is in the window, and `left` how far that is from what this is put in.
+    fn handle(
+        &self,
+        id: &'static str,
+        x: f32,
+        left: f32,
+        grab: fn(f32) -> Grab,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        grip(left).id(id).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                app.grab = Some(grab(f32::from(e.position.x) - x));
+                if matches!(app.grab, Some(Grab::Split(_))) && e.click_count == 2 {
+                    app.split = 0.5;
+                    app.let_go(cx)
+                }
+            }),
+        )
     }
+}
+/// How far to each side of a line it can be taken hold of.
+pub const REACH: f32 = 4.;
+/// Where an upright line can be taken hold of, as far to its left as to its
+/// right. The line is one point wide and begins at `line`.
+pub fn grip(line: f32) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(line - REACH))
+        .w(px(2. * REACH + 1.))
+        .cursor_ew_resize()
 }
 /// Holding this moves the window. macOS is told to leave it to the app, or it
 /// would also move when something in the strip is dragged.
@@ -587,12 +634,12 @@ impl Render for Browser {
                             .overflow_hidden()
                             .children(panes)
                             .when(self.panes.len() == 2, |d| {
-                                d.child(self.handle("split", split - side, Grab::Split, cx))
+                                d.child(self.handle("split", split, split - side, Grab::Split, cx))
                             })
                             .children(info_panel)
                             .when(self.info_open == 1., |d| {
                                 let right = widths[0] + widths[1];
-                                d.child(self.handle("info-edge", right, Grab::Info, cx))
+                                d.child(self.handle("info-edge", side + right, right, Grab::Info, cx))
                             }),
                     ),
             )
@@ -610,7 +657,8 @@ impl Render for Browser {
                     ),
             )
             .when(self.side_open == 1., |d| {
-                d.child(self.handle("side-edge", side, Grab::Sidebar, cx))
+                // Its line is the last of its own width.
+                d.child(self.handle("side-edge", side, side - 1., Grab::Sidebar, cx))
             })
             .children(self.progress(w, cx))
             .children(self.floating(w, cx))
