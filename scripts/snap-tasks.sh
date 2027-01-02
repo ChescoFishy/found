@@ -442,6 +442,23 @@ task "a list with many columns scrolls to the side" $orbit --size 900x420 --sett
     wheel:600,250,-60 wait:100 'expect:side 352 of 352' wheel:600,250,0,900 wait:100 'expect:side 0 of 352' \
     drag:300,382,2000,382 wait:100 'expect:side 352 of 352' 'expect:chosen 0' go:Documents wait:200 \
     'expect:side 0 of' key:cmd-[ wait:200 'expect:side 352 of 352' size:1500x420 wait:100 'expect:side 0 of 0'
+# Every upright line is taken hold of up to 4 points to either side of it, and
+# then goes as far as the pointer does.
+parts=(--size 1240x760 "run:Two Panes" "run:Get Info" wait:600 'expect:lines 210 593 976 held nothing')
+task "a press beside a line between parts does not move it" $orbit "${parts[@]}" \
+    hold:205,400,205,400 'expect:lines 210 593 976 held sidebar' drop:205,400 \
+    hold:213,400,213,400 'expect:lines 210 593 976 held sidebar' drop:213,400 \
+    hold:589,400,589,400 'expect:lines 210 593 976 held split' drop:589,400 \
+    hold:597,400,597,400 'expect:lines 210 593 976 held split' drop:597,400 \
+    hold:972,400,972,400 'expect:lines 210 593 976 held info' drop:972,400 \
+    hold:980,400,980,400 'expect:lines 210 593 976 held info' drop:980,400
+task "a line between parts goes as far as the pointer" $orbit "${parts[@]}" \
+    drag:972,400,942,400 'expect: 946 held nothing' drag:950,400,980,400 'expect:lines 210 593 976 held' \
+    drag:589,400,549,400 'expect:lines 210 553 976 held' drag:557,400,597,400 'expect:lines 210 593 976 held' \
+    drag:205,400,235,400 'expect:lines 240 ' drag:243,400,213,400 'expect:lines 210 '
+task "a line of the titles is held as far to its left as to its right" $orbit --size 1240x760 \
+    hold:836,100,836,100 'expect:held column' drop:836,100 hold:844,100,844,100 'expect:held column' drop:844,100 \
+    hold:835,100,835,100 'expect:!held column' drop:835,100 hold:846,100,846,100 'expect:!held column'
 task "a column is dragged where the list is scrolled to" $orbit --size 900x420 --settings "$wide" \
     wheel:600,250,0,-250 wait:100 drag:662,100,642,100 wait:100 \
     'expect:Recently Opened 140, Most Opened 90' 'expect:side 250 of 332' drag:642,100,682,100 wait:100 \
