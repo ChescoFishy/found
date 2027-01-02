@@ -4,7 +4,7 @@ The [README](../README.md) is the short version of this page.
 
 ## Finding things
 
-- A command palette (⌥⌘K) for folders, files, themes and every menu command. It opens with the places and commands you are likely to want, and ⌘Return shows a file in its folder
+- A command palette (⌥⌘K) for folders, files, themes and every menu command. It opens with the places and commands you are likely to want, and ⌘Return shows a file in its folder. Click a theme or use the arrows to select it. **Preview** (⌘Return) temporarily shows it until you switch rows, edit the query or close the palette. **Use This Theme** (Return) saves it.
 - In **Find** (⌘F), choose the current folder or **Home** before or after you type. **Add Filter** offers filters by name, including **Inside files**. It inserts the filter into the search field so you can finish it or change it. Click the × on a filter to remove just that filter.
 - Search as you type that ignores accents and word order, marks what it matched and puts the best match first. It also understands `*.rs`, `>10mb`, `today`, `kind:image`, `folder:src`, `git:changed` and `text:orbit`, which looks inside files up to 64 MB and marks what it found in Info. Click **Search Tips** (or press ⌘/) inside Find to browse filter examples without clearing your query
 - Type in a folder to go to a file: every match is underlined, and ⌘A selects them all
@@ -27,7 +27,7 @@ The [README](../README.md) is the short version of this page.
 
 ## Working with files
 
-- Select files and click **Actions** beside the selection count in the path bar to open their right-click menu. In a narrow pane, look for **…**. Each pane acts on its own selection.
+- Select files and click **Actions** in the path bar to open their right-click menu. When **Paste** is available, **Actions** sits immediately to its left. In a narrow pane, look for **…**. Each pane acts on its own selection.
 - Cut and paste files with ⌘X and ⌘V, or paste with the button that appears next to the path
 - Undo for moves, copies, renames and trash, also with a button right after each
 - What is deleted fades away. **Settings > General > What you delete** can send its icon flying to the Trash instead. In the Trash, ⌘⌫ asks and then deletes for good

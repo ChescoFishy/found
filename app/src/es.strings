@@ -803,6 +803,7 @@
 "in “%@”" = "en “%@”";
 "Run" = "Ejecutar";
 "Preview" = "Vista previa";
+"Stop Preview" = "Cerrar vista previa";
 "Use This Theme" = "Usar este tema";
 "Go Back" = "Volver";
 /* Moving around: the path, going back, two panes and tabs */
