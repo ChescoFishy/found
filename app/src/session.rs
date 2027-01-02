@@ -2,7 +2,7 @@ use super::*;
 use history::History;
 use serde::{Deserialize, Serialize};
 use settings::ShelfAction;
-use theme::{TabStyle, look};
+use theme::look;
 use view::*;
 #[derive(Default)]
 pub struct Shelf(pub Vec<(PathBuf, bool)>);
@@ -180,16 +180,35 @@ pub fn prune_shelf_app(cx: &mut App) {
     })
     .detach()
 }
+/// Tells a tab from all others for as long as Found runs, wherever it goes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(u64);
+impl TabId {
+    pub fn key(self) -> usize {
+        self.0 as usize
+    }
+}
+impl Default for TabId {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Tab {
+    #[serde(skip)]
+    pub id: TabId,
     panes: Vec<History>,
     active: usize,
     inspector: bool,
     sidebar_hidden: bool,
 }
 impl Tab {
-    fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.panes[self.active].path
+    }
+    pub fn shows_projects(&self) -> bool {
+        self.panes[self.active].here.as_ref().is_some_and(|s| s.projects)
     }
     fn new(path: PathBuf) -> Self {
         Self {
@@ -290,6 +309,7 @@ impl Windows {
         }
     }
     pub fn close(id: WindowId, cx: &mut App) {
+        tear::Carried::closed(id, cx);
         let all = cx.global_mut::<Self>();
         if all.access.is_some_and(|w| w.window_id() == id) {
             all.access = None
@@ -313,7 +333,7 @@ impl Windows {
     }
 }
 impl Browser {
-    fn snapshot(&mut self) {
+    pub(crate) fn snapshot(&mut self) {
         let panes = self.panes.iter().map(|p| {
             let mut history = p.history.clone();
             // Columns are not kept, only the folder they start in.
@@ -321,7 +341,9 @@ impl Browser {
             history.here = Some(p.seen());
             history
         });
-        self.tabs.open[self.tabs.index] = Tab {
+        let shown = &mut self.tabs.open[self.tabs.index];
+        *shown = Tab {
+            id: shown.id,
             panes: panes.collect(),
             active: self.active,
             inspector: self.inspector,
@@ -361,7 +383,7 @@ impl Browser {
             return;
         }
         self.tabs.index = index;
-        self.tab_scroll.scroll_to_item(index);
+        self.strip.reveal();
         let t = self.tabs.open[index].clone();
         self.active = t.active;
         self.inspector = t.inspector;
@@ -433,7 +455,7 @@ impl Browser {
         self.persist(cx);
         cx.notify()
     }
-    fn close_tab(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+    pub fn close_tab(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
         if i >= self.tabs.open.len() {
             return;
         }
@@ -441,287 +463,24 @@ impl Browser {
             w.remove_window();
             return;
         }
+        let tab = self.take_tab(i, cx);
+        self.tabs.closed.push((i, tab))
+    }
+    /// One of several tabs leaves this window.
+    pub(crate) fn take_tab(&mut self, i: usize, cx: &mut Cx) -> Tab {
         self.snapshot();
-        self.tabs.closed.push((i, self.tabs.open.remove(i)));
+        let tab = self.tabs.open.remove(i);
         if i == self.tabs.index {
-            return self.load_tab(i.min(self.tabs.open.len() - 1), cx);
+            self.load_tab(i.min(self.tabs.open.len() - 1), cx)
+        } else {
+            // One behind: what is in front stays as it is.
+            self.tabs.index -= usize::from(i < self.tabs.index);
+            self.persist(cx);
+            cx.notify()
         }
-        // One behind: what is in front stays as it is.
-        self.tabs.index -= usize::from(i < self.tabs.index);
-        self.persist(cx);
-        cx.notify()
+        tab
     }
-    pub fn tab_bar(&self, cx: &mut Cx) -> Stateful<Div> {
-        let t = look();
-        let style = t.tabs;
-        let corner = px(t.theme.chrome.corner);
-        let (accent, pressed) = (t.accent, t.pressed);
-        // The names begin where the names in a list do, and the button to
-        // close stands before them.
-        let edge = if style == TabStyle::Flat { 11. } else { 4. };
-        let many = self.tabs.open.len() > 1;
-        let folder = |(i, tab): (usize, &'_ Tab)| -> PathBuf {
-            let on = self.tabs.index == i;
-            (if on { self.pane().base() } else { tab.path() }).to_owned()
-        };
-        let folders: Vec<_> = self.tabs.open.iter().enumerate().map(folder).collect();
-        let named: Vec<_> = folders.iter().map(|p| p.as_path()).collect();
-        let named = paths::told_apart(&named).into_iter();
-        let tabs = named.zip(&folders).enumerate().map(|(i, (named, path))| {
-            let on = self.tabs.index == i;
-            let projects = if on {
-                self.pane().find.projects
-            } else {
-                let tab = &self.tabs.open[i];
-                tab.panes[tab.active]
-                    .here
-                    .as_ref()
-                    .is_some_and(|s| s.projects)
-            };
-            let named = if projects {
-                (tr("Projects"), None)
-            } else {
-                named
-            };
-            let own = named.0.len();
-            let title = paths::titled(named.0, named.1);
-            let ink = if on { t.ink } else { t.soft };
-            let symbol_of = if projects {
-                projects::PROJECTS
-            } else {
-                customize::tab_symbol(path)
-            };
-            let lit = if self.front { accent } else { t.faint };
-            drag::target(row().id(("tab", i)), path.to_owned(), cx)
-                .group("tab")
-                .role(Role::Tab)
-                .aria_label(title.clone())
-                .aria_selected(on)
-                .relative()
-                // With more than fit, the strip scrolls.
-                .min_w(px(if style == TabStyle::Capsule {
-                    112.
-                } else {
-                    96.
-                }))
-                .h_full()
-                .map(|d| match style {
-                    TabStyle::Capsule => d.flex_1().px(px(24.)).rounded_full(),
-                    TabStyle::Flat => d
-                        .w(px(180.))
-                        .pl(px(32.))
-                        .pr(px(12.))
-                        .border_r_1()
-                        .border_color(t.divider),
-                    TabStyle::Underline => d
-                        .max_w(px(220.))
-                        .px(px(24.))
-                        .when(!on, |d| d.hover(|s| s.text_color(t.ink))),
-                })
-                .text_color(ink)
-                .on_drag(TabDrag(self.window_id, i, title.clone()), |d, _, _, cx| {
-                    cx.new(|_| d.clone())
-                })
-                .drag_over::<TabDrag>(move |s, _, _, _| {
-                    if style == TabStyle::Capsule {
-                        s.border_1().border_color(accent)
-                    } else {
-                        s.bg(pressed)
-                    }
-                })
-                .on_drop(cx.listener(move |app, from: &TabDrag, _, cx| {
-                    if from.0 == app.window_id {
-                        app.move_tab(from.1, i, cx)
-                    }
-                }))
-                // Files held over a tab for a moment open it, to go on inside.
-                .on_drag_move(
-                    cx.listener(move |app, e: &DragMoveEvent<drag::Drag>, _, cx| {
-                        app.wait_over_tab(i, e.bounds.contains(&e.event.position), cx)
-                    }),
-                )
-                .on_drag_move(
-                    cx.listener(move |app, e: &DragMoveEvent<ExternalPaths>, _, cx| {
-                        app.wait_over_tab(i, e.bounds.contains(&e.event.position), cx)
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |app, _, w, cx| app.close_tab(i, w, cx)),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |app, _, w, cx| {
-                        cx.stop_propagation();
-                        app.tab_menu(i, w, cx)
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |app, _, _, cx| {
-                        if app.tabs.index != i {
-                            app.switch_tab(i, cx)
-                        }
-                    }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(style != TabStyle::Flat, |d| d.text_center())
-                        .truncate()
-                        .child(if on && own < title.len() {
-                            // The folder around only tells it from another tab.
-                            let quiet = HighlightStyle::color(t.soft.into());
-                            let rest = own..title.len();
-                            StyledText::new(title)
-                                .with_highlights([(rest, quiet)])
-                                .into_any_element()
-                        } else {
-                            title.into_any_element()
-                        }),
-                )
-                .tooltip(tip(if projects {
-                    tr("Projects")
-                } else {
-                    paths::short(path)
-                }))
-                .when(style == TabStyle::Flat, |d| {
-                    d.child(
-                        row()
-                            .absolute()
-                            .left(px(edge))
-                            .size(px(16.))
-                            .top(px(9.))
-                            .justify_center()
-                            .when(many, |d| d.group_hover("tab", |s| s.invisible()))
-                            .child(symbol(symbol_of, 11., ink)),
-                    )
-                })
-                .when(style == TabStyle::Underline && on, |d| {
-                    let line = div().absolute().left(px(24.)).right(px(24.)).bottom_0();
-                    d.child(line.h(px(2.)).bg(lit))
-                })
-                .when(many, |d| {
-                    d.child(
-                        row()
-                            .id(("close", i))
-                            .role(Role::Button)
-                            .aria_label(tr("Close Tab"))
-                            .absolute()
-                            .map(|d| match style {
-                                TabStyle::Capsule => d.left(px(5.)).top(px(5.)).rounded_full(),
-                                _ => d.left(px(edge)).top(px(9.)).rounded(corner.min(px(4.))),
-                            })
-                            .size(px(16.))
-                            .justify_center()
-                            .invisible()
-                            .group_hover("tab", |s| s.visible())
-                            .hover(move |s| s.bg(pressed))
-                            .child(symbol("xmark", 8., ink))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |app, _, w, cx| {
-                                    cx.stop_propagation();
-                                    app.close_tab(i, w, cx)
-                                }),
-                            ),
-                    )
-                })
-                .when(
-                    on && t.theme.modern && style == TabStyle::Capsule,
-                    theme::raised,
-                )
-                .highlight(
-                    rgba(0),
-                    match style {
-                        TabStyle::Underline => rgba(0),
-                        _ if !on => t.hover,
-                        TabStyle::Flat => t.tab_ground(),
-                        TabStyle::Capsule if t.theme.modern => t.tool,
-                        TabStyle::Capsule => t.pressed,
-                    },
-                    on,
-                )
-        });
-        let tabs = tabs.collect::<Vec<_>>();
-        let list = row()
-            .id("tab-list")
-            .role(Role::TabList)
-            .track_scroll(&self.tab_scroll)
-            .overflow_x_scroll()
-            .min_w_0()
-            .h_full()
-            .children(tabs);
-        let new = row()
-            .id("new-tab")
-            .role(Role::Button)
-            .aria_label(tr("New Tab"))
-            .flex_shrink_0()
-            .justify_center()
-            .child(symbol("plus", 12., t.ink))
-            .tooltip(tip(tr("New Tab")))
-            .on_click(cx.listener(|app, _, w, cx| app.run("New Tab", w, cx)));
-        if style != TabStyle::Capsule {
-            let line = div().absolute().left_0().right_0().bottom_0();
-            return row()
-                .id("tabs")
-                .relative()
-                .h(px(34.))
-                .flex_shrink_0()
-                .pr(px(8.))
-                .gap(px(4.))
-                .text_size(px(12.))
-                .child(line.h(px(1.)).bg(t.divider))
-                .when(style == TabStyle::Underline, |d| d.pl(px(8.)))
-                // The strip is a shade off, so that the open tab stands out
-                // where everything has one color.
-                .when(style == TabStyle::Flat, |d| d.bg(t.button))
-                .child(list)
-                .child(
-                    new.size(px(24.))
-                        .rounded(corner)
-                        .highlight(rgba(0), t.hover, false),
-                );
-        }
-        row()
-            .id("tabs")
-            .h(px(34.))
-            .flex_shrink_0()
-            .px(px(8.))
-            .pb(px(6.))
-            .gap(px(5.))
-            .text_size(px(12.))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .rounded_full()
-                    .bg(t.button)
-                    // What scrolls is cut off at its edge, and the open tab
-                    // has a shadow around it.
-                    .child(
-                        list.absolute()
-                            .inset(px(-6.))
-                            // Less at the sides, or a name that is scrolled
-                            // away would still end in a dot there.
-                            .left(px(-2.))
-                            .right(px(-2.))
-                            .h_auto()
-                            .p(px(7.))
-                            .px(px(3.))
-                            .gap(px(1.)),
-                    ),
-            )
-            .child(
-                new.size(px(28.))
-                    .rounded_full()
-                    .highlight(t.button, t.pressed, false),
-            )
-    }
-    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Cx) {
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Cx) {
         if from == to || from.max(to) >= self.tabs.open.len() {
             return;
         }
@@ -733,7 +492,7 @@ impl Browser {
         self.persist(cx);
         cx.notify()
     }
-    fn wait_over_tab(&mut self, i: usize, inside: bool, cx: &mut Cx) {
+    pub fn wait_over_tab(&mut self, i: usize, inside: bool, cx: &mut Cx) {
         if !inside || self.tabs.index == i {
             if self.tabs.over == Some(i) {
                 self.tabs.over = None
@@ -757,7 +516,7 @@ impl Browser {
         })
         .detach()
     }
-    fn tab_menu(&mut self, i: usize, w: &Window, cx: &mut Cx) {
+    pub fn tab_menu(&mut self, i: usize, w: &Window, cx: &mut Cx) {
         let many = self.tabs.open.len() > 1;
         let mut m = context::Choices::default();
         m.add(tr("Close Tab"), move |app, w, cx| app.close_tab(i, w, cx));
@@ -1004,7 +763,8 @@ impl Browser {
             }
             "Duplicate Tab" => {
                 self.snapshot();
-                self.tabs.open.push(self.tabs.open[i].clone());
+                let tab = Tab { id: Default::default(), ..self.tabs.open[i].clone() };
+                self.tabs.open.push(tab);
                 self.load_tab(n, cx)
             }
             "Reopen Closed Tab" => {
@@ -1029,16 +789,14 @@ impl Browser {
                 self.persist(cx)
             }
             "Move Tab to New Window" if n > 1 => {
-                self.snapshot();
-                let t = self.tabs.open.remove(i);
+                let open = vec![self.take_tab(i, cx)];
                 launch(
                     Tabs {
-                        open: vec![t],
+                        open,
                         ..Default::default()
                     },
                     cx,
-                );
-                self.load_tab(i.min(n - 2), cx)
+                )
             }
             "Show Next Tab" => self.switch_tab((i + 1) % n, cx),
             "Show Previous Tab" => self.switch_tab((i + n - 1) % n, cx),
@@ -1150,22 +908,6 @@ fn moved_index(shown: usize, from: usize, to: usize) -> usize {
         shown + 1
     } else {
         shown
-    }
-}
-#[derive(Clone)]
-struct TabDrag(WindowId, usize, String);
-impl Render for TabDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let t = look();
-        div()
-            .px(px(16.))
-            .py(px(5.))
-            .rounded(theme::pill())
-            .bg(t.panel)
-            .text_color(t.ink)
-            .text_size(px(12.))
-            .shadow_md()
-            .child(self.2.clone())
     }
 }
 #[::core::prelude::v1::test]

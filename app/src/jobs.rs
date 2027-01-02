@@ -243,7 +243,9 @@ impl Browser {
         self.vanish.show_all();
         let leaving = work.deleted();
         let spots = leaving.map_or_default(|(paths, _)| self.vanish.seen(paths));
-        let sound = leaving.map(|(_, sound)| sound).filter(|_| then.routine.is_none());
+        let placed = || work.places().then_some(platform::sound::Sound::Placed);
+        let sound = leaving.map(|(_, sound)| sound).or_else(placed);
+        let sound = sound.filter(|_| then.routine.is_none());
         if sound.is_some() {
             platform::sound::prepare()
         }
@@ -303,7 +305,8 @@ impl Browser {
                 let gone: HashSet<_> = out.gone.iter().collect();
                 spots.retain(|path, _| gone.contains(path))
             }
-            if let Some(sound) = sound.filter(|_| !out.gone.is_empty()) {
+            let done = if work.places() { &out.made } else { &out.gone };
+            if let Some(sound) = sound.filter(|_| !done.is_empty() && !out.cancelled) {
                 platform::sound::play(sound)
             }
             let moves = Moves::new(&out.moved, std::mem::take(&mut out.gone));
@@ -335,8 +338,12 @@ impl Browser {
             cx.update(|cx| {
                 for w in cx.global::<Jobs>().windows.clone() {
                     if w != this {
-                        w.update(cx, |app, cx| app.changed_elsewhere(&moves, cx))
-                            .ok();
+                        w.update(cx, |app, cx| {
+                            app.changed_elsewhere(&moves, cx);
+                            // The folder is only read again once macOS says so.
+                            app.show_placed(&work, &out, Duration::from_millis(1500), cx)
+                        })
+                        .ok();
                     }
                 }
             });
@@ -352,6 +359,7 @@ impl Browser {
                     let flies = app.deleted_fly();
                     app.vanish.leave(spots, to_bin, flies, Duration::from_millis(400))
                 }
+                app.show_placed(&work, &out, Duration::from_millis(400), cx);
                 app.finished(&work, step, then, out, offer, cx);
                 let jobs = cx.global_mut::<Jobs>();
                 if step == Step::New {

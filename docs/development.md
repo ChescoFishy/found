@@ -98,7 +98,7 @@ open -n --env FOUND_DATA="$HOME/Library/Application Support/app.found.sandbox" b
 | `settings.rs`, `settings/` | Global & per-folder settings (`settings.json`), `pages.rs` (9 tabs), `form.rs`, `shortcuts.rs`, `about.rs` (updates, intro, licenses) |
 | `theme.rs`, `theme/` | 24 built-in themes (`table.rs`, `sets/{bold,code,quiet}.rs`), `options.rs`, `adjust.rs`, `custom.rs`, `share.rs`, `picker.rs`, `sample.rs`, `shapes.rs`, `folders.rs`, `motion.rs`, `checks.rs` |
 | `intro.rs`, `intro/` | Standard & developer onboarding, animated `turn.rs` transition, commit `rail.rs`, `scenes.rs`, `art.rs`, `look.rs`, `portrait.rs`, `setup.rs`, `seek.rs` |
-| `tear.rs` | Tabs dragged out of their window, into a new or another one |
+| `strip.rs`, `tear.rs` | The tab strip with its own layout and motion; a tab in hand, on its way into another window or one of its own |
 | `vanish.rs`, `update.rs`, `update/` | Fades of deleted, moved and added files, auto-updater (`feed.rs`, `sheet.rs`) |
 | `locale.rs`, `es.strings` | Localization (`tr`/`trf`); English is the key, Spanish table in `es.strings` |
 | `svg_art.rs`, `app/build.rs`, `platform/vector.rs` | Build-time SVG compilation (`usvg` → `vectors.bin`) replayed via CoreGraphics |
@@ -132,7 +132,7 @@ scripts/snap.sh                         # prints all flags and options
 scripts/snap.sh --out build/snaps/find.png --folder Projects/orbit --both --sheet 2 --do key:cmd-f --do type:main
 scripts/snap-all.sh build/snaps/now     # every important view (light & dark)
 scripts/snap.sh --compare build/snaps/before build/snaps/now
-scripts/snap-tasks.sh                   # 133 keyboard/state checks
+scripts/snap-tasks.sh                   # keyboard, pointer and state checks
 scripts/snap-tasks.sh undo              # filter checks by name
 scripts/snap-random.sh 1 40             # seeds 1..40, 300 random steps each
 scripts/snap-random.sh 1 40 300 git     # with real throwaway git repositories
@@ -146,6 +146,13 @@ These run the real app offscreen in a staged demo home folder (`scripts/snap-hom
 - Do not run multiple `scripts/snap*.sh` commands concurrently — they share the staged demo home and `app/target/snap/Found`.
 - Note: `scripts/snap-random.sh` takes **start seed** and **last seed** (not count).
 - `scripts/pictures.sh` regenerates `docs/pictures/window{,-dark}.webp` and `docs/pictures/projects{,-dark}.webp`.
+
+### Checking the file browser
+
+- Resize the window with **Automatic** toolbar labels in English and Spanish. The less familiar controls keep their names longest. The search field can shrink to a magnifier beside **More**. Check that the folder title still has room, that a removed Search item stays removed and that explicit label preferences survive a restart. See [Apple’s toolbar guidance](https://developer.apple.com/design/human-interface-guidelines/toolbars).
+- In two panes, select different files on each side. **Actions** must use the selection in its own pane. Its menu and the right-click menu share the same commands, with **Move to Trash** or **Delete Immediately** isolated at the end. See [Apple’s context menu guidance](https://developer.apple.com/design/human-interface-guidelines/context-menus).
+- Choose **Home** before typing in Find. Try **Add Filter**, remove it, and check that quoted phrases retain their spaces. See [Apple’s guidance on scopes and tokens](https://developer.apple.com/design/human-interface-guidelines/search-fields).
+- Try a query with no matches in Projects and in a folder. Check that the recovery action stays reachable at 460 × 380 and that clearing a project filter keeps Projects open. See [IBM Carbon’s empty states](https://www.carbondesignsystem.com/building-blocks/core/patterns/empty-states).
 
 ## Platform and gpui gotchas
 

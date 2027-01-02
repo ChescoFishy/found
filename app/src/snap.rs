@@ -215,6 +215,9 @@ Found (built with --features snapshots) --out FILE.png [options]
                              before anything can answer the one before:
       run:COMMAND  key:cmd-shift-n  type:TEXT  click:X,Y  double:X,Y  right:X,Y
       move:X,Y  drag:X1,Y1,X2,Y2  hold:X1,Y1,X2,Y2 (a drag not let go)
+      pull:X,Y  drop:X,Y (on with that, and the end of it; a second window counts
+      as being at once to the right of the first)
+      +now  at the end: a picture of what still moves, without waiting
       select:NAME[,NAME…]  wait:MS  go:FOLDER (in the home)
       wheel:X,Y,BY[,ACROSS]  clip:TEXT (\\n is a new line) as if copied in another app
       tell:WORD  prints where each pane is, what is chosen, what is open and
@@ -229,7 +232,8 @@ Found (built with --features snapshots) --out FILE.png [options]
       menu:COMMAND  as from the menu bar, if it is offered;  size:WxH
       menu-has:TITLE  check for a menu item or submenu, prefix ! for absence
       pick:TITLE  from the context menu a right click opened
-      window:N  goes on in another window, window:new in a new one
+      window:N  goes on in another window, window:new in a new one;
+      window:hand at the end, for a picture of the tab that is pulled out
       cmd-click:X,Y  shift-click:X,Y
       random:SEED,COUNT[,room]  so many things someone could do;  undoall  redoall
   --steps FILE               the steps in a file, on lines that begin with do
@@ -540,12 +544,13 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
     let steps: &[String] = if shot.check { &[] } else { &shot.steps };
     for (n, step) in steps.iter().enumerate() {
         stage.act(step.strip_prefix('+').unwrap_or(step));
-        if !steps.get(n + 1).is_some_and(|s| s.starts_with('+')) {
+        if step != "+now" && !steps.get(n + 1).is_some_and(|s| s.starts_with('+')) {
             stage.settle(120);
         }
     }
     // Icons and previews come from threads of macOS.
-    for _ in 0..6 {
+    let moving = steps.last().is_some_and(|s| s == "+now");
+    for _ in 0..if moving { 0 } else { 6 } {
         std::thread::sleep(Duration::from_millis(25));
         stage.settle(60);
     }
@@ -561,7 +566,7 @@ fn take(shot: &Shot, id: usize, dark: bool) -> RgbaImage {
         let at = |part: f32| all[((all.len() - 1) as f32 * part) as usize];
         println!("frame: {:.2} ms, slowest tenth {:.2} ms", at(0.5), at(0.9))
     }
-    let picture = stage.cx.capture_screenshot(any).expect("no picture");
+    let picture = stage.cx.capture_screenshot(stage.any).expect("no picture");
     let lights = match page {
         None => Some(stage.cx.read_entity(&stage.app, |app, _| app.lights)),
         Some(intro::PAGE) => Some(point(px(14.), px(14.))),
@@ -708,6 +713,11 @@ impl Stage {
                 });
                 done.expect("the window closed")
             }
+            "window" if rest == "hand" => {
+                let all = self.cx.update(|cx| cx.windows());
+                let hand = all.into_iter().find(|w| w.downcast::<tear::Ghost>().is_some());
+                self.any = hand.expect("no tab in hand")
+            }
             "window" => self.turn_to(rest.parse().ok()),
             "key" => rest.split(' ').for_each(|k| self.keys(k)),
             "type" => {
@@ -724,7 +734,11 @@ impl Stage {
                     })
                 }
             }
+            "now" => {}
             "move" => self.point_to(at(0), None),
+            // On with what `hold` has in hand, and the end of that.
+            "pull" => self.point_to(at(0), Some(MouseButton::Left)),
+            "drop" => self.release(at(0), MouseButton::Left, 1),
             "click" | "right" | "double" | "cmd-click" | "shift-click" => {
                 self.held = match what {
                     "cmd-click" => Modifiers::command(),
@@ -904,6 +918,11 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         app.side_open > 0.,
         app.info_open > 0.,
     )];
+    if let Some(id) = app.palette.preview_theme
+        && let Some(theme) = theme::all().nth(id)
+    {
+        lines.push(format!("previewing theme {}", theme.name));
+    }
     lines.extend(routines::offered(cx));
     let marked = app.marked();
     if !marked.is_empty() {

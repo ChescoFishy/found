@@ -616,6 +616,12 @@ impl Browser {
                     return Ok(Some(dest));
                 }
                 if cmd == "Initialize Repository" {
+                    // Check the entry Git will create, so the snapshot guard
+                    // resolves the folder itself even when it is a symlink.
+                    #[cfg(feature = "snapshots")]
+                    if crate::snap::outside([root.join(".git").as_path()]).is_some() {
+                        return Err("Not in the made-up home".into());
+                    }
                     if root.join(".git").exists() {
                         return Err(tr("Already a Git repository."));
                     }

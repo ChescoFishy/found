@@ -37,6 +37,35 @@ task() {
 orbit=Projects/orbit
 task "copied path with a line number" Projects 'clip:orbit/src/main.rs:42:7' \
     "run:Go to Copied Path" wait:80 'expect:cursor "main.rs"'
+task "palette close button returns the keyboard to the files" $orbit \
+    "run:Command Palette" type:theme click:796,101 'expect:panel ""' 'expect:keys files'
+task "palette theme selection waits for preview and use" $orbit \
+    "run:Command Palette" type:theme wait:400 click:328,356 'expect:panel "Command Palette"' \
+    'expect:theme Found info' 'expect:!previewing theme' click:640,544 'expect:previewing theme Folio' \
+    'expect:theme Found info' click:640,544 'expect:!previewing theme' click:750,544 \
+    'expect:theme Folio info' 'expect:panel ""'
+task "palette theme preview is temporary" $orbit \
+    "run:Command Palette" type:Drift wait:400 'expect:!previewing theme' key:cmd-enter \
+    'expect:previewing theme Drift' key:escape 'expect:theme Found info' 'expect:!previewing theme' \
+    "run:Command Palette" type:theme wait:400 key:down 'expect:!previewing theme' key:cmd-enter \
+    'expect:previewing theme Lumen' key:down 'expect:!previewing theme' key:enter 'expect:theme Air info'
+task "toolbar search stays visible beside overflow" $orbit --size 640x380 \
+    click:556,26 'expect:panel "Find"' type:main wait:400 'expect:of 1 '
+task "actions menu renames the selected file" $orbit select:notes.txt \
+    click:748,644 wait:300 pick:Rename 'expect:panel "Rename"' key:escape 'expect:cursor "notes.txt"'
+task "actions menu is to the left of paste" $orbit select:notes.txt,README.md key:cmd-c \
+    wait:2650 'expect:says ""' click:633,644 wait:300 pick:Copy 'expect:says "Copied 2 items"'
+task "column button changes the list without sorting" $orbit click:224,101 pick:Size \
+    'expect:!Size 80' 'expect:by Some(("Name", true))'
+task "search scope can be set before typing" $orbit key:cmd-f click:1047,101 \
+    type:invoice-0093.pdf wait:600 'expect:of 1 ' key:escape key:cmd-f type:invoice-0093.pdf \
+    wait:500 'expect:of 0 '
+task "filter menu inserts a query and keeps typing" $orbit --size 640x380 key:cmd-f \
+    click:348,139 "pick:Inside files" 'expect:keys field 0 "text:"' type:gravity 'expect:query "text:gravity"'
+task "projects clear the filter before leaving the list" Documents --git wait:1500 \
+    run:Projects wait:350 type:no_such_project wait:400 'expect:of 0 ' \
+    click:641,424 wait:400 'expect:projects dotfiles field-notes lantern orbit tide-api' 'expect:query ""' 'expect:keys field 0 ""' \
+    type:lantern wait:350 'expect:of 1 ' click:998,26 wait:400 'expect:of 5 ' 'expect:query ""'
 task "search keeps what was chosen" $orbit select:notes.txt key:cmd-f type:main \
     'expect:query "main"' key:escape 'expect:cursor "notes.txt"'
 task "search tips keep the query and filter choice" $orbit --size 640x380 key:cmd-f type:kind: \
@@ -101,6 +130,34 @@ task "back skips a deleted folder" $orbit go: select:Projects key:cmd-backspace 
     key:cmd-[ wait:300 'expect:!Projects/orbit'
 task "another window goes with its folder" $orbit window:new go: select:Projects menu:Rename type:sun \
     key:enter wait:500 window:0 wait:300 'expect:* "sun/orbit" of 16'
+task "a tab dragged out gets a window" $orbit "run:New Tab" wait:200 go:Downloads wait:300 'expect:tab 2/2' \
+    drag:900,64,900,-90 wait:300 'expect:tab 1/1' 'expect:* "Projects/orbit"' \
+    window:1 wait:300 'expect:tab 1/1' 'expect:* "Downloads"'
+tabs=("run:New Tab" wait:200 go:Downloads "run:New Tab" wait:200 go:Documents wait:300 'expect:tab 3/3')
+task "a tab pulled aside changes its place" $orbit "${tabs[@]}" drag:900,64,300,70 wait:300 'expect:tab 1/3' \
+    'expect:* "Documents"' "run:Tab 2" wait:300 'expect:* "Projects/orbit"' "run:Tab 3" wait:300 'expect:* "Downloads"'
+task "a tab pulled a little stays" $orbit "${tabs[@]}" drag:900,64,880,95 wait:300 'expect:tab 3/3' 'expect:* "Documents"'
+task "a tab pulled down out of the strip gets a window" $orbit "${tabs[@]}" drag:900,64,900,400 wait:300 \
+    'expect:tab 2/2' 'expect:* "Downloads"' window:1 wait:300 'expect:tab 1/1' 'expect:* "Documents"'
+task "esc puts a tab back" $orbit "${tabs[@]}" hold:900,64,900,400 'expect:* "Downloads"' key:escape wait:300 \
+    'expect:tab 3/3' 'expect:* "Documents"' drop:900,400 wait:300 'expect:tab 3/3' 'expect:* "Documents"'
+task "a tab goes in among those of another window" $orbit "${tabs[@]}" window:new go:Pictures "run:New Tab" wait:200 \
+    go:Desktop window:0 hold:900,64,900,400 pull:1500,30 pull:1750,60 wait:200 'expect:tab 2/3' drop:1750,60 wait:300 \
+    'expect:tab 2/2' 'expect:* "Downloads"' window:1 wait:300 'expect:tab 2/3' 'expect:* "Documents"' \
+    "run:Tab 1" wait:300 'expect:* "Pictures"' "run:Tab 3" wait:300 'expect:* "Desktop"'
+task "a tab goes in where none were on show" $orbit "run:Always Show Tab Bar" "${tabs[@]}" window:new go:Pictures window:0 \
+    drag:900,64,2100,20 wait:300 window:1 wait:300 'expect:tab 2/2' 'expect:* "Documents"'
+task "through another window and back" $orbit "${tabs[@]}" window:new go:Pictures window:0 hold:900,64,1500,30 \
+    wait:200 pull:900,60 wait:200 drop:900,60 wait:300 'expect:tab 3/3' 'expect:* "Documents"' window:1 'expect:tab 1/1'
+task "the only tab goes into another window" $orbit window:new go:Pictures wait:200 \
+    window:0 drag:600,64,1400,64 wait:300 window:0 wait:300 'expect:tab 1/2' 'expect:* "Projects/orbit"' \
+    "run:Tab 2" wait:300 'expect:* "Pictures"' "run:New Tab" 'expect:tab 3/3'
+task "esc puts the only tab back" $orbit window:new go:Pictures window:0 hold:600,64,1400,64 wait:200 key:escape \
+    drop:1400,64 wait:300 'expect:tab 1/1' 'expect:* "Projects/orbit"' window:1 'expect:tab 1/1'
+task "closing the window of a tab in hand" $orbit "${tabs[@]}" window:new go:Pictures window:0 hold:900,64,1500,30 \
+    wait:200 key:shift-cmd-w wait:300 'expect:tab'
+task "the only tab stays in its window" $orbit \
+    drag:600,64,600,-90 wait:300 'expect:tab 1/1' 'expect:* "Projects/orbit"' window:1 'expect:* "Projects/orbit"'
 task "found in another window" $orbit key:cmd-f type:notes wait:900 window:new go:$orbit \
     select:notes.txt key:cmd-backspace wait:900 window:0 'expect:!notes.txt'
 task "no name for what moved away" $orbit select:notes.txt key:cmd-backspace "+run:Rename" wait:500 \

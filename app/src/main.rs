@@ -33,11 +33,13 @@ mod session;
 mod settings;
 #[cfg(feature = "snapshots")]
 mod snap;
+mod strip;
 #[cfg(test)]
 mod svg_art;
 mod swipe;
 mod theme;
 mod update;
+mod tear;
 mod vanish;
 mod view;
 use browser::Pane;
@@ -113,7 +115,7 @@ struct Browser {
     shelf: usize,
     shelf_preview: Option<Bounds<Pixels>>,
     shelf_scroll: ScrollHandle,
-    tab_scroll: ScrollHandle,
+    strip: strip::Strip,
     looks: theme::Picker,
     clip: platform::Clipboard,
     /// Goes up with each path to be copied that has to be looked for first.
@@ -297,7 +299,7 @@ impl Browser {
             details: Default::default(),
             shelf_preview: None,
             shelf_scroll: ScrollHandle::new(),
-            tab_scroll: ScrollHandle::new(),
+            strip: Default::default(),
             looks: Default::default(),
             shelf: cx.global::<session::Shelf>().0.len(),
             clip: platform::clipboard(),
@@ -401,15 +403,22 @@ fn entry_name(e: &Entry) -> std::borrow::Cow<'_, str> {
     }
 }
 fn launch(tabs: Tabs, cx: &mut App) {
-    launch_with(tabs, None, None, cx);
+    launch_with(tabs, None, None, None, cx);
 }
 fn launch_and(tabs: Tabs, cmd: Option<&'static str>, cx: &mut App) {
-    launch_with(tabs, cmd, None, cx);
+    launch_with(tabs, cmd, None, None, cx);
 }
 fn launch_selecting(tabs: Tabs, file: PathBuf, cx: &mut App) {
-    launch_with(tabs, None, Some(file), cx);
+    launch_with(tabs, None, Some(file), None, cx);
 }
-fn launch_with(tabs: Tabs, cmd: Option<&'static str>, select: Option<PathBuf>, cx: &mut App) {
+/// With a `grip` it opens where the pointer is, which has hold of it there.
+fn launch_with(
+    tabs: Tabs,
+    cmd: Option<&'static str>,
+    select: Option<PathBuf>,
+    grip: Option<Point<Pixels>>,
+    cx: &mut App,
+) {
     let bounds = match tabs.place {
         Some([x, y, width, height]) => {
             Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
@@ -429,6 +438,9 @@ fn launch_with(tabs: Tabs, cmd: Option<&'static str>, select: Option<PathBuf>, c
             ..Default::default()
         },
         move |w, cx| {
+            if let Some(grip) = grip {
+                platform::windows::put_under_pointer(w, grip)
+            }
             cx.new(|cx| {
                 let mut app = Browser::new(tabs, w, cx);
                 if let Some(file) = select {

@@ -710,7 +710,7 @@ impl Browser {
             .px(px(if list { 14. } else { 16. }))
             .when(table && list, |d| d.pl(px(12.)).pr(px(3.)))
             .text_color(ink)
-            .when_some(self.vanish.left_of(&e.path), |d, left| d.opacity(left))
+            .when_some(self.vanish.opacity_of(&e.path), |d, left| d.opacity(left))
             // In the shape a chosen row has, as in Finder.
             .when_some(back, |d, stripe| d.child(shape(stripe)))
             .when(hovers, |d| {
@@ -820,6 +820,7 @@ impl Browser {
         };
         let cell = drag::source(cell, drag);
         let cell = if folder {
+            let cell = cell.children(self.vanish.glow_of(&path).map(drag::glow));
             drag::target(cell, path.clone(), cx)
         } else {
             cell

@@ -181,6 +181,30 @@ impl<T: Interpolate> Tween<T> {
     }
 }
 
+/// A length that goes where it is told on the curve of the theme.
+pub struct Glide {
+    way: Tween<f32>,
+    now: f32,
+}
+impl Glide {
+    pub fn at(here: f32) -> Self {
+        Self { way: Tween::new(here, Instant::now()), now: here }
+    }
+    /// Be there at once.
+    pub fn put(&mut self, here: f32) {
+        *self = Self::at(here)
+    }
+    /// One step closer. As long as it is not there, the window draws again.
+    pub fn to(&mut self, there: f32, w: &Window) -> f32 {
+        let ms = if moves() { look().theme.standard } else { 0 };
+        self.now = self.way.draw(there, ms, w);
+        self.now
+    }
+    pub fn now(&self) -> f32 {
+        self.now
+    }
+}
+
 /// Layout and hit testing use the same opening fraction. GPUI drops this
 /// state with the window or section, including when a section is deleted.
 pub fn opening(id: impl Into<ElementId>, open: bool, w: &mut Window) -> f32 {

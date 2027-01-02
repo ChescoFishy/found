@@ -314,11 +314,15 @@ impl Browser {
     /// `.occlude()` overlays (like View Options or dialogs) and outside window bounds.
     fn grab_events(&self, cx: &mut Cx) -> impl IntoElement {
         let on_move = cx.listener(|app, e: &MouseMoveEvent, w, cx| {
+            app.carry_tab(e.position, w, cx);
             if app.grab.is_some() {
                 app.dragged(e, w, cx);
             }
         });
-        let on_up = cx.listener(|app, e: &MouseUpEvent, _, cx| {
+        let on_up = cx.listener(|app, e: &MouseUpEvent, w, cx| {
+            if e.button == MouseButton::Left {
+                app.let_go_of_tab(e.position, w, cx)
+            }
             if e.button == MouseButton::Left && app.grab.is_some() {
                 app.let_go(cx);
             }
@@ -391,7 +395,7 @@ pub fn moves_window(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        let t = theme::apply(&self.settings, self.palette.trying(), w);
+        let t = theme::apply(&self.settings, self.palette.preview_theme, w);
         theme::begin_frame(self.settings.still, cx);
         // Offscreen it is always the one in front.
         self.front = w.is_window_active() || cfg!(feature = "snapshots");
@@ -451,6 +455,7 @@ impl Render for Browser {
         }
         if !cx.has_active_drag() {
             self.shelf_preview = None;
+            self.forget_carried(w, cx)
         }
         let show_sidebar = self.shows_sidebar(w);
         self.side_open = theme::opening("sidebar-slide", show_sidebar, w);
@@ -511,6 +516,21 @@ impl Render for Browser {
         let panes: Vec<_> = (0..self.panes.len())
             .map(|i| self.pane_view(i, w, cx))
             .collect();
+        // It comes out from under the toolbar, and pushes the files down.
+        let open = theme::opening("tab-strip", self.wants_strip(cx), w);
+        self.strip.open = open;
+        if open == 0. {
+            self.strip.forget()
+        }
+        let strip = (open > 0.).then(|| {
+            let bar = self.tab_bar(w, cx);
+            col()
+                .flex_shrink_0()
+                .h(px((strip::HEIGHT * open).round()))
+                .justify_end()
+                .when(open < 1., |d| d.overflow_hidden().opacity(open))
+                .child(bar)
+        });
         let sidebar = (side > 0.).then(|| {
             div()
                 .flex()
@@ -557,14 +577,7 @@ impl Render for Browser {
                             t.theme.quick,
                         ))
                     })
-                    .when(self.shows_tabs(), |d| {
-                        d.child(theme::arrive(
-                            self.tab_bar(cx),
-                            "tab-strip",
-                            point(0., -4.),
-                            t.theme.quick,
-                        ))
-                    })
+                    .children(strip)
                     .child(
                         div()
                             .relative()
@@ -627,7 +640,7 @@ impl Browser {
             w.set_traffic_light_position(lights)
         }
     }
-    fn shows_tabs(&self) -> bool {
+    pub fn shows_tabs(&self) -> bool {
         self.tabs.open.len() > 1 || self.settings.always_show_tabs()
     }
     /// Something new gets its name as soon as it is in the list.
@@ -787,7 +800,7 @@ impl Browser {
             8.
         };
         if bar.top {
-            let tabs = if self.shows_tabs() { 34. } else { 0. };
+            let tabs = (strip::HEIGHT * self.strip.open).round();
             let search = if self.needs_strip(w) { 38. } else { 0. };
             self.top() + tabs + search + height
         } else {
