@@ -108,8 +108,8 @@ pub struct Palette {
     /// The state of the pane the rows were made from.
     ticket: u64,
     cursor: usize,
-    /// The arrows were used since the text changed.
-    moved: bool,
+    /// A temporary override for this window only, cleared when the selection changes.
+    pub preview_theme: Option<usize>,
     scroll: UniformListScrollHandle,
     ranking: Option<Task<()>>,
     /// Return can come before the rows do. It holds for this query only, so
@@ -123,22 +123,18 @@ impl Palette {
             Row::Head(_) => None,
         }
     }
-    /// The theme to draw everything in while one is chosen here. Nothing is
-    /// saved: closing the palette brings back the one from the settings. Only
-    /// typing something must not turn all the colors, unless it names a theme.
-    pub fn trying(&self) -> Option<usize> {
-        let named = || {
-            let (Row::Item(first), rest) = self.rows.split_first()? else {
-                return None;
-            };
-            let theme = matches!(first.candidate.target, Target::Theme(_));
-            let search = |r: &Row| matches!(r, Row::Item(m) if matches!(m.candidate.target, Target::Search(_)));
-            (theme && rest.iter().all(search)).then_some(())
-        };
-        match self.chosen()?.candidate.target {
-            Target::Theme(name) if self.moved || named().is_some() => theme::index(name),
-            _ => None,
+    fn select(&mut self, row: usize) {
+        if self.cursor != row {
+            self.preview_theme = None;
+            self.cursor = row;
         }
+    }
+    fn toggle_preview(&mut self, name: &str) {
+        self.preview_theme = if self.preview_theme.is_some() {
+            None
+        } else {
+            theme::index(name)
+        };
     }
     /// To the next row that can be chosen, from the last one to the first.
     fn step(&mut self, down: bool) {
@@ -150,8 +146,7 @@ impl Palette {
                 break;
             }
         }
-        self.cursor = at;
-        self.moved = true;
+        self.select(at);
         // With what is above it, the heading of the first is on show again.
         let seen = if at == 1 { 0 } else { at };
         self.scroll.scroll_to_item(seen, ScrollStrategy::Nearest)
@@ -778,6 +773,7 @@ impl Browser {
         let commands: Vec<_> = self.palette_commands().filter(|c| !there(c)).collect();
         known.extend(commands);
         let rows = pane.rows.clone();
+        self.palette.preview_theme = None;
         self.palette.query = Some(text.clone());
         self.palette.activate = None;
         let work = cx.background_executor().spawn(async move {
@@ -798,7 +794,6 @@ impl Browser {
                 f.cursor = usize::from(matches!(rows.first(), Some(Row::Head(_))));
                 f.rows = rows;
                 f.ticket = ticket;
-                f.moved = false;
                 f.ranking = None;
                 f.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 if let Some(other) = f.activate.take() {
@@ -862,6 +857,11 @@ impl Browser {
         let Some(m) = self.palette.chosen() else {
             return;
         };
+        if other && let Target::Theme(name) = m.candidate.target {
+            self.palette.toggle_preview(name);
+            cx.notify();
+            return;
+        }
         let target = m.candidate.target.clone();
         self.dismiss(w, cx);
         match target {
@@ -926,15 +926,13 @@ impl Browser {
         let nothing = count == 0 && f.ranking.is_none();
         let typed = self.input.read(cx).content.clone();
         let key = |key, does: &str| search::key_hint(key, tr(does));
-        let keys = match f.chosen().map(|m| &m.candidate.target) {
+        let target = f.chosen().map(|m| &m.candidate.target);
+        let theme_selected = matches!(target, Some(Target::Theme(_)));
+        let keys = match target {
             Some(Target::Folder(_)) => vec![key("↩", "Open"), key("⌘↩", "Open in New Tab")],
             Some(Target::File(_)) => vec![key("↩", "Open"), key("⌘↩", "Show in Its Folder")],
             Some(Target::Command(_)) => vec![key("↩", "Run")],
-            Some(Target::Theme(_)) => vec![
-                key("↑↓", "Preview"),
-                key("↩", "Use This Theme"),
-                key("⎋", "Go Back"),
-            ],
+            Some(Target::Theme(_)) => vec![],
             Some(Target::Search(_)) => vec![key("↩", "Search")],
             None => vec![],
         };
@@ -963,7 +961,24 @@ impl Browser {
                     .font_family(t.theme.family)
                     .font_weight(FontWeight::LIGHT)
                     .child(symbol("magnifyingglass", 15., t.soft))
-                    .child(div().flex_1().min_w_0().child(self.input.clone())),
+                    .child(div().flex_1().min_w_0().child(self.input.clone()))
+                    .child(
+                        row()
+                            .id("close-palette")
+                            .role(Role::Button)
+                            .aria_label(tr("Close Command Palette"))
+                            .tooltip(tip(tr("Close Command Palette")))
+                            .flex_shrink_0()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(theme::round(6.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(12.))
+                            .text_color(t.soft)
+                            .child("esc")
+                            .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx)))
+                            .highlight(t.button, t.pressed, false),
+                    ),
             )
             .child(
                 div()
@@ -996,8 +1011,62 @@ impl Browser {
                     .border_color(t.line)
                     .text_size(px(11.))
                     .overflow_hidden()
-                    .children(keys),
+                    .when(target.is_some() && room.width >= px(440.), |d| {
+                        d.child(key("↑↓", "Choose"))
+                    })
+                    .children(keys)
+                    .when(theme_selected, |d| {
+                        d.child(div().flex_1())
+                            .child(self.theme_actions(room.width, cx))
+                    }),
             )
+    }
+    fn theme_actions(&self, width: Pixels, cx: &mut Cx) -> Div {
+        let t = look();
+        let f = &self.palette;
+        let revision = f.revision;
+        let cursor = f.cursor;
+        let compact = width < px(360.);
+        let preview = if f.preview_theme.is_some() {
+            tr("Stop Preview")
+        } else {
+            tr("Preview")
+        };
+        let apply = if compact {
+            tr("Apply")
+        } else {
+            tr("Use This Theme")
+        };
+        let action = |label: String, shortcut: &'static str, preview: bool| {
+            let (id, ink, fill, hover) = if preview {
+                ("preview-theme", t.ink, t.button, t.pressed)
+            } else {
+                ("use-theme", t.on_accent, t.accent_fill, t.accent_hover)
+            };
+            row()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .tooltip(tip(format!("{label} {shortcut}")))
+                .h(px(22.))
+                .px(px(8.))
+                .gap(px(6.))
+                .rounded(theme::round(6.))
+                .text_color(ink)
+                .child(label)
+                .when(!compact, |d| d.child(shortcut))
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    let f = &app.palette;
+                    if f.ranking.is_none() && f.revision == revision && f.cursor == cursor {
+                        app.activate_match(preview, w, cx);
+                    }
+                }))
+                .highlight(fill, hover, false)
+        };
+        row()
+            .gap(px(8.))
+            .child(action(preview, "⌘↩", true))
+            .child(action(apply, "↩", false))
     }
     fn palette_row(&mut self, i: usize, cx: &mut Cx) -> AnyElement {
         let t = look();
@@ -1102,8 +1171,10 @@ impl Browser {
                 if app.palette.ranking.is_some() || app.palette.revision != revision {
                     return;
                 }
-                app.palette.cursor = i;
-                app.activate_match(e.modifiers().platform, w, cx);
+                app.palette.select(i);
+                if !matches!(item.target, Target::Theme(_)) {
+                    app.activate_match(e.modifiers().platform, w, cx);
+                }
                 cx.notify()
             }))
             .into_any_element()
@@ -1301,7 +1372,7 @@ mod tests {
         std::fs::remove_dir_all(here).unwrap();
     }
     #[::core::prelude::v1::test]
-    fn the_arrows_skip_headings_and_themes_are_only_tried() {
+    fn themes_only_preview_on_request_and_stop_when_selection_changes() {
         let item = |target| {
             Row::Item(Match {
                 candidate: Candidate::new(String::new(), target, "", 0),
@@ -1319,18 +1390,18 @@ mod tests {
             cursor: 1,
             ..Default::default()
         };
-        assert!(theme::index("Drift").is_some());
-        assert_eq!(f.trying(), None);
+        let drift = theme::index("Drift").unwrap();
         f.step(true);
-        assert_eq!((f.cursor, f.trying()), (3, None));
+        assert_eq!(f.cursor, 3);
         f.step(true);
-        assert_eq!((f.cursor, f.trying()), (1, theme::index("Drift")));
-        // The only one that is left was asked for by its name.
-        f.moved = false;
-        f.rows.truncate(2);
-        f.rows.remove(0);
-        f.cursor = 0;
-        assert_eq!(f.trying(), theme::index("Drift"));
+        assert_eq!((f.cursor, f.preview_theme), (1, None));
+        f.toggle_preview("Drift");
+        assert_eq!(f.preview_theme, Some(drift));
+        f.toggle_preview("Drift");
+        assert_eq!(f.preview_theme, None);
+        f.toggle_preview("Drift");
+        f.step(false);
+        assert_eq!((f.cursor, f.preview_theme), (3, None));
     }
     #[::core::prelude::v1::test]
     fn accents_do_not_matter() {

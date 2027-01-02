@@ -56,14 +56,6 @@ impl Browser {
             return self.nothing_found(i, cx);
         }
         let trash = path == home().join(".Trash");
-        if t.theme.chrome.table && why.error.is_none() && why.unseen == 0 {
-            return div().size_full().child(
-                div()
-                    .id("empty")
-                    .role(Role::Status)
-                    .aria_label(tr("This folder is empty")),
-            );
-        }
         let up = Some((tr("Enclosing Folder"), "Enclosing Folder"));
         let again = Some((tr("Try Again"), "Reload"));
         let (icon, title, detail, action) = match why.error {

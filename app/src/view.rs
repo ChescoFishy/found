@@ -392,7 +392,7 @@ pub fn moves_window(cell: Stateful<Div>, cx: &mut Cx) -> Stateful<Div> {
 }
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        let t = theme::apply(&self.settings, self.palette.trying(), w);
+        let t = theme::apply(&self.settings, self.palette.preview_theme, w);
         theme::begin_frame(self.settings.still, cx);
         // Offscreen it is always the one in front.
         self.front = w.is_window_active() || cfg!(feature = "snapshots");

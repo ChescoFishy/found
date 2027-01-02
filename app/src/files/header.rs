@@ -6,6 +6,7 @@ impl Browser {
         let p = &self.panes[i];
         let t = look();
         let accent = t.accent;
+        let hover = t.hover;
         let table = t.theme.chrome.table;
         let titles = std::iter::once((0, 0.)).chain(p.fields.iter().copied());
         let mut last = None;
@@ -17,11 +18,27 @@ impl Browser {
                 let ends = !table && (field == 3 || field == 6);
                 let title = tr(settings::title(field));
                 let compact = field == CHANGES && width < 45.;
+                let sortable = field < FIELDS.len() || p.find.projects;
+                let hint = if sorted {
+                    locale::trf(
+                        if up {
+                            "%@, ascending. Click to reverse."
+                        } else {
+                            "%@, descending. Click to reverse."
+                        },
+                        &[&title],
+                    )
+                } else if sortable {
+                    locale::trf("Sort by %@", &[&title])
+                } else {
+                    title.clone()
+                };
                 let at = p.list_columns().iter().position(|c| c.field == field);
                 row()
                     .id(("header", field))
                     .role(Role::ColumnHeader)
                     .aria_label(title.clone())
+                    .tooltip(tip(hint))
                     .relative()
                     .h_full()
                     .gap(px(4.))
@@ -46,16 +63,20 @@ impl Browser {
                     .when(ends, |d| d.flex_row_reverse())
                     .when_else(
                         compact,
-                        |d| d.tooltip(tip(title.clone())).when(!sorted, |d| {
-                            d.child(symbol(projects::UNCOMMITTED, 10., t.soft))
-                        }),
-                        |d| d.child(
-                            div()
-                                .when(table && (field == 0 || !ends), |d| d.flex_1())
-                                .min_w_0()
-                                .truncate()
-                                .child(theme::heading(title.clone(), t.theme.family)),
-                        ),
+                        |d| {
+                            d.when(!sorted, |d| {
+                                d.child(symbol(projects::UNCOMMITTED, 10., t.soft))
+                            })
+                        },
+                        |d| {
+                            d.child(
+                                div()
+                                    .when(table && (field == 0 || !ends), |d| d.flex_1())
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(theme::heading(title.clone(), t.theme.family)),
+                            )
+                        },
                     )
                     .when(sorted, |d| {
                         d.child(symbol(
@@ -64,11 +85,12 @@ impl Browser {
                             if table { t.tool_ink(true) } else { t.soft },
                         ))
                     })
-                    .when(field < FIELDS.len() || p.find.projects, |d| {
-                        d.on_click(cx.listener(move |app, _, w, cx| {
-                            app.activate(i, cx);
-                            app.run(settings::title(field), w, cx)
-                        }))
+                    .when(sortable, |d| {
+                        d.hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                app.activate(i, cx);
+                                app.run(settings::title(field), w, cx)
+                            }))
                     })
                     .when_some(at, |d, at| {
                         d.on_drag(ColumnDrag(field), |d, _, _, cx| cx.new(|_| d.clone()))
@@ -87,10 +109,35 @@ impl Browser {
             .relative()
             .h_full()
             .flex_shrink_0()
-            .map(|d| if p.is_wide() { d.w(px(p.whole)) } else { d.w_full() })
-            .pl(px(28.))
+            .map(|d| {
+                if p.is_wide() {
+                    d.w(px(p.whole))
+                } else {
+                    d.w_full()
+                }
+            })
             .pr(px(14.))
-            .when(table, |d| d.pt(px(1.)).pl(px(49.)).pr(px(11.)))
+            .when(table, |d| d.pt(px(1.)).pr(px(11.)))
+            // Keep the name and each resize handle aligned with the rows.
+            .child(
+                row()
+                    .w(px(if table { 49. } else { 28. }))
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(
+                        row()
+                            .id(("list-columns", i))
+                            .role(Role::Button)
+                            .aria_label(tr("List Columns"))
+                            .tooltip(tip(tr("Choose columns to show")))
+                            .size(px(22.))
+                            .justify_center()
+                            .rounded(theme::round(5.))
+                            .child(symbol("tablecells", 12., t.soft))
+                            .on_click(cx.listener(move |app, _, w, cx| app.column_menu(i, w, cx)))
+                            .highlight(rgba(0), hover, false),
+                    ),
+            )
             .children(cells)
             // The last column ends somewhere too, with nothing or a gap after it.
             .children(last.filter(|field| *field != 0).map(|field| {
@@ -121,25 +168,32 @@ impl Browser {
                 MouseButton::Right,
                 cx.listener(move |app, _, w, cx| {
                     cx.stop_propagation();
-                    app.activate(i, cx);
-                    let mut m = context::Choices::default();
-                    let mut columns = app.pane().list_columns().to_vec();
-                    // What only projects have comes first.
-                    columns.sort_by_key(|c| {
-                        (c.field < FIELDS.len(), c.field == settings::LOCATION, c.field)
-                    });
-                    for c in columns {
-                        let title = tr(settings::title(c.field));
-                        m.line(title, true, Some(c.on), None, move |app, _, cx| {
-                            app.change_columns(cx, |all| settings::toggle(all, c.field))
-                        });
-                    }
-                    if app.pane().find.projects {
-                        m.rule().command(app, settings::PROJECT_ORDER);
-                    }
-                    m.open(w, cx)
+                    app.column_menu(i, w, cx)
                 }),
             )
+    }
+    fn column_menu(&mut self, i: usize, w: &Window, cx: &mut Cx) {
+        self.activate(i, cx);
+        let mut m = context::Choices::default();
+        let mut columns = self.pane().list_columns().to_vec();
+        // What only projects have comes first.
+        columns.sort_by_key(|c| {
+            (
+                c.field < FIELDS.len(),
+                c.field == settings::LOCATION,
+                c.field,
+            )
+        });
+        for c in columns {
+            let title = tr(settings::title(c.field));
+            m.line(title, true, Some(c.on), None, move |app, _, cx| {
+                app.change_columns(cx, |all| settings::toggle(all, c.field))
+            });
+        }
+        if self.pane().find.projects {
+            m.rule().command(self, settings::PROJECT_ORDER);
+        }
+        m.open(w, cx)
     }
     /// The line where the column of `field` ends. It takes that column along
     /// and no other: those after it move over as wide as they are.

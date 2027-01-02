@@ -11,6 +11,8 @@ use view::*;
 pub struct Edit {
     /// Only while the Find field is showing its reference list.
     pub search_tips: Option<ScrollHandle>,
+    /// Scope chosen before typing the first character in Find.
+    pub search_home: bool,
     paths: Vec<(PathBuf, bool)>,
     /// The rows that what is renamed was last seen in.
     seen: u64,
@@ -120,6 +122,9 @@ impl Browser {
     }
     pub fn prompt(&mut self, cmd: &'static str, value: String, w: &mut Window, cx: &mut Cx) {
         self.panel = cmd;
+        if cmd == "Find" {
+            self.begin_search_edit();
+        }
         self.edit.options.clear();
         self.edit.option = None;
         self.edit.missing = false;
@@ -136,8 +141,7 @@ impl Browser {
         };
         let hint = match cmd {
             "Command Palette" => tr("Jump to folder, item, or command…"),
-            "Find" if self.pane().find.projects => tr("Search projects…"),
-            "Find" => tr("Search this folder"),
+            "Find" => self.search_label(),
             "Batch Rename" if self.edit.mode == 2 => tr("Custom Name"),
             _ => String::new(),
         };

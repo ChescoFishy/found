@@ -289,8 +289,7 @@ impl Browser {
         }
         let binned = paths.iter().all(|p| p.parent().is_some_and(load::in_trash));
         let discard = if binned { "Delete Immediately…" } else { "Move to Trash" };
-        m.rule().command(self, discard).rule();
-        m.commands(self, &["Rename", "Duplicate", "Compress", "Quick Look"]);
+        m.rule().commands(self, &["Quick Look", "Rename", "Duplicate", "Compress"]);
         m.sub(tr("Tags"), |m| self.tag_lines(m));
         m.rule().commands(self, &["Cut", "Copy"]);
         if self.clip.files > 0 && folders == 1 && paths.len() == 1 {
@@ -325,6 +324,7 @@ impl Browser {
             });
         }
         m.share(paths);
+        m.rule().command(self, discard);
         m.open(w, cx)
     }
     pub fn tag_lines(&self, m: &mut Choices) {
@@ -497,15 +497,6 @@ impl Browser {
             platform::reveal_in_finder(finder)
         });
         m.rule();
-        let trash = path.clone();
-        let binned = trash.parent().is_some_and(load::in_trash);
-        let discard = if binned { "Delete Immediately…" } else { "Move to Trash" };
-        m.add(tr(discard), move |app, _, cx| {
-            if let Some(work) = Work::discard(vec![trash]) {
-                app.perform(work, Then::default(), cx)
-            }
-        });
-        m.rule();
         let rename_path = path.clone();
         m.add(tr("Rename"), move |app, _, cx| {
             app.activate(i, cx);
@@ -587,7 +578,15 @@ impl Browser {
                 app.project_terminal(term)
             });
         }
-        m.rule().share(vec![path]);
+        m.rule().share(vec![path.clone()]).rule();
+        let trash = path;
+        let binned = trash.parent().is_some_and(load::in_trash);
+        let discard = if binned { "Delete Immediately…" } else { "Move to Trash" };
+        m.add(tr(discard), move |app, _, cx| {
+            if let Some(work) = Work::discard(vec![trash]) {
+                app.perform(work, Then::default(), cx)
+            }
+        });
         m.open(w, cx)
     }
 }

@@ -903,6 +903,11 @@ fn told(app: &Browser, w: &Window, cx: &App) -> String {
         app.side_open > 0.,
         app.info_open > 0.,
     )];
+    if let Some(id) = app.palette.preview_theme
+        && let Some(theme) = theme::all().nth(id)
+    {
+        lines.push(format!("previewing theme {}", theme.name));
+    }
     lines.extend(routines::offered(cx));
     let marked = app.marked();
     if !marked.is_empty() {

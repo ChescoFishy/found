@@ -1004,6 +1004,22 @@ impl Browser {
             .text_center()
             .child(symbol("folder", 32., t.faint))
             .child(tr(message))
+            .when(!index.scanning && !filter.is_empty(), |d| {
+                let label = tr("Clear Project Filters");
+                d.child(
+                    row()
+                        .id(("clear-projects", i))
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .h(px(26.))
+                        .px(px(12.))
+                        .rounded(theme::pill())
+                        .text_color(t.ink)
+                        .child(label)
+                        .on_click(cx.listener(move |a, _, w, cx| a.clear_project_filter(i, w, cx)))
+                        .highlight(t.button, t.pressed, false),
+                )
+            })
             .when(
                 self.panes[i].room() < 520. && !index.scanning && filter.is_empty(),
                 |d| d.child(button(tr("Add Project…"), "Add Project", cx)),
